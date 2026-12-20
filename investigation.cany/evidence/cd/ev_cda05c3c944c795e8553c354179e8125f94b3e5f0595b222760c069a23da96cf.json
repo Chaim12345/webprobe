@@ -1,0 +1,224 @@
+{
+  "id": "ev_cda05c3c944c795e8553c354179e8125f94b3e5f0595b222760c069a23da96cf",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zg_0",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public",
+      "interface",
+      "abstract"
+    ],
+    "annotations": [],
+    "entry": "burp/Zg_0.class",
+    "fields": [],
+    "inner_classes": [],
+    "interfaces": [
+      "java.util.concurrent.Executor",
+      "burp.Zxdb"
+    ],
+    "internal": "burp/Zg_0",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 9,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Runnable;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "execute",
+        "signature": "public void execute(java.lang.Runnable)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 1,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 1,
+        "max_stack": 0,
+        "name": "Zs",
+        "signature": "public void Zs()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "abstract"
+        ],
+        "code_bytes": null,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Runnable;)Ljava/util/concurrent/Future;",
+        "max_locals": null,
+        "max_stack": null,
+        "name": "Zm",
+        "signature": "public abstract java.util.concurrent.Future Zm(java.lang.Runnable)",
+        "signature_attr": "(Ljava/lang/Runnable;)Ljava/util/concurrent/Future<*>;",
+        "throws": [],
+        "try_blocks": null
+      },
+      {
+        "access": [
+          "public",
+          "abstract"
+        ],
+        "code_bytes": null,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/concurrent/Callable;)Ljava/util/concurrent/Future;",
+        "max_locals": null,
+        "max_stack": null,
+        "name": "ZU",
+        "signature": "public abstract java.util.concurrent.Future ZU(java.util.concurrent.Callable)",
+        "signature_attr": "<V:Ljava/lang/Object;>(Ljava/util/concurrent/Callable<TV;>;)Ljava/util/concurrent/Future<TV;>;",
+        "throws": [],
+        "try_blocks": null
+      },
+      {
+        "access": [
+          "public",
+          "abstract"
+        ],
+        "code_bytes": null,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Runnable;Ljava/lang/String;)Ljava/util/concurrent/Future;",
+        "max_locals": null,
+        "max_stack": null,
+        "name": "Zu",
+        "signature": "public abstract java.util.concurrent.Future Zu(java.lang.Runnable, java.lang.String)",
+        "signature_attr": "(Ljava/lang/Runnable;Ljava/lang/String;)Ljava/util/concurrent/Future<*>;",
+        "throws": [],
+        "try_blocks": null
+      },
+      {
+        "access": [
+          "public",
+          "abstract"
+        ],
+        "code_bytes": null,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/concurrent/Callable;Ljava/lang/String;)Ljava/util/concurrent/Future;",
+        "max_locals": null,
+        "max_stack": null,
+        "name": "Zk",
+        "signature": "public abstract java.util.concurrent.Future Zk(java.util.concurrent.Callable, java.lang.String)",
+        "signature_attr": "<V:Ljava/lang/Object;>(Ljava/util/concurrent/Callable<TV;>;Ljava/lang/String;)Ljava/util/concurrent/Future<TV;>;",
+        "throws": [],
+        "try_blocks": null
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 4,
+        "deprecated": false,
+        "descriptor": "()Z",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "ZD",
+        "signature": "public boolean ZD()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/concurrent/ScheduledExecutorService;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "ZO",
+        "signature": "public java.util.concurrent.ScheduledExecutorService ZO()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 8,
+        "deprecated": false,
+        "descriptor": "(I)Ljava/util/concurrent/ScheduledExecutorService;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "ZN",
+        "signature": "public static java.util.concurrent.ScheduledExecutorService ZN(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 25,
+        "deprecated": false,
+        "descriptor": "(ILjava/util/concurrent/ThreadFactory;)Ljava/util/concurrent/ScheduledExecutorService;",
+        "max_locals": 4,
+        "max_stack": 2,
+        "name": "ZM",
+        "signature": "public static java.util.concurrent.ScheduledExecutorService ZM(int, java.util.concurrent.ThreadFactory)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zg_0",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zg_0 (Java 21) extends Object: 0 fields, 10 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zg_0"
+    }
+  ],
+  "links": []
+}

@@ -1,0 +1,876 @@
+{
+  "id": "ev_e200598a413e53d627939a7fe9a302c13236ac3c6a96704cdff9d1508b8d2818",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_method_show",
+  "params": {
+    "class_name": "burp.Zpix",
+    "decompile": false,
+    "descriptor": null,
+    "limit": 5,
+    "method_name": "ZK",
+    "offset": 0,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [],
+    "class": "burp.Zpix",
+    "descriptor": "()V",
+    "entry": "burp/Zpix.class",
+    "exception_table": [
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 42,
+        "handler_pc": 42,
+        "start_pc": 15
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 141,
+        "handler_pc": 144,
+        "start_pc": 124
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 209,
+        "handler_pc": 212,
+        "start_pc": 194
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 231,
+        "handler_pc": 234,
+        "start_pc": 216
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 280,
+        "handler_pc": 283,
+        "start_pc": 267
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 461,
+        "handler_pc": 461,
+        "start_pc": 434
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 663,
+        "handler_pc": 666,
+        "start_pc": 634
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 925,
+        "handler_pc": 928,
+        "start_pc": 897
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 953,
+        "handler_pc": 956,
+        "start_pc": 915
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 991,
+        "handler_pc": 994,
+        "start_pc": 960
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 1042,
+        "handler_pc": 1042,
+        "start_pc": 998
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 1073,
+        "handler_pc": 1076,
+        "start_pc": 1058
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 1111,
+        "handler_pc": 1114,
+        "start_pc": 1069
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 1119,
+        "handler_pc": 1119,
+        "start_pc": 1080
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 1198,
+        "handler_pc": 1201,
+        "start_pc": 1176
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 1298,
+        "handler_pc": 1298,
+        "start_pc": 1287
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 1327,
+        "handler_pc": 1330,
+        "start_pc": 1309
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 1350,
+        "handler_pc": 1353,
+        "start_pc": 1318
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 1402,
+        "handler_pc": 1405,
+        "start_pc": 1362
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 1448,
+        "handler_pc": 1451,
+        "start_pc": 1383
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 1459,
+        "handler_pc": 1459,
+        "start_pc": 1409
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 1714,
+        "handler_pc": 1714,
+        "start_pc": 1703
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 1746,
+        "handler_pc": 1749,
+        "start_pc": 1725
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 1773,
+        "handler_pc": 1776,
+        "start_pc": 1737
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 1820,
+        "handler_pc": 1823,
+        "start_pc": 1792
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 1883,
+        "handler_pc": 1886,
+        "start_pc": 1801
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 1894,
+        "handler_pc": 1894,
+        "start_pc": 1827
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 2049,
+        "handler_pc": 2052,
+        "start_pc": 2001
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 2104,
+        "handler_pc": 2107,
+        "start_pc": 2056
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 2147,
+        "handler_pc": 2150,
+        "start_pc": 2111
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 2168,
+        "handler_pc": 2171,
+        "start_pc": 2129
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 2203,
+        "handler_pc": 2206,
+        "start_pc": 2175
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 2224,
+        "handler_pc": 2227,
+        "start_pc": 2185
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 2300,
+        "handler_pc": 2303,
+        "start_pc": 2248
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 2530,
+        "handler_pc": 2533,
+        "start_pc": 2482
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 2666,
+        "handler_pc": 2669,
+        "start_pc": 2637
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 2816,
+        "handler_pc": 2819,
+        "start_pc": 2779
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 2891,
+        "handler_pc": 2894,
+        "start_pc": 2855
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 2899,
+        "handler_pc": 2899,
+        "start_pc": 2865
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 2988,
+        "handler_pc": 2991,
+        "start_pc": 2961
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 3053,
+        "handler_pc": 3056,
+        "start_pc": 3002
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 3086,
+        "handler_pc": 3089,
+        "start_pc": 3034
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 3097,
+        "handler_pc": 3097,
+        "start_pc": 3060
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 3191,
+        "handler_pc": 3194,
+        "start_pc": 3155
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 3199,
+        "handler_pc": 3199,
+        "start_pc": 3165
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 3427,
+        "handler_pc": 3430,
+        "start_pc": 3382
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 3458,
+        "handler_pc": 3461,
+        "start_pc": 3408
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 3469,
+        "handler_pc": 3469,
+        "start_pc": 3434
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 3563,
+        "handler_pc": 3566,
+        "start_pc": 3527
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 3571,
+        "handler_pc": 3571,
+        "start_pc": 3537
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 3674,
+        "handler_pc": 3674,
+        "start_pc": 3642
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 3716,
+        "handler_pc": 3719,
+        "start_pc": 3709
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 3802,
+        "handler_pc": 3805,
+        "start_pc": 3774
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 3864,
+        "handler_pc": 3864,
+        "start_pc": 3835
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 3919,
+        "handler_pc": 3922,
+        "start_pc": 3906
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 3948,
+        "handler_pc": 3951,
+        "start_pc": 3926
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 4009,
+        "handler_pc": 4012,
+        "start_pc": 3973
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 4017,
+        "handler_pc": 4017,
+        "start_pc": 3983
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 4117,
+        "handler_pc": 4117,
+        "start_pc": 4085
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 4145,
+        "handler_pc": 4148,
+        "start_pc": 4138
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 4221,
+        "handler_pc": 4224,
+        "start_pc": 4170
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 4250,
+        "handler_pc": 4253,
+        "start_pc": 4202
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 4261,
+        "handler_pc": 4261,
+        "start_pc": 4228
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 4355,
+        "handler_pc": 4358,
+        "start_pc": 4319
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 4363,
+        "handler_pc": 4363,
+        "start_pc": 4329
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 4441,
+        "handler_pc": 4441,
+        "start_pc": 4409
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 4485,
+        "handler_pc": 4488,
+        "start_pc": 4472
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 4496,
+        "handler_pc": 4499,
+        "start_pc": 4478
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 4537,
+        "handler_pc": 4540,
+        "start_pc": 4521
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 4554,
+        "handler_pc": 4557,
+        "start_pc": 4533
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 4566,
+        "handler_pc": 4566,
+        "start_pc": 4544
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 4582,
+        "handler_pc": 4582,
+        "start_pc": 4571
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 4598,
+        "handler_pc": 4598,
+        "start_pc": 4587
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 4614,
+        "handler_pc": 4614,
+        "start_pc": 4603
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 4734,
+        "handler_pc": 4734,
+        "start_pc": 4699
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 4804,
+        "handler_pc": 4807,
+        "start_pc": 4741
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 4818,
+        "handler_pc": 4818,
+        "start_pc": 4786
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 4837,
+        "handler_pc": 4837,
+        "start_pc": 4823
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 4856,
+        "handler_pc": 4856,
+        "start_pc": 4842
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 4875,
+        "handler_pc": 4875,
+        "start_pc": 4861
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 5011,
+        "handler_pc": 5014,
+        "start_pc": 5003
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 5042,
+        "handler_pc": 5045,
+        "start_pc": 5034
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 5073,
+        "handler_pc": 5076,
+        "start_pc": 5065
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 5157,
+        "handler_pc": 5157,
+        "start_pc": 5146
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 5213,
+        "handler_pc": 5216,
+        "start_pc": 5185
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 5244,
+        "handler_pc": 5247,
+        "start_pc": 5194
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 5263,
+        "handler_pc": 5263,
+        "start_pc": 5220
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 5539,
+        "handler_pc": 5542,
+        "start_pc": 5517
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 5615,
+        "handler_pc": 5618,
+        "start_pc": 5579
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 5623,
+        "handler_pc": 5623,
+        "start_pc": 5589
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 5711,
+        "handler_pc": 5714,
+        "start_pc": 5660
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 5752,
+        "handler_pc": 5755,
+        "start_pc": 5718
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 5792,
+        "handler_pc": 5795,
+        "start_pc": 5759
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 5910,
+        "handler_pc": 5913,
+        "start_pc": 5862
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 5965,
+        "handler_pc": 5968,
+        "start_pc": 5917
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 6020,
+        "handler_pc": 6023,
+        "start_pc": 5972
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 6075,
+        "handler_pc": 6078,
+        "start_pc": 6027
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 6130,
+        "handler_pc": 6133,
+        "start_pc": 6082
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 6173,
+        "handler_pc": 6176,
+        "start_pc": 6137
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 6194,
+        "handler_pc": 6197,
+        "start_pc": 6155
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 6229,
+        "handler_pc": 6232,
+        "start_pc": 6201
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 6250,
+        "handler_pc": 6253,
+        "start_pc": 6211
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 6285,
+        "handler_pc": 6288,
+        "start_pc": 6257
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 6306,
+        "handler_pc": 6309,
+        "start_pc": 6267
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 6341,
+        "handler_pc": 6344,
+        "start_pc": 6313
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 6362,
+        "handler_pc": 6365,
+        "start_pc": 6323
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 6397,
+        "handler_pc": 6400,
+        "start_pc": 6369
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 6418,
+        "handler_pc": 6421,
+        "start_pc": 6379
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 6472,
+        "handler_pc": 6475,
+        "start_pc": 6436
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 6480,
+        "handler_pc": 6480,
+        "start_pc": 6446
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 6580,
+        "handler_pc": 6580,
+        "start_pc": 6548
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 6647,
+        "handler_pc": 6647,
+        "start_pc": 6615
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 6686,
+        "handler_pc": 6686,
+        "start_pc": 6654
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 6703,
+        "handler_pc": 6706,
+        "start_pc": 6693
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 6775,
+        "handler_pc": 6778,
+        "start_pc": 6749
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 6830,
+        "handler_pc": 6833,
+        "start_pc": 6808
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 6859,
+        "handler_pc": 6862,
+        "start_pc": 6837
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 6894,
+        "handler_pc": 6897,
+        "start_pc": 6866
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 6924,
+        "handler_pc": 6927,
+        "start_pc": 6875
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 6935,
+        "handler_pc": 6935,
+        "start_pc": 6901
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 7029,
+        "handler_pc": 7029,
+        "start_pc": 7020
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 7107,
+        "handler_pc": 7110,
+        "start_pc": 7057
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 7198,
+        "handler_pc": 7201,
+        "start_pc": 7189
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 7233,
+        "handler_pc": 7236,
+        "start_pc": 7194
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 7245,
+        "handler_pc": 7248,
+        "start_pc": 7205
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 7256,
+        "handler_pc": 7259,
+        "start_pc": 7240
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 7281,
+        "handler_pc": 7284,
+        "start_pc": 7252
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 7293,
+        "handler_pc": 7296,
+        "start_pc": 7263
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 7304,
+        "handler_pc": 7307,
+        "start_pc": 7288
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 7325,
+        "handler_pc": 7328,
+        "start_pc": 7300
+      }
+    ],
+    "instructions": [
+      {
+        "len": 3,
+        "offset": "0000",
+        "opcode": "0xb8",
+        "text": "invokestatic burp.Zg4y.Zv()Z"
+      },
+      {
+        "len": 1,
+        "offset": "0003",
+        "opcode": "0x2a",
+        "text": "aload_0"
+      },
+      {
+        "len": 1,
+        "offset": "0004",
+        "opcode": "0x2a",
+        "text": "aload_0"
+      },
+      {
+        "len": 3,
+        "offset": "0005",
+        "opcode": "0xb4",
+        "text": "getfield burp.Zpix.Zy:byte[][]"
+      },
+      {
+        "len": 1,
+        "offset": "0008",
+        "opcode": "0xbe",
+        "text": "arraylength"
+      }
+    ],
+    "instructions_total": 4062,
+    "listing": "0000: invokestatic burp.Zg4y.Zv()Z\n0003: aload_0\n0004: aload_0\n0005: getfield burp.Zpix.Zy:byte[][]\n0008: arraylength",
+    "max_locals": 24,
+    "max_stack": 12,
+    "method": "burp.Zpix.ZK()V",
+    "overloads": [
+      "()V"
+    ],
+    "pseudo_java": null,
+    "signature": "void ZK()",
+    "throws": []
+  },
+  "summary": "burp.Zpix.ZK()V (burp/Zpix.class): 4062 instructions, 130 try block(s).",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "partial",
+    "examined": 5,
+    "total": 4062,
+    "next_offset": 5
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "method",
+      "value": "burp.Zpix.ZK()V"
+    }
+  ],
+  "links": []
+}

@@ -1,0 +1,254 @@
+{
+  "id": "ev_2a8c231307d0c36d43bc57b6f7ffddf59b2131c912709776bea70fe521fb079a",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zpif",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zpif.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Ljava/lang/String;",
+        "name": "ZG",
+        "signature": null,
+        "type": "java.lang.String"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/IIntruderPayloadGeneratorFactory;",
+        "name": "Zr",
+        "signature": null,
+        "type": "burp.IIntruderPayloadGeneratorFactory"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zbvw;",
+        "name": "ZJ",
+        "signature": null,
+        "type": "burp.Zbvw"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.intruder.PayloadGeneratorProvider"
+    ],
+    "internal": "burp/Zpif",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 41,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zcld;Lburp/IIntruderPayloadGeneratorFactory;Lburp/Zbvw;)V",
+        "max_locals": 4,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "public <init>(burp.Zcld, burp.IIntruderPayloadGeneratorFactory, burp.Zbvw)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Ljava/lang/String;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "displayName",
+        "signature": "public java.lang.String displayName()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 18,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/intruder/AttackConfiguration;)Lburp/api/montoya/intruder/PayloadGenerator;",
+        "max_locals": 2,
+        "max_stack": 3,
+        "name": "providePayloadGenerator",
+        "signature": "public burp.api.montoya.intruder.PayloadGenerator providePayloadGenerator(burp.api.montoya.intruder.AttackConfiguration)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 39,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Object;)Z",
+        "max_locals": 4,
+        "max_stack": 2,
+        "name": "equals",
+        "signature": "public boolean equals(java.lang.Object)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 8,
+        "deprecated": false,
+        "descriptor": "(Lburp/IIntruderPayloadGenerator;)Lburp/api/montoya/intruder/PayloadGenerator;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "Zd",
+        "signature": "private burp.api.montoya.intruder.PayloadGenerator Zd(burp.IIntruderPayloadGenerator)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 8,
+        "deprecated": false,
+        "descriptor": "([B)Lburp/api/montoya/intruder/GeneratedPayload;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "ZL",
+        "signature": "private burp.api.montoya.intruder.GeneratedPayload ZL(byte[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 9,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/intruder/AttackConfiguration;)Lburp/IIntruderAttack;",
+        "max_locals": 1,
+        "max_stack": 3,
+        "name": "ZQ",
+        "signature": "private static burp.IIntruderAttack ZQ(burp.api.montoya.intruder.AttackConfiguration)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 9,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/http/HttpService;)Lburp/IHttpService;",
+        "max_locals": 1,
+        "max_stack": 3,
+        "name": "ZV",
+        "signature": "private static burp.IHttpService ZV(burp.api.montoya.http.HttpService)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 11,
+        "deprecated": false,
+        "descriptor": "([B)Lburp/api/montoya/core/ByteArray;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "lambda$payload$1",
+        "signature": "private burp.api.montoya.core.ByteArray lambda$payload$1(byte[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 33,
+        "deprecated": false,
+        "descriptor": "(Lburp/IIntruderPayloadGenerator;Lburp/api/montoya/intruder/IntruderInsertionPoint;)Lburp/api/montoya/intruder/GeneratedPayload;",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "lambda$generator$0",
+        "signature": "private burp.api.montoya.intruder.GeneratedPayload lambda$generator$0(burp.IIntruderPayloadGenerator, burp.api.montoya.intruder.IntruderInsertionPoint)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zpif",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zpif (Java 21) extends Object: 3 fields, 10 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zpif"
+    }
+  ],
+  "links": []
+}

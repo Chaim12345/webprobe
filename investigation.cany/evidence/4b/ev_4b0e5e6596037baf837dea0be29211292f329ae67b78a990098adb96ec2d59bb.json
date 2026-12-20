@@ -1,0 +1,167 @@
+{
+  "id": "ev_4b0e5e6596037baf837dea0be29211292f329ae67b78a990098adb96ec2d59bb",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zic",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zic.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/api/montoya/internal/MontoyaObjectFactory;",
+        "name": "ZR",
+        "signature": null,
+        "type": "burp.api.montoya.internal.MontoyaObjectFactory"
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Ljava/lang/String;",
+        "name": "a",
+        "signature": null,
+        "type": "java.lang.String"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.utilities.CompressionUtils"
+    ],
+    "internal": "burp/Zic",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/internal/MontoyaObjectFactory;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "public <init>(burp.api.montoya.internal.MontoyaObjectFactory)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 123,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/core/ByteArray;Lburp/api/montoya/utilities/CompressionType;)Lburp/api/montoya/core/ByteArray;",
+        "max_locals": 3,
+        "max_stack": 7,
+        "name": "compress",
+        "signature": "public burp.api.montoya.core.ByteArray compress(burp.api.montoya.core.ByteArray, burp.api.montoya.utilities.CompressionType)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 111,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/core/ByteArray;Lburp/api/montoya/utilities/CompressionType;)Lburp/api/montoya/core/ByteArray;",
+        "max_locals": 3,
+        "max_stack": 4,
+        "name": "decompress",
+        "signature": "public burp.api.montoya.core.ByteArray decompress(burp.api.montoya.core.ByteArray, burp.api.montoya.utilities.CompressionType)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 2,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/MatchException;)Ljava/lang/MatchException;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "a",
+        "signature": "private static java.lang.MatchException a(java.lang.MatchException)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 155,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 1,
+        "max_stack": 10,
+        "name": "<clinit>",
+        "signature": "static <clinit>()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zic",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zic (Java 21) extends Object: 2 fields, 5 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zic"
+    }
+  ],
+  "links": []
+}

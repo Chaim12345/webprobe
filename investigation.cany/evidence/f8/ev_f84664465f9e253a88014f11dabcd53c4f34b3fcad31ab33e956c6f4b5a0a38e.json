@@ -1,0 +1,278 @@
+{
+  "id": "ev_f84664465f9e253a88014f11dabcd53c4f34b3fcad31ab33e956c6f4b5a0a38e",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_method_show",
+  "params": {
+    "class_name": "burp.Zxxq",
+    "decompile": true,
+    "descriptor": null,
+    "limit": 2000,
+    "method_name": "ZN",
+    "offset": 0,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "class": "burp.Zxxq",
+    "descriptor": "(Lburp/Zmlg;)S",
+    "entry": "burp/Zxxq.class",
+    "exception_table": [],
+    "instructions": [
+      {
+        "len": 1,
+        "offset": "0000",
+        "opcode": "0x2b",
+        "text": "aload_1"
+      },
+      {
+        "len": 3,
+        "offset": "0001",
+        "opcode": "0xb6",
+        "text": "invokevirtual burp.Zmlg.ZA()Z"
+      },
+      {
+        "len": 1,
+        "offset": "0004",
+        "opcode": "0x3d",
+        "text": "istore_2"
+      },
+      {
+        "len": 1,
+        "offset": "0005",
+        "opcode": "0x2b",
+        "text": "aload_1"
+      },
+      {
+        "len": 3,
+        "offset": "0006",
+        "opcode": "0xb6",
+        "text": "invokevirtual burp.Zmlg.Z_()Z"
+      },
+      {
+        "len": 1,
+        "offset": "0009",
+        "opcode": "0x3e",
+        "text": "istore_3"
+      },
+      {
+        "len": 1,
+        "offset": "000a",
+        "opcode": "0x2a",
+        "text": "aload_0"
+      },
+      {
+        "len": 3,
+        "offset": "000b",
+        "opcode": "0xb6",
+        "text": "invokevirtual burp.Zxxq.ordinal()I"
+      },
+      {
+        "len": 26,
+        "offset": "000e",
+        "opcode": "0xab",
+        "text": "lookupswitch  # default -> 76; 0 -> 40, 1 -> 58"
+      },
+      {
+        "len": 1,
+        "offset": "0028",
+        "opcode": "0x1c",
+        "text": "iload_2"
+      },
+      {
+        "len": 3,
+        "offset": "0029",
+        "opcode": "0x99",
+        "text": "ifeq 49"
+      },
+      {
+        "len": 1,
+        "offset": "002c",
+        "opcode": "0x2b",
+        "text": "aload_1"
+      },
+      {
+        "len": 3,
+        "offset": "002d",
+        "opcode": "0xb4",
+        "text": "getfield burp.Zmlg.ZT:short"
+      },
+      {
+        "len": 1,
+        "offset": "0030",
+        "opcode": "0xac",
+        "text": "ireturn"
+      },
+      {
+        "len": 1,
+        "offset": "0031",
+        "opcode": "0x1d",
+        "text": "iload_3"
+      },
+      {
+        "len": 3,
+        "offset": "0032",
+        "opcode": "0x99",
+        "text": "ifeq 76"
+      },
+      {
+        "len": 1,
+        "offset": "0035",
+        "opcode": "0x2b",
+        "text": "aload_1"
+      },
+      {
+        "len": 3,
+        "offset": "0036",
+        "opcode": "0xb4",
+        "text": "getfield burp.Zmlg.Zv:short"
+      },
+      {
+        "len": 1,
+        "offset": "0039",
+        "opcode": "0xac",
+        "text": "ireturn"
+      },
+      {
+        "len": 1,
+        "offset": "003a",
+        "opcode": "0x1d",
+        "text": "iload_3"
+      },
+      {
+        "len": 3,
+        "offset": "003b",
+        "opcode": "0x99",
+        "text": "ifeq 67"
+      },
+      {
+        "len": 1,
+        "offset": "003e",
+        "opcode": "0x2b",
+        "text": "aload_1"
+      },
+      {
+        "len": 3,
+        "offset": "003f",
+        "opcode": "0xb4",
+        "text": "getfield burp.Zmlg.Zv:short"
+      },
+      {
+        "len": 1,
+        "offset": "0042",
+        "opcode": "0xac",
+        "text": "ireturn"
+      },
+      {
+        "len": 1,
+        "offset": "0043",
+        "opcode": "0x1c",
+        "text": "iload_2"
+      },
+      {
+        "len": 3,
+        "offset": "0044",
+        "opcode": "0x99",
+        "text": "ifeq 76"
+      },
+      {
+        "len": 1,
+        "offset": "0047",
+        "opcode": "0x2b",
+        "text": "aload_1"
+      },
+      {
+        "len": 3,
+        "offset": "0048",
+        "opcode": "0xb4",
+        "text": "getfield burp.Zmlg.ZT:short"
+      },
+      {
+        "len": 1,
+        "offset": "004b",
+        "opcode": "0xac",
+        "text": "ireturn"
+      },
+      {
+        "len": 1,
+        "offset": "004c",
+        "opcode": "0x03",
+        "text": "iconst_0"
+      },
+      {
+        "len": 1,
+        "offset": "004d",
+        "opcode": "0xac",
+        "text": "ireturn"
+      }
+    ],
+    "instructions_total": 31,
+    "listing": "0000: aload_1\n0001: invokevirtual burp.Zmlg.ZA()Z\n0004: istore_2\n0005: aload_1\n0006: invokevirtual burp.Zmlg.Z_()Z\n0009: istore_3\n000a: aload_0\n000b: invokevirtual burp.Zxxq.ordinal()I\n000e: lookupswitch  # default -> 76; 0 -> 40, 1 -> 58\n0028: iload_2\n0029: ifeq 49\n002c: aload_1\n002d: getfield burp.Zmlg.ZT:short\n0030: ireturn\n0031: iload_3\n0032: ifeq 76\n0035: aload_1\n0036: getfield burp.Zmlg.Zv:short\n0039: ireturn\n003a: iload_3\n003b: ifeq 67\n003e: aload_1\n003f: getfield burp.Zmlg.Zv:short\n0042: ireturn\n0043: iload_2\n0044: ifeq 76\n0047: aload_1\n0048: getfield burp.Zmlg.ZT:short\n004b: ireturn\n004c: iconst_0\n004d: ireturn",
+    "max_locals": 4,
+    "max_stack": 1,
+    "method": "burp.Zxxq.ZN(Lburp/Zmlg;)S",
+    "overloads": [
+      "(Lburp/Zmlg;)S"
+    ],
+    "pseudo_java": {
+      "code": "public short ZN(burp.Zmlg) {\n    v2 = v1.ZA();\n    v3 = v1.Z_();\n    switch (this.ordinal()) {\n        case 0:\n            if (v2 != 0) {\n                return v1.ZT;\n            }\n            if (v3 == 0) goto L4d;\n            return v1.Zv;\n        case 1:\n            if (v3 != 0) {\n                return v1.Zv;\n            }\n            if (v2 != 0) {\n                return v1.ZT;\n            }\n        default:\n            L4d:\n            return 0;\n    }\n}",
+      "confidence": "inferred",
+      "fully_structured": false,
+      "signature": "public short ZN(burp.Zmlg)"
+    },
+    "signature": "public short ZN(burp.Zmlg)",
+    "throws": []
+  },
+  "summary": "burp.Zxxq.ZN(Lburp/Zmlg;)S (burp/Zxxq.class): 31 instructions.",
+  "confidence": "inferred",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [
+    {
+      "code": "decompiler_inferred",
+      "message": "This pseudo-Java is reconstructed from bytecode by Craft Anything's built-in decompiler; it is a best guess, not the original source. The bytecode disassembly is the evidence."
+    },
+    {
+      "code": "generics_erased",
+      "message": "Generic type arguments are erased in bytecode and are not shown."
+    },
+    {
+      "code": "names_and_types_inferred",
+      "message": "Local variables are named v0, v1, … (no debug names); their declared types are not reconstructed."
+    },
+    {
+      "code": "desugaring_not_reversed",
+      "message": "Synthetic members, lambda/invokedynamic desugaring, enum scaffolding and string-switch hashing are not turned back into source."
+    },
+    {
+      "code": "control_flow_partly_structured",
+      "message": "Some control flow could not be recovered and is shown with labels and goto statements."
+    }
+  ],
+  "coverage": {
+    "status": "complete",
+    "examined": 31,
+    "total": 31
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "method",
+      "value": "burp.Zxxq.ZN(Lburp/Zmlg;)S"
+    }
+  ],
+  "links": []
+}

@@ -1,0 +1,140 @@
+{
+  "id": "ev_919083c3725c95dd92b07182089e5602af0506b23fc6c18a4ffa7aafd077206b",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zssb",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zssb.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Ljava/lang/Double;",
+        "name": "ZZ",
+        "signature": null,
+        "type": "java.lang.Double"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.ai.chat.PromptOptions",
+      "burp.Zusw"
+    ],
+    "internal": "burp/Zssb",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Double;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "private <init>(java.lang.Double)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(D)Lburp/api/montoya/ai/chat/PromptOptions;",
+        "max_locals": 3,
+        "max_stack": 4,
+        "name": "withTemperature",
+        "signature": "public burp.api.montoya.ai.chat.PromptOptions withTemperature(double)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Ljava/lang/Double;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "ZA",
+        "signature": "public java.lang.Double ZA()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 9,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/ai/chat/PromptOptions;",
+        "max_locals": 0,
+        "max_stack": 3,
+        "name": "Zn",
+        "signature": "public static burp.api.montoya.ai.chat.PromptOptions Zn()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zssb",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zssb (Java 21) extends Object: 1 fields, 4 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zssb"
+    }
+  ],
+  "links": []
+}

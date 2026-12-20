@@ -1,0 +1,123 @@
+{
+  "id": "ev_ae369bb8ef88a36c7c37b8241215b6e46dfe608c292cec757a300df17da856d2",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zr9k",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zr9k.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zuai;",
+        "name": "ZU",
+        "signature": null,
+        "type": "burp.Zuai"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.scanner.bchecks.BChecks"
+    ],
+    "internal": "burp/Zr9k",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zuai;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "public <init>(burp.Zuai)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 7,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Lburp/api/montoya/scanner/bchecks/BCheckImportResult;",
+        "max_locals": 2,
+        "max_stack": 3,
+        "name": "importBCheck",
+        "signature": "public burp.api.montoya.scanner.bchecks.BCheckImportResult importBCheck(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Z)Lburp/api/montoya/scanner/bchecks/BCheckImportResult;",
+        "max_locals": 4,
+        "max_stack": 4,
+        "name": "importBCheck",
+        "signature": "public burp.api.montoya.scanner.bchecks.BCheckImportResult importBCheck(java.lang.String, boolean)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zr9k",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zr9k (Java 21) extends Object: 1 fields, 3 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zr9k"
+    }
+  ],
+  "links": []
+}

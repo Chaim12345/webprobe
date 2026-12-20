@@ -1,0 +1,129 @@
+{
+  "id": "ev_b469bb557676775652fde94e32f0fe655faf095f2afd69aea790a8c00a04248a",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zfw3",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public",
+      "interface",
+      "abstract"
+    ],
+    "annotations": [],
+    "entry": "burp/Zfw3.class",
+    "fields": [],
+    "inner_classes": [],
+    "interfaces": [],
+    "internal": "burp/Zfw3",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public",
+          "abstract"
+        ],
+        "code_bytes": null,
+        "deprecated": false,
+        "descriptor": "()Lburp/Ze48;",
+        "max_locals": null,
+        "max_stack": null,
+        "name": "Zla",
+        "signature": "public abstract burp.Ze48 Zla()",
+        "signature_attr": "()Lburp/Ze48<+TT;>;",
+        "throws": [],
+        "try_blocks": null
+      },
+      {
+        "access": [
+          "public",
+          "abstract"
+        ],
+        "code_bytes": null,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Object;)Z",
+        "max_locals": null,
+        "max_stack": null,
+        "name": "ZA",
+        "signature": "public abstract boolean ZA(java.lang.Object)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": null
+      },
+      {
+        "access": [
+          "public",
+          "abstract"
+        ],
+        "code_bytes": null,
+        "deprecated": false,
+        "descriptor": "()Ljava/lang/Object;",
+        "max_locals": null,
+        "max_stack": null,
+        "name": "ZaO",
+        "signature": "public abstract java.lang.Object ZaO()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": null
+      },
+      {
+        "access": [
+          "public",
+          "abstract"
+        ],
+        "code_bytes": null,
+        "deprecated": false,
+        "descriptor": "([Lburp/Ze8h;Lburp/Zcnh;)V",
+        "max_locals": null,
+        "max_stack": null,
+        "name": "ZG",
+        "signature": "public abstract void ZG(burp.Ze8h[], burp.Zcnh)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": null
+      }
+    ],
+    "name": "burp.Zfw3",
+    "pseudo_java": null,
+    "signature": "<T::Lburp/Zfw3;>Ljava/lang/Object;",
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zfw3 (Java 21) extends Object: 0 fields, 4 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zfw3"
+    }
+  ],
+  "links": []
+}

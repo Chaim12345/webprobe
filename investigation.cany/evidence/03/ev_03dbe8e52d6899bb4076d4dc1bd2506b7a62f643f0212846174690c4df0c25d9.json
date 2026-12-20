@@ -1,0 +1,186 @@
+{
+  "id": "ev_03dbe8e52d6899bb4076d4dc1bd2506b7a62f643f0212846174690c4df0c25d9",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zsas",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zsas.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Z",
+        "name": "ZE",
+        "signature": null,
+        "type": "boolean"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.repeater.Repeater"
+    ],
+    "internal": "burp/Zsas",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 6,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/repeater/Repeater;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "public <init>(burp.api.montoya.repeater.Repeater)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 14,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/http/message/requests/HttpRequest;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "sendToRepeater",
+        "signature": "public void sendToRepeater(burp.api.montoya.http.message.requests.HttpRequest)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/http/message/requests/HttpRequest;Ljava/lang/String;)V",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "sendToRepeater",
+        "signature": "public void sendToRepeater(burp.api.montoya.http.message.requests.HttpRequest, java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "(Z)V",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "Zt",
+        "signature": "public static void Zt(boolean)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 4,
+        "deprecated": false,
+        "descriptor": "()Z",
+        "max_locals": 0,
+        "max_stack": 1,
+        "name": "Zk",
+        "signature": "public static boolean Zk()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "()Z",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "Zc",
+        "signature": "public static boolean Zc()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 11,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 0,
+        "max_stack": 1,
+        "name": "<clinit>",
+        "signature": "static <clinit>()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zsas",
+    "pseudo_java": null,
+    "signature": "Lburp/Zsaj<Lburp/api/montoya/repeater/Repeater;>;Lburp/api/montoya/repeater/Repeater;",
+    "source_file": null,
+    "superclass": "burp.Zsaj",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zsas (Java 21) extends burp.Zsaj: 1 fields, 7 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zsas"
+    }
+  ],
+  "links": []
+}

@@ -1,0 +1,150 @@
+{
+  "id": "ev_13f8119134aa7b940ebcdaf6b53f1380fb7237bed332c6e4c51e477213f05f82",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zukf",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [],
+    "annotations": [],
+    "entry": "burp/Zukf.class",
+    "fields": [
+      {
+        "access": [
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zulp;",
+        "name": "Ze",
+        "signature": null,
+        "type": "burp.Zulp"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.scanner.bchecks.BCheckImportResult"
+    ],
+    "internal": "burp/Zukf",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zr9k;Lburp/Zulp;)V",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "<init>(burp.Zr9k, burp.Zulp)",
+        "signature_attr": "()V",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 31,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/scanner/bchecks/BCheckImportResult$Status;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "status",
+        "signature": "public burp.api.montoya.scanner.bchecks.BCheckImportResult$Status status()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 30,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/List;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "importErrors",
+        "signature": "public java.util.List importErrors()",
+        "signature_attr": "()Ljava/util/List<Ljava/lang/String;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 36,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Exception;)Ljava/lang/String;",
+        "max_locals": 2,
+        "max_stack": 3,
+        "name": "lambda$importErrors$0",
+        "signature": "private static java.lang.String lambda$importErrors$0(java.lang.Exception)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 2,
+        "deprecated": false,
+        "descriptor": "(Lnet/portswigger/Zst;)Lnet/portswigger/Zst;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "a",
+        "signature": "private static net.portswigger.Zst a(net.portswigger.Zst)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zukf",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zukf (Java 21) extends Object: 1 fields, 5 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zukf"
+    }
+  ],
+  "links": []
+}

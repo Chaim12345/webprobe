@@ -1,0 +1,76 @@
+{
+  "id": "ev_00cb922cda827a6bcb1e646cf570662024100c99f403035d94d2132897151b77",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zbzm",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [],
+    "annotations": [],
+    "entry": "burp/Zbzm.class",
+    "fields": [],
+    "inner_classes": [],
+    "interfaces": [],
+    "internal": "burp/Zbzm",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 70,
+        "deprecated": false,
+        "descriptor": "([B)D",
+        "max_locals": 5,
+        "max_stack": 5,
+        "name": "ZX",
+        "signature": "static double ZX(byte[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zbzm",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zbzm (Java 21) extends Object: 0 fields, 1 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zbzm"
+    }
+  ],
+  "links": []
+}

@@ -1,0 +1,208 @@
+{
+  "id": "ev_9e37d63ec7befbd5bf2dd2fe791d6ce86867d84309ef6e353388ff4aaad6adb9",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zbe4",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "final"
+    ],
+    "annotations": [],
+    "entry": "burp/Zbe4.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/api/montoya/websocket/extension/ExtensionWebSocketCreationStatus;",
+        "name": "status",
+        "signature": null,
+        "type": "burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Ljava/util/Optional;",
+        "name": "webSocket",
+        "signature": "Ljava/util/Optional<Lburp/api/montoya/websocket/extension/ExtensionWebSocket;>;",
+        "type": "java.util.Optional"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Ljava/util/Optional;",
+        "name": "upgradeResponse",
+        "signature": "Ljava/util/Optional<Lburp/api/montoya/http/message/responses/HttpResponse;>;",
+        "type": "java.util.Optional"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.websocket.extension.ExtensionWebSocketCreation"
+    ],
+    "internal": "burp/Zbe4",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [],
+        "code_bytes": 20,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/websocket/extension/ExtensionWebSocketCreationStatus;Ljava/util/Optional;Ljava/util/Optional;)V",
+        "max_locals": 4,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "<init>(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus, java.util.Optional, java.util.Optional)",
+        "signature_attr": "(Lburp/api/montoya/websocket/extension/ExtensionWebSocketCreationStatus;Ljava/util/Optional<Lburp/api/montoya/websocket/extension/ExtensionWebSocket;>;Ljava/util/Optional<Lburp/api/montoya/http/message/responses/HttpResponse;>;)V",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/websocket/extension/ExtensionWebSocketCreationStatus;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "status",
+        "signature": "public burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus status()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Optional;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "webSocket",
+        "signature": "public java.util.Optional webSocket()",
+        "signature_attr": "()Ljava/util/Optional<Lburp/api/montoya/websocket/extension/ExtensionWebSocket;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Optional;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "upgradeResponse",
+        "signature": "public java.util.Optional upgradeResponse()",
+        "signature_attr": "()Ljava/util/Optional<Lburp/api/montoya/http/message/responses/HttpResponse;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "final"
+        ],
+        "code_bytes": 7,
+        "deprecated": false,
+        "descriptor": "()Ljava/lang/String;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "toString",
+        "signature": "public final java.lang.String toString()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "final"
+        ],
+        "code_bytes": 7,
+        "deprecated": false,
+        "descriptor": "()I",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "hashCode",
+        "signature": "public final int hashCode()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "final"
+        ],
+        "code_bytes": 8,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Object;)Z",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "equals",
+        "signature": "public final boolean equals(java.lang.Object)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zbe4",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Record",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zbe4 (Java 21) extends java.lang.Record: 3 fields, 7 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zbe4"
+    }
+  ],
+  "links": []
+}

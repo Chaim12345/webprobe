@@ -1,0 +1,190 @@
+{
+  "id": "ev_45e6ff927826732da4b88c76602baebe038b1f697c6c6df9d3abb36592078db2",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Ze48",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public",
+      "interface",
+      "abstract"
+    ],
+    "annotations": [],
+    "entry": "burp/Ze48.class",
+    "fields": [],
+    "inner_classes": [],
+    "interfaces": [],
+    "internal": "burp/Ze48",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public",
+          "abstract"
+        ],
+        "code_bytes": null,
+        "deprecated": false,
+        "descriptor": "()[Lburp/Ze8h;",
+        "max_locals": null,
+        "max_stack": null,
+        "name": "Zy",
+        "signature": "public abstract burp.Ze8h[] Zy()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": null
+      },
+      {
+        "access": [
+          "public",
+          "abstract"
+        ],
+        "code_bytes": null,
+        "deprecated": false,
+        "descriptor": "()Lburp/Zp5a;",
+        "max_locals": null,
+        "max_stack": null,
+        "name": "Zg",
+        "signature": "public abstract burp.Zp5a Zg()",
+        "signature_attr": "()Lburp/Zp5a<TT;>;",
+        "throws": [],
+        "try_blocks": null
+      },
+      {
+        "access": [
+          "public",
+          "abstract"
+        ],
+        "code_bytes": null,
+        "deprecated": false,
+        "descriptor": "(B)Lburp/Ze48;",
+        "max_locals": null,
+        "max_stack": null,
+        "name": "Zt",
+        "signature": "public abstract burp.Ze48 Zt(byte)",
+        "signature_attr": "(B)Lburp/Ze48<+TT;>;",
+        "throws": [],
+        "try_blocks": null
+      },
+      {
+        "access": [
+          "public",
+          "abstract"
+        ],
+        "code_bytes": null,
+        "deprecated": false,
+        "descriptor": "()B",
+        "max_locals": null,
+        "max_stack": null,
+        "name": "ZY",
+        "signature": "public abstract byte ZY()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": null
+      },
+      {
+        "access": [
+          "public",
+          "abstract"
+        ],
+        "code_bytes": null,
+        "deprecated": false,
+        "descriptor": "()Z",
+        "max_locals": null,
+        "max_stack": null,
+        "name": "ZC",
+        "signature": "public abstract boolean ZC()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": null
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 2,
+        "deprecated": false,
+        "descriptor": "()B",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "ZB",
+        "signature": "public byte ZB()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zcv6;JILburp/Zfw3;)V",
+        "max_locals": 6,
+        "max_stack": 2,
+        "name": "ZD",
+        "signature": "public void ZD(burp.Zcv6, long, int, burp.Zfw3)",
+        "signature_attr": "(Lburp/Zcv6;JITT;)V",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 4,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zcv6;Lburp/Zfw3;)Ljava/util/Optional;",
+        "max_locals": 3,
+        "max_stack": 1,
+        "name": "Ze",
+        "signature": "public java.util.Optional Ze(burp.Zcv6, burp.Zfw3)",
+        "signature_attr": "(Lburp/Zcv6;Lburp/Zfw3<*>;)Ljava/util/Optional<Lburp/Zfw3<*>;>;",
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Ze48",
+    "pseudo_java": null,
+    "signature": "<T::Lburp/Zfw3;>Ljava/lang/Object;",
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Ze48 (Java 21) extends Object: 0 fields, 8 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Ze48"
+    }
+  ],
+  "links": []
+}

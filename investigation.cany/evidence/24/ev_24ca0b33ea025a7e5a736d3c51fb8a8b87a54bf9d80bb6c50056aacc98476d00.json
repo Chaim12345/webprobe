@@ -1,0 +1,53 @@
+{
+  "id": "ev_24ca0b33ea025a7e5a736d3c51fb8a8b87a54bf9d80bb6c50056aacc98476d00",
+  "subject": {
+    "kind": "text",
+    "sha256": "41aa7cb77676a9665c2f88a193837700baf89363406ce0fbd6bc6933a433f240",
+    "name": "match-replace-presets-http.json"
+  },
+  "operation": "core_text_read",
+  "params": {
+    "limit": 2000,
+    "offset": 0,
+    "path": "/root/Documents/Craft Anything/burpsuite/qa/burp-captures-2026-12-09/match-replace-presets-http.json"
+  },
+  "result": {
+    "cut_lines": [],
+    "encoding": "utf8",
+    "file_size": 3617,
+    "lines": 94,
+    "more": false,
+    "offset": 0,
+    "path": "/root/Documents/Craft Anything/burpsuite/qa/burp-captures-2026-12-09/match-replace-presets-http.json",
+    "replaced_sequences": 0,
+    "text": "{\n    \"proxy\":{\n        \"match_replace_rules\":[\n            {\n                \"category\":\"regex\",\n                \"comment\":\"Emulate Edge\",\n                \"enabled\":false,\n                \"rule_type\":\"request_header\",\n                \"string_match\":\"^User-Agent.*$\",\n                \"string_replace\":\"User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36 Edg/145.0.0.0\"\n            },\n            {\n                \"category\":\"regex\",\n                \"comment\":\"Emulate iOS\",\n                \"enabled\":false,\n                \"rule_type\":\"request_header\",\n                \"string_match\":\"^User-Agent.*$\",\n                \"string_replace\":\"User-Agent: Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1\"\n            },\n            {\n                \"category\":\"regex\",\n                \"comment\":\"Emulate Android\",\n                \"enabled\":false,\n                \"rule_type\":\"request_header\",\n                \"string_match\":\"^User-Agent.*$\",\n                \"string_replace\":\"User-Agent: Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Mobile Safari/537.36\"\n            },\n            {\n                \"category\":\"regex\",\n                \"comment\":\"Require non-cached response\",\n                \"enabled\":false,\n                \"rule_type\":\"request_header\",\n                \"string_match\":\"^If-Modified-Since.*$\"\n            },\n            {\n                \"category\":\"regex\",\n                \"comment\":\"Require non-cached response\",\n                \"enabled\":false,\n                \"rule_type\":\"request_header\",\n                \"string_match\":\"^If-None-Match.*$\"\n            },\n            {\n                \"category\":\"regex\",\n                \"comment\":\"Hide Referer header\",\n                \"enabled\":false,\n                \"rule_type\":\"request_header\",\n                \"string_match\":\"^Referer.*$\"\n            },\n            {\n                \"category\":\"regex\",\n                \"comment\":\"Require non-compressed responses\",\n                \"enabled\":false,\n                \"rule_type\":\"request_header\",\n                \"string_match\":\"^Accept-Encoding.*$\"\n            },\n            {\n                \"category\":\"regex\",\n                \"comment\":\"Ignore cookies\",\n                \"enabled\":false,\n                \"rule_type\":\"response_header\",\n                \"string_match\":\"^Set-Cookie.*$\"\n            },\n            {\n                \"category\":\"regex\",\n                \"comment\":\"Rewrite Host header\",\n                \"enabled\":false,\n                \"rule_type\":\"request_header\",\n                \"string_match\":\"^Host: foo.example.org$\",\n                \"string_replace\":\"Host: bar.example.org\"\n            },\n            {\n                \"category\":\"literal\",\n                \"comment\":\"Add spoofed CORS origin\",\n                \"enabled\":false,\n                \"rule_type\":\"request_header\",\n                \"string_replace\":\"Origin: foo.example.org\"\n            },\n            {\n                \"category\":\"regex\",\n                \"comment\":\"Remove HSTS headers\",\n                \"enabled\":false,\n                \"rule_type\":\"response_header\",\n                \"string_match\":\"^Strict\\\\-Transport\\\\-Security.*$\"\n            },\n            {\n                \"category\":\"literal\",\n                \"comment\":\"Disable browser XSS protection\",\n                \"enabled\":false,\n                \"rule_type\":\"response_header\",\n                \"string_replace\":\"X-XSS-Protection: 0\"\n            }\n        ]\n    }\n}\n",
+    "total_lines": 94
+  },
+  "summary": "match-replace-presets-http.json: lines 1–94 of 94 (UTF-8).",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [
+    {
+      "code": "text_as_stored",
+      "message": "The file is read as text as it is stored: nothing is run, rendered or formatted, and text a program builds or downloads while it runs isn't here."
+    }
+  ],
+  "coverage": {
+    "status": "complete",
+    "examined": 94,
+    "total": 94
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/Documents/Craft Anything/burpsuite/qa/burp-captures-2026-12-09/match-replace-presets-http.json"
+    }
+  ],
+  "links": []
+}

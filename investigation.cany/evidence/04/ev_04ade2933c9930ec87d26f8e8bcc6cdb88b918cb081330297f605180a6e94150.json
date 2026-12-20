@@ -1,0 +1,162 @@
+{
+  "id": "ev_04ade2933c9930ec87d26f8e8bcc6cdb88b918cb081330297f605180a6e94150",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zbrt",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zbrt.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/IContextMenuFactory;",
+        "name": "ZD",
+        "signature": null,
+        "type": "burp.IContextMenuFactory"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zfiw;",
+        "name": "ZR",
+        "signature": null,
+        "type": "burp.Zfiw"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zbvw;",
+        "name": "Zt",
+        "signature": null,
+        "type": "burp.Zbvw"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.ui.contextmenu.ContextMenuItemsProvider"
+    ],
+    "internal": "burp/Zbrt",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 20,
+        "deprecated": false,
+        "descriptor": "(Lburp/IContextMenuFactory;Lburp/Zfiw;Lburp/Zbvw;)V",
+        "max_locals": 4,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "public <init>(burp.IContextMenuFactory, burp.Zfiw, burp.Zbvw)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 65,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/ui/contextmenu/ContextMenuEvent;)Ljava/util/List;",
+        "max_locals": 4,
+        "max_stack": 7,
+        "name": "provideMenuItems",
+        "signature": "public java.util.List provideMenuItems(burp.api.montoya.ui.contextmenu.ContextMenuEvent)",
+        "signature_attr": "(Lburp/api/montoya/ui/contextmenu/ContextMenuEvent;)Ljava/util/List<Ljava/awt/Component;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 4,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/ui/contextmenu/WebSocketContextMenuEvent;)Ljava/util/List;",
+        "max_locals": 2,
+        "max_stack": 1,
+        "name": "provideMenuItems",
+        "signature": "public java.util.List provideMenuItems(burp.api.montoya.ui.contextmenu.WebSocketContextMenuEvent)",
+        "signature_attr": "(Lburp/api/montoya/ui/contextmenu/WebSocketContextMenuEvent;)Ljava/util/List<Ljava/awt/Component;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 4,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/ui/contextmenu/AuditIssueContextMenuEvent;)Ljava/util/List;",
+        "max_locals": 2,
+        "max_stack": 1,
+        "name": "provideMenuItems",
+        "signature": "public java.util.List provideMenuItems(burp.api.montoya.ui.contextmenu.AuditIssueContextMenuEvent)",
+        "signature_attr": "(Lburp/api/montoya/ui/contextmenu/AuditIssueContextMenuEvent;)Ljava/util/List<Ljava/awt/Component;>;",
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zbrt",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zbrt (Java 21) extends Object: 3 fields, 4 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zbrt"
+    }
+  ],
+  "links": []
+}

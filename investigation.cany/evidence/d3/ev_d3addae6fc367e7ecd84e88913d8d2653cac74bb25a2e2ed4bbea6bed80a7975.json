@@ -1,0 +1,476 @@
+{
+  "id": "ev_d3addae6fc367e7ecd84e88913d8d2653cac74bb25a2e2ed4bbea6bed80a7975",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zrs5",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zrs5.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zsmu;",
+        "name": "ZT",
+        "signature": null,
+        "type": "burp.Zsmu"
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zx10;",
+        "name": "Zv",
+        "signature": null,
+        "type": "burp.Zx10"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zrq4;",
+        "name": "Zz",
+        "signature": null,
+        "type": "burp.Zrq4"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zrq4;",
+        "name": "Zi",
+        "signature": null,
+        "type": "burp.Zrq4"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zhiu;",
+        "name": "Zj",
+        "signature": null,
+        "type": "burp.Zhiu"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Ljava/util/function/Consumer;",
+        "name": "ZY",
+        "signature": "Ljava/util/function/Consumer<Lburp/Zsmu;>;",
+        "type": "java.util.function.Consumer"
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "I",
+        "name": "Zg",
+        "signature": null,
+        "type": "int"
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Ljava/util/List;",
+        "name": "ZQ",
+        "signature": "Ljava/util/List<Lburp/Zbfa;>;",
+        "type": "java.util.List"
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Ljava/util/List;",
+        "name": "Zw",
+        "signature": "Ljava/util/List<Lburp/Zsmu;>;",
+        "type": "java.util.List"
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Z",
+        "name": "Zk",
+        "signature": null,
+        "type": "boolean"
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zmpn;",
+        "name": "ZJ",
+        "signature": null,
+        "type": "burp.Zmpn"
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[Ljava/lang/String;",
+        "name": "a",
+        "signature": null,
+        "type": "java.lang.String[]"
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[Ljava/lang/String;",
+        "name": "b",
+        "signature": null,
+        "type": "java.lang.String[]"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [],
+    "internal": "burp/Zrs5",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 258,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Runnable;Ljava/util/function/Consumer;Z)V",
+        "max_locals": 6,
+        "max_stack": 8,
+        "name": "<init>",
+        "signature": "public <init>(java.lang.Runnable, java.util.function.Consumer, boolean)",
+        "signature_attr": "(Ljava/lang/Runnable;Ljava/util/function/Consumer<Lburp/Zsmu;>;Z)V",
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 93,
+        "deprecated": false,
+        "descriptor": "(Z)V",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "Zs",
+        "signature": "public void Zs(boolean)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 2
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 17,
+        "deprecated": false,
+        "descriptor": "()Lburp/Zsmu;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "Zb",
+        "signature": "public burp.Zsmu Zb()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 93,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zsmu;)V",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "ZQ",
+        "signature": "public void ZQ(burp.Zsmu)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 2
+      },
+      {
+        "access": [],
+        "code_bytes": 6,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zmpn;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "Zi",
+        "signature": "void Zi(burp.Zmpn)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 40,
+        "deprecated": false,
+        "descriptor": "(Z)V",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "setEnabled",
+        "signature": "public void setEnabled(boolean)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 2
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 31,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "ZB",
+        "signature": "public void ZB()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 31,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "ZH",
+        "signature": "public void ZH()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 220,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 7,
+        "max_stack": 4,
+        "name": "Zq",
+        "signature": "private void Zq()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 2
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 97,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zsr5;)V",
+        "max_locals": 5,
+        "max_stack": 7,
+        "name": "Zv",
+        "signature": "private void Zv(burp.Zsr5)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 20,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zsmu;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "Zf",
+        "signature": "private void Zf(burp.Zsmu)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 105,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zsmu;Lburp/Zmpn;)Ljava/lang/String;",
+        "max_locals": 2,
+        "max_stack": 4,
+        "name": "Zs",
+        "signature": "private static java.lang.String Zs(burp.Zsmu, burp.Zmpn)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 3
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 6,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zsmu;Ljava/awt/event/ActionEvent;)V",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "lambda$showPopup$1",
+        "signature": "private void lambda$showPopup$1(burp.Zsmu, java.awt.event.ActionEvent)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 1,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 0,
+        "max_stack": 0,
+        "name": "lambda$new$0",
+        "signature": "private static void lambda$new$0()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 313,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 7,
+        "max_stack": 10,
+        "name": "<clinit>",
+        "signature": "static <clinit>()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 2,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/MatchException;)Ljava/lang/MatchException;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "a",
+        "signature": "private static java.lang.MatchException a(java.lang.MatchException)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 2620,
+        "deprecated": false,
+        "descriptor": "(II)Ljava/lang/String;",
+        "max_locals": 9,
+        "max_stack": 5,
+        "name": "a",
+        "signature": "private static java.lang.String a(int, int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zrs5",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "burp.Zrop",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zrs5 (Java 21) extends burp.Zrop: 13 fields, 17 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zrs5"
+    }
+  ],
+  "links": []
+}

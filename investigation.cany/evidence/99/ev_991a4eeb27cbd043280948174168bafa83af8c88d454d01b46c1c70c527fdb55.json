@@ -1,0 +1,275 @@
+{
+  "id": "ev_991a4eeb27cbd043280948174168bafa83af8c88d454d01b46c1c70c527fdb55",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zccg",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zccg.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zht4;",
+        "name": "ZU",
+        "signature": null,
+        "type": "burp.Zht4"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [],
+    "internal": "burp/Zccg",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zu89;Lburp/Zht4;)V",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "<init>",
+        "signature": "public <init>(burp.Zu89, burp.Zht4)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "Zkc",
+        "signature": "public void Zkc()",
+        "signature_attr": null,
+        "throws": [
+          "burp/Zuun"
+        ],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "protected"
+        ],
+        "code_bytes": 108,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zflr;[B)[[B",
+        "max_locals": 5,
+        "max_stack": 4,
+        "name": "Zt",
+        "signature": "protected byte[][] Zt(burp.Zflr, byte[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "Zkl",
+        "signature": "public void Zkl()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 111,
+        "deprecated": false,
+        "descriptor": "(Ljava/math/BigInteger;)Z",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "Zt",
+        "signature": "private boolean Zt(java.math.BigInteger)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 105,
+        "deprecated": false,
+        "descriptor": "(Ljava/math/BigDecimal;)Z",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "Zc",
+        "signature": "private boolean Zc(java.math.BigDecimal)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 44,
+        "deprecated": false,
+        "descriptor": "()[B",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "Zr9",
+        "signature": "private byte[] Zr9()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 62,
+        "deprecated": false,
+        "descriptor": "()Ljava/math/BigDecimal;",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "ZrP",
+        "signature": "private java.math.BigDecimal ZrP()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 90,
+        "deprecated": false,
+        "descriptor": "()[B",
+        "max_locals": 4,
+        "max_stack": 5,
+        "name": "ZrC",
+        "signature": "private byte[] ZrC()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 41,
+        "deprecated": false,
+        "descriptor": "()[B",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "Zrl",
+        "signature": "private byte[] Zrl()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 60,
+        "deprecated": false,
+        "descriptor": "()[B",
+        "max_locals": 5,
+        "max_stack": 2,
+        "name": "Zr2",
+        "signature": "private byte[] Zr2()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 2
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 155,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 5,
+        "max_stack": 3,
+        "name": "Zrm",
+        "signature": "private void Zrm()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 11,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zc59;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "ZI",
+        "signature": "public void ZI(burp.Zc59)",
+        "signature_attr": null,
+        "throws": [
+          "java/io/IOException"
+        ],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zccg",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "burp.Zccp",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zccg (Java 21) extends burp.Zccp: 1 fields, 13 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zccg"
+    }
+  ],
+  "links": []
+}

@@ -1,0 +1,166 @@
+{
+  "id": "ev_b725311f4848a536097676f95828c6aceed72e5d9279553d7d5304536061d8b2",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Ze5n",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [],
+    "annotations": [],
+    "entry": "burp/Ze5n.class",
+    "fields": [],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.IBurpCollaboratorClientContext"
+    ],
+    "internal": "burp/Ze5n",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zept;)V",
+        "max_locals": 2,
+        "max_stack": 1,
+        "name": "<init>",
+        "signature": "<init>(burp.Zept)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 3,
+        "deprecated": false,
+        "descriptor": "(Z)Ljava/lang/String;",
+        "max_locals": 2,
+        "max_stack": 1,
+        "name": "generatePayload",
+        "signature": "public java.lang.String generatePayload(boolean)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 4,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/List;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "fetchAllCollaboratorInteractions",
+        "signature": "public java.util.List fetchAllCollaboratorInteractions()",
+        "signature_attr": "()Ljava/util/List<Lburp/IBurpCollaboratorInteraction;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 4,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Ljava/util/List;",
+        "max_locals": 2,
+        "max_stack": 1,
+        "name": "fetchCollaboratorInteractionsFor",
+        "signature": "public java.util.List fetchCollaboratorInteractionsFor(java.lang.String)",
+        "signature_attr": "(Ljava/lang/String;)Ljava/util/List<Lburp/IBurpCollaboratorInteraction;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 4,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/List;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "fetchAllInfiltratorInteractions",
+        "signature": "public java.util.List fetchAllInfiltratorInteractions()",
+        "signature_attr": "()Ljava/util/List<Lburp/IBurpCollaboratorInteraction;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 4,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Ljava/util/List;",
+        "max_locals": 2,
+        "max_stack": 1,
+        "name": "fetchInfiltratorInteractionsFor",
+        "signature": "public java.util.List fetchInfiltratorInteractionsFor(java.lang.String)",
+        "signature_attr": "(Ljava/lang/String;)Ljava/util/List<Lburp/IBurpCollaboratorInteraction;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 3,
+        "deprecated": false,
+        "descriptor": "()Ljava/lang/String;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "getCollaboratorServerLocation",
+        "signature": "public java.lang.String getCollaboratorServerLocation()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Ze5n",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Ze5n (Java 21) extends Object: 0 fields, 7 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Ze5n"
+    }
+  ],
+  "links": []
+}

@@ -1,0 +1,238 @@
+{
+  "id": "ev_e0129a779c18c08476c606bd6f9d702be1105c479105721623d1aa901b2f101d",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zh9m",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zh9m.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/IProxyListener;",
+        "name": "ZJ",
+        "signature": null,
+        "type": "burp.IProxyListener"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Ljava/util/Set;",
+        "name": "Zt",
+        "signature": "Ljava/util/Set<Lnet/portswigger/Za9<Ljava/lang/Integer;Ljava/lang/Integer;>;>;",
+        "type": "java.util.Set"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zxtm;",
+        "name": "ZT",
+        "signature": null,
+        "type": "burp.Zxtm"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zbvw;",
+        "name": "Zb",
+        "signature": null,
+        "type": "burp.Zbvw"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.proxy.http.ProxyRequestHandler",
+      "burp.api.montoya.proxy.http.ProxyResponseHandler"
+    ],
+    "internal": "burp/Zh9m",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 31,
+        "deprecated": false,
+        "descriptor": "(Lburp/IProxyListener;Lburp/Zxtm;Lburp/Zbvw;)V",
+        "max_locals": 4,
+        "max_stack": 3,
+        "name": "<init>",
+        "signature": "public <init>(burp.IProxyListener, burp.Zxtm, burp.Zbvw)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 105,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/proxy/http/InterceptedRequest;)Lburp/api/montoya/proxy/http/ProxyRequestReceivedAction;",
+        "max_locals": 5,
+        "max_stack": 6,
+        "name": "handleRequestReceived",
+        "signature": "public burp.api.montoya.proxy.http.ProxyRequestReceivedAction handleRequestReceived(burp.api.montoya.proxy.http.InterceptedRequest)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 144,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/proxy/http/InterceptedRequest;)Lburp/api/montoya/proxy/http/ProxyRequestToBeSentAction;",
+        "max_locals": 5,
+        "max_stack": 6,
+        "name": "handleRequestToBeSent",
+        "signature": "public burp.api.montoya.proxy.http.ProxyRequestToBeSentAction handleRequestToBeSent(burp.api.montoya.proxy.http.InterceptedRequest)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 129,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/proxy/http/InterceptedResponse;)Lburp/api/montoya/proxy/http/ProxyResponseReceivedAction;",
+        "max_locals": 6,
+        "max_stack": 6,
+        "name": "handleResponseReceived",
+        "signature": "public burp.api.montoya.proxy.http.ProxyResponseReceivedAction handleResponseReceived(burp.api.montoya.proxy.http.InterceptedResponse)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 154,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/proxy/http/InterceptedResponse;)Lburp/api/montoya/proxy/http/ProxyResponseToBeSentAction;",
+        "max_locals": 5,
+        "max_stack": 7,
+        "name": "handleResponseToBeSent",
+        "signature": "public burp.api.montoya.proxy.http.ProxyResponseToBeSentAction handleResponseToBeSent(burp.api.montoya.proxy.http.InterceptedResponse)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 102,
+        "deprecated": false,
+        "descriptor": "(I)Z",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "Zd",
+        "signature": "private static boolean Zd(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 25,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/proxy/http/InterceptedResponse;Lnet/portswigger/Za9;)Z",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "lambda$handleResponseToBeSent$1",
+        "signature": "private static boolean lambda$handleResponseToBeSent$1(burp.api.montoya.proxy.http.InterceptedResponse, net.portswigger.Za9)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 25,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/proxy/http/InterceptedRequest;Lnet/portswigger/Za9;)Z",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "lambda$handleRequestToBeSent$0",
+        "signature": "private static boolean lambda$handleRequestToBeSent$0(burp.api.montoya.proxy.http.InterceptedRequest, net.portswigger.Za9)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zh9m",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zh9m (Java 21) extends Object: 4 fields, 8 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zh9m"
+    }
+  ],
+  "links": []
+}

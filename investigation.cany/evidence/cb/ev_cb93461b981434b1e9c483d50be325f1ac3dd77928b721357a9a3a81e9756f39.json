@@ -1,0 +1,1032 @@
+{
+  "id": "ev_cb93461b981434b1e9c483d50be325f1ac3dd77928b721357a9a3a81e9756f39",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_users_find",
+  "params": {
+    "class_name": "burp.Zp81",
+    "limit": 200,
+    "method_name": null,
+    "offset": 0,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "callers": 22,
+    "class": "burp/Zp81",
+    "defined_in": "burp/Zp81.class",
+    "method_name": null,
+    "references": [
+      {
+        "caller": "burp.Ze58.<clinit>:()V",
+        "entry": "burp/Ze58.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0000",
+        "target": "burp.Zp81.values:()[Lburp/Zp81;"
+      },
+      {
+        "caller": "burp.Ze58.<clinit>:()V",
+        "entry": "burp/Ze58.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "000c",
+        "target": "burp.Zp81.ADD_PREFIX:burp.Zp81"
+      },
+      {
+        "caller": "burp.Ze58.<clinit>:()V",
+        "entry": "burp/Ze58.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "000f",
+        "target": "burp.Zp81.ordinal:()I"
+      },
+      {
+        "caller": "burp.Ze58.<clinit>:()V",
+        "entry": "burp/Ze58.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "001b",
+        "target": "burp.Zp81.ADD_SUFFIX:burp.Zp81"
+      },
+      {
+        "caller": "burp.Ze58.<clinit>:()V",
+        "entry": "burp/Ze58.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "001e",
+        "target": "burp.Zp81.ordinal:()I"
+      },
+      {
+        "caller": "burp.Ze58.<clinit>:()V",
+        "entry": "burp/Ze58.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "002a",
+        "target": "burp.Zp81.MATCH_REPLACE:burp.Zp81"
+      },
+      {
+        "caller": "burp.Ze58.<clinit>:()V",
+        "entry": "burp/Ze58.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "002d",
+        "target": "burp.Zp81.ordinal:()I"
+      },
+      {
+        "caller": "burp.Ze58.<clinit>:()V",
+        "entry": "burp/Ze58.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "0039",
+        "target": "burp.Zp81.SUBSTRING:burp.Zp81"
+      },
+      {
+        "caller": "burp.Ze58.<clinit>:()V",
+        "entry": "burp/Ze58.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "003c",
+        "target": "burp.Zp81.ordinal:()I"
+      },
+      {
+        "caller": "burp.Ze58.<clinit>:()V",
+        "entry": "burp/Ze58.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "0048",
+        "target": "burp.Zp81.REVERSE_SUBSTRING:burp.Zp81"
+      },
+      {
+        "caller": "burp.Ze58.<clinit>:()V",
+        "entry": "burp/Ze58.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "004b",
+        "target": "burp.Zp81.ordinal:()I"
+      },
+      {
+        "caller": "burp.Ze58.<clinit>:()V",
+        "entry": "burp/Ze58.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "0057",
+        "target": "burp.Zp81.MODIFY_CASE:burp.Zp81"
+      },
+      {
+        "caller": "burp.Ze58.<clinit>:()V",
+        "entry": "burp/Ze58.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "005a",
+        "target": "burp.Zp81.ordinal:()I"
+      },
+      {
+        "caller": "burp.Ze58.<clinit>:()V",
+        "entry": "burp/Ze58.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "0067",
+        "target": "burp.Zp81.ENCODE:burp.Zp81"
+      },
+      {
+        "caller": "burp.Ze58.<clinit>:()V",
+        "entry": "burp/Ze58.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "006a",
+        "target": "burp.Zp81.ordinal:()I"
+      },
+      {
+        "caller": "burp.Ze58.<clinit>:()V",
+        "entry": "burp/Ze58.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "0077",
+        "target": "burp.Zp81.DECODE:burp.Zp81"
+      },
+      {
+        "caller": "burp.Ze58.<clinit>:()V",
+        "entry": "burp/Ze58.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "007a",
+        "target": "burp.Zp81.ordinal:()I"
+      },
+      {
+        "caller": "burp.Ze58.<clinit>:()V",
+        "entry": "burp/Ze58.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "0087",
+        "target": "burp.Zp81.HASH:burp.Zp81"
+      },
+      {
+        "caller": "burp.Ze58.<clinit>:()V",
+        "entry": "burp/Ze58.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "008a",
+        "target": "burp.Zp81.ordinal:()I"
+      },
+      {
+        "caller": "burp.Ze58.<clinit>:()V",
+        "entry": "burp/Ze58.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "0097",
+        "target": "burp.Zp81.ADD_RAW_PAYLOAD:burp.Zp81"
+      },
+      {
+        "caller": "burp.Ze58.<clinit>:()V",
+        "entry": "burp/Ze58.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "009a",
+        "target": "burp.Zp81.ordinal:()I"
+      },
+      {
+        "caller": "burp.Ze58.<clinit>:()V",
+        "entry": "burp/Ze58.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "00a7",
+        "target": "burp.Zp81.SKIP_IF_MATCHES_REGEX:burp.Zp81"
+      },
+      {
+        "caller": "burp.Ze58.<clinit>:()V",
+        "entry": "burp/Ze58.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "00aa",
+        "target": "burp.Zp81.ordinal:()I"
+      },
+      {
+        "caller": "burp.Ze58.<clinit>:()V",
+        "entry": "burp/Ze58.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "00b7",
+        "target": "burp.Zp81.INVOKE_BURP_EXTENSION:burp.Zp81"
+      },
+      {
+        "caller": "burp.Ze58.<clinit>:()V",
+        "entry": "burp/Ze58.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "00ba",
+        "target": "burp.Zp81.ordinal:()I"
+      },
+      {
+        "caller": "burp.Ze58.<clinit>:()V",
+        "entry": "burp/Ze58.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "00c7",
+        "target": "burp.Zp81.REPLACE_PLACEHOLDER_BASE_VALUE:burp.Zp81"
+      },
+      {
+        "caller": "burp.Ze58.<clinit>:()V",
+        "entry": "burp/Ze58.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "00ca",
+        "target": "burp.Zp81.ordinal:()I"
+      },
+      {
+        "caller": "burp.Ze58.<clinit>:()V",
+        "entry": "burp/Ze58.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "00d7",
+        "target": "burp.Zp81.REPLACE_PLACEHOLDER_COLLABORATOR_PAYLOAD:burp.Zp81"
+      },
+      {
+        "caller": "burp.Ze58.<clinit>:()V",
+        "entry": "burp/Ze58.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "00da",
+        "target": "burp.Zp81.ordinal:()I"
+      },
+      {
+        "caller": "burp.Zgwv.<init>:(Ljava/awt/Component;Ljava/util/function/Consumer;Lburp/Zehq;Lburp/Zxg6;Lburp/Zu89;Lburp/Zgz9;)V",
+        "entry": "burp/Zgwv.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0044",
+        "target": "burp.Zp81.values:()[Lburp/Zp81;"
+      },
+      {
+        "caller": "burp.Zgwv.<init>:(Ljava/awt/Component;Ljava/util/function/Consumer;Lburp/Zehq;Lburp/Zxg6;Lburp/Zu89;Lburp/Zgz9;)V",
+        "entry": "burp/Zgwv.class",
+        "instruction": "invokedynamic",
+        "kind": "method-type",
+        "offset": "004b",
+        "target": "(Lburp/Zp81;)Z"
+      },
+      {
+        "caller": "burp.Zgwv.<init>:(Ljava/awt/Component;Ljava/util/function/Consumer;Lburp/Zehq;Lburp/Zxg6;Lburp/Zu89;Lburp/Zgz9;)V",
+        "entry": "burp/Zgwv.class",
+        "instruction": "invokedynamic",
+        "kind": "method-type",
+        "offset": "0056",
+        "target": "(Lburp/Zp81;)V"
+      },
+      {
+        "caller": "burp.Zgwv.ZT:(Lburp/Zp81;)Z",
+        "entry": "burp/Zgwv.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "0000",
+        "target": "burp.Zp81.REPLACE_PLACEHOLDER_COLLABORATOR_PAYLOAD:burp.Zp81"
+      },
+      {
+        "caller": "burp.Zgwv.ZT:(Lburp/Zp81;)Z",
+        "entry": "burp/Zgwv.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "0004",
+        "target": "burp.Zp81.equals:(Ljava/lang/Object;)Z"
+      },
+      {
+        "caller": "burp.Zgwv.ZL:(Ljava/awt/event/ActionEvent;)V",
+        "entry": "burp/Zgwv.class",
+        "instruction": "instanceof",
+        "kind": "type",
+        "offset": "001e",
+        "target": "burp.Zp81"
+      },
+      {
+        "caller": "burp.Zgwv.ZL:(Ljava/awt/event/ActionEvent;)V",
+        "entry": "burp/Zgwv.class",
+        "instruction": "checkcast",
+        "kind": "type",
+        "offset": "0025",
+        "target": "burp.Zp81"
+      },
+      {
+        "caller": "burp.Zh_3.Zx:(Lburp/Zxg6;)Lburp/Zei9;",
+        "entry": "burp/Zh_3.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "0009",
+        "target": "burp.Zp81.ordinal:()I"
+      },
+      {
+        "caller": "burp.Zh_3.Zx:(Lburp/Zxg6;)Lburp/Zei9;",
+        "entry": "burp/Zh_3.class",
+        "instruction": "getfield",
+        "kind": "field",
+        "offset": "00e4",
+        "target": "burp.Zp81.displayName:java.lang.String"
+      },
+      {
+        "caller": "burp.Zist.Zgx:()I",
+        "entry": "burp/Zist.class",
+        "instruction": "getfield",
+        "kind": "field",
+        "offset": "0004",
+        "target": "burp.Zp81.persistedId:int"
+      },
+      {
+        "caller": "burp.Zmul.ZSZ:()Lburp/Zp81;",
+        "entry": "burp/Zmul.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0014",
+        "target": "burp.Zp81.Zh:(I)Lburp/Zp81;"
+      },
+      {
+        "caller": "burp.Zmul.ZP:(Lburp/Zp81;)V",
+        "entry": "burp/Zmul.class",
+        "instruction": "getfield",
+        "kind": "field",
+        "offset": "0009",
+        "target": "burp.Zp81.persistedId:int"
+      },
+      {
+        "caller": "burp.Zp81.values:()[Lburp/Zp81;",
+        "entry": "burp/Zp81.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "0000",
+        "target": "burp.Zp81.ZC:burp.Zp81[]"
+      },
+      {
+        "caller": "burp.Zp81.values:()[Lburp/Zp81;",
+        "entry": "burp/Zp81.class",
+        "instruction": "checkcast",
+        "kind": "type",
+        "offset": "0006",
+        "target": "burp.Zp81[]"
+      },
+      {
+        "caller": "burp.Zp81.valueOf:(Ljava/lang/String;)Lburp/Zp81;",
+        "entry": "burp/Zp81.class",
+        "instruction": "ldc",
+        "kind": "type",
+        "offset": "0000",
+        "target": "burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.valueOf:(Ljava/lang/String;)Lburp/Zp81;",
+        "entry": "burp/Zp81.class",
+        "instruction": "checkcast",
+        "kind": "type",
+        "offset": "0006",
+        "target": "burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.<init>:(Ljava/lang/String;IILjava/lang/String;)V",
+        "entry": "burp/Zp81.class",
+        "instruction": "invokedynamic",
+        "kind": "method-handle",
+        "offset": "0006",
+        "target": "burp.Zp81.lambda$new$0:(Lburp/Zxg6;Lburp/Zbmn;)V"
+      },
+      {
+        "caller": "burp.Zp81.<init>:(Ljava/lang/String;IILjava/lang/String;)V",
+        "entry": "burp/Zp81.class",
+        "instruction": "invokedynamic",
+        "kind": "method-handle",
+        "offset": "000b",
+        "target": "burp.Zp81.lambda$new$1:(Lburp/Zxg6;)V"
+      },
+      {
+        "caller": "burp.Zp81.<init>:(Ljava/lang/String;IILjava/lang/String;)V",
+        "entry": "burp/Zp81.class",
+        "instruction": "invokespecial",
+        "kind": "method",
+        "offset": "0010",
+        "target": "burp.Zp81.<init>:(Ljava/lang/String;IILjava/lang/String;Ljava/util/function/BiConsumer;Lburp/Zp55;)V"
+      },
+      {
+        "caller": "burp.Zp81.<init>:(Ljava/lang/String;IILjava/lang/String;Ljava/util/function/BiConsumer;Lburp/Zp55;)V",
+        "entry": "burp/Zp81.class",
+        "instruction": "putfield",
+        "kind": "field",
+        "offset": "0008",
+        "target": "burp.Zp81.persistedId:int"
+      },
+      {
+        "caller": "burp.Zp81.<init>:(Ljava/lang/String;IILjava/lang/String;Ljava/util/function/BiConsumer;Lburp/Zp55;)V",
+        "entry": "burp/Zp81.class",
+        "instruction": "putfield",
+        "kind": "field",
+        "offset": "000e",
+        "target": "burp.Zp81.displayName:java.lang.String"
+      },
+      {
+        "caller": "burp.Zp81.<init>:(Ljava/lang/String;IILjava/lang/String;Ljava/util/function/BiConsumer;Lburp/Zp55;)V",
+        "entry": "burp/Zp81.class",
+        "instruction": "putfield",
+        "kind": "field",
+        "offset": "0014",
+        "target": "burp.Zp81.legacyMigrationStrategy:java.util.function.BiConsumer"
+      },
+      {
+        "caller": "burp.Zp81.<init>:(Ljava/lang/String;IILjava/lang/String;Ljava/util/function/BiConsumer;Lburp/Zp55;)V",
+        "entry": "burp/Zp81.class",
+        "instruction": "putfield",
+        "kind": "field",
+        "offset": "001a",
+        "target": "burp.Zp81.payloadProcessorRuleValidator:burp.Zp55"
+      },
+      {
+        "caller": "burp.Zp81.toString:()Ljava/lang/String;",
+        "entry": "burp/Zp81.class",
+        "instruction": "getfield",
+        "kind": "field",
+        "offset": "0001",
+        "target": "burp.Zp81.displayName:java.lang.String"
+      },
+      {
+        "caller": "burp.Zp81.Zh:(I)Lburp/Zp81;",
+        "entry": "burp/Zp81.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0000",
+        "target": "burp.Zp81.values:()[Lburp/Zp81;"
+      },
+      {
+        "caller": "burp.Zp81.Zh:(I)Lburp/Zp81;",
+        "entry": "burp/Zp81.class",
+        "instruction": "invokedynamic",
+        "kind": "method-handle",
+        "offset": "0007",
+        "target": "burp.Zp81.lambda$fromPersistedId$2:(ILburp/Zp81;)Z"
+      },
+      {
+        "caller": "burp.Zp81.Zh:(I)Lburp/Zp81;",
+        "entry": "burp/Zp81.class",
+        "instruction": "invokedynamic",
+        "kind": "method-type",
+        "offset": "0007",
+        "target": "(Lburp/Zp81;)Z"
+      },
+      {
+        "caller": "burp.Zp81.Zh:(I)Lburp/Zp81;",
+        "entry": "burp/Zp81.class",
+        "instruction": "checkcast",
+        "kind": "type",
+        "offset": "001a",
+        "target": "burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.lambda$fromPersistedId$2:(ILburp/Zp81;)Z",
+        "entry": "burp/Zp81.class",
+        "instruction": "getfield",
+        "kind": "field",
+        "offset": "0001",
+        "target": "burp.Zp81.persistedId:int"
+      },
+      {
+        "caller": "burp.Zp81.ZQ:()[Lburp/Zp81;",
+        "entry": "burp/Zp81.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0002",
+        "target": "burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.ZQ:()[Lburp/Zp81;",
+        "entry": "burp/Zp81.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "0007",
+        "target": "burp.Zp81.ADD_PREFIX:burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.ZQ:()[Lburp/Zp81;",
+        "entry": "burp/Zp81.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "000d",
+        "target": "burp.Zp81.ADD_SUFFIX:burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.ZQ:()[Lburp/Zp81;",
+        "entry": "burp/Zp81.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "0013",
+        "target": "burp.Zp81.MATCH_REPLACE:burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.ZQ:()[Lburp/Zp81;",
+        "entry": "burp/Zp81.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "0019",
+        "target": "burp.Zp81.SUBSTRING:burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.ZQ:()[Lburp/Zp81;",
+        "entry": "burp/Zp81.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "001f",
+        "target": "burp.Zp81.REVERSE_SUBSTRING:burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.ZQ:()[Lburp/Zp81;",
+        "entry": "burp/Zp81.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "0025",
+        "target": "burp.Zp81.MODIFY_CASE:burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.ZQ:()[Lburp/Zp81;",
+        "entry": "burp/Zp81.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "002c",
+        "target": "burp.Zp81.ENCODE:burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.ZQ:()[Lburp/Zp81;",
+        "entry": "burp/Zp81.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "0033",
+        "target": "burp.Zp81.DECODE:burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.ZQ:()[Lburp/Zp81;",
+        "entry": "burp/Zp81.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "003a",
+        "target": "burp.Zp81.HASH:burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.ZQ:()[Lburp/Zp81;",
+        "entry": "burp/Zp81.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "0041",
+        "target": "burp.Zp81.ADD_RAW_PAYLOAD:burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.ZQ:()[Lburp/Zp81;",
+        "entry": "burp/Zp81.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "0048",
+        "target": "burp.Zp81.SKIP_IF_MATCHES_REGEX:burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.ZQ:()[Lburp/Zp81;",
+        "entry": "burp/Zp81.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "004f",
+        "target": "burp.Zp81.INVOKE_BURP_EXTENSION:burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.ZQ:()[Lburp/Zp81;",
+        "entry": "burp/Zp81.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "0056",
+        "target": "burp.Zp81.REPLACE_PLACEHOLDER_BASE_VALUE:burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.ZQ:()[Lburp/Zp81;",
+        "entry": "burp/Zp81.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "005d",
+        "target": "burp.Zp81.REPLACE_PLACEHOLDER_COLLABORATOR_PAYLOAD:burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "new",
+        "kind": "type",
+        "offset": "0120",
+        "target": "burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "invokespecial",
+        "kind": "method",
+        "offset": "012e",
+        "target": "burp.Zp81.<init>:(Ljava/lang/String;IILjava/lang/String;)V"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "putstatic",
+        "kind": "field",
+        "offset": "0131",
+        "target": "burp.Zp81.ADD_PREFIX:burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "new",
+        "kind": "type",
+        "offset": "0134",
+        "target": "burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "invokespecial",
+        "kind": "method",
+        "offset": "0142",
+        "target": "burp.Zp81.<init>:(Ljava/lang/String;IILjava/lang/String;)V"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "putstatic",
+        "kind": "field",
+        "offset": "0145",
+        "target": "burp.Zp81.ADD_SUFFIX:burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "new",
+        "kind": "type",
+        "offset": "0148",
+        "target": "burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "invokespecial",
+        "kind": "method",
+        "offset": "0156",
+        "target": "burp.Zp81.<init>:(Ljava/lang/String;IILjava/lang/String;)V"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "putstatic",
+        "kind": "field",
+        "offset": "0159",
+        "target": "burp.Zp81.MATCH_REPLACE:burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "new",
+        "kind": "type",
+        "offset": "015c",
+        "target": "burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "invokespecial",
+        "kind": "method",
+        "offset": "0169",
+        "target": "burp.Zp81.<init>:(Ljava/lang/String;IILjava/lang/String;)V"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "putstatic",
+        "kind": "field",
+        "offset": "016c",
+        "target": "burp.Zp81.SUBSTRING:burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "new",
+        "kind": "type",
+        "offset": "016f",
+        "target": "burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "invokespecial",
+        "kind": "method",
+        "offset": "017d",
+        "target": "burp.Zp81.<init>:(Ljava/lang/String;IILjava/lang/String;)V"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "putstatic",
+        "kind": "field",
+        "offset": "0180",
+        "target": "burp.Zp81.REVERSE_SUBSTRING:burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "new",
+        "kind": "type",
+        "offset": "0183",
+        "target": "burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "invokespecial",
+        "kind": "method",
+        "offset": "0191",
+        "target": "burp.Zp81.<init>:(Ljava/lang/String;IILjava/lang/String;)V"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "putstatic",
+        "kind": "field",
+        "offset": "0194",
+        "target": "burp.Zp81.MODIFY_CASE:burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "new",
+        "kind": "type",
+        "offset": "0197",
+        "target": "burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "invokespecial",
+        "kind": "method",
+        "offset": "01a6",
+        "target": "burp.Zp81.<init>:(Ljava/lang/String;IILjava/lang/String;)V"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "putstatic",
+        "kind": "field",
+        "offset": "01a9",
+        "target": "burp.Zp81.ENCODE:burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "new",
+        "kind": "type",
+        "offset": "01ac",
+        "target": "burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "invokespecial",
+        "kind": "method",
+        "offset": "01bc",
+        "target": "burp.Zp81.<init>:(Ljava/lang/String;IILjava/lang/String;)V"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "putstatic",
+        "kind": "field",
+        "offset": "01bf",
+        "target": "burp.Zp81.DECODE:burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "new",
+        "kind": "type",
+        "offset": "01c2",
+        "target": "burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "invokespecial",
+        "kind": "method",
+        "offset": "01dc",
+        "target": "burp.Zp81.<init>:(Ljava/lang/String;IILjava/lang/String;Ljava/util/function/BiConsumer;Lburp/Zp55;)V"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "putstatic",
+        "kind": "field",
+        "offset": "01df",
+        "target": "burp.Zp81.HASH:burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "new",
+        "kind": "type",
+        "offset": "01e2",
+        "target": "burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "invokespecial",
+        "kind": "method",
+        "offset": "01f1",
+        "target": "burp.Zp81.<init>:(Ljava/lang/String;IILjava/lang/String;)V"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "putstatic",
+        "kind": "field",
+        "offset": "01f4",
+        "target": "burp.Zp81.ADD_RAW_PAYLOAD:burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "new",
+        "kind": "type",
+        "offset": "01f7",
+        "target": "burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "invokespecial",
+        "kind": "method",
+        "offset": "0206",
+        "target": "burp.Zp81.<init>:(Ljava/lang/String;IILjava/lang/String;)V"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "putstatic",
+        "kind": "field",
+        "offset": "0209",
+        "target": "burp.Zp81.SKIP_IF_MATCHES_REGEX:burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "new",
+        "kind": "type",
+        "offset": "020c",
+        "target": "burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "invokespecial",
+        "kind": "method",
+        "offset": "021c",
+        "target": "burp.Zp81.<init>:(Ljava/lang/String;IILjava/lang/String;)V"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "putstatic",
+        "kind": "field",
+        "offset": "021f",
+        "target": "burp.Zp81.INVOKE_BURP_EXTENSION:burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "new",
+        "kind": "type",
+        "offset": "0222",
+        "target": "burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "invokespecial",
+        "kind": "method",
+        "offset": "0232",
+        "target": "burp.Zp81.<init>:(Ljava/lang/String;IILjava/lang/String;)V"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "putstatic",
+        "kind": "field",
+        "offset": "0235",
+        "target": "burp.Zp81.REPLACE_PLACEHOLDER_BASE_VALUE:burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "new",
+        "kind": "type",
+        "offset": "0238",
+        "target": "burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "invokespecial",
+        "kind": "method",
+        "offset": "0246",
+        "target": "burp.Zp81.<init>:(Ljava/lang/String;IILjava/lang/String;)V"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "putstatic",
+        "kind": "field",
+        "offset": "0249",
+        "target": "burp.Zp81.REPLACE_PLACEHOLDER_COLLABORATOR_PAYLOAD:burp.Zp81"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "024c",
+        "target": "burp.Zp81.ZQ:()[Lburp/Zp81;"
+      },
+      {
+        "caller": "burp.Zp81.<clinit>:()V",
+        "entry": "burp/Zp81.class",
+        "instruction": "putstatic",
+        "kind": "field",
+        "offset": "024f",
+        "target": "burp.Zp81.ZC:burp.Zp81[]"
+      },
+      {
+        "caller": "burp.Zst0.ZZ:(ZLburp/Zp81;Ljava/lang/String;Ljava/lang/String;IILjava/lang/String;)Ljava/lang/String;",
+        "entry": "burp/Zst0.class",
+        "instruction": "getfield",
+        "kind": "field",
+        "offset": "001f",
+        "target": "burp.Zp81.persistedId:int"
+      },
+      {
+        "caller": "burp.Zst0.Zf:(Ljava/lang/String;Lburp/Zu89;)Lburp/Zxg6;",
+        "entry": "burp/Zst0.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0028",
+        "target": "burp.Zp81.Zh:(I)Lburp/Zp81;"
+      },
+      {
+        "caller": "burp.Zxg6.ZW:(Lburp/Zbmn;)V",
+        "entry": "burp/Zxg6.class",
+        "instruction": "getfield",
+        "kind": "field",
+        "offset": "000c",
+        "target": "burp.Zp81.legacyMigrationStrategy:java.util.function.BiConsumer"
+      },
+      {
+        "caller": "burp.Zxg6.ZS0:()V",
+        "entry": "burp/Zxg6.class",
+        "instruction": "getfield",
+        "kind": "field",
+        "offset": "000c",
+        "target": "burp.Zp81.payloadProcessorRuleValidator:burp.Zp55"
+      },
+      {
+        "caller": "burp.Zxzi.ZN:()Z",
+        "entry": "burp/Zxzi.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "0044",
+        "target": "burp.Zp81.REPLACE_PLACEHOLDER_COLLABORATOR_PAYLOAD:burp.Zp81"
+      }
+    ],
+    "references_total": 122
+  },
+  "summary": "122 reference(s) to burp.Zp81 from 22 method(s) across 54849 class(es); defined in burp/Zp81.class.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [
+    {
+      "code": "static_references_only",
+      "message": "Only direct bytecode references are found; reflection, invokedynamic bootstrap targets, service loaders and names built at run time are not."
+    }
+  ],
+  "coverage": {
+    "status": "complete",
+    "examined": 122,
+    "total": 122
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zp81"
+    }
+  ],
+  "links": []
+}

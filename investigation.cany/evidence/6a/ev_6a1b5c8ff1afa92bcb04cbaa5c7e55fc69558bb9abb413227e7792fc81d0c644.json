@@ -1,0 +1,72 @@
+{
+  "id": "ev_6a1b5c8ff1afa92bcb04cbaa5c7e55fc69558bb9abb413227e7792fc81d0c644",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_users_find",
+  "params": {
+    "class_name": "burp.Zei9",
+    "limit": 80,
+    "method_name": null,
+    "offset": 0,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "callers": 2,
+    "class": "burp/Zei9",
+    "defined_in": "burp/Zei9.class",
+    "method_name": null,
+    "references": [
+      {
+        "caller": "burp.Zgwv.ZL:(Ljava/awt/event/ActionEvent;)V",
+        "entry": "burp/Zgwv.class",
+        "instruction": "invokeinterface",
+        "kind": "method",
+        "offset": "0041",
+        "target": "burp.Zei9.ZZ:()Lburp/Zr3y;"
+      },
+      {
+        "caller": "burp.Zxzi.Za:(Lburp/Zehq;[B[[B)[[B",
+        "entry": "burp/Zxzi.class",
+        "instruction": "invokeinterface",
+        "kind": "method",
+        "offset": "0059",
+        "target": "burp.Zei9.ZB:([B[B[B)[B"
+      }
+    ],
+    "references_total": 2
+  },
+  "summary": "2 reference(s) to burp.Zei9 from 2 method(s) across 54849 class(es); defined in burp/Zei9.class.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [
+    {
+      "code": "static_references_only",
+      "message": "Only direct bytecode references are found; reflection, invokedynamic bootstrap targets, service loaders and names built at run time are not."
+    }
+  ],
+  "coverage": {
+    "status": "complete",
+    "examined": 2,
+    "total": 2
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zei9"
+    }
+  ],
+  "links": []
+}

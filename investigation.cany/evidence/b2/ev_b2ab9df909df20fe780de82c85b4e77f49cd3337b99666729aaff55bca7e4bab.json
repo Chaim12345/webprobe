@@ -1,0 +1,151 @@
+{
+  "id": "ev_b2ab9df909df20fe780de82c85b4e77f49cd3337b99666729aaff55bca7e4bab",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zgzd",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zgzd.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Ljava/util/List;",
+        "name": "ZA",
+        "signature": "Ljava/util/List<[I>;",
+        "type": "java.util.List"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Ljava/util/List;",
+        "name": "ZG",
+        "signature": "Ljava/util/List<[I>;",
+        "type": "java.util.List"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.IHttpRequestResponseWithMarkers"
+    ],
+    "internal": "burp/Zgzd",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 95,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/http/message/HttpRequestResponse;Lburp/Zbvw;Ljava/util/List;Ljava/util/List;)V",
+        "max_locals": 6,
+        "max_stack": 3,
+        "name": "<init>",
+        "signature": "public <init>(burp.api.montoya.http.message.HttpRequestResponse, burp.Zbvw, java.util.List, java.util.List)",
+        "signature_attr": "(Lburp/api/montoya/http/message/HttpRequestResponse;Lburp/Zbvw;Ljava/util/List<Lburp/api/montoya/core/Range;>;Ljava/util/List<Lburp/api/montoya/core/Range;>;)V",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/List;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "getRequestMarkers",
+        "signature": "public java.util.List getRequestMarkers()",
+        "signature_attr": "()Ljava/util/List<[I>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/List;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "getResponseMarkers",
+        "signature": "public java.util.List getResponseMarkers()",
+        "signature_attr": "()Ljava/util/List<[I>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/core/Range;)[I",
+        "max_locals": 1,
+        "max_stack": 4,
+        "name": "lambda$new$0",
+        "signature": "private static int[] lambda$new$0(burp.api.montoya.core.Range)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zgzd",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "burp.Zgzf",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zgzd (Java 21) extends burp.Zgzf: 2 fields, 4 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zgzd"
+    }
+  ],
+  "links": []
+}

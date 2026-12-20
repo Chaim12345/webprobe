@@ -1,0 +1,53 @@
+{
+  "id": "ev_58bca456d5264434aed0bacc9cbfc8c2cc39e29552748657413d5767ff3e39f2",
+  "subject": {
+    "kind": "text",
+    "sha256": "852c31578a2a918fe5d1a7fb833ae08da92fc357ad9382c03f4deab6cab8e241",
+    "name": "989-burp-byte-compare-corpus.txt"
+  },
+  "operation": "core_text_read",
+  "params": {
+    "limit": 200,
+    "offset": 0,
+    "path": "/root/Documents/Craft Anything/burpsuite/qa/burp-captures-2026-12-09/989-burp-byte-compare-corpus.txt"
+  },
+  "result": {
+    "cut_lines": [],
+    "encoding": "utf8",
+    "file_size": 897,
+    "lines": 35,
+    "more": false,
+    "offset": 0,
+    "path": "/root/Documents/Craft Anything/burpsuite/qa/burp-captures-2026-12-09/989-burp-byte-compare-corpus.txt",
+    "replaced_sequences": 0,
+    "text": "# #989: Burp Suite Professional 2026.7.3 Byte compare, \"(N differences)\" from the compare window title.\n# item1 | item2 | N\n\"abxc\" | \"abc\" | 1\n\"hello world\" | \"aaaa\" | 1\n\"hello there world\" | \"abc\" | 1\n\"bbbb\" | \"abcdef\" | 2\n\"abcdef\" | \"ab\" | 1\n\"abc\" | \"same\" | 2\n\"ba\" | \"12345\" | 1\n\"same\" | \"abcd\" | 2\n\"1x3y5\" | \"abXYZd\" | 1\n\"abXYZd\" | \"abcd\" | 1\n\"abc\" | \"abd\" | 1\n\"abc\" | \"abc\" | 0\n\"gamma\" | \"abc\" | 2\n\"case=gamma&org=gamma\" | \"abc\" | 2\n\"abcdef\" | \"abc\" | 1\n\"hello world\" | \"abc\" | 1\n\"aaaa\" | \"abc\" | 1\n\"ab\" | \"gamma\" | 2\n\"same\" | \"case=gamma&org=gamma\" | 3\n\"12345\" | \"abcdef\" | 1\n\"abcd\" | \"abc\" | 1\n\"abc\" | \"xbc\" | 1\n\"gamma\" | \"delta\" | 1\n\"case=gamma&org=gamma\" | \"case=delta&org=delta\" | 3\n\"abcdef\" | \"abXYef\" | 1\n\"abc\" | \"abxc\" | 1\n\"hello world\" | \"hello there world\" | 1\n\"aaaa\" | \"bbbb\" | 1\n\"abc\" | \"abcdef\" | 1\n\"ab\" | \"ba\" | 2\n\"same\" | \"same\" | 0\n\"12345\" | \"1x3y5\" | 2\n\"abcd\" | \"abXYZd\" | 1\n",
+    "total_lines": 35
+  },
+  "summary": "989-burp-byte-compare-corpus.txt: lines 1–35 of 35 (UTF-8).",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [
+    {
+      "code": "text_as_stored",
+      "message": "The file is read as text as it is stored: nothing is run, rendered or formatted, and text a program builds or downloads while it runs isn't here."
+    }
+  ],
+  "coverage": {
+    "status": "complete",
+    "examined": 35,
+    "total": 35
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/Documents/Craft Anything/burpsuite/qa/burp-captures-2026-12-09/989-burp-byte-compare-corpus.txt"
+    }
+  ],
+  "links": []
+}

@@ -1,0 +1,457 @@
+{
+  "id": "ev_8d0c5d1eef806aea97b22c99b65af7e709631d7197fe16ca8e9396b528eaedd0",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zrhw",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public",
+      "final"
+    ],
+    "annotations": [],
+    "entry": "burp/Zrhw.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/api/montoya/MontoyaApi;",
+        "name": "ZN",
+        "signature": null,
+        "type": "burp.api.montoya.MontoyaApi"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.MontoyaApi"
+    ],
+    "internal": "burp/Zrhw",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/MontoyaApi;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "public <init>(burp.api.montoya.MontoyaApi)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 17,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/ai/Ai;",
+        "max_locals": 1,
+        "max_stack": 3,
+        "name": "ai",
+        "signature": "public burp.api.montoya.ai.Ai ai()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 17,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/bambda/Bambda;",
+        "max_locals": 1,
+        "max_stack": 3,
+        "name": "bambda",
+        "signature": "public burp.api.montoya.bambda.Bambda bambda()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 17,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/burpsuite/BurpSuite;",
+        "max_locals": 1,
+        "max_stack": 3,
+        "name": "burpSuite",
+        "signature": "public burp.api.montoya.burpsuite.BurpSuite burpSuite()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 17,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/collaborator/Collaborator;",
+        "max_locals": 1,
+        "max_stack": 3,
+        "name": "collaborator",
+        "signature": "public burp.api.montoya.collaborator.Collaborator collaborator()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 17,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/comparer/Comparer;",
+        "max_locals": 1,
+        "max_stack": 3,
+        "name": "comparer",
+        "signature": "public burp.api.montoya.comparer.Comparer comparer()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 17,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/decoder/Decoder;",
+        "max_locals": 1,
+        "max_stack": 3,
+        "name": "decoder",
+        "signature": "public burp.api.montoya.decoder.Decoder decoder()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 17,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/extension/Extension;",
+        "max_locals": 1,
+        "max_stack": 3,
+        "name": "extension",
+        "signature": "public burp.api.montoya.extension.Extension extension()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 17,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/http/Http;",
+        "max_locals": 1,
+        "max_stack": 3,
+        "name": "http",
+        "signature": "public burp.api.montoya.http.Http http()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 17,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/intruder/Intruder;",
+        "max_locals": 1,
+        "max_stack": 3,
+        "name": "intruder",
+        "signature": "public burp.api.montoya.intruder.Intruder intruder()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 17,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/logging/Logging;",
+        "max_locals": 1,
+        "max_stack": 3,
+        "name": "logging",
+        "signature": "public burp.api.montoya.logging.Logging logging()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 17,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/organizer/Organizer;",
+        "max_locals": 1,
+        "max_stack": 3,
+        "name": "organizer",
+        "signature": "public burp.api.montoya.organizer.Organizer organizer()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 17,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/persistence/Persistence;",
+        "max_locals": 1,
+        "max_stack": 3,
+        "name": "persistence",
+        "signature": "public burp.api.montoya.persistence.Persistence persistence()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 17,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/project/Project;",
+        "max_locals": 1,
+        "max_stack": 3,
+        "name": "project",
+        "signature": "public burp.api.montoya.project.Project project()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 17,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/proxy/Proxy;",
+        "max_locals": 1,
+        "max_stack": 3,
+        "name": "proxy",
+        "signature": "public burp.api.montoya.proxy.Proxy proxy()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 17,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/repeater/Repeater;",
+        "max_locals": 1,
+        "max_stack": 3,
+        "name": "repeater",
+        "signature": "public burp.api.montoya.repeater.Repeater repeater()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 17,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/scanner/Scanner;",
+        "max_locals": 1,
+        "max_stack": 3,
+        "name": "scanner",
+        "signature": "public burp.api.montoya.scanner.Scanner scanner()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 17,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/scope/Scope;",
+        "max_locals": 1,
+        "max_stack": 3,
+        "name": "scope",
+        "signature": "public burp.api.montoya.scope.Scope scope()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 17,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/sitemap/SiteMap;",
+        "max_locals": 1,
+        "max_stack": 3,
+        "name": "siteMap",
+        "signature": "public burp.api.montoya.sitemap.SiteMap siteMap()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 17,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/ui/UserInterface;",
+        "max_locals": 1,
+        "max_stack": 3,
+        "name": "userInterface",
+        "signature": "public burp.api.montoya.ui.UserInterface userInterface()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 17,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/utilities/Utilities;",
+        "max_locals": 1,
+        "max_stack": 3,
+        "name": "utilities",
+        "signature": "public burp.api.montoya.utilities.Utilities utilities()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 17,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/websocket/WebSockets;",
+        "max_locals": 1,
+        "max_stack": 3,
+        "name": "websockets",
+        "signature": "public burp.api.montoya.websocket.WebSockets websockets()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "final"
+        ],
+        "code_bytes": 7,
+        "deprecated": false,
+        "descriptor": "()Ljava/lang/String;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "toString",
+        "signature": "public final java.lang.String toString()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "final"
+        ],
+        "code_bytes": 7,
+        "deprecated": false,
+        "descriptor": "()I",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "hashCode",
+        "signature": "public final int hashCode()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "final"
+        ],
+        "code_bytes": 8,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Object;)Z",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "equals",
+        "signature": "public final boolean equals(java.lang.Object)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zrhw",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Record",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zrhw (Java 21) extends java.lang.Record: 1 fields, 25 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zrhw"
+    }
+  ],
+  "links": []
+}

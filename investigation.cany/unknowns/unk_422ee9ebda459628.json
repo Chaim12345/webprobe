@@ -1,16 +1,18 @@
 {
   "id": "unk_422ee9ebda459628",
-  "revision": 1,
+  "revision": 2,
   "question": "Content type incorrectly stated: does the path Burp tests for a '.html' ending (Zin1.Zh(), through Zsuv.Zr_()) include the query string? WebProbe uses the request path with its query.",
   "severity": "low",
   "domain": "scanner",
-  "status": "open",
+  "status": "resolved",
   "probes": [
     "Trace burp.Zsuv.Zr_ and burp.Zin1.Zh",
     "Lab: /a.html?x=1 serving a PNG as text/plain, compare the browser list with Burp"
   ],
   "evidence_for": [
-    "PR #217: stated type, inferred type and browser sets matched Burp on about 45 responses"
+    "Decompiled build 51467: burp.Zw8c.ZD, burp.Zf9p line 83, burp.Zekf.Zp, burp.Zhr4/Zce8/Zxya (Zhs.ZA(request.ZLD())), burp.Zmac.Zt",
+    "WebProbe PR #825, test the_html_ending_is_tested_on_the_path_without_the_query"
   ],
-  "evidence_against": []
+  "evidence_against": [],
+  "resolution": "No: the path excludes the query. burp.Zw8c.ZD tests toLowerCase().endsWith(\".html\") on Zin1.Zh() = Zsuv.Zr_() = Latin-1 text of request.ZLD(), and ZLD() is burp.Zmac.Zt(request): the request target cut at the start of the query (ZLC()[0]), or at a # when there is no query. Read from the decompiled build 51467, not run. WebProbe passed the path with its query; fixed in PR #825 (misstated_type cuts the path the same way). Not traced: the path given to burp.Zhk1.ZD by burp.Zwuk."
 }

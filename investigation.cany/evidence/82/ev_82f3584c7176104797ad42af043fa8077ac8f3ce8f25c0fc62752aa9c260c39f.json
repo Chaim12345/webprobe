@@ -1,0 +1,488 @@
+{
+  "id": "ev_82f3584c7176104797ad42af043fa8077ac8f3ce8f25c0fc62752aa9c260c39f",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zmll",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [
+      "burp.Zgs7 (runtime)"
+    ],
+    "entry": "burp/Zmll.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zw6a;",
+        "name": "ZU",
+        "signature": null,
+        "type": "burp.Zw6a"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zu89;",
+        "name": "Zs",
+        "signature": null,
+        "type": "burp.Zu89"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zfiw;",
+        "name": "ZD",
+        "signature": null,
+        "type": "burp.Zfiw"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Ziku;",
+        "name": "ZN",
+        "signature": null,
+        "type": "burp.Ziku"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zcx8;",
+        "name": "Zi",
+        "signature": null,
+        "type": "burp.Zcx8"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zbq_;",
+        "name": "ZR",
+        "signature": null,
+        "type": "burp.Zbq_"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lnet/portswigger/opentelemetry/utils/OpenTelemetryReporter;",
+        "name": "Zt",
+        "signature": null,
+        "type": "net.portswigger.opentelemetry.utils.OpenTelemetryReporter"
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[Ljava/lang/String;",
+        "name": "a",
+        "signature": null,
+        "type": "java.lang.String[]"
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[Ljava/lang/String;",
+        "name": "b",
+        "signature": null,
+        "type": "java.lang.String[]"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "com.connectrpc.http.Zx"
+    ],
+    "internal": "burp/Zmll",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [],
+        "code_bytes": 53,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zw6a;Lburp/Zu89;Lburp/Zm5z;Lburp/Zcx8;Lburp/Zbq_;Lnet/portswigger/opentelemetry/utils/OpenTelemetryReporter;)V",
+        "max_locals": 7,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "<init>(burp.Zw6a, burp.Zu89, burp.Zm5z, burp.Zcx8, burp.Zbq_, net.portswigger.opentelemetry.utils.OpenTelemetryReporter)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 56,
+        "deprecated": false,
+        "descriptor": "(Lcom/connectrpc/http/Zm;Lkotlin/jvm/functions/Function1;)Lkotlin/jvm/functions/Function0;",
+        "max_locals": 5,
+        "max_stack": 3,
+        "name": "Zr",
+        "signature": "public kotlin.jvm.functions.Function0 Zr(com.connectrpc.http.Zm, kotlin.jvm.functions.Function1)",
+        "signature_attr": "(Lcom/connectrpc/http/Zm;Lkotlin/jvm/functions/Function1<-Lcom/connectrpc/http/Zh;Lkotlin/Unit;>;)Lkotlin/jvm/functions/Function0<Lkotlin/Unit;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 207,
+        "deprecated": false,
+        "descriptor": "(Lcom/connectrpc/http/Zm;)Lcom/connectrpc/http/Zh;",
+        "max_locals": 8,
+        "max_stack": 7,
+        "name": "ZX",
+        "signature": "private com.connectrpc.http.Zh ZX(com.connectrpc.http.Zm)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 2
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 81,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/List;",
+        "max_locals": 2,
+        "max_stack": 5,
+        "name": "ZZ",
+        "signature": "private java.util.List ZZ()",
+        "signature_attr": "()Ljava/util/List<Lburp/Zcy0;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 37,
+        "deprecated": false,
+        "descriptor": "()Lio/opentelemetry/api/baggage/Baggage;",
+        "max_locals": 1,
+        "max_stack": 4,
+        "name": "Za",
+        "signature": "private io.opentelemetry.api.baggage.Baggage Za()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 65,
+        "deprecated": false,
+        "descriptor": "(Lcom/connectrpc/http/Zm;)Ljava/util/List;",
+        "max_locals": 2,
+        "max_stack": 5,
+        "name": "Zo",
+        "signature": "private static java.util.List Zo(com.connectrpc.http.Zm)",
+        "signature_attr": "(Lcom/connectrpc/http/Zm;)Ljava/util/List<Lburp/Zcy0;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 65,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zbsg;)Ljava/util/Map;",
+        "max_locals": 2,
+        "max_stack": 4,
+        "name": "ZJ",
+        "signature": "private java.util.Map ZJ(burp.Zbsg)",
+        "signature_attr": "(Lburp/Zbsg;)Ljava/util/Map<Ljava/lang/String;Ljava/util/List<Ljava/lang/String;>;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 37,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Throwable;)Lcom/connectrpc/http/Zh;",
+        "max_locals": 1,
+        "max_stack": 12,
+        "name": "Zy",
+        "signature": "private static com.connectrpc.http.Zh Zy(java.lang.Throwable)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 7,
+        "deprecated": false,
+        "descriptor": "([Ljava/lang/String;)Ljava/lang/String;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "lambda$getResponseHeaders$8",
+        "signature": "private static java.lang.String lambda$getResponseHeaders$8(java.lang.String[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "([Ljava/lang/String;)Ljava/lang/String;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "lambda$getResponseHeaders$7",
+        "signature": "private static java.lang.String lambda$getResponseHeaders$7(java.lang.String[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "([Ljava/lang/String;)Z",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "lambda$getResponseHeaders$6",
+        "signature": "private static boolean lambda$getResponseHeaders$6(java.lang.String[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 8,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)[Ljava/lang/String;",
+        "max_locals": 1,
+        "max_stack": 3,
+        "name": "lambda$getResponseHeaders$5",
+        "signature": "private static java.lang.String[] lambda$getResponseHeaders$5(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 26,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/Map$Entry;)Ljava/util/stream/Stream;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "lambda$getRequestHeaders$4",
+        "signature": "private static java.util.stream.Stream lambda$getRequestHeaders$4(java.util.Map$Entry)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 18,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/Map$Entry;Ljava/lang/String;)Lburp/Zcy0;",
+        "max_locals": 2,
+        "max_stack": 4,
+        "name": "lambda$getRequestHeaders$3",
+        "signature": "private static burp.Zcy0 lambda$getRequestHeaders$3(java.util.Map$Entry, java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 16,
+        "deprecated": false,
+        "descriptor": "(Lnet/portswigger/opentelemetry/utils/RequestHeader;)Lburp/Zcy0;",
+        "max_locals": 1,
+        "max_stack": 4,
+        "name": "lambda$getCustomHeaders$2",
+        "signature": "private static burp.Zcy0 lambda$getCustomHeaders$2(net.portswigger.opentelemetry.utils.RequestHeader)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/concurrent/CompletableFuture;)Lkotlin/Unit;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "lambda$unary$1",
+        "signature": "private static kotlin.Unit lambda$unary$1(java.util.concurrent.CompletableFuture)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 61,
+        "deprecated": false,
+        "descriptor": "(Lio/opentelemetry/context/Context;Lcom/connectrpc/http/Zm;)Lcom/connectrpc/http/Zh;",
+        "max_locals": 6,
+        "max_stack": 2,
+        "name": "lambda$unary$0",
+        "signature": "private com.connectrpc.http.Zh lambda$unary$0(io.opentelemetry.context.Context, com.connectrpc.http.Zm)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 3
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 2,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Throwable;)Ljava/lang/Throwable;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "a",
+        "signature": "private static java.lang.Throwable a(java.lang.Throwable)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 301,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 7,
+        "max_stack": 10,
+        "name": "<clinit>",
+        "signature": "static <clinit>()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 2620,
+        "deprecated": false,
+        "descriptor": "(II)Ljava/lang/String;",
+        "max_locals": 9,
+        "max_stack": 5,
+        "name": "a",
+        "signature": "private static java.lang.String a(int, int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zmll",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zmll (Java 21) extends Object: 9 fields, 20 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zmll"
+    }
+  ],
+  "links": []
+}

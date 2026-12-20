@@ -1,0 +1,345 @@
+{
+  "id": "ev_1343170643c4ccb45e5f7b4c18d5242dbab9bd02d2f5e637f3ad42c9e21591e2",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zw4j",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zw4j.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[Ljava/lang/String;",
+        "name": "a",
+        "signature": null,
+        "type": "java.lang.String[]"
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[Ljava/lang/String;",
+        "name": "b",
+        "signature": null,
+        "type": "java.lang.String[]"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [],
+    "internal": "burp/Zw4j",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 380,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zwk8;Lburp/Zb4_;)Lburp/Zruk;",
+        "max_locals": 17,
+        "max_stack": 12,
+        "name": "Zx",
+        "signature": "public static burp.Zruk Zx(burp.Zwk8, burp.Zb4_)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 401,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zwk8;Lburp/Zb4_;)Lburp/Zruk;",
+        "max_locals": 18,
+        "max_stack": 12,
+        "name": "ZW",
+        "signature": "public static burp.Zruk ZW(burp.Zwk8, burp.Zb4_)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 407,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zx6f;Lburp/Zb4_;)Lburp/Zruk;",
+        "max_locals": 19,
+        "max_stack": 12,
+        "name": "Zp",
+        "signature": "public static burp.Zruk Zp(burp.Zx6f, burp.Zb4_)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 26,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zu58;Ljava/lang/String;)Lburp/Zi5v;",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "ZP",
+        "signature": "private static burp.Zi5v ZP(burp.Zu58, java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 30,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/function/Predicate;Ljavax/swing/table/TableColumnModel;Ljava/lang/Runnable;)Lburp/Zcpq;",
+        "max_locals": 4,
+        "max_stack": 6,
+        "name": "ZN",
+        "signature": "private static burp.Zcpq ZN(java.util.function.Predicate, javax.swing.table.TableColumnModel, java.lang.Runnable)",
+        "signature_attr": "(Ljava/util/function/Predicate<Ljava/lang/Integer;>;Ljavax/swing/table/TableColumnModel;Ljava/lang/Runnable;)Lburp/Zcpq;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 109,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zrt1;Lburp/Zu51;Lburp/Zrt1;Lburp/Zrt1;Ljava/lang/Integer;)Z",
+        "max_locals": 6,
+        "max_stack": 3,
+        "name": "lambda$widgetPanel$8",
+        "signature": "private static boolean lambda$widgetPanel$8(burp.Zrt1, burp.Zu51, burp.Zrt1, burp.Zrt1, java.lang.Integer)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 70,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Integer;Ljavax/swing/table/TableModel;)Lcom/formdev/flatlaf/extras/components/FlatTriStateCheckBox$State;",
+        "max_locals": 3,
+        "max_stack": 1,
+        "name": "lambda$widgetPanel$7",
+        "signature": "private static com.formdev.flatlaf.extras.components.FlatTriStateCheckBox$State lambda$widgetPanel$7(java.lang.Integer, javax.swing.table.TableModel)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 75,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zu51;Ljava/lang/Integer;Ljava/lang/Integer;)Ljava/lang/Boolean;",
+        "max_locals": 4,
+        "max_stack": 2,
+        "name": "lambda$widgetPanel$6",
+        "signature": "private static java.lang.Boolean lambda$widgetPanel$6(burp.Zu51, java.lang.Integer, java.lang.Integer)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 84,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zrt1;Lburp/Zu5r;Lburp/Zrt1;Ljava/lang/Integer;)Z",
+        "max_locals": 5,
+        "max_stack": 3,
+        "name": "lambda$responseViewPanel$5",
+        "signature": "private static boolean lambda$responseViewPanel$5(burp.Zrt1, burp.Zu5r, burp.Zrt1, java.lang.Integer)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 60,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Integer;Ljavax/swing/table/TableModel;)Lcom/formdev/flatlaf/extras/components/FlatTriStateCheckBox$State;",
+        "max_locals": 3,
+        "max_stack": 1,
+        "name": "lambda$responseViewPanel$4",
+        "signature": "private static com.formdev.flatlaf.extras.components.FlatTriStateCheckBox$State lambda$responseViewPanel$4(java.lang.Integer, javax.swing.table.TableModel)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 63,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zu5r;Ljava/lang/Integer;Ljava/lang/Integer;)Ljava/lang/Boolean;",
+        "max_locals": 4,
+        "max_stack": 2,
+        "name": "lambda$responseViewPanel$3",
+        "signature": "private static java.lang.Boolean lambda$responseViewPanel$3(burp.Zu5r, java.lang.Integer, java.lang.Integer)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 84,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zrt1;Lburp/Zu56;Lburp/Zrt1;Ljava/lang/Integer;)Z",
+        "max_locals": 5,
+        "max_stack": 3,
+        "name": "lambda$requestViewPanel$2",
+        "signature": "private static boolean lambda$requestViewPanel$2(burp.Zrt1, burp.Zu56, burp.Zrt1, java.lang.Integer)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 60,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Integer;Ljavax/swing/table/TableModel;)Lcom/formdev/flatlaf/extras/components/FlatTriStateCheckBox$State;",
+        "max_locals": 3,
+        "max_stack": 1,
+        "name": "lambda$requestViewPanel$1",
+        "signature": "private static com.formdev.flatlaf.extras.components.FlatTriStateCheckBox$State lambda$requestViewPanel$1(java.lang.Integer, javax.swing.table.TableModel)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 63,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zu56;Ljava/lang/Integer;Ljava/lang/Integer;)Ljava/lang/Boolean;",
+        "max_locals": 4,
+        "max_stack": 2,
+        "name": "lambda$requestViewPanel$0",
+        "signature": "private static java.lang.Boolean lambda$requestViewPanel$0(burp.Zu56, java.lang.Integer, java.lang.Integer)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 301,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 7,
+        "max_stack": 10,
+        "name": "<clinit>",
+        "signature": "static <clinit>()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 2620,
+        "deprecated": false,
+        "descriptor": "(II)Ljava/lang/String;",
+        "max_locals": 9,
+        "max_stack": 5,
+        "name": "a",
+        "signature": "private static java.lang.String a(int, int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zw4j",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zw4j (Java 21) extends Object: 2 fields, 16 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zw4j"
+    }
+  ],
+  "links": []
+}

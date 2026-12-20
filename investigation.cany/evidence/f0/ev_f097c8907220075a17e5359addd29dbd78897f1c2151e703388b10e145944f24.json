@@ -1,0 +1,97 @@
+{
+  "id": "ev_f097c8907220075a17e5359addd29dbd78897f1c2151e703388b10e145944f24",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_method_show",
+  "params": {
+    "class_name": "burp.Zpu3",
+    "decompile": false,
+    "descriptor": null,
+    "limit": 5,
+    "method_name": "ZF",
+    "offset": 0,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "static"
+    ],
+    "class": "burp.Zpu3",
+    "descriptor": "(BIIID)Z",
+    "entry": "burp/Zpu3.class",
+    "exception_table": [],
+    "instructions": [
+      {
+        "len": 1,
+        "offset": "0000",
+        "opcode": "0x1a",
+        "text": "iload_0"
+      },
+      {
+        "len": 31,
+        "offset": "0001",
+        "opcode": "0xaa",
+        "text": "tableswitch  # default -> 450; 11 -> 32, 12 -> 450, 13 -> 75, 14 -> 407"
+      },
+      {
+        "len": 1,
+        "offset": "0020",
+        "opcode": "0x1c",
+        "text": "iload_2"
+      },
+      {
+        "len": 3,
+        "offset": "0021",
+        "opcode": "0x11",
+        "text": "sipush 20000"
+      },
+      {
+        "len": 3,
+        "offset": "0024",
+        "opcode": "0xa0",
+        "text": "if_icmpne 59"
+      }
+    ],
+    "instructions_total": 196,
+    "listing": "0000: iload_0\n0001: tableswitch  # default -> 450; 11 -> 32, 12 -> 450, 13 -> 75, 14 -> 407\n0020: iload_2\n0021: sipush 20000\n0024: if_icmpne 59",
+    "max_locals": 6,
+    "max_stack": 4,
+    "method": "burp.Zpu3.ZF(BIIID)Z",
+    "overloads": [
+      "(BIIID)Z"
+    ],
+    "pseudo_java": null,
+    "signature": "static boolean ZF(byte, int, int, int, double)",
+    "throws": []
+  },
+  "summary": "burp.Zpu3.ZF(BIIID)Z (burp/Zpu3.class): 196 instructions.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "partial",
+    "examined": 5,
+    "total": 196,
+    "next_offset": 5
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "method",
+      "value": "burp.Zpu3.ZF(BIIID)Z"
+    }
+  ],
+  "links": []
+}

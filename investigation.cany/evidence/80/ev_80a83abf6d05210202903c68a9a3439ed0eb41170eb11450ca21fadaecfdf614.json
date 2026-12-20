@@ -1,0 +1,192 @@
+{
+  "id": "ev_80a83abf6d05210202903c68a9a3439ed0eb41170eb11450ca21fadaecfdf614",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_users_find",
+  "params": {
+    "class_name": "net.portswigger.Zr",
+    "limit": 40,
+    "method_name": null,
+    "offset": 0,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "callers": 16,
+    "class": "net/portswigger/Zr",
+    "defined_in": "net/portswigger/Zr.class",
+    "method_name": null,
+    "references": [
+      {
+        "caller": "burp.Zu0.<init>:()V",
+        "entry": "burp/Zu0.class",
+        "instruction": "invokespecial",
+        "kind": "method",
+        "offset": "0001",
+        "target": "net.portswigger.Zr.<init>:()V"
+      },
+      {
+        "caller": "burp.Zu0.<init>:(Ljava/lang/Throwable;)V",
+        "entry": "burp/Zu0.class",
+        "instruction": "invokespecial",
+        "kind": "method",
+        "offset": "0002",
+        "target": "net.portswigger.Zr.<init>:(Ljava/lang/Throwable;)V"
+      },
+      {
+        "caller": "burp.Zuo.<init>:()V",
+        "entry": "burp/Zuo.class",
+        "instruction": "invokespecial",
+        "kind": "method",
+        "offset": "0001",
+        "target": "net.portswigger.Zr.<init>:()V"
+      },
+      {
+        "caller": "burp.Zuo.<init>:(Ljava/lang/String;)V",
+        "entry": "burp/Zuo.class",
+        "instruction": "invokespecial",
+        "kind": "method",
+        "offset": "0002",
+        "target": "net.portswigger.Zr.<init>:(Ljava/lang/String;)V"
+      },
+      {
+        "caller": "burp.Zuo.<init>:(Ljava/lang/Throwable;)V",
+        "entry": "burp/Zuo.class",
+        "instruction": "invokespecial",
+        "kind": "method",
+        "offset": "0002",
+        "target": "net.portswigger.Zr.<init>:(Ljava/lang/Throwable;)V"
+      },
+      {
+        "caller": "net.portswigger.Zk.<init>:()V",
+        "entry": "net/portswigger/Zk.class",
+        "instruction": "invokespecial",
+        "kind": "method",
+        "offset": "0001",
+        "target": "net.portswigger.Zr.<init>:()V"
+      },
+      {
+        "caller": "net.portswigger.Zk.<init>:(Ljava/lang/String;Ljava/lang/Throwable;)V",
+        "entry": "net/portswigger/Zk.class",
+        "instruction": "invokespecial",
+        "kind": "method",
+        "offset": "0003",
+        "target": "net.portswigger.Zr.<init>:(Ljava/lang/String;Ljava/lang/Throwable;)V"
+      },
+      {
+        "caller": "net.portswigger.Zk.<init>:(Ljava/lang/Throwable;)V",
+        "entry": "net/portswigger/Zk.class",
+        "instruction": "invokespecial",
+        "kind": "method",
+        "offset": "0002",
+        "target": "net.portswigger.Zr.<init>:(Ljava/lang/Throwable;)V"
+      },
+      {
+        "caller": "net.portswigger.Zm.<init>:(Ljava/lang/String;)V",
+        "entry": "net/portswigger/Zm.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0000",
+        "target": "net.portswigger.Zr.Zk:()Z"
+      },
+      {
+        "caller": "net.portswigger.Zr.ZS:(Z)V",
+        "entry": "net/portswigger/Zr.class",
+        "instruction": "putstatic",
+        "kind": "field",
+        "offset": "0001",
+        "target": "net.portswigger.Zr.Z_:boolean"
+      },
+      {
+        "caller": "net.portswigger.Zr.Zk:()Z",
+        "entry": "net/portswigger/Zr.class",
+        "instruction": "getstatic",
+        "kind": "field",
+        "offset": "0000",
+        "target": "net.portswigger.Zr.Z_:boolean"
+      },
+      {
+        "caller": "net.portswigger.Zr.ZM:()Z",
+        "entry": "net/portswigger/Zr.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0000",
+        "target": "net.portswigger.Zr.Zk:()Z"
+      },
+      {
+        "caller": "net.portswigger.Zr.<clinit>:()V",
+        "entry": "net/portswigger/Zr.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0000",
+        "target": "net.portswigger.Zr.Zk:()Z"
+      },
+      {
+        "caller": "net.portswigger.Zr.<clinit>:()V",
+        "entry": "net/portswigger/Zr.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0007",
+        "target": "net.portswigger.Zr.ZS:(Z)V"
+      },
+      {
+        "caller": "net.portswigger.Zt.<init>:()V",
+        "entry": "net/portswigger/Zt.class",
+        "instruction": "invokespecial",
+        "kind": "method",
+        "offset": "0001",
+        "target": "net.portswigger.Zr.<init>:()V"
+      },
+      {
+        "caller": "net.portswigger.Zt.<init>:(Ljava/lang/String;)V",
+        "entry": "net/portswigger/Zt.class",
+        "instruction": "invokespecial",
+        "kind": "method",
+        "offset": "0002",
+        "target": "net.portswigger.Zr.<init>:(Ljava/lang/String;)V"
+      },
+      {
+        "caller": "net.portswigger.Zt.<init>:(Ljava/lang/Throwable;)V",
+        "entry": "net/portswigger/Zt.class",
+        "instruction": "invokespecial",
+        "kind": "method",
+        "offset": "0002",
+        "target": "net.portswigger.Zr.<init>:(Ljava/lang/Throwable;)V"
+      }
+    ],
+    "references_total": 17
+  },
+  "summary": "17 reference(s) to net.portswigger.Zr from 16 method(s) across 54849 class(es); defined in net/portswigger/Zr.class.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [
+    {
+      "code": "static_references_only",
+      "message": "Only direct bytecode references are found; reflection, invokedynamic bootstrap targets, service loaders and names built at run time are not."
+    }
+  ],
+  "coverage": {
+    "status": "complete",
+    "examined": 17,
+    "total": 17
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "net/portswigger/Zr"
+    }
+  ],
+  "links": []
+}

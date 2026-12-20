@@ -1,0 +1,192 @@
+{
+  "id": "ev_6803a0c0c17167455ed7780781ed6143354d289f95059edeaec481355013dcf4",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zb9_",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [],
+    "annotations": [],
+    "entry": "burp/Zb9_.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Ljava/lang/String;",
+        "name": "ZT",
+        "signature": null,
+        "type": "java.lang.String"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Ljava/util/List;",
+        "name": "Zz",
+        "signature": "Ljava/util/List<Lburp/api/montoya/ui/menu/MenuItem;>;",
+        "type": "java.util.List"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.ui.menu.Menu"
+    ],
+    "internal": "burp/Zb9_",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Ljava/util/List;)V",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "<init>(java.lang.String, java.util.List)",
+        "signature_attr": "(Ljava/lang/String;Ljava/util/List<Lburp/api/montoya/ui/menu/MenuItem;>;)V",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Ljava/lang/String;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "caption",
+        "signature": "public java.lang.String caption()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/List;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "menuItems",
+        "signature": "public java.util.List menuItems()",
+        "signature_attr": "()Ljava/util/List<Lburp/api/montoya/ui/menu/MenuItem;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 13,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Lburp/api/montoya/ui/menu/Menu;",
+        "max_locals": 2,
+        "max_stack": 4,
+        "name": "withCaption",
+        "signature": "public burp.api.montoya.ui.menu.Menu withCaption(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "varargs"
+        ],
+        "code_bytes": 16,
+        "deprecated": false,
+        "descriptor": "([Lburp/api/montoya/ui/menu/MenuItem;)Lburp/api/montoya/ui/menu/Menu;",
+        "max_locals": 2,
+        "max_stack": 4,
+        "name": "withMenuItems",
+        "signature": "public varargs burp.api.montoya.ui.menu.Menu withMenuItems(burp.api.montoya.ui.menu.MenuItem[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 13,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/List;)Lburp/api/montoya/ui/menu/Menu;",
+        "max_locals": 2,
+        "max_stack": 4,
+        "name": "withMenuItems",
+        "signature": "public burp.api.montoya.ui.menu.Menu withMenuItems(java.util.List)",
+        "signature_attr": "(Ljava/util/List<Lburp/api/montoya/ui/menu/MenuItem;>;)Lburp/api/montoya/ui/menu/Menu;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Lburp/api/montoya/ui/menu/Menu;",
+        "max_locals": 1,
+        "max_stack": 4,
+        "name": "Zx",
+        "signature": "static burp.api.montoya.ui.menu.Menu Zx(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zb9_",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zb9_ (Java 21) extends Object: 2 fields, 7 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zb9_"
+    }
+  ],
+  "links": []
+}
