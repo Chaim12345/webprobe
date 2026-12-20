@@ -1,0 +1,53 @@
+{
+  "id": "ev_a1bf91df49e2169c5239b914550efb81e649144e84e95011d87753615bb0856a",
+  "subject": {
+    "kind": "text",
+    "sha256": "0137d7fce75c9af84cd7836bbe590b08c31828c14521d7f60a12377b5be63962",
+    "name": "burp-organizer-observed.txt"
+  },
+  "operation": "core_text_read",
+  "params": {
+    "limit": 200,
+    "offset": 0,
+    "path": "/var/tmp/wt-r19doc/qa/r19-2026-12-09/burp-organizer-observed.txt"
+  },
+  "result": {
+    "cut_lines": [],
+    "encoding": "utf8",
+    "file_size": 2115,
+    "lines": 8,
+    "more": false,
+    "offset": 0,
+    "path": "/var/tmp/wt-r19doc/qa/r19-2026-12-09/burp-organizer-observed.txt",
+    "replaced_sequences": 0,
+    "text": "Burp Suite Professional v2026.7.3, isolated profile, Xvfb :92, 2026-12-09.\n\n1. Proxy > HTTP history, two rows, Ctrl+O each: Organizer > Inbox lists both (columns #, Time, Status, Tool, Method, Host, Path, Query, Param count, Status code, Length, Notes); Status \"New\" with an arrow icon, Tool \"Proxy\". Shot o01.\n2. Item context menu: header URL; Move to..., Copy to..., Add notes, Status >, Highlight >, Delete item; Add to scope; Scan, Passive scan selected message, Active scan selected message; Send to Intruder (Ctrl+I), Repeater (Ctrl+R), Sequencer, Comparer (request), Comparer (response), Organizer (Ctrl+O); Open response in browser; Request in browser >; Copy URL; Copy as curl command (bash); Export as CSV; Organizer documentation. Shot o02.\n3. Highlight > : no colour plus nine colours (red, orange, yellow, green, cyan, blue, pink, magenta, grey), each swatch labelled with the item's host. Yellow colours the whole row. Shots o03, o04.\n4. Delete item (context menu, single item): removed at once, no confirmation dialog. Shot o04.\n5. Copy to... > : \"New collection\" and the existing collections (Inbox). New collection opens \"Copy item to new collection\" (Enter the new collection name; default \"New collection\"; checkbox \"Share this collection\"; Cancel / Create). Created \"r19 copies\": it appears under Collections with an orange dot (unseen items); the item stays in Inbox. Shots o05, o06, o07.\n6. Filter settings bar opens \"Organizer filter\": Filter by request type (in-scope only, hide items without responses, only parameterized), MIME type, status code (2xx-5xx), tool (Target, Proxy, Scanner, Intruder, Repeater, Sequencer, Logger, Burp AI, Burp AT, Extensions), search term (Regex, Case sensitive, Negative search), file extension (Show only / Hide lists), annotation (only items with notes, only highlighted items), status (New, In progress, Postponed, Ignored, Done); Show all, Hide all, Revert changes, Cancel, Apply. Shot o08. Applying with \"New\" unchecked was not confirmed (the bar still read \"Showing all items\"; the click probably missed), so filter effect is NOT recorded as observed.\n",
+    "total_lines": 8
+  },
+  "summary": "burp-organizer-observed.txt: lines 1–8 of 8 (UTF-8).",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [
+    {
+      "code": "text_as_stored",
+      "message": "The file is read as text as it is stored: nothing is run, rendered or formatted, and text a program builds or downloads while it runs isn't here."
+    }
+  ],
+  "coverage": {
+    "status": "complete",
+    "examined": 8,
+    "total": 8
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/var/tmp/wt-r19doc/qa/r19-2026-12-09/burp-organizer-observed.txt"
+    }
+  ],
+  "links": []
+}

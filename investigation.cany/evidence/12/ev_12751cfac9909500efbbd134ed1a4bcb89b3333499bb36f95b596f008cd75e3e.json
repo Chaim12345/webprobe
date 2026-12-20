@@ -1,0 +1,705 @@
+{
+  "id": "ev_12751cfac9909500efbbd134ed1a4bcb89b3333499bb36f95b596f008cd75e3e",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zedh",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zedh.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Ljava/util/List;",
+        "name": "Zp",
+        "signature": "Ljava/util/List<Lburp/api/montoya/utilities/json/JsonNode;>;",
+        "type": "java.util.List"
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Ljava/lang/String;",
+        "name": "c",
+        "signature": null,
+        "type": "java.lang.String"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.utilities.json.JsonArrayNode"
+    ],
+    "internal": "burp/Zedh",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/List;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "<init>(java.util.List)",
+        "signature_attr": "(Ljava/util/List<Lburp/api/montoya/utilities/json/JsonNode;>;)V",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/List;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "getValue",
+        "signature": "public java.util.List getValue()",
+        "signature_attr": "()Ljava/util/List<Lburp/api/montoya/utilities/json/JsonNode;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/List;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "asList",
+        "signature": "public java.util.List asList()",
+        "signature_attr": "()Ljava/util/List<Lburp/api/montoya/utilities/json/JsonNode;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/utilities/json/JsonNode;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "add",
+        "signature": "public void add(burp.api.montoya.utilities.json.JsonNode)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 34,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)V",
+        "max_locals": 2,
+        "max_stack": 3,
+        "name": "addString",
+        "signature": "public void addString(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "(Z)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "addBoolean",
+        "signature": "public void addBoolean(boolean)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 18,
+        "deprecated": false,
+        "descriptor": "(J)V",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "addNumber",
+        "signature": "public void addNumber(long)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 18,
+        "deprecated": false,
+        "descriptor": "(D)V",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "addNumber",
+        "signature": "public void addNumber(double)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Number;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "addNumber",
+        "signature": "public void addNumber(java.lang.Number)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 14,
+        "deprecated": false,
+        "descriptor": "(I)Lburp/api/montoya/utilities/json/JsonNode;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "get",
+        "signature": "public burp.api.montoya.utilities.json.JsonNode get(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 38,
+        "deprecated": false,
+        "descriptor": "(I)Ljava/lang/String;",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "getString",
+        "signature": "public java.lang.String getString(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 38,
+        "deprecated": false,
+        "descriptor": "(I)Ljava/lang/Boolean;",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "getBoolean",
+        "signature": "public java.lang.Boolean getBoolean(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 38,
+        "deprecated": false,
+        "descriptor": "(I)Ljava/lang/Long;",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "getLong",
+        "signature": "public java.lang.Long getLong(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 38,
+        "deprecated": false,
+        "descriptor": "(I)Ljava/lang/Double;",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "getDouble",
+        "signature": "public java.lang.Double getDouble(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 38,
+        "deprecated": false,
+        "descriptor": "(I)Ljava/lang/Number;",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "getNumber",
+        "signature": "public java.lang.Number getNumber(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(I)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "remove",
+        "signature": "public void remove(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 2,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/utilities/json/JsonArrayNode;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "asArray",
+        "signature": "public burp.api.montoya.utilities.json.JsonArrayNode asArray()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [],
+        "code_bytes": 4,
+        "deprecated": false,
+        "descriptor": "()Lburp/Ze67;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "Zp",
+        "signature": "burp.Ze67 Zp()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 56,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Object;)Z",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "equals",
+        "signature": "public boolean equals(java.lang.Object)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 3
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 8,
+        "deprecated": false,
+        "descriptor": "()I",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "hashCode",
+        "signature": "public int hashCode()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/utilities/json/JsonArrayNode;",
+        "max_locals": 0,
+        "max_stack": 4,
+        "name": "ZT",
+        "signature": "public static burp.api.montoya.utilities.json.JsonArrayNode ZT()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 16,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/List;)Lburp/api/montoya/utilities/json/JsonArrayNode;",
+        "max_locals": 1,
+        "max_stack": 5,
+        "name": "Zf",
+        "signature": "public static burp.api.montoya.utilities.json.JsonArrayNode Zf(java.util.List)",
+        "signature_attr": "(Ljava/util/List<+Lburp/api/montoya/utilities/json/JsonNode;>;)Lburp/api/montoya/utilities/json/JsonArrayNode;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static",
+          "varargs"
+        ],
+        "code_bytes": 19,
+        "deprecated": false,
+        "descriptor": "([Lburp/api/montoya/utilities/json/JsonNode;)Lburp/api/montoya/utilities/json/JsonArrayNode;",
+        "max_locals": 1,
+        "max_stack": 5,
+        "name": "ZH",
+        "signature": "public static varargs burp.api.montoya.utilities.json.JsonArrayNode ZH(burp.api.montoya.utilities.json.JsonNode[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "bridge",
+          "synthetic"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/utilities/json/JsonObjectNode;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "asObject",
+        "signature": "public bridge synthetic burp.api.montoya.utilities.json.JsonObjectNode asObject()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "bridge",
+          "synthetic"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Ljava/lang/Double;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "asDouble",
+        "signature": "public bridge synthetic java.lang.Double asDouble()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "bridge",
+          "synthetic"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Ljava/lang/Long;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "asLong",
+        "signature": "public bridge synthetic java.lang.Long asLong()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "bridge",
+          "synthetic"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Ljava/lang/Number;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "asNumber",
+        "signature": "public bridge synthetic java.lang.Number asNumber()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "bridge",
+          "synthetic"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Ljava/lang/String;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "asString",
+        "signature": "public bridge synthetic java.lang.String asString()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "bridge",
+          "synthetic"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Ljava/lang/Boolean;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "asBoolean",
+        "signature": "public bridge synthetic java.lang.Boolean asBoolean()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "bridge",
+          "synthetic"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Z",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "isNull",
+        "signature": "public bridge synthetic boolean isNull()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "bridge",
+          "synthetic"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Z",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "isBoolean",
+        "signature": "public bridge synthetic boolean isBoolean()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "bridge",
+          "synthetic"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Z",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "isNumber",
+        "signature": "public bridge synthetic boolean isNumber()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "bridge",
+          "synthetic"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Z",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "isString",
+        "signature": "public bridge synthetic boolean isString()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "bridge",
+          "synthetic"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Z",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "isObject",
+        "signature": "public bridge synthetic boolean isObject()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "bridge",
+          "synthetic"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Z",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "isArray",
+        "signature": "public bridge synthetic boolean isArray()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "bridge",
+          "synthetic"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Ljava/lang/String;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "toJsonString",
+        "signature": "public bridge synthetic java.lang.String toJsonString()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "bridge",
+          "synthetic"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Ljava/lang/Object;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "getValue",
+        "signature": "public bridge synthetic java.lang.Object getValue()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 2,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/NullPointerException;)Ljava/lang/NullPointerException;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "a",
+        "signature": "private static java.lang.NullPointerException a(java.lang.NullPointerException)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 155,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 1,
+        "max_stack": 10,
+        "name": "<clinit>",
+        "signature": "static <clinit>()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zedh",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "burp.Zedm",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zedh (Java 21) extends burp.Zedm: 2 fields, 39 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zedh"
+    }
+  ],
+  "links": []
+}

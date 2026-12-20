@@ -1,0 +1,113 @@
+{
+  "id": "ev_f3350ed41b2568e55afc733946440af5a41e0b0315c48f4be4b4f4c9ae766e14",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zeke",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public",
+      "interface",
+      "abstract"
+    ],
+    "annotations": [],
+    "entry": "burp/Zeke.class",
+    "fields": [],
+    "inner_classes": [],
+    "interfaces": [],
+    "internal": "burp/Zeke",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public",
+          "abstract"
+        ],
+        "code_bytes": null,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zu89;)Lburp/Zfw3;",
+        "max_locals": null,
+        "max_stack": null,
+        "name": "Zs",
+        "signature": "public abstract burp.Zfw3 Zs(burp.Zu89)",
+        "signature_attr": "(Lburp/Zu89;)TT;",
+        "throws": [],
+        "try_blocks": null
+      },
+      {
+        "access": [
+          "public",
+          "abstract"
+        ],
+        "code_bytes": null,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zcv6;Lburp/Zfw3;)V",
+        "max_locals": null,
+        "max_stack": null,
+        "name": "Zt",
+        "signature": "public abstract void Zt(burp.Zcv6, burp.Zfw3)",
+        "signature_attr": "(Lburp/Zcv6;TT;)V",
+        "throws": [],
+        "try_blocks": null
+      },
+      {
+        "access": [
+          "public",
+          "abstract"
+        ],
+        "code_bytes": null,
+        "deprecated": false,
+        "descriptor": "()Lburp/Ze48;",
+        "max_locals": null,
+        "max_stack": null,
+        "name": "ZI",
+        "signature": "public abstract burp.Ze48 ZI()",
+        "signature_attr": "()Lburp/Ze48<TT;>;",
+        "throws": [],
+        "try_blocks": null
+      }
+    ],
+    "name": "burp.Zeke",
+    "pseudo_java": null,
+    "signature": "<T::Lburp/Zfw3;>Ljava/lang/Object;",
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zeke (Java 21) extends Object: 0 fields, 3 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zeke"
+    }
+  ],
+  "links": []
+}

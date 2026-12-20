@@ -1,0 +1,135 @@
+{
+  "id": "ev_108711a6d23e0f0c02df64541cc69082944ac581a955db556d1d28d8ce3b6a35",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zen3",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zen3.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/IHttpListener;",
+        "name": "ZW",
+        "signature": null,
+        "type": "burp.IHttpListener"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zbvw;",
+        "name": "ZZ",
+        "signature": null,
+        "type": "burp.Zbvw"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.http.handler.HttpHandler"
+    ],
+    "internal": "burp/Zen3",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "(Lburp/IHttpListener;Lburp/Zbvw;)V",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "public <init>(burp.IHttpListener, burp.Zbvw)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 65,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/http/handler/HttpRequestToBeSent;)Lburp/api/montoya/http/handler/RequestToBeSentAction;",
+        "max_locals": 4,
+        "max_stack": 6,
+        "name": "handleHttpRequestToBeSent",
+        "signature": "public burp.api.montoya.http.handler.RequestToBeSentAction handleHttpRequestToBeSent(burp.api.montoya.http.handler.HttpRequestToBeSent)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 71,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/http/handler/HttpResponseReceived;)Lburp/api/montoya/http/handler/ResponseReceivedAction;",
+        "max_locals": 4,
+        "max_stack": 6,
+        "name": "handleHttpResponseReceived",
+        "signature": "public burp.api.montoya.http.handler.ResponseReceivedAction handleHttpResponseReceived(burp.api.montoya.http.handler.HttpResponseReceived)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zen3",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zen3 (Java 21) extends Object: 2 fields, 3 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zen3"
+    }
+  ],
+  "links": []
+}

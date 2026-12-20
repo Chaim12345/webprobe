@@ -1,0 +1,460 @@
+{
+  "id": "ev_452615c3aa98d4786087dfaf87308abd3d22974f6998be15f9e4496bfb310292",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zcv3",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public",
+      "abstract"
+    ],
+    "annotations": [],
+    "entry": "burp/Zcv3.class",
+    "fields": [
+      {
+        "access": [
+          "protected",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Ljava/lang/Object;",
+        "name": "Z_",
+        "signature": "TT;",
+        "type": "java.lang.Object"
+      },
+      {
+        "access": [
+          "protected",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Ljava/lang/String;",
+        "name": "Zu",
+        "signature": null,
+        "type": "java.lang.String"
+      },
+      {
+        "access": [
+          "protected",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Ljava/lang/String;",
+        "name": "ZA",
+        "signature": null,
+        "type": "java.lang.String"
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[Ljava/lang/String;",
+        "name": "a",
+        "signature": null,
+        "type": "java.lang.String[]"
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[Ljava/lang/String;",
+        "name": "b",
+        "signature": null,
+        "type": "java.lang.String[]"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.ui.settings.SettingsPanelSetting",
+      "burp.Zin5"
+    ],
+    "internal": "burp/Zcv3",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [],
+        "code_bytes": 44,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/Object;)V",
+        "max_locals": 4,
+        "max_stack": 4,
+        "name": "<init>",
+        "signature": "<init>(java.lang.String, java.lang.String, java.lang.Object)",
+        "signature_attr": "(Ljava/lang/String;Ljava/lang/String;TT;)V",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Ljava/lang/String;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "ZI",
+        "signature": "public java.lang.String ZI()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Ljava/lang/String;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "Zg",
+        "signature": "public java.lang.String Zg()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 17,
+        "deprecated": false,
+        "descriptor": "()Z",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "Zx",
+        "signature": "public boolean Zx()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Lburp/api/montoya/ui/settings/SettingsPanelSetting;",
+        "max_locals": 1,
+        "max_stack": 5,
+        "name": "Zt",
+        "signature": "public static burp.api.montoya.ui.settings.SettingsPanelSetting Zt(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 11,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Ljava/lang/String;)Lburp/api/montoya/ui/settings/SettingsPanelSetting;",
+        "max_locals": 2,
+        "max_stack": 5,
+        "name": "ZF",
+        "signature": "public static burp.api.montoya.ui.settings.SettingsPanelSetting ZF(java.lang.String, java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 14,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lburp/api/montoya/ui/settings/SettingsPanelSetting;",
+        "max_locals": 3,
+        "max_stack": 5,
+        "name": "ZV",
+        "signature": "public static burp.api.montoya.ui.settings.SettingsPanelSetting ZV(java.lang.String, java.lang.String, java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 11,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Lburp/api/montoya/ui/settings/SettingsPanelSetting;",
+        "max_locals": 1,
+        "max_stack": 5,
+        "name": "Zp",
+        "signature": "public static burp.api.montoya.ui.settings.SettingsPanelSetting Zp(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 11,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;I)Lburp/api/montoya/ui/settings/SettingsPanelSetting;",
+        "max_locals": 2,
+        "max_stack": 5,
+        "name": "Zx",
+        "signature": "public static burp.api.montoya.ui.settings.SettingsPanelSetting Zx(java.lang.String, int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 14,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Ljava/lang/String;I)Lburp/api/montoya/ui/settings/SettingsPanelSetting;",
+        "max_locals": 3,
+        "max_stack": 5,
+        "name": "Zt",
+        "signature": "public static burp.api.montoya.ui.settings.SettingsPanelSetting Zt(java.lang.String, java.lang.String, int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 11,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Lburp/api/montoya/ui/settings/SettingsPanelSetting;",
+        "max_locals": 1,
+        "max_stack": 5,
+        "name": "ZA",
+        "signature": "public static burp.api.montoya.ui.settings.SettingsPanelSetting ZA(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 11,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Z)Lburp/api/montoya/ui/settings/SettingsPanelSetting;",
+        "max_locals": 2,
+        "max_stack": 5,
+        "name": "ZF",
+        "signature": "public static burp.api.montoya.ui.settings.SettingsPanelSetting ZF(java.lang.String, boolean)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 14,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Ljava/lang/String;Z)Lburp/api/montoya/ui/settings/SettingsPanelSetting;",
+        "max_locals": 3,
+        "max_stack": 5,
+        "name": "ZQ",
+        "signature": "public static burp.api.montoya.ui.settings.SettingsPanelSetting ZQ(java.lang.String, java.lang.String, boolean)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static",
+          "varargs"
+        ],
+        "code_bytes": 72,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;[Ljava/lang/String;)Lburp/api/montoya/ui/settings/SettingsPanelSetting;",
+        "max_locals": 2,
+        "max_stack": 5,
+        "name": "Zv",
+        "signature": "public static varargs burp.api.montoya.ui.settings.SettingsPanelSetting Zv(java.lang.String, java.lang.String[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 3
+      },
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 8,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Ljava/util/List;Ljava/lang/String;)Lburp/api/montoya/ui/settings/SettingsPanelSetting;",
+        "max_locals": 3,
+        "max_stack": 4,
+        "name": "ZK",
+        "signature": "public static burp.api.montoya.ui.settings.SettingsPanelSetting ZK(java.lang.String, java.util.List, java.lang.String)",
+        "signature_attr": "(Ljava/lang/String;Ljava/util/List<Ljava/lang/String;>;Ljava/lang/String;)Lburp/api/montoya/ui/settings/SettingsPanelSetting;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 11,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/lang/String;)Lburp/api/montoya/ui/settings/SettingsPanelSetting;",
+        "max_locals": 4,
+        "max_stack": 4,
+        "name": "ZL",
+        "signature": "public static burp.api.montoya.ui.settings.SettingsPanelSetting ZL(java.lang.String, java.lang.String, java.util.List, java.lang.String)",
+        "signature_attr": "(Ljava/lang/String;Ljava/lang/String;Ljava/util/List<Ljava/lang/String;>;Ljava/lang/String;)Lburp/api/montoya/ui/settings/SettingsPanelSetting;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 110,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Ljava/lang/String;Ljava/util/List;Ljava/lang/String;)Lburp/api/montoya/ui/settings/SettingsPanelSetting;",
+        "max_locals": 4,
+        "max_stack": 6,
+        "name": "ZK",
+        "signature": "private static burp.api.montoya.ui.settings.SettingsPanelSetting ZK(java.lang.String, java.lang.String, java.util.List, java.lang.String)",
+        "signature_attr": "(Ljava/lang/String;Ljava/lang/String;Ljava/util/List<Ljava/lang/String;>;Ljava/lang/String;)Lburp/api/montoya/ui/settings/SettingsPanelSetting;",
+        "throws": [],
+        "try_blocks": 4
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 44,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Ljava/lang/String;",
+        "max_locals": 1,
+        "max_stack": 4,
+        "name": "ZM",
+        "signature": "private static java.lang.String ZM(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 2
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 2,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/IllegalArgumentException;)Ljava/lang/IllegalArgumentException;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "a",
+        "signature": "private static java.lang.IllegalArgumentException a(java.lang.IllegalArgumentException)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 301,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 7,
+        "max_stack": 10,
+        "name": "<clinit>",
+        "signature": "static <clinit>()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 2620,
+        "deprecated": false,
+        "descriptor": "(II)Ljava/lang/String;",
+        "max_locals": 9,
+        "max_stack": 5,
+        "name": "a",
+        "signature": "private static java.lang.String a(int, int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zcv3",
+    "pseudo_java": null,
+    "signature": "<T:Ljava/lang/Object;>Ljava/lang/Object;Lburp/api/montoya/ui/settings/SettingsPanelSetting;Lburp/Zin5;",
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zcv3 (Java 21) extends Object: 5 fields, 21 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zcv3"
+    }
+  ],
+  "links": []
+}

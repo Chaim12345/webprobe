@@ -1,0 +1,118 @@
+{
+  "id": "ev_58c2e6a38d22af56c3a593cc832b84b2fb11715ea5a3f8bfaa98605eee237a84",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zwiw",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [],
+    "annotations": [],
+    "entry": "burp/Zwiw.class",
+    "fields": [
+      {
+        "access": [
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/api/montoya/intruder/AttackConfiguration;",
+        "name": "Zi",
+        "signature": null,
+        "type": "burp.api.montoya.intruder.AttackConfiguration"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.IIntruderAttack"
+    ],
+    "internal": "burp/Zwiw",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/intruder/AttackConfiguration;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "<init>(burp.api.montoya.intruder.AttackConfiguration)",
+        "signature_attr": "()V",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 25,
+        "deprecated": false,
+        "descriptor": "()Lburp/IHttpService;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "getHttpService",
+        "signature": "public burp.IHttpService getHttpService()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 20,
+        "deprecated": false,
+        "descriptor": "()[B",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "getRequestTemplate",
+        "signature": "public byte[] getRequestTemplate()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zwiw",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zwiw (Java 21) extends Object: 1 fields, 3 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zwiw"
+    }
+  ],
+  "links": []
+}

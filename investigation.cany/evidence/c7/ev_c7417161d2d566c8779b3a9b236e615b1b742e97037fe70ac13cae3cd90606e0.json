@@ -1,0 +1,660 @@
+{
+  "id": "ev_c7417161d2d566c8779b3a9b236e615b1b742e97037fe70ac13cae3cd90606e0",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zs0a",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public",
+      "abstract"
+    ],
+    "annotations": [],
+    "entry": "burp/Zs0a.class",
+    "fields": [
+      {
+        "access": [
+          "protected",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zs6g;",
+        "name": "Ze",
+        "signature": "Lburp/Zs6g<TE;>;",
+        "type": "burp.Zs6g"
+      },
+      {
+        "access": [
+          "protected",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zed9;",
+        "name": "ZH",
+        "signature": null,
+        "type": "burp.Zed9"
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Ljava/util/function/BooleanSupplier;",
+        "name": "Zk",
+        "signature": null,
+        "type": "java.util.function.BooleanSupplier"
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Z",
+        "name": "ZA",
+        "signature": null,
+        "type": "boolean"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.Zf9g",
+      "burp.Zenk",
+      "burp.Zxg8"
+    ],
+    "internal": "burp/Zs0a",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "protected"
+        ],
+        "code_bytes": 33,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zs6g;)V",
+        "max_locals": 2,
+        "max_stack": 3,
+        "name": "<init>",
+        "signature": "protected <init>(burp.Zs6g)",
+        "signature_attr": "(Lburp/Zs6g<TE;>;)V",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "(II)Z",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "isCellEditable",
+        "signature": "public boolean isCellEditable(int, int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 1,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zi5v;)V",
+        "max_locals": 2,
+        "max_stack": 0,
+        "name": "Zb",
+        "signature": "public void Zb(burp.Zi5v)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 1,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zi5v;)V",
+        "max_locals": 2,
+        "max_stack": 0,
+        "name": "ZX",
+        "signature": "public void ZX(burp.Zi5v)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Lburp/Zed9;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "ZH",
+        "signature": "public burp.Zed9 ZH()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "()I",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "getColumnCount",
+        "signature": "public int getColumnCount()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "(I)Ljava/lang/String;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "getColumnName",
+        "signature": "public java.lang.String getColumnName(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "(I)Ljava/lang/Class;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "getColumnClass",
+        "signature": "public java.lang.Class getColumnClass(int)",
+        "signature_attr": "(I)Ljava/lang/Class<*>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "(I)Ljava/lang/Object;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "Zl",
+        "signature": "public java.lang.Object Zl(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "(I)Ljavax/swing/table/TableCellRenderer;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "ZC",
+        "signature": "public javax.swing.table.TableCellRenderer ZC(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "(I)Ljava/lang/String;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "Ze",
+        "signature": "public java.lang.String Ze(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "(I)Ljavax/swing/table/TableCellRenderer;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "Zh",
+        "signature": "public javax.swing.table.TableCellRenderer Zh(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "(I)Ljavax/swing/table/TableCellEditor;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "Zg",
+        "signature": "public javax.swing.table.TableCellEditor Zg(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "(I)I",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "Zs",
+        "signature": "public int Zs(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "(I)I",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "ZO",
+        "signature": "public int ZO(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "(I)I",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "Zv",
+        "signature": "public int Zv(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "(I)I",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "ZW",
+        "signature": "public int ZW(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "(I)Z",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "ZQ",
+        "signature": "public boolean ZQ(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "(I)Z",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "Zy",
+        "signature": "public boolean Zy(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "(I)Z",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "Zb",
+        "signature": "public boolean Zb(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "(I)Z",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "Zq",
+        "signature": "public boolean Zq(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 26,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Z",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "ZZ",
+        "signature": "public boolean ZZ(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 24,
+        "deprecated": false,
+        "descriptor": "(I)Z",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "Zn",
+        "signature": "public boolean Zn(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "(I)Ljava/util/Comparator;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "ZS",
+        "signature": "public java.util.Comparator ZS(int)",
+        "signature_attr": "(I)Ljava/util/Comparator<*>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "(I)Lburp/Zui0;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "Za",
+        "signature": "public burp.Zui0 Za(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "(I)Ljavax/swing/SortOrder;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "Zi",
+        "signature": "public javax.swing.SortOrder Zi(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "(I)Z",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "Zd",
+        "signature": "public boolean Zd(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 28,
+        "deprecated": false,
+        "descriptor": "(ILjava/lang/Object;)Ljava/lang/Object;",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "ZE",
+        "signature": "public java.lang.Object ZE(int, java.lang.Object)",
+        "signature_attr": "(ITE;)Ljava/lang/Object;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 29,
+        "deprecated": false,
+        "descriptor": "(ILjava/lang/Object;Ljava/lang/Object;)V",
+        "max_locals": 4,
+        "max_stack": 3,
+        "name": "Zb",
+        "signature": "public void Zb(int, java.lang.Object, java.lang.Object)",
+        "signature_attr": "(ITE;Ljava/lang/Object;)V",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 6,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/function/BooleanSupplier;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "ZG",
+        "signature": "public void ZG(java.util.function.BooleanSupplier)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "(I)Ljava/util/function/Function;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "Zt",
+        "signature": "public java.util.function.Function Zt(int)",
+        "signature_attr": "(I)Ljava/util/function/Function<Ljava/lang/Object;Ljava/lang/String;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 24,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Lburp/Zmqq;)Z",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "lambda$columnHidable$0",
+        "signature": "private static boolean lambda$columnHidable$0(java.lang.String, burp.Zmqq)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "(Z)V",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "Zn",
+        "signature": "public static void Zn(boolean)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 4,
+        "deprecated": false,
+        "descriptor": "()Z",
+        "max_locals": 0,
+        "max_stack": 1,
+        "name": "Zz",
+        "signature": "public static boolean Zz()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "()Z",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "ZZ",
+        "signature": "public static boolean ZZ()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 11,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 0,
+        "max_stack": 1,
+        "name": "<clinit>",
+        "signature": "static <clinit>()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zs0a",
+    "pseudo_java": null,
+    "signature": "<E:Ljava/lang/Object;>Ljavax/swing/table/AbstractTableModel;Lburp/Zf9g;Lburp/Zenk<TE;>;Lburp/Zxg8<TE;>;",
+    "source_file": null,
+    "superclass": "javax.swing.table.AbstractTableModel",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zs0a (Java 21) extends javax.swing.table.AbstractTableModel: 4 fields, 36 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zs0a"
+    }
+  ],
+  "links": []
+}

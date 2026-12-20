@@ -1,0 +1,165 @@
+{
+  "id": "ev_d4a58f5b7d56fcf6ed7c665022fd25faa67494f8e106bac547782277e40f6b7c",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zh_s",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zh_s.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/api/montoya/proxy/MessageToBeSentAction;",
+        "name": "ZI",
+        "signature": null,
+        "type": "burp.api.montoya.proxy.MessageToBeSentAction"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/api/montoya/core/ByteArray;",
+        "name": "Zm",
+        "signature": null,
+        "type": "burp.api.montoya.core.ByteArray"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.proxy.websocket.BinaryMessageToBeSentAction"
+    ],
+    "internal": "burp/Zh_s",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/proxy/MessageToBeSentAction;Lburp/api/montoya/core/ByteArray;)V",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "private <init>(burp.api.montoya.proxy.MessageToBeSentAction, burp.api.montoya.core.ByteArray)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/proxy/MessageToBeSentAction;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "action",
+        "signature": "public burp.api.montoya.proxy.MessageToBeSentAction action()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/core/ByteArray;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "payload",
+        "signature": "public burp.api.montoya.core.ByteArray payload()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/core/ByteArray;)Lburp/api/montoya/proxy/websocket/BinaryMessageToBeSentAction;",
+        "max_locals": 1,
+        "max_stack": 4,
+        "name": "ZQ",
+        "signature": "static burp.api.montoya.proxy.websocket.BinaryMessageToBeSentAction ZQ(burp.api.montoya.core.ByteArray)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/proxy/websocket/BinaryMessageToBeSentAction;",
+        "max_locals": 0,
+        "max_stack": 4,
+        "name": "ZH",
+        "signature": "static burp.api.montoya.proxy.websocket.BinaryMessageToBeSentAction ZH()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zh_s",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zh_s (Java 21) extends Object: 2 fields, 5 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zh_s"
+    }
+  ],
+  "links": []
+}

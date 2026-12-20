@@ -1,0 +1,347 @@
+{
+  "id": "ev_a8a43bc989d4b5961f4f6a10e90adf5d4d188a41fac674f0f58883a7ff00839d",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zwr_",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public",
+      "final"
+    ],
+    "annotations": [
+      "kotlin.Metadata (runtime)"
+    ],
+    "entry": "burp/Zwr_.class",
+    "fields": [
+      {
+        "access": [
+          "public",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zeh;",
+        "name": "ZU",
+        "signature": null,
+        "type": "burp.Zeh"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[Lburp/Zrhd;",
+        "name": "ZS",
+        "signature": null,
+        "type": "burp.Zrhd[]"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[I",
+        "name": "Zs",
+        "signature": null,
+        "type": "int[]"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "java.util.RandomAccess"
+    ],
+    "internal": "burp/Zwr_",
+    "java_version": "Java 8",
+    "methods": [
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "([Lburp/Zrhd;[I)V",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "private <init>(burp.Zrhd[], int[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "final"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()[Lburp/Zrhd;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "Zg",
+        "signature": "public final burp.Zrhd[] Zg()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "final"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()[I",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "Zb",
+        "signature": "public final int[] Zb()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 6,
+        "deprecated": false,
+        "descriptor": "()I",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "getSize",
+        "signature": "public int getSize()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 7,
+        "deprecated": false,
+        "descriptor": "(I)Lburp/Zrhd;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "ZG",
+        "signature": "public burp.Zrhd ZG(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static",
+          "final",
+          "varargs"
+        ],
+        "code_bytes": 8,
+        "deprecated": false,
+        "descriptor": "([Lburp/Zrhd;)Lburp/Zwr_;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "ZN",
+        "signature": "public static final varargs burp.Zwr_ ZN(burp.Zrhd[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "bridge",
+          "synthetic"
+        ],
+        "code_bytes": 6,
+        "deprecated": false,
+        "descriptor": "(I)Ljava/lang/Object;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "get",
+        "signature": "public bridge synthetic java.lang.Object get(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "bridge"
+        ],
+        "code_bytes": 6,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zrhd;)I",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "Za",
+        "signature": "public bridge int Za(burp.Zrhd)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "final",
+          "bridge"
+        ],
+        "code_bytes": 18,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Object;)I",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "indexOf",
+        "signature": "public final bridge int indexOf(java.lang.Object)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "bridge"
+        ],
+        "code_bytes": 6,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zrhd;)I",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "ZN",
+        "signature": "public bridge int ZN(burp.Zrhd)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "final",
+          "bridge"
+        ],
+        "code_bytes": 18,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Object;)I",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "lastIndexOf",
+        "signature": "public final bridge int lastIndexOf(java.lang.Object)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "bridge"
+        ],
+        "code_bytes": 6,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zrhd;)Z",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "ZQ",
+        "signature": "public bridge boolean ZQ(burp.Zrhd)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "final",
+          "bridge"
+        ],
+        "code_bytes": 18,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Object;)Z",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "contains",
+        "signature": "public final bridge boolean contains(java.lang.Object)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 7,
+        "deprecated": false,
+        "descriptor": "([Lburp/Zrhd;[ILkotlin/jvm/internal/DefaultConstructorMarker;)V",
+        "max_locals": 4,
+        "max_stack": 3,
+        "name": "<init>",
+        "signature": "public <init>(burp.Zrhd[], int[], kotlin.jvm.internal.DefaultConstructorMarker)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 0,
+        "max_stack": 3,
+        "name": "<clinit>",
+        "signature": "static <clinit>()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zwr_",
+    "pseudo_java": null,
+    "signature": "Lkotlin/collections/AbstractList<Lburp/Zrhd;>;Ljava/util/RandomAccess;",
+    "source_file": null,
+    "superclass": "kotlin.collections.AbstractList",
+    "version": {
+      "major": 52,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zwr_ (Java 8) extends kotlin.collections.AbstractList: 3 fields, 15 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zwr_"
+    }
+  ],
+  "links": []
+}

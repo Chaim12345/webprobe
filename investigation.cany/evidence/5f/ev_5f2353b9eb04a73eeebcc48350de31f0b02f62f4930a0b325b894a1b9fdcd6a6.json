@@ -1,0 +1,171 @@
+{
+  "id": "ev_5f2353b9eb04a73eeebcc48350de31f0b02f62f4930a0b325b894a1b9fdcd6a6",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zw9e",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zw9e.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zrmc;",
+        "name": "ZM",
+        "signature": null,
+        "type": "burp.Zrmc"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zgbs;",
+        "name": "ZS",
+        "signature": null,
+        "type": "burp.Zgbs"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/api/montoya/persistence/Preferences;",
+        "name": "ZW",
+        "signature": null,
+        "type": "burp.api.montoya.persistence.Preferences"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zu89;",
+        "name": "Zk",
+        "signature": null,
+        "type": "burp.Zu89"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zsdk;",
+        "name": "Zr",
+        "signature": null,
+        "type": "burp.Zsdk"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.persistence.Persistence"
+    ],
+    "internal": "burp/Zw9e",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 32,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zrmc;Lburp/Zgbs;Lburp/api/montoya/persistence/Preferences;Lburp/Zu89;Lburp/Zsdk;)V",
+        "max_locals": 6,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "public <init>(burp.Zrmc, burp.Zgbs, burp.api.montoya.persistence.Preferences, burp.Zu89, burp.Zsdk)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 87,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/persistence/PersistedObject;",
+        "max_locals": 2,
+        "max_stack": 4,
+        "name": "extensionData",
+        "signature": "public burp.api.montoya.persistence.PersistedObject extensionData()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/persistence/Preferences;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "preferences",
+        "signature": "public burp.api.montoya.persistence.Preferences preferences()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zw9e",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zw9e (Java 21) extends Object: 5 fields, 3 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zw9e"
+    }
+  ],
+  "links": []
+}

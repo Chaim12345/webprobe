@@ -1,0 +1,151 @@
+{
+  "id": "ev_2983534e05ad690b65b50c9a613f30b2ccf63148ee6fe2d7beb26501e7b71e21",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zs29",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zs29.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "S",
+        "name": "ZH",
+        "signature": null,
+        "type": "short"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [],
+    "internal": "burp/Zs29",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 7,
+        "deprecated": false,
+        "descriptor": "(I)V",
+        "max_locals": 2,
+        "max_stack": 3,
+        "name": "<init>",
+        "signature": "public <init>(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(IS)V",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "<init>",
+        "signature": "public <init>(int, short)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()S",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "ZB",
+        "signature": "public short ZB()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 17,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zcv6;Lburp/Zfw3;Lburp/Zfw3;)V",
+        "max_locals": 5,
+        "max_stack": 4,
+        "name": "Zb",
+        "signature": "public void Zb(burp.Zcv6, burp.Zfw3, burp.Zfw3)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 8,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zcnh;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "ZJ",
+        "signature": "public void ZJ(burp.Zcnh)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zs29",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "burp.Zshu",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zs29 (Java 21) extends burp.Zshu: 1 fields, 5 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zs29"
+    }
+  ],
+  "links": []
+}

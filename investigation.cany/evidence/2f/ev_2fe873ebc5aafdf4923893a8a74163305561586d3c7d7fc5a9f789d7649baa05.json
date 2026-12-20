@@ -1,0 +1,96 @@
+{
+  "id": "ev_2fe873ebc5aafdf4923893a8a74163305561586d3c7d7fc5a9f789d7649baa05",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zc0k",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public",
+      "final"
+    ],
+    "annotations": [
+      "kotlin.Metadata (runtime)"
+    ],
+    "entry": "burp/Zc0k.class",
+    "fields": [],
+    "inner_classes": [],
+    "interfaces": [],
+    "internal": "burp/Zc0k",
+    "java_version": "Java 8",
+    "methods": [
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "<init>",
+        "signature": "private <init>()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "(Lkotlin/jvm/internal/DefaultConstructorMarker;)V",
+        "max_locals": 2,
+        "max_stack": 1,
+        "name": "<init>",
+        "signature": "public <init>(kotlin.jvm.internal.DefaultConstructorMarker)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zc0k",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 52,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zc0k (Java 8) extends Object: 0 fields, 2 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zc0k"
+    }
+  ],
+  "links": []
+}

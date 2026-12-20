@@ -1,0 +1,270 @@
+{
+  "id": "ev_2beaa841abaa775729a441ef6f272ed489d85bb9a504624587b4e65113b979a5",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zg22",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public",
+      "final"
+    ],
+    "annotations": [
+      "kotlin.Metadata (runtime)",
+      "kotlin.jvm.JvmName (class)",
+      "kotlin.jvm.internal.SourceDebugExtension (class)"
+    ],
+    "entry": "burp/Zg22.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zcsy;",
+        "name": "ZM",
+        "signature": null,
+        "type": "burp.Zcsy"
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "I",
+        "name": "ZS",
+        "signature": null,
+        "type": "int"
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[Ljava/lang/String;",
+        "name": "a",
+        "signature": null,
+        "type": "java.lang.String[]"
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[Ljava/lang/String;",
+        "name": "b",
+        "signature": null,
+        "type": "java.lang.String[]"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [],
+    "internal": "burp/Zg22",
+    "java_version": "Java 8",
+    "methods": [
+      {
+        "access": [
+          "public",
+          "static",
+          "final"
+        ],
+        "code_bytes": 110,
+        "deprecated": false,
+        "descriptor": "(JJJ)V",
+        "max_locals": 6,
+        "max_stack": 5,
+        "name": "Zt",
+        "signature": "public static final void Zt(long, long, long)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 3
+      },
+      {
+        "access": [
+          "public",
+          "static",
+          "final"
+        ],
+        "code_bytes": 25,
+        "deprecated": false,
+        "descriptor": "(S)S",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "ZR",
+        "signature": "public static final short ZR(short)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static",
+          "final"
+        ],
+        "code_bytes": 33,
+        "deprecated": false,
+        "descriptor": "(I)I",
+        "max_locals": 1,
+        "max_stack": 3,
+        "name": "Zx",
+        "signature": "public static final int Zx(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static",
+          "final"
+        ],
+        "code_bytes": 58,
+        "deprecated": false,
+        "descriptor": "([BI[BII)Z",
+        "max_locals": 7,
+        "max_stack": 4,
+        "name": "ZR",
+        "signature": "public static final boolean ZR(byte[], int, byte[], int, int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public",
+          "static",
+          "final"
+        ],
+        "code_bytes": 168,
+        "deprecated": false,
+        "descriptor": "(I)Ljava/lang/String;",
+        "max_locals": 4,
+        "max_stack": 5,
+        "name": "ZG",
+        "signature": "public static final java.lang.String ZG(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 2
+      },
+      {
+        "access": [
+          "public",
+          "static",
+          "final"
+        ],
+        "code_bytes": 31,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zrhd;I)I",
+        "max_locals": 2,
+        "max_stack": 3,
+        "name": "ZM",
+        "signature": "public static final int ZM(burp.Zrhd, int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 312,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 7,
+        "max_stack": 10,
+        "name": "<clinit>",
+        "signature": "static <clinit>()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 2,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/ArrayIndexOutOfBoundsException;)Ljava/lang/ArrayIndexOutOfBoundsException;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "a",
+        "signature": "private static java.lang.ArrayIndexOutOfBoundsException a(java.lang.ArrayIndexOutOfBoundsException)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 2621,
+        "deprecated": false,
+        "descriptor": "(II)Ljava/lang/String;",
+        "max_locals": 9,
+        "max_stack": 5,
+        "name": "a",
+        "signature": "private static java.lang.String a(int, int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zg22",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 52,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zg22 (Java 8) extends Object: 4 fields, 9 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zg22"
+    }
+  ],
+  "links": []
+}

@@ -1,0 +1,104 @@
+{
+  "id": "ev_46305f18592f69e949e2730a1e2e38eeefc9f00967965950b4dea5073a3e0e05",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_method_show",
+  "params": {
+    "class_name": "burp.Zr8b",
+    "decompile": false,
+    "descriptor": null,
+    "limit": 5,
+    "method_name": "ZF",
+    "offset": 0,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "private"
+    ],
+    "class": "burp.Zr8b",
+    "descriptor": "(Lburp/Zrop;Lburp/Zxsi;I)I",
+    "entry": "burp/Zr8b.class",
+    "exception_table": [],
+    "instructions": [
+      {
+        "len": 3,
+        "offset": "0000",
+        "opcode": "0xbb",
+        "text": "new java.awt.GridBagConstraints"
+      },
+      {
+        "len": 1,
+        "offset": "0003",
+        "opcode": "0x59",
+        "text": "dup"
+      },
+      {
+        "len": 3,
+        "offset": "0004",
+        "opcode": "0xb7",
+        "text": "invokespecial java.awt.GridBagConstraints.<init>()V"
+      },
+      {
+        "len": 2,
+        "offset": "0007",
+        "opcode": "0x3a",
+        "text": "astore 4"
+      },
+      {
+        "len": 2,
+        "offset": "0009",
+        "opcode": "0x19",
+        "text": "aload 4"
+      }
+    ],
+    "instructions_total": 108,
+    "listing": "0000: new java.awt.GridBagConstraints\n0003: dup\n0004: invokespecial java.awt.GridBagConstraints.<init>()V\n0007: astore 4\n0009: aload 4",
+    "max_locals": 5,
+    "max_stack": 7,
+    "method": "burp.Zr8b.ZF(Lburp/Zrop;Lburp/Zxsi;I)I",
+    "overloads": [
+      "(Lburp/Zrop;Lburp/Zxsi;I)I",
+      "(Lburp/Zul5;Lburp/Zey8;)V",
+      "()V"
+    ],
+    "pseudo_java": null,
+    "signature": "private int ZF(burp.Zrop, burp.Zxsi, int)",
+    "throws": []
+  },
+  "summary": "burp.Zr8b.ZF(Lburp/Zrop;Lburp/Zxsi;I)I (burp/Zr8b.class): 108 instructions.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [
+    {
+      "code": "overload_chosen",
+      "message": "ZF has 3 overloads; showing the first. Pass descriptor to pick another."
+    }
+  ],
+  "coverage": {
+    "status": "partial",
+    "examined": 5,
+    "total": 108,
+    "next_offset": 5
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "method",
+      "value": "burp.Zr8b.ZF(Lburp/Zrop;Lburp/Zxsi;I)I"
+    }
+  ],
+  "links": []
+}

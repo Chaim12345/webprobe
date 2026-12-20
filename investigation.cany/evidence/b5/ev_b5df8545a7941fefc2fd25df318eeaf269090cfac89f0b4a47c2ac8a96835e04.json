@@ -1,0 +1,663 @@
+{
+  "id": "ev_b5df8545a7941fefc2fd25df318eeaf269090cfac89f0b4a47c2ac8a96835e04",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_method_show",
+  "params": {
+    "class_name": "burp.Zmlg",
+    "decompile": true,
+    "descriptor": null,
+    "limit": 2000,
+    "method_name": "ZI",
+    "offset": 0,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public",
+      "static"
+    ],
+    "class": "burp.Zmlg",
+    "descriptor": "(S)Ljava/lang/String;",
+    "entry": "burp/Zmlg.class",
+    "exception_table": [],
+    "instructions": [
+      {
+        "len": 1,
+        "offset": "0000",
+        "opcode": "0x1a",
+        "text": "iload_0"
+      },
+      {
+        "len": 219,
+        "offset": "0001",
+        "opcode": "0xab",
+        "text": "lookupswitch  # default -> 477; 0 -> 220, 1 -> 220, 2 -> 220, 256 -> 225, 257 -> 237, 258 -> 249, 259 -> 261, 260 -> 273, 261 -> 285, 262 -> 297, 263 -> 309, 264 -> 321, 512 -> 333, 513 -> 345, 514 -> 357, 515 -> 369, 516 -> 381, 517 -> 393, 518 -> 405, 768 -> 417, 769 -> 429, 1025 -> 465, 1026 -> 441, 1280 -> 220, 1536 -> 453, 1537 -> 453"
+      },
+      {
+        "len": 2,
+        "offset": "00dc",
+        "opcode": "0x12",
+        "text": "ldc \"\""
+      },
+      {
+        "len": 3,
+        "offset": "00de",
+        "opcode": "0xa7",
+        "text": "goto 488"
+      },
+      {
+        "len": 3,
+        "offset": "00e1",
+        "opcode": "0x11",
+        "text": "sipush 16434"
+      },
+      {
+        "len": 3,
+        "offset": "00e4",
+        "opcode": "0x11",
+        "text": "sipush -26119"
+      },
+      {
+        "len": 3,
+        "offset": "00e7",
+        "opcode": "0xb8",
+        "text": "invokestatic burp.Zmlg.a(II)Ljava/lang/String;"
+      },
+      {
+        "len": 3,
+        "offset": "00ea",
+        "opcode": "0xa7",
+        "text": "goto 488"
+      },
+      {
+        "len": 3,
+        "offset": "00ed",
+        "opcode": "0x11",
+        "text": "sipush 16418"
+      },
+      {
+        "len": 3,
+        "offset": "00f0",
+        "opcode": "0x11",
+        "text": "sipush 10277"
+      },
+      {
+        "len": 3,
+        "offset": "00f3",
+        "opcode": "0xb8",
+        "text": "invokestatic burp.Zmlg.a(II)Ljava/lang/String;"
+      },
+      {
+        "len": 3,
+        "offset": "00f6",
+        "opcode": "0xa7",
+        "text": "goto 488"
+      },
+      {
+        "len": 3,
+        "offset": "00f9",
+        "opcode": "0x11",
+        "text": "sipush 16422"
+      },
+      {
+        "len": 3,
+        "offset": "00fc",
+        "opcode": "0x11",
+        "text": "sipush 24987"
+      },
+      {
+        "len": 3,
+        "offset": "00ff",
+        "opcode": "0xb8",
+        "text": "invokestatic burp.Zmlg.a(II)Ljava/lang/String;"
+      },
+      {
+        "len": 3,
+        "offset": "0102",
+        "opcode": "0xa7",
+        "text": "goto 488"
+      },
+      {
+        "len": 3,
+        "offset": "0105",
+        "opcode": "0x11",
+        "text": "sipush 16429"
+      },
+      {
+        "len": 3,
+        "offset": "0108",
+        "opcode": "0x11",
+        "text": "sipush -4244"
+      },
+      {
+        "len": 3,
+        "offset": "010b",
+        "opcode": "0xb8",
+        "text": "invokestatic burp.Zmlg.a(II)Ljava/lang/String;"
+      },
+      {
+        "len": 3,
+        "offset": "010e",
+        "opcode": "0xa7",
+        "text": "goto 488"
+      },
+      {
+        "len": 3,
+        "offset": "0111",
+        "opcode": "0x11",
+        "text": "sipush 16403"
+      },
+      {
+        "len": 3,
+        "offset": "0114",
+        "opcode": "0x11",
+        "text": "sipush 16244"
+      },
+      {
+        "len": 3,
+        "offset": "0117",
+        "opcode": "0xb8",
+        "text": "invokestatic burp.Zmlg.a(II)Ljava/lang/String;"
+      },
+      {
+        "len": 3,
+        "offset": "011a",
+        "opcode": "0xa7",
+        "text": "goto 488"
+      },
+      {
+        "len": 3,
+        "offset": "011d",
+        "opcode": "0x11",
+        "text": "sipush 16407"
+      },
+      {
+        "len": 3,
+        "offset": "0120",
+        "opcode": "0x11",
+        "text": "sipush -19425"
+      },
+      {
+        "len": 3,
+        "offset": "0123",
+        "opcode": "0xb8",
+        "text": "invokestatic burp.Zmlg.a(II)Ljava/lang/String;"
+      },
+      {
+        "len": 3,
+        "offset": "0126",
+        "opcode": "0xa7",
+        "text": "goto 488"
+      },
+      {
+        "len": 3,
+        "offset": "0129",
+        "opcode": "0x11",
+        "text": "sipush 16406"
+      },
+      {
+        "len": 3,
+        "offset": "012c",
+        "opcode": "0x11",
+        "text": "sipush 31143"
+      },
+      {
+        "len": 3,
+        "offset": "012f",
+        "opcode": "0xb8",
+        "text": "invokestatic burp.Zmlg.a(II)Ljava/lang/String;"
+      },
+      {
+        "len": 3,
+        "offset": "0132",
+        "opcode": "0xa7",
+        "text": "goto 488"
+      },
+      {
+        "len": 3,
+        "offset": "0135",
+        "opcode": "0x11",
+        "text": "sipush 16433"
+      },
+      {
+        "len": 3,
+        "offset": "0138",
+        "opcode": "0x11",
+        "text": "sipush -2154"
+      },
+      {
+        "len": 3,
+        "offset": "013b",
+        "opcode": "0xb8",
+        "text": "invokestatic burp.Zmlg.a(II)Ljava/lang/String;"
+      },
+      {
+        "len": 3,
+        "offset": "013e",
+        "opcode": "0xa7",
+        "text": "goto 488"
+      },
+      {
+        "len": 3,
+        "offset": "0141",
+        "opcode": "0x11",
+        "text": "sipush 16436"
+      },
+      {
+        "len": 3,
+        "offset": "0144",
+        "opcode": "0x11",
+        "text": "sipush 25383"
+      },
+      {
+        "len": 3,
+        "offset": "0147",
+        "opcode": "0xb8",
+        "text": "invokestatic burp.Zmlg.a(II)Ljava/lang/String;"
+      },
+      {
+        "len": 3,
+        "offset": "014a",
+        "opcode": "0xa7",
+        "text": "goto 488"
+      },
+      {
+        "len": 3,
+        "offset": "014d",
+        "opcode": "0x11",
+        "text": "sipush 16409"
+      },
+      {
+        "len": 3,
+        "offset": "0150",
+        "opcode": "0x11",
+        "text": "sipush 13772"
+      },
+      {
+        "len": 3,
+        "offset": "0153",
+        "opcode": "0xb8",
+        "text": "invokestatic burp.Zmlg.a(II)Ljava/lang/String;"
+      },
+      {
+        "len": 3,
+        "offset": "0156",
+        "opcode": "0xa7",
+        "text": "goto 488"
+      },
+      {
+        "len": 3,
+        "offset": "0159",
+        "opcode": "0x11",
+        "text": "sipush 16415"
+      },
+      {
+        "len": 3,
+        "offset": "015c",
+        "opcode": "0x11",
+        "text": "sipush 15222"
+      },
+      {
+        "len": 3,
+        "offset": "015f",
+        "opcode": "0xb8",
+        "text": "invokestatic burp.Zmlg.a(II)Ljava/lang/String;"
+      },
+      {
+        "len": 3,
+        "offset": "0162",
+        "opcode": "0xa7",
+        "text": "goto 488"
+      },
+      {
+        "len": 3,
+        "offset": "0165",
+        "opcode": "0x11",
+        "text": "sipush 16400"
+      },
+      {
+        "len": 3,
+        "offset": "0168",
+        "opcode": "0x11",
+        "text": "sipush -27086"
+      },
+      {
+        "len": 3,
+        "offset": "016b",
+        "opcode": "0xb8",
+        "text": "invokestatic burp.Zmlg.a(II)Ljava/lang/String;"
+      },
+      {
+        "len": 3,
+        "offset": "016e",
+        "opcode": "0xa7",
+        "text": "goto 488"
+      },
+      {
+        "len": 3,
+        "offset": "0171",
+        "opcode": "0x11",
+        "text": "sipush 16424"
+      },
+      {
+        "len": 3,
+        "offset": "0174",
+        "opcode": "0x11",
+        "text": "sipush 29364"
+      },
+      {
+        "len": 3,
+        "offset": "0177",
+        "opcode": "0xb8",
+        "text": "invokestatic burp.Zmlg.a(II)Ljava/lang/String;"
+      },
+      {
+        "len": 3,
+        "offset": "017a",
+        "opcode": "0xa7",
+        "text": "goto 488"
+      },
+      {
+        "len": 3,
+        "offset": "017d",
+        "opcode": "0x11",
+        "text": "sipush 16412"
+      },
+      {
+        "len": 3,
+        "offset": "0180",
+        "opcode": "0x11",
+        "text": "sipush 28816"
+      },
+      {
+        "len": 3,
+        "offset": "0183",
+        "opcode": "0xb8",
+        "text": "invokestatic burp.Zmlg.a(II)Ljava/lang/String;"
+      },
+      {
+        "len": 3,
+        "offset": "0186",
+        "opcode": "0xa7",
+        "text": "goto 488"
+      },
+      {
+        "len": 3,
+        "offset": "0189",
+        "opcode": "0x11",
+        "text": "sipush 16405"
+      },
+      {
+        "len": 3,
+        "offset": "018c",
+        "opcode": "0x11",
+        "text": "sipush 2692"
+      },
+      {
+        "len": 3,
+        "offset": "018f",
+        "opcode": "0xb8",
+        "text": "invokestatic burp.Zmlg.a(II)Ljava/lang/String;"
+      },
+      {
+        "len": 3,
+        "offset": "0192",
+        "opcode": "0xa7",
+        "text": "goto 488"
+      },
+      {
+        "len": 3,
+        "offset": "0195",
+        "opcode": "0x11",
+        "text": "sipush 16425"
+      },
+      {
+        "len": 3,
+        "offset": "0198",
+        "opcode": "0x11",
+        "text": "sipush -11798"
+      },
+      {
+        "len": 3,
+        "offset": "019b",
+        "opcode": "0xb8",
+        "text": "invokestatic burp.Zmlg.a(II)Ljava/lang/String;"
+      },
+      {
+        "len": 3,
+        "offset": "019e",
+        "opcode": "0xa7",
+        "text": "goto 488"
+      },
+      {
+        "len": 3,
+        "offset": "01a1",
+        "opcode": "0x11",
+        "text": "sipush 16446"
+      },
+      {
+        "len": 3,
+        "offset": "01a4",
+        "opcode": "0x11",
+        "text": "sipush 4027"
+      },
+      {
+        "len": 3,
+        "offset": "01a7",
+        "opcode": "0xb8",
+        "text": "invokestatic burp.Zmlg.a(II)Ljava/lang/String;"
+      },
+      {
+        "len": 3,
+        "offset": "01aa",
+        "opcode": "0xa7",
+        "text": "goto 488"
+      },
+      {
+        "len": 3,
+        "offset": "01ad",
+        "opcode": "0x11",
+        "text": "sipush 16417"
+      },
+      {
+        "len": 3,
+        "offset": "01b0",
+        "opcode": "0x11",
+        "text": "sipush -1225"
+      },
+      {
+        "len": 3,
+        "offset": "01b3",
+        "opcode": "0xb8",
+        "text": "invokestatic burp.Zmlg.a(II)Ljava/lang/String;"
+      },
+      {
+        "len": 3,
+        "offset": "01b6",
+        "opcode": "0xa7",
+        "text": "goto 488"
+      },
+      {
+        "len": 3,
+        "offset": "01b9",
+        "opcode": "0x11",
+        "text": "sipush 16413"
+      },
+      {
+        "len": 3,
+        "offset": "01bc",
+        "opcode": "0x11",
+        "text": "sipush 30546"
+      },
+      {
+        "len": 3,
+        "offset": "01bf",
+        "opcode": "0xb8",
+        "text": "invokestatic burp.Zmlg.a(II)Ljava/lang/String;"
+      },
+      {
+        "len": 3,
+        "offset": "01c2",
+        "opcode": "0xa7",
+        "text": "goto 488"
+      },
+      {
+        "len": 3,
+        "offset": "01c5",
+        "opcode": "0x11",
+        "text": "sipush 16410"
+      },
+      {
+        "len": 3,
+        "offset": "01c8",
+        "opcode": "0x11",
+        "text": "sipush -28360"
+      },
+      {
+        "len": 3,
+        "offset": "01cb",
+        "opcode": "0xb8",
+        "text": "invokestatic burp.Zmlg.a(II)Ljava/lang/String;"
+      },
+      {
+        "len": 3,
+        "offset": "01ce",
+        "opcode": "0xa7",
+        "text": "goto 488"
+      },
+      {
+        "len": 3,
+        "offset": "01d1",
+        "opcode": "0x11",
+        "text": "sipush 16432"
+      },
+      {
+        "len": 3,
+        "offset": "01d4",
+        "opcode": "0x11",
+        "text": "sipush -5291"
+      },
+      {
+        "len": 3,
+        "offset": "01d7",
+        "opcode": "0xb8",
+        "text": "invokestatic burp.Zmlg.a(II)Ljava/lang/String;"
+      },
+      {
+        "len": 3,
+        "offset": "01da",
+        "opcode": "0xa7",
+        "text": "goto 488"
+      },
+      {
+        "len": 1,
+        "offset": "01dd",
+        "opcode": "0x03",
+        "text": "iconst_0"
+      },
+      {
+        "len": 3,
+        "offset": "01de",
+        "opcode": "0xb2",
+        "text": "getstatic net.portswigger.Zzd.Zx:net.portswigger.Zzd"
+      },
+      {
+        "len": 1,
+        "offset": "01e1",
+        "opcode": "0x1a",
+        "text": "iload_0"
+      },
+      {
+        "len": 1,
+        "offset": "01e2",
+        "opcode": "0x85",
+        "text": "i2l"
+      },
+      {
+        "len": 3,
+        "offset": "01e3",
+        "opcode": "0xb8",
+        "text": "invokestatic net.portswigger.Zp2.Zl(ZLnet/portswigger/Zzd;J)V"
+      },
+      {
+        "len": 2,
+        "offset": "01e6",
+        "opcode": "0x12",
+        "text": "ldc \"\""
+      },
+      {
+        "len": 1,
+        "offset": "01e8",
+        "opcode": "0xb0",
+        "text": "areturn"
+      }
+    ],
+    "instructions_total": 95,
+    "listing": "0000: iload_0\n0001: lookupswitch  # default -> 477; 0 -> 220, 1 -> 220, 2 -> 220, 256 -> 225, 257 -> 237, 258 -> 249, 259 -> 261, 260 -> 273, 261 -> 285, 262 -> 297, 263 -> 309, 264 -> 321, 512 -> 333, 513 -> 345, 514 -> 357, 515 -> 369, 516 -> 381, 517 -> 393, 518 -> 405, 768 -> 417, 769 -> 429, 1025 -> 465, 1026 -> 441, 1280 -> 220, 1536 -> 453, 1537 -> 453\n00dc: ldc \"\"\n00de: goto 488\n00e1: sipush 16434\n00e4: sipush -26119\n00e7: invokestatic burp.Zmlg.a(II)Ljava/lang/String;\n00ea: goto 488\n00ed: sipush 16418\n00f0: sipush 10277\n00f3: invokestatic burp.Zmlg.a(II)Ljava/lang/String;\n00f6: goto 488\n00f9: sipush 16422\n00fc: sipush 24987\n00ff: invokestatic burp.Zmlg.a(II)Ljava/lang/String;\n0102: goto 488\n0105: sipush 16429\n0108: sipush -4244\n010b: invokestatic burp.Zmlg.a(II)Ljava/lang/String;\n010e: goto 488\n0111: sipush 16403\n0114: sipush 16244\n0117: invokestatic burp.Zmlg.a(II)Ljava/lang/String;\n011a: goto 488\n011d: sipush 16407\n0120: sipush -19425\n0123: invokestatic burp.Zmlg.a(II)Ljava/lang/String;\n0126: goto 488\n0129: sipush 16406\n012c: sipush 31143\n012f: invokestatic burp.Zmlg.a(II)Ljava/lang/String;\n0132: goto 488\n0135: sipush 16433\n0138: sipush -2154\n013b: invokestatic burp.Zmlg.a(II)Ljava/lang/String;\n013e: goto 488\n0141: sipush 16436\n0144: sipush 25383\n0147: invokestatic burp.Zmlg.a(II)Ljava/lang/String;\n014a: goto 488\n014d: sipush 16409\n0150: sipush 13772\n0153: invokestatic burp.Zmlg.a(II)Ljava/lang/String;\n0156: goto 488\n0159: sipush 16415\n015c: sipush 15222\n015f: invokestatic burp.Zmlg.a(II)Ljava/lang/String;\n0162: goto 488\n0165: sipush 16400\n0168: sipush -27086\n016b: invokestatic burp.Zmlg.a(II)Ljava/lang/String;\n016e: goto 488\n0171: sipush 16424\n0174: sipush 29364\n0177: invokestatic burp.Zmlg.a(II)Ljava/lang/String;\n017a: goto 488\n017d: sipush 16412\n0180: sipush 28816\n0183: invokestatic burp.Zmlg.a(II)Ljava/lang/String;\n0186: goto 488\n0189: sipush 16405\n018c: sipush 2692\n018f: invokestatic burp.Zmlg.a(II)Ljava/lang/String;\n0192: goto 488\n0195: sipush 16425\n0198: sipush -11798\n019b: invokestatic burp.Zmlg.a(II)Ljava/lang/String;\n019e: goto 488\n01a1: sipush 16446\n01a4: sipush 4027\n01a7: invokestatic burp.Zmlg.a(II)Ljava/lang/String;\n01aa: goto 488\n01ad: sipush 16417\n01b0: sipush -1225\n01b3: invokestatic burp.Zmlg.a(II)Ljava/lang/String;\n01b6: goto 488\n01b9: sipush 16413\n01bc: sipush 30546\n01bf: invokestatic burp.Zmlg.a(II)Ljava/lang/String;\n01c2: goto 488\n01c5: sipush 16410\n01c8: sipush -28360\n01cb: invokestatic burp.Zmlg.a(II)Ljava/lang/String;\n01ce: goto 488\n01d1: sipush 16432\n01d4: sipush -5291\n01d7: invokestatic burp.Zmlg.a(II)Ljava/lang/String;\n01da: goto 488\n01dd: iconst_0\n01de: getstatic net.portswigger.Zzd.Zx:net.portswigger.Zzd\n01e1: iload_0\n01e2: i2l\n01e3: invokestatic net.portswigger.Zp2.Zl(ZLnet/portswigger/Zzd;J)V\n01e6: ldc \"\"\n01e8: areturn",
+    "max_locals": 1,
+    "max_stack": 4,
+    "method": "burp.Zmlg.ZI(S)Ljava/lang/String;",
+    "overloads": [
+      "(S)Ljava/lang/String;"
+    ],
+    "pseudo_java": {
+      "code": "public static java.lang.String ZI(short) {\n    switch (v0) {\n        case 0: goto Lde;\n        case 1: goto Lde;\n        case 2: goto Lde;\n        case 256: goto Lea;\n        case 257: goto Lf6;\n        case 258: goto L102;\n        case 259: goto L10e;\n        case 260: goto L11a;\n        case 261: goto L126;\n        case 262: goto L132;\n        case 263: goto L13e;\n        case 264: goto L14a;\n        case 512: goto L156;\n        case 513: goto L162;\n        case 514: goto L16e;\n        case 515: goto L17a;\n        case 516: goto L186;\n        case 517: goto L192;\n        case 518: goto L19e;\n        case 768: goto L1aa;\n        case 769: goto L1b6;\n        case 1025: goto L1da;\n        case 1026: goto L1c2;\n        case 1280: goto Lde;\n        case 1536: goto L1ce;\n        case 1537: goto L1ce;\n        default: goto L1e3;\n    }\n    Lde:\n    goto L1e8;\n    Lea:\n    goto L1e8;\n    Lf6:\n    goto L1e8;\n    L102:\n    goto L1e8;\n    L10e:\n    goto L1e8;\n    L11a:\n    goto L1e8;\n    L126:\n    goto L1e8;\n    L132:\n    goto L1e8;\n    L13e:\n    goto L1e8;\n    L14a:\n    goto L1e8;\n    L156:\n    goto L1e8;\n    L162:\n    goto L1e8;\n    L16e:\n    goto L1e8;\n    L17a:\n    goto L1e8;\n    L186:\n    goto L1e8;\n    L192:\n    goto L1e8;\n    L19e:\n    goto L1e8;\n    L1aa:\n    goto L1e8;\n    L1b6:\n    goto L1e8;\n    L1c2:\n    goto L1e8;\n    L1ce:\n    goto L1e8;\n    L1da:\n    goto L1e8;\n    L1e3:\n    Zp2.Zl(0, Zzd.Zx, (long) v0);\n    L1e8:\n    return \"\";\n}",
+      "confidence": "inferred",
+      "fully_structured": false,
+      "signature": "public static java.lang.String ZI(short)"
+    },
+    "signature": "public static java.lang.String ZI(short)",
+    "throws": []
+  },
+  "summary": "burp.Zmlg.ZI(S)Ljava/lang/String; (burp/Zmlg.class): 95 instructions.",
+  "confidence": "inferred",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [
+    {
+      "code": "decompiler_inferred",
+      "message": "This pseudo-Java is reconstructed from bytecode by Craft Anything's built-in decompiler; it is a best guess, not the original source. The bytecode disassembly is the evidence."
+    },
+    {
+      "code": "generics_erased",
+      "message": "Generic type arguments are erased in bytecode and are not shown."
+    },
+    {
+      "code": "names_and_types_inferred",
+      "message": "Local variables are named v0, v1, … (no debug names); their declared types are not reconstructed."
+    },
+    {
+      "code": "desugaring_not_reversed",
+      "message": "Synthetic members, lambda/invokedynamic desugaring, enum scaffolding and string-switch hashing are not turned back into source."
+    },
+    {
+      "code": "control_flow_partly_structured",
+      "message": "Some control flow could not be recovered and is shown with labels and goto statements."
+    }
+  ],
+  "coverage": {
+    "status": "complete",
+    "examined": 95,
+    "total": 95
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "method",
+      "value": "burp.Zmlg.ZI(S)Ljava/lang/String;"
+    }
+  ],
+  "links": []
+}

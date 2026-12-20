@@ -1,10 +1,10 @@
 {
   "id": "unk_ba146b31e07a277a",
-  "revision": 1,
+  "revision": 2,
   "question": "Stored-stage boolean SQL injection: how does Burp compare true and false conditions through a retrieval page that changes with every stored payload (burp.Zppj in the stored context)? WebProbe ports only the error-based second-order check.",
   "severity": "medium",
   "domain": "scanner",
-  "status": "open",
+  "status": "resolved",
   "probes": [
     "Read burp.Zppj and burp.Zcrn for the stored context: what baseline and which response the boolean comparison uses",
     "Lab with an accumulating page and with a page that shows only the newest record"
@@ -12,5 +12,6 @@
   "evidence_for": [
     "PR #215: error-based second-order SQL injection merged; boolean, time-based and Collaborator variants not ported"
   ],
-  "evidence_against": []
+  "evidence_against": [],
+  "resolution": "Read from the decompiled build 51467 (burp.Zppj, Zmaq, Zsnr). Zppj.Zt runs the boolean step (Zi) in the stored context as well; only the OR/AND follow-up (Zppj.ZO -> ZS, guarded by ZC = stored) is skipped. The comparison Zmaq is built on the retrieval-side base record (this.Zo.ZB().Zt()); Zsnr keeps, per side (true responses / false responses), the response attributes that stay consistent within the side and apart from the other side, excluding by default the credit-card, SSN, email and JSON-node counts. The decision needs that distinction to hold over ZA(accuracy) = 4/6/10 rounds, alternating which side is re-sent. A retrieval page that changes with every stored payload is therefore judged only on attributes that stay apart. Implemented in WebProbe PR #1277 (SqlInjectionSecondOrder boolean half; stage A4 /lookup lab)."
 }

@@ -1,0 +1,1606 @@
+{
+  "id": "ev_f355af9f08ec06550df1718917cb9c79164ab0d698920da5a35788cfbc398870",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zxml",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zxml.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/IBurpExtenderCallbacks;",
+        "name": "ZH",
+        "signature": null,
+        "type": "burp.IBurpExtenderCallbacks"
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[Ljava/lang/String;",
+        "name": "a",
+        "signature": null,
+        "type": "java.lang.String[]"
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[Ljava/lang/String;",
+        "name": "b",
+        "signature": null,
+        "type": "java.lang.String[]"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.IBurpExtenderCallbacks"
+    ],
+    "internal": "burp/Zxml",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "(Lburp/IBurpExtenderCallbacks;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "public <init>(burp.IBurpExtenderCallbacks)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "setExtensionName",
+        "signature": "public void setExtensionName(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "()Lburp/IExtensionHelpers;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "getHelpers",
+        "signature": "public burp.IExtensionHelpers getHelpers()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "()Ljava/io/OutputStream;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "getStdout",
+        "signature": "public java.io.OutputStream getStdout()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "()Ljava/io/OutputStream;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "getStderr",
+        "signature": "public java.io.OutputStream getStderr()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "printOutput",
+        "signature": "public void printOutput(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "printError",
+        "signature": "public void printError(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/IExtensionStateListener;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "registerExtensionStateListener",
+        "signature": "public void registerExtensionStateListener(burp.IExtensionStateListener)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/List;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "getExtensionStateListeners",
+        "signature": "public java.util.List getExtensionStateListeners()",
+        "signature_attr": "()Ljava/util/List<Lburp/IExtensionStateListener;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/IExtensionStateListener;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "removeExtensionStateListener",
+        "signature": "public void removeExtensionStateListener(burp.IExtensionStateListener)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/IHttpListener;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "registerHttpListener",
+        "signature": "public void registerHttpListener(burp.IHttpListener)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/List;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "getHttpListeners",
+        "signature": "public java.util.List getHttpListeners()",
+        "signature_attr": "()Ljava/util/List<Lburp/IHttpListener;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/IHttpListener;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "removeHttpListener",
+        "signature": "public void removeHttpListener(burp.IHttpListener)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/IProxyListener;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "registerProxyListener",
+        "signature": "public void registerProxyListener(burp.IProxyListener)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/List;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "getProxyListeners",
+        "signature": "public java.util.List getProxyListeners()",
+        "signature_attr": "()Ljava/util/List<Lburp/IProxyListener;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/IProxyListener;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "removeProxyListener",
+        "signature": "public void removeProxyListener(burp.IProxyListener)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/IScannerListener;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "registerScannerListener",
+        "signature": "public void registerScannerListener(burp.IScannerListener)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/List;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "getScannerListeners",
+        "signature": "public java.util.List getScannerListeners()",
+        "signature_attr": "()Ljava/util/List<Lburp/IScannerListener;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/IScannerListener;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "removeScannerListener",
+        "signature": "public void removeScannerListener(burp.IScannerListener)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/IScopeChangeListener;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "registerScopeChangeListener",
+        "signature": "public void registerScopeChangeListener(burp.IScopeChangeListener)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/List;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "getScopeChangeListeners",
+        "signature": "public java.util.List getScopeChangeListeners()",
+        "signature_attr": "()Ljava/util/List<Lburp/IScopeChangeListener;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/IScopeChangeListener;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "removeScopeChangeListener",
+        "signature": "public void removeScopeChangeListener(burp.IScopeChangeListener)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/IContextMenuFactory;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "registerContextMenuFactory",
+        "signature": "public void registerContextMenuFactory(burp.IContextMenuFactory)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/List;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "getContextMenuFactories",
+        "signature": "public java.util.List getContextMenuFactories()",
+        "signature_attr": "()Ljava/util/List<Lburp/IContextMenuFactory;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/IContextMenuFactory;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "removeContextMenuFactory",
+        "signature": "public void removeContextMenuFactory(burp.IContextMenuFactory)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/IMessageEditorTabFactory;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "registerMessageEditorTabFactory",
+        "signature": "public void registerMessageEditorTabFactory(burp.IMessageEditorTabFactory)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/List;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "getMessageEditorTabFactories",
+        "signature": "public java.util.List getMessageEditorTabFactories()",
+        "signature_attr": "()Ljava/util/List<Lburp/IMessageEditorTabFactory;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/IMessageEditorTabFactory;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "removeMessageEditorTabFactory",
+        "signature": "public void removeMessageEditorTabFactory(burp.IMessageEditorTabFactory)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/IScannerInsertionPointProvider;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "registerScannerInsertionPointProvider",
+        "signature": "public void registerScannerInsertionPointProvider(burp.IScannerInsertionPointProvider)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/List;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "getScannerInsertionPointProviders",
+        "signature": "public java.util.List getScannerInsertionPointProviders()",
+        "signature_attr": "()Ljava/util/List<Lburp/IScannerInsertionPointProvider;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/IScannerInsertionPointProvider;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "removeScannerInsertionPointProvider",
+        "signature": "public void removeScannerInsertionPointProvider(burp.IScannerInsertionPointProvider)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/IScannerCheck;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "registerScannerCheck",
+        "signature": "public void registerScannerCheck(burp.IScannerCheck)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/List;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "getScannerChecks",
+        "signature": "public java.util.List getScannerChecks()",
+        "signature_attr": "()Ljava/util/List<Lburp/IScannerCheck;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/IScannerCheck;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "removeScannerCheck",
+        "signature": "public void removeScannerCheck(burp.IScannerCheck)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/IIntruderPayloadGeneratorFactory;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "registerIntruderPayloadGeneratorFactory",
+        "signature": "public void registerIntruderPayloadGeneratorFactory(burp.IIntruderPayloadGeneratorFactory)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/List;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "getIntruderPayloadGeneratorFactories",
+        "signature": "public java.util.List getIntruderPayloadGeneratorFactories()",
+        "signature_attr": "()Ljava/util/List<Lburp/IIntruderPayloadGeneratorFactory;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/IIntruderPayloadGeneratorFactory;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "removeIntruderPayloadGeneratorFactory",
+        "signature": "public void removeIntruderPayloadGeneratorFactory(burp.IIntruderPayloadGeneratorFactory)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/IIntruderPayloadProcessor;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "registerIntruderPayloadProcessor",
+        "signature": "public void registerIntruderPayloadProcessor(burp.IIntruderPayloadProcessor)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/List;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "getIntruderPayloadProcessors",
+        "signature": "public java.util.List getIntruderPayloadProcessors()",
+        "signature_attr": "()Ljava/util/List<Lburp/IIntruderPayloadProcessor;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/IIntruderPayloadProcessor;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "removeIntruderPayloadProcessor",
+        "signature": "public void removeIntruderPayloadProcessor(burp.IIntruderPayloadProcessor)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/ISessionHandlingAction;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "registerSessionHandlingAction",
+        "signature": "public void registerSessionHandlingAction(burp.ISessionHandlingAction)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/List;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "getSessionHandlingActions",
+        "signature": "public java.util.List getSessionHandlingActions()",
+        "signature_attr": "()Ljava/util/List<Lburp/ISessionHandlingAction;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/ISessionHandlingAction;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "removeSessionHandlingAction",
+        "signature": "public void removeSessionHandlingAction(burp.ISessionHandlingAction)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "unloadExtension",
+        "signature": "public void unloadExtension()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/ITab;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "addSuiteTab",
+        "signature": "public void addSuiteTab(burp.ITab)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/ITab;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "removeSuiteTab",
+        "signature": "public void removeSuiteTab(burp.ITab)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Ljava/awt/Component;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "customizeUiComponent",
+        "signature": "public void customizeUiComponent(java.awt.Component)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 24,
+        "deprecated": false,
+        "descriptor": "(Lburp/IMessageEditorController;Z)Lburp/IMessageEditor;",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "createMessageEditor",
+        "signature": "public burp.IMessageEditor createMessageEditor(burp.IMessageEditorController, boolean)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "()[Ljava/lang/String;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "getCommandLineArguments",
+        "signature": "public java.lang.String[] getCommandLineArguments()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 24,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Ljava/lang/String;)V",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "saveExtensionSetting",
+        "signature": "public void saveExtensionSetting(java.lang.String, java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Ljava/lang/String;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "loadExtensionSetting",
+        "signature": "public java.lang.String loadExtensionSetting(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "()Lburp/ITextEditor;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "createTextEditor",
+        "signature": "public burp.ITextEditor createTextEditor()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 29,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;IZ[BLjava/lang/String;)V",
+        "max_locals": 6,
+        "max_stack": 6,
+        "name": "sendToRepeater",
+        "signature": "public void sendToRepeater(java.lang.String, int, boolean, byte[], java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 27,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;IZ[B)V",
+        "max_locals": 5,
+        "max_stack": 5,
+        "name": "sendToIntruder",
+        "signature": "public void sendToIntruder(java.lang.String, int, boolean, byte[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 29,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;IZ[BLjava/util/List;)V",
+        "max_locals": 6,
+        "max_stack": 6,
+        "name": "sendToIntruder",
+        "signature": "public void sendToIntruder(java.lang.String, int, boolean, byte[], java.util.List)",
+        "signature_attr": "(Ljava/lang/String;IZ[BLjava/util/List<[I>;)V",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "([B)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "sendToComparer",
+        "signature": "public void sendToComparer(byte[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Ljava/net/URL;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "sendToSpider",
+        "signature": "public void sendToSpider(java.net.URL)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 27,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;IZ[B)Lburp/IScanQueueItem;",
+        "max_locals": 5,
+        "max_stack": 5,
+        "name": "doActiveScan",
+        "signature": "public burp.IScanQueueItem doActiveScan(java.lang.String, int, boolean, byte[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 29,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;IZ[BLjava/util/List;)Lburp/IScanQueueItem;",
+        "max_locals": 6,
+        "max_stack": 6,
+        "name": "doActiveScan",
+        "signature": "public burp.IScanQueueItem doActiveScan(java.lang.String, int, boolean, byte[], java.util.List)",
+        "signature_attr": "(Ljava/lang/String;IZ[BLjava/util/List<[I>;)Lburp/IScanQueueItem;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 29,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;IZ[B[B)V",
+        "max_locals": 6,
+        "max_stack": 6,
+        "name": "doPassiveScan",
+        "signature": "public void doPassiveScan(java.lang.String, int, boolean, byte[], byte[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 24,
+        "deprecated": false,
+        "descriptor": "(Lburp/IHttpService;[B)Lburp/IHttpRequestResponse;",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "makeHttpRequest",
+        "signature": "public burp.IHttpRequestResponse makeHttpRequest(burp.IHttpService, byte[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 25,
+        "deprecated": false,
+        "descriptor": "(Lburp/IHttpService;[BZ)Lburp/IHttpRequestResponse;",
+        "max_locals": 4,
+        "max_stack": 4,
+        "name": "makeHttpRequest",
+        "signature": "public burp.IHttpRequestResponse makeHttpRequest(burp.IHttpService, byte[], boolean)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 27,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;IZ[B)[B",
+        "max_locals": 5,
+        "max_stack": 5,
+        "name": "makeHttpRequest",
+        "signature": "public byte[] makeHttpRequest(java.lang.String, int, boolean, byte[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 47,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;IZ[BZ)[B",
+        "max_locals": 7,
+        "max_stack": 6,
+        "name": "makeHttpRequest",
+        "signature": "public byte[] makeHttpRequest(java.lang.String, int, boolean, byte[], boolean)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 25,
+        "deprecated": false,
+        "descriptor": "(Lburp/IHttpService;Ljava/util/List;[B)[B",
+        "max_locals": 4,
+        "max_stack": 4,
+        "name": "makeHttp2Request",
+        "signature": "public byte[] makeHttp2Request(burp.IHttpService, java.util.List, byte[])",
+        "signature_attr": "(Lburp/IHttpService;Ljava/util/List<Lburp/IHttpHeader;>;[B)[B",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 27,
+        "deprecated": false,
+        "descriptor": "(Lburp/IHttpService;Ljava/util/List;[BZ)[B",
+        "max_locals": 5,
+        "max_stack": 5,
+        "name": "makeHttp2Request",
+        "signature": "public byte[] makeHttp2Request(burp.IHttpService, java.util.List, byte[], boolean)",
+        "signature_attr": "(Lburp/IHttpService;Ljava/util/List<Lburp/IHttpHeader;>;[BZ)[B",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 46,
+        "deprecated": false,
+        "descriptor": "(Lburp/IHttpService;Ljava/util/List;[BZLjava/lang/String;)[B",
+        "max_locals": 7,
+        "max_stack": 6,
+        "name": "makeHttp2Request",
+        "signature": "public byte[] makeHttp2Request(burp.IHttpService, java.util.List, byte[], boolean, java.lang.String)",
+        "signature_attr": "(Lburp/IHttpService;Ljava/util/List<Lburp/IHttpHeader;>;[BZLjava/lang/String;)[B",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Ljava/net/URL;)Z",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "isInScope",
+        "signature": "public boolean isInScope(java.net.URL)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Ljava/net/URL;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "includeInScope",
+        "signature": "public void includeInScope(java.net.URL)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Ljava/net/URL;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "excludeFromScope",
+        "signature": "public void excludeFromScope(java.net.URL)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "issueAlert",
+        "signature": "public void issueAlert(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "()[Lburp/IHttpRequestResponse;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "getProxyHistory",
+        "signature": "public burp.IHttpRequestResponse[] getProxyHistory()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)[Lburp/IHttpRequestResponse;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "getSiteMap",
+        "signature": "public burp.IHttpRequestResponse[] getSiteMap(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)[Lburp/IScanIssue;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "getScanIssues",
+        "signature": "public burp.IScanIssue[] getScanIssues(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 25,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;[Lburp/IScanIssue;Ljava/io/File;)V",
+        "max_locals": 4,
+        "max_stack": 4,
+        "name": "generateScanReport",
+        "signature": "public void generateScanReport(java.lang.String, burp.IScanIssue[], java.io.File)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/List;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "getCookieJarContents",
+        "signature": "public java.util.List getCookieJarContents()",
+        "signature_attr": "()Ljava/util/List<Lburp/ICookie;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/ICookie;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "updateCookieJar",
+        "signature": "public void updateCookieJar(burp.ICookie)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/IHttpRequestResponse;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "addToSiteMap",
+        "signature": "public void addToSiteMap(burp.IHttpRequestResponse)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Ljava/io/File;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "restoreState",
+        "signature": "public void restoreState(java.io.File)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Ljava/io/File;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "saveState",
+        "signature": "public void saveState(java.io.File)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Map;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "saveConfig",
+        "signature": "public java.util.Map saveConfig()",
+        "signature_attr": "()Ljava/util/Map<Ljava/lang/String;Ljava/lang/String;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/Map;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "loadConfig",
+        "signature": "public void loadConfig(java.util.Map)",
+        "signature_attr": "(Ljava/util/Map<Ljava/lang/String;Ljava/lang/String;>;)V",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "varargs"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "([Ljava/lang/String;)Ljava/lang/String;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "saveConfigAsJson",
+        "signature": "public varargs java.lang.String saveConfigAsJson(java.lang.String[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "loadConfigFromJson",
+        "signature": "public void loadConfigFromJson(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Z)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "setProxyInterceptionEnabled",
+        "signature": "public void setProxyInterceptionEnabled(boolean)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "()[Ljava/lang/String;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "getBurpVersion",
+        "signature": "public java.lang.String[] getBurpVersion()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "()Ljava/lang/String;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "getExtensionFilename",
+        "signature": "public java.lang.String getExtensionFilename()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "()Z",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "isExtensionBapp",
+        "signature": "public boolean isExtensionBapp()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Z)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "exitSuite",
+        "signature": "public void exitSuite(boolean)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "([B)Lburp/ITempFile;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "saveToTempFile",
+        "signature": "public burp.ITempFile saveToTempFile(byte[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/IHttpRequestResponse;)Lburp/IHttpRequestResponsePersisted;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "saveBuffersToTempFiles",
+        "signature": "public burp.IHttpRequestResponsePersisted saveBuffersToTempFiles(burp.IHttpRequestResponse)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 25,
+        "deprecated": false,
+        "descriptor": "(Lburp/IHttpRequestResponse;Ljava/util/List;Ljava/util/List;)Lburp/IHttpRequestResponseWithMarkers;",
+        "max_locals": 4,
+        "max_stack": 4,
+        "name": "applyMarkers",
+        "signature": "public burp.IHttpRequestResponseWithMarkers applyMarkers(burp.IHttpRequestResponse, java.util.List, java.util.List)",
+        "signature_attr": "(Lburp/IHttpRequestResponse;Ljava/util/List<[I>;Ljava/util/List<[I>;)Lburp/IHttpRequestResponseWithMarkers;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(I)Ljava/lang/String;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "getToolName",
+        "signature": "public java.lang.String getToolName(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/IScanIssue;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "addScanIssue",
+        "signature": "public void addScanIssue(burp.IScanIssue)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "()Lburp/IBurpCollaboratorClientContext;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "createBurpCollaboratorClientContext",
+        "signature": "public burp.IBurpCollaboratorClientContext createBurpCollaboratorClientContext()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "([B)[[Ljava/lang/String;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "getParameters",
+        "signature": "public java.lang.String[][] getParameters(byte[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "([B)[Ljava/lang/String;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "getHeaders",
+        "signature": "public java.lang.String[] getHeaders(byte[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 24,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Lburp/IMenuItemHandler;)V",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "registerMenuItem",
+        "signature": "public void registerMenuItem(java.lang.String, burp.IMenuItemHandler)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 301,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 7,
+        "max_stack": 10,
+        "name": "<clinit>",
+        "signature": "static <clinit>()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 2620,
+        "deprecated": false,
+        "descriptor": "(II)Ljava/lang/String;",
+        "max_locals": 9,
+        "max_stack": 5,
+        "name": "a",
+        "signature": "private static java.lang.String a(int, int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zxml",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zxml (Java 21) extends Object: 3 fields, 100 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zxml"
+    }
+  ],
+  "links": []
+}

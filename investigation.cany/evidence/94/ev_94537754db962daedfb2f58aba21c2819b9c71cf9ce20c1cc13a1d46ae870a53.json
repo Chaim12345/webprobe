@@ -1,0 +1,140 @@
+{
+  "id": "ev_94537754db962daedfb2f58aba21c2819b9c71cf9ce20c1cc13a1d46ae870a53",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zimg",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [],
+    "annotations": [],
+    "entry": "burp/Zimg.class",
+    "fields": [],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.ai.chat.Prompt"
+    ],
+    "internal": "burp/Zimg",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "<init>",
+        "signature": "<init>()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "varargs"
+        ],
+        "code_bytes": 2,
+        "deprecated": false,
+        "descriptor": "([Ljava/lang/String;)Lburp/api/montoya/ai/chat/PromptResponse;",
+        "max_locals": 2,
+        "max_stack": 1,
+        "name": "execute",
+        "signature": "public varargs burp.api.montoya.ai.chat.PromptResponse execute(java.lang.String[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "varargs"
+        ],
+        "code_bytes": 2,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/ai/chat/PromptOptions;[Ljava/lang/String;)Lburp/api/montoya/ai/chat/PromptResponse;",
+        "max_locals": 3,
+        "max_stack": 1,
+        "name": "execute",
+        "signature": "public varargs burp.api.montoya.ai.chat.PromptResponse execute(burp.api.montoya.ai.chat.PromptOptions, java.lang.String[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "varargs"
+        ],
+        "code_bytes": 2,
+        "deprecated": false,
+        "descriptor": "([Lburp/api/montoya/ai/chat/Message;)Lburp/api/montoya/ai/chat/PromptResponse;",
+        "max_locals": 2,
+        "max_stack": 1,
+        "name": "execute",
+        "signature": "public varargs burp.api.montoya.ai.chat.PromptResponse execute(burp.api.montoya.ai.chat.Message[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "varargs"
+        ],
+        "code_bytes": 2,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/ai/chat/PromptOptions;[Lburp/api/montoya/ai/chat/Message;)Lburp/api/montoya/ai/chat/PromptResponse;",
+        "max_locals": 3,
+        "max_stack": 1,
+        "name": "execute",
+        "signature": "public varargs burp.api.montoya.ai.chat.PromptResponse execute(burp.api.montoya.ai.chat.PromptOptions, burp.api.montoya.ai.chat.Message[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zimg",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zimg (Java 21) extends Object: 0 fields, 5 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zimg"
+    }
+  ],
+  "links": []
+}

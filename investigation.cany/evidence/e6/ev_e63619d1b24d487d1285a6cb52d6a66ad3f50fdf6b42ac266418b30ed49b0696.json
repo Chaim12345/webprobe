@@ -1,0 +1,123 @@
+{
+  "id": "ev_e63619d1b24d487d1285a6cb52d6a66ad3f50fdf6b42ac266418b30ed49b0696",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zcgy",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zcgy.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zfiw;",
+        "name": "Zy",
+        "signature": null,
+        "type": "burp.Zfiw"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.Zrkr"
+    ],
+    "internal": "burp/Zcgy",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zfiw;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "public <init>(burp.Zfiw)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 72,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zsid;Lburp/api/montoya/http/message/requests/HttpRequest;Lburp/api/montoya/core/Annotations;)V",
+        "max_locals": 4,
+        "max_stack": 3,
+        "name": "Zr",
+        "signature": "public void Zr(burp.Zsid, burp.api.montoya.http.message.requests.HttpRequest, burp.api.montoya.core.Annotations)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 53,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zsid;Lburp/api/montoya/http/message/responses/HttpResponse;Lburp/api/montoya/core/Annotations;)V",
+        "max_locals": 4,
+        "max_stack": 2,
+        "name": "Zi",
+        "signature": "public void Zi(burp.Zsid, burp.api.montoya.http.message.responses.HttpResponse, burp.api.montoya.core.Annotations)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zcgy",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zcgy (Java 21) extends Object: 1 fields, 3 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zcgy"
+    }
+  ],
+  "links": []
+}

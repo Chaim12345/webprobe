@@ -1,0 +1,54 @@
+{
+  "id": "ev_58e242e679f7ed098c613d8668f31a96f3292df97975202283710414eb02f48b",
+  "subject": {
+    "kind": "text",
+    "sha256": "cd2236471e6b99af747194c2e4bbb8674c03888c1524b6e807c5879e33c7cb96",
+    "name": "legacy-helpers-probe.txt"
+  },
+  "operation": "core_text_read",
+  "params": {
+    "limit": 5,
+    "offset": 0,
+    "path": "/root/Documents/Craft Anything/burpsuite/qa/burp-captures-2026-12-09/legacy-helpers-probe.txt"
+  },
+  "result": {
+    "cut_lines": [],
+    "encoding": "utf8",
+    "file_size": 2965,
+    "lines": 5,
+    "more": true,
+    "offset": 0,
+    "path": "/root/Documents/Craft Anything/burpsuite/qa/burp-captures-2026-12-09/legacy-helpers-probe.txt",
+    "replaced_sequences": 0,
+    "text": "missing empty: GET /pm?a=1&TCZq= HTTP/1.1\nmissing valued: GET /pm?a=1&zz=v HTTP/1.1\nexisting: GET /pm?a=2 HTTP/1.1\nsemicolon existing b: GET /pm?a=1;b=2&b=3 HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n\nsemicolon missing c: GET /pm?a=1;b=2&c=4 HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n\n",
+    "total_lines": 27
+  },
+  "summary": "legacy-helpers-probe.txt: lines 1–5 of 27 (UTF-8).",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [
+    {
+      "code": "text_as_stored",
+      "message": "The file is read as text as it is stored: nothing is run, rendered or formatted, and text a program builds or downloads while it runs isn't here."
+    }
+  ],
+  "coverage": {
+    "status": "partial",
+    "examined": 5,
+    "total": 27,
+    "next_offset": 5
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/Documents/Craft Anything/burpsuite/qa/burp-captures-2026-12-09/legacy-helpers-probe.txt"
+    }
+  ],
+  "links": []
+}

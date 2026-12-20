@@ -1,0 +1,180 @@
+{
+  "id": "ev_b24453d275423318d98cccbc6070a9487e1062bdabb3d91d48f21d06a78c37e7",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zh12",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zh12.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/api/montoya/scanner/audit/insertionpoint/AuditInsertionPoint;",
+        "name": "Zz",
+        "signature": null,
+        "type": "burp.api.montoya.scanner.audit.insertionpoint.AuditInsertionPoint"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zbvw;",
+        "name": "Zk",
+        "signature": null,
+        "type": "burp.Zbvw"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.IScannerInsertionPoint"
+    ],
+    "internal": "burp/Zh12",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/scanner/audit/insertionpoint/AuditInsertionPoint;Lburp/Zbvw;)V",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "public <init>(burp.api.montoya.scanner.audit.insertionpoint.AuditInsertionPoint, burp.Zbvw)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Ljava/lang/String;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "getInsertionPointName",
+        "signature": "public java.lang.String getInsertionPointName()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Ljava/lang/String;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "getBaseValue",
+        "signature": "public java.lang.String getBaseValue()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 32,
+        "deprecated": false,
+        "descriptor": "([B)[B",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "buildRequest",
+        "signature": "public byte[] buildRequest(byte[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 68,
+        "deprecated": false,
+        "descriptor": "([B)[I",
+        "max_locals": 4,
+        "max_stack": 4,
+        "name": "getPayloadOffsets",
+        "signature": "public int[] getPayloadOffsets(byte[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 13,
+        "deprecated": false,
+        "descriptor": "()B",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "getInsertionPointType",
+        "signature": "public byte getInsertionPointType()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zh12",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zh12 (Java 21) extends Object: 2 fields, 6 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zh12"
+    }
+  ],
+  "links": []
+}

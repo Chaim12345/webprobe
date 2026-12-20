@@ -1,0 +1,587 @@
+{
+  "id": "ev_b4b02e2a25304157a01b29504200b49074434d27246c4e1076e4b020e7598e93",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zhap",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zhap.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/IExtensionHelpers;",
+        "name": "Zc",
+        "signature": null,
+        "type": "burp.IExtensionHelpers"
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[Ljava/lang/String;",
+        "name": "a",
+        "signature": null,
+        "type": "java.lang.String[]"
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[Ljava/lang/String;",
+        "name": "b",
+        "signature": null,
+        "type": "java.lang.String[]"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.IExtensionHelpers"
+    ],
+    "internal": "burp/Zhap",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "(Lburp/IExtensionHelpers;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "public <init>(burp.IExtensionHelpers)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Lburp/IHttpRequestResponse;)Lburp/IRequestInfo;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "analyzeRequest",
+        "signature": "public burp.IRequestInfo analyzeRequest(burp.IHttpRequestResponse)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 24,
+        "deprecated": false,
+        "descriptor": "(Lburp/IHttpService;[B)Lburp/IRequestInfo;",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "analyzeRequest",
+        "signature": "public burp.IRequestInfo analyzeRequest(burp.IHttpService, byte[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "([B)Lburp/IRequestInfo;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "analyzeRequest",
+        "signature": "public burp.IRequestInfo analyzeRequest(byte[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "([B)Lburp/IResponseInfo;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "analyzeResponse",
+        "signature": "public burp.IResponseInfo analyzeResponse(byte[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 24,
+        "deprecated": false,
+        "descriptor": "([BLjava/lang/String;)Lburp/IParameter;",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "getRequestParameter",
+        "signature": "public burp.IParameter getRequestParameter(byte[], java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Ljava/lang/String;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "urlDecode",
+        "signature": "public java.lang.String urlDecode(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Ljava/lang/String;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "urlEncode",
+        "signature": "public java.lang.String urlEncode(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "([B)[B",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "urlDecode",
+        "signature": "public byte[] urlDecode(byte[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "([B)[B",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "urlEncode",
+        "signature": "public byte[] urlEncode(byte[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)[B",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "base64Decode",
+        "signature": "public byte[] base64Decode(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "([B)[B",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "base64Decode",
+        "signature": "public byte[] base64Decode(byte[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Ljava/lang/String;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "base64Encode",
+        "signature": "public java.lang.String base64Encode(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "([B)Ljava/lang/String;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "base64Encode",
+        "signature": "public java.lang.String base64Encode(byte[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)[B",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "stringToBytes",
+        "signature": "public byte[] stringToBytes(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "([B)Ljava/lang/String;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "bytesToString",
+        "signature": "public java.lang.String bytesToString(byte[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 29,
+        "deprecated": false,
+        "descriptor": "([B[BZII)I",
+        "max_locals": 6,
+        "max_stack": 6,
+        "name": "indexOf",
+        "signature": "public int indexOf(byte[], byte[], boolean, int, int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 24,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/List;[B)[B",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "buildHttpMessage",
+        "signature": "public byte[] buildHttpMessage(java.util.List, byte[])",
+        "signature_attr": "(Ljava/util/List<Ljava/lang/String;>;[B)[B",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Ljava/net/URL;)[B",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "buildHttpRequest",
+        "signature": "public byte[] buildHttpRequest(java.net.URL)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 24,
+        "deprecated": false,
+        "descriptor": "([BLburp/IParameter;)[B",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "addParameter",
+        "signature": "public byte[] addParameter(byte[], burp.IParameter)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 24,
+        "deprecated": false,
+        "descriptor": "([BLburp/IParameter;)[B",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "removeParameter",
+        "signature": "public byte[] removeParameter(byte[], burp.IParameter)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 24,
+        "deprecated": false,
+        "descriptor": "([BLburp/IParameter;)[B",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "updateParameter",
+        "signature": "public byte[] updateParameter(byte[], burp.IParameter)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "([B)[B",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "toggleRequestMethod",
+        "signature": "public byte[] toggleRequestMethod(byte[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 25,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;ILjava/lang/String;)Lburp/IHttpService;",
+        "max_locals": 4,
+        "max_stack": 4,
+        "name": "buildHttpService",
+        "signature": "public burp.IHttpService buildHttpService(java.lang.String, int, java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 25,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;IZ)Lburp/IHttpService;",
+        "max_locals": 4,
+        "max_stack": 4,
+        "name": "buildHttpService",
+        "signature": "public burp.IHttpService buildHttpService(java.lang.String, int, boolean)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 25,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Ljava/lang/String;B)Lburp/IParameter;",
+        "max_locals": 4,
+        "max_stack": 4,
+        "name": "buildParameter",
+        "signature": "public burp.IParameter buildParameter(java.lang.String, java.lang.String, byte)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 24,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Ljava/lang/String;)Lburp/IHttpHeader;",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "buildHeader",
+        "signature": "public burp.IHttpHeader buildHeader(java.lang.String, java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 27,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;[BII)Lburp/IScannerInsertionPoint;",
+        "max_locals": 5,
+        "max_stack": 5,
+        "name": "makeScannerInsertionPoint",
+        "signature": "public burp.IScannerInsertionPoint makeScannerInsertionPoint(java.lang.String, byte[], int, int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "varargs"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "([[B)Lburp/IResponseVariations;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "analyzeResponseVariations",
+        "signature": "public varargs burp.IResponseVariations analyzeResponseVariations(byte[][])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "varargs"
+        ],
+        "code_bytes": 24,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/List;[[B)Lburp/IResponseKeywords;",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "analyzeResponseKeywords",
+        "signature": "public varargs burp.IResponseKeywords analyzeResponseKeywords(java.util.List, byte[][])",
+        "signature_attr": "(Ljava/util/List<Ljava/lang/String;>;[[B)Lburp/IResponseKeywords;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 301,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 7,
+        "max_stack": 10,
+        "name": "<clinit>",
+        "signature": "static <clinit>()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 2620,
+        "deprecated": false,
+        "descriptor": "(II)Ljava/lang/String;",
+        "max_locals": 9,
+        "max_stack": 5,
+        "name": "a",
+        "signature": "private static java.lang.String a(int, int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zhap",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zhap (Java 21) extends Object: 3 fields, 32 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zhap"
+    }
+  ],
+  "links": []
+}

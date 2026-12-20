@@ -1,0 +1,53 @@
+{
+  "id": "ev_99652a115f2a40aefcb44beca50948236cd19ee76ef2c034caf9e5298d3e5a2f",
+  "subject": {
+    "kind": "text",
+    "sha256": "030af680b4cf06568dced472f4695a60302889329e46ff7aea6ae57853abe9e2",
+    "name": "burp-version.txt"
+  },
+  "operation": "core_text_read",
+  "params": {
+    "limit": 5,
+    "offset": 0,
+    "path": "/root/Documents/Craft Anything/burpsuite/qa/burp-captures-2026-12-09/burp-version.txt"
+  },
+  "result": {
+    "cut_lines": [],
+    "encoding": "utf8",
+    "file_size": 38,
+    "lines": 1,
+    "more": false,
+    "offset": 0,
+    "path": "/root/Documents/Craft Anything/burpsuite/qa/burp-captures-2026-12-09/burp-version.txt",
+    "replaced_sequences": 0,
+    "text": "Burp Suite Professional 2026.7.3-52685\n",
+    "total_lines": 1
+  },
+  "summary": "burp-version.txt: lines 1–1 of 1 (UTF-8).",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [
+    {
+      "code": "text_as_stored",
+      "message": "The file is read as text as it is stored: nothing is run, rendered or formatted, and text a program builds or downloads while it runs isn't here."
+    }
+  ],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/Documents/Craft Anything/burpsuite/qa/burp-captures-2026-12-09/burp-version.txt"
+    }
+  ],
+  "links": []
+}

@@ -1,0 +1,4 @@
+Burp Suite Professional 2026.7.3, extension-driven audit (LEGACY_ACTIVE_AUDIT_CHECKS) of POST /ij/safe/upload/preview (BurpSy demo-target, multipart, doc file), observed 2026-12-09, NOT complete (active phase 1 of 5; 592 requests)
+Issues so far: Cross-site scripting (reflected) x2, Information, Certain (doc parameter); Input returned in response (reflected), Information, Certain; Unencrypted communications, Low, Certain (/)
+XSS detail: "A PDF file was uploaded in the doc parameter. This file contains some PDF JavaScript that displays an alert. The application returned the uploaded file in the response. However the associated content type is unlikely to cause modern browsers to render the response as a PDF."
+No High reflected XSS on the safe twin at that point. Benchmarking deferred by the owner the same day.

@@ -1,0 +1,439 @@
+{
+  "id": "ev_1ae1db626128839a519850df81b192fd8225b5ca4230424e7016133f08299986",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Ziw5",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public",
+      "abstract"
+    ],
+    "annotations": [],
+    "entry": "burp/Ziw5.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zfiw;",
+        "name": "ZC",
+        "signature": null,
+        "type": "burp.Zfiw"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Ziku;",
+        "name": "Zt",
+        "signature": null,
+        "type": "burp.Ziku"
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[Lburp/Zrop;",
+        "name": "Zy",
+        "signature": null,
+        "type": "burp.Zrop[]"
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[Ljava/lang/String;",
+        "name": "a",
+        "signature": null,
+        "type": "java.lang.String[]"
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[Ljava/lang/String;",
+        "name": "b",
+        "signature": null,
+        "type": "java.lang.String[]"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.http.Http"
+    ],
+    "internal": "burp/Ziw5",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zfiw;Lburp/Ziku;)V",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "public <init>(burp.Zfiw, burp.Ziku)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 9,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/http/message/requests/HttpRequest;)Lburp/api/montoya/http/message/HttpRequestResponse;",
+        "max_locals": 2,
+        "max_stack": 3,
+        "name": "sendRequest",
+        "signature": "public burp.api.montoya.http.message.HttpRequestResponse sendRequest(burp.api.montoya.http.message.requests.HttpRequest)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 8,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/http/message/requests/HttpRequest;Lburp/api/montoya/http/HttpMode;)Lburp/api/montoya/http/message/HttpRequestResponse;",
+        "max_locals": 3,
+        "max_stack": 4,
+        "name": "sendRequest",
+        "signature": "public burp.api.montoya.http.message.HttpRequestResponse sendRequest(burp.api.montoya.http.message.requests.HttpRequest, burp.api.montoya.http.HttpMode)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 14,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/http/message/requests/HttpRequest;Lburp/api/montoya/http/HttpMode;Ljava/lang/String;)Lburp/api/montoya/http/message/HttpRequestResponse;",
+        "max_locals": 4,
+        "max_stack": 8,
+        "name": "sendRequest",
+        "signature": "public burp.api.montoya.http.message.HttpRequestResponse sendRequest(burp.api.montoya.http.message.requests.HttpRequest, burp.api.montoya.http.HttpMode, java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 90,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/http/message/requests/HttpRequest;Lburp/api/montoya/http/RequestOptions;)Lburp/api/montoya/http/message/HttpRequestResponse;",
+        "max_locals": 5,
+        "max_stack": 8,
+        "name": "sendRequest",
+        "signature": "public burp.api.montoya.http.message.HttpRequestResponse sendRequest(burp.api.montoya.http.message.requests.HttpRequest, burp.api.montoya.http.RequestOptions)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 190,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/http/message/requests/HttpRequest;Lburp/api/montoya/http/HttpMode;Ljava/lang/String;ZLburp/api/montoya/http/RedirectionMode;Ljava/lang/String;Ljava/lang/Integer;)Lburp/api/montoya/http/message/HttpRequestResponse;",
+        "max_locals": 10,
+        "max_stack": 8,
+        "name": "ZC",
+        "signature": "private burp.api.montoya.http.message.HttpRequestResponse ZC(burp.api.montoya.http.message.requests.HttpRequest, burp.api.montoya.http.HttpMode, java.lang.String, boolean, burp.api.montoya.http.RedirectionMode, java.lang.String, java.lang.Integer)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 6
+      },
+      {
+        "access": [
+          "protected",
+          "abstract"
+        ],
+        "code_bytes": null,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zw2_;Lburp/Zwk0;Ljava/lang/String;Ljava/lang/String;Ljava/lang/Integer;ZLburp/Zx37;)Lburp/api/montoya/http/message/HttpRequestResponse;",
+        "max_locals": null,
+        "max_stack": null,
+        "name": "Ze",
+        "signature": "protected abstract burp.api.montoya.http.message.HttpRequestResponse Ze(burp.Zw2_, burp.Zwk0, java.lang.String, java.lang.String, java.lang.Integer, boolean, burp.Zx37)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": null
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 9,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/List;)Ljava/util/List;",
+        "max_locals": 2,
+        "max_stack": 3,
+        "name": "sendRequests",
+        "signature": "public java.util.List sendRequests(java.util.List)",
+        "signature_attr": "(Ljava/util/List<Lburp/api/montoya/http/message/requests/HttpRequest;>;)Ljava/util/List<Lburp/api/montoya/http/message/HttpRequestResponse;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 321,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/List;Lburp/api/montoya/http/HttpMode;)Ljava/util/List;",
+        "max_locals": 5,
+        "max_stack": 4,
+        "name": "sendRequests",
+        "signature": "public java.util.List sendRequests(java.util.List, burp.api.montoya.http.HttpMode)",
+        "signature_attr": "(Ljava/util/List<Lburp/api/montoya/http/message/requests/HttpRequest;>;Lburp/api/montoya/http/HttpMode;)Ljava/util/List<Lburp/api/montoya/http/message/HttpRequestResponse;>;",
+        "throws": [],
+        "try_blocks": 8
+      },
+      {
+        "access": [
+          "protected",
+          "abstract"
+        ],
+        "code_bytes": null,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/List;Lburp/Zwk0;)Ljava/util/List;",
+        "max_locals": null,
+        "max_stack": null,
+        "name": "ZA",
+        "signature": "protected abstract java.util.List ZA(java.util.List, burp.Zwk0)",
+        "signature_attr": "(Ljava/util/List<Lburp/Zw2_;>;Lburp/Zwk0;)Ljava/util/List<Lburp/api/montoya/http/message/HttpRequestResponse;>;",
+        "throws": [],
+        "try_blocks": null
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 88,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/http/RedirectionMode;)Lburp/Zx37;",
+        "max_locals": 1,
+        "max_stack": 4,
+        "name": "Z_",
+        "signature": "private static burp.Zx37 Z_(burp.api.montoya.http.RedirectionMode)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 28,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 0,
+        "max_stack": 4,
+        "name": "Zp",
+        "signature": "private static void Zp()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 13,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/http/message/requests/HttpRequest;)Lburp/Zw2_;",
+        "max_locals": 2,
+        "max_stack": 3,
+        "name": "lambda$sendRequests$2",
+        "signature": "private burp.Zw2_ lambda$sendRequests$2(burp.api.montoya.http.message.requests.HttpRequest)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 24,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/http/message/requests/HttpRequest;)Z",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "lambda$sendRequests$1",
+        "signature": "private static boolean lambda$sendRequests$1(burp.api.montoya.http.message.requests.HttpRequest)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 19,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/http/message/requests/HttpRequest;)Z",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "lambda$sendRequests$0",
+        "signature": "private static boolean lambda$sendRequests$0(burp.api.montoya.http.message.requests.HttpRequest)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "([Lburp/Zrop;)V",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "Ze",
+        "signature": "public static void Ze(burp.Zrop[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 4,
+        "deprecated": false,
+        "descriptor": "()[Lburp/Zrop;",
+        "max_locals": 0,
+        "max_stack": 1,
+        "name": "ZU",
+        "signature": "public static burp.Zrop[] ZU()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 2,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/IllegalArgumentException;)Ljava/lang/IllegalArgumentException;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "b",
+        "signature": "private static java.lang.IllegalArgumentException b(java.lang.IllegalArgumentException)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 305,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 7,
+        "max_stack": 10,
+        "name": "<clinit>",
+        "signature": "static <clinit>()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 2620,
+        "deprecated": false,
+        "descriptor": "(II)Ljava/lang/String;",
+        "max_locals": 9,
+        "max_stack": 5,
+        "name": "a",
+        "signature": "private static java.lang.String a(int, int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Ziw5",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Ziw5 (Java 21) extends Object: 5 fields, 20 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Ziw5"
+    }
+  ],
+  "links": []
+}

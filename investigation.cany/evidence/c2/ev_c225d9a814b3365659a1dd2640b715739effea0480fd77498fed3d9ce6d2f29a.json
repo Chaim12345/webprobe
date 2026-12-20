@@ -1,0 +1,221 @@
+{
+  "id": "ev_c225d9a814b3365659a1dd2640b715739effea0480fd77498fed3d9ce6d2f29a",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zb3m",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zb3m.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/api/montoya/internal/MontoyaObjectFactory;",
+        "name": "Zo",
+        "signature": null,
+        "type": "burp.api.montoya.internal.MontoyaObjectFactory"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.utilities.Base64Utils"
+    ],
+    "internal": "burp/Zb3m",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/internal/MontoyaObjectFactory;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "public <init>(burp.api.montoya.internal.MontoyaObjectFactory)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "varargs"
+        ],
+        "code_bytes": 25,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/core/ByteArray;[Lburp/api/montoya/utilities/Base64EncodingOptions;)Lburp/api/montoya/core/ByteArray;",
+        "max_locals": 4,
+        "max_stack": 3,
+        "name": "encode",
+        "signature": "public varargs burp.api.montoya.core.ByteArray encode(burp.api.montoya.core.ByteArray, burp.api.montoya.utilities.Base64EncodingOptions[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "varargs"
+        ],
+        "code_bytes": 16,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;[Lburp/api/montoya/utilities/Base64EncodingOptions;)Lburp/api/montoya/core/ByteArray;",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "encode",
+        "signature": "public varargs burp.api.montoya.core.ByteArray encode(java.lang.String, burp.api.montoya.utilities.Base64EncodingOptions[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "varargs"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/core/ByteArray;[Lburp/api/montoya/utilities/Base64EncodingOptions;)Ljava/lang/String;",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "encodeToString",
+        "signature": "public varargs java.lang.String encodeToString(burp.api.montoya.core.ByteArray, burp.api.montoya.utilities.Base64EncodingOptions[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "varargs"
+        ],
+        "code_bytes": 16,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;[Lburp/api/montoya/utilities/Base64EncodingOptions;)Ljava/lang/String;",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "encodeToString",
+        "signature": "public varargs java.lang.String encodeToString(java.lang.String, burp.api.montoya.utilities.Base64EncodingOptions[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "varargs"
+        ],
+        "code_bytes": 25,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/core/ByteArray;[Lburp/api/montoya/utilities/Base64DecodingOptions;)Lburp/api/montoya/core/ByteArray;",
+        "max_locals": 4,
+        "max_stack": 3,
+        "name": "decode",
+        "signature": "public varargs burp.api.montoya.core.ByteArray decode(burp.api.montoya.core.ByteArray, burp.api.montoya.utilities.Base64DecodingOptions[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "varargs"
+        ],
+        "code_bytes": 16,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;[Lburp/api/montoya/utilities/Base64DecodingOptions;)Lburp/api/montoya/core/ByteArray;",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "decode",
+        "signature": "public varargs burp.api.montoya.core.ByteArray decode(java.lang.String, burp.api.montoya.utilities.Base64DecodingOptions[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 51,
+        "deprecated": false,
+        "descriptor": "([Lburp/api/montoya/utilities/Base64EncodingOptions;)Ljava/util/Base64$Encoder;",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "ZI",
+        "signature": "private static java.util.Base64$Encoder ZI(burp.api.montoya.utilities.Base64EncodingOptions[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 30,
+        "deprecated": false,
+        "descriptor": "([Lburp/api/montoya/utilities/Base64DecodingOptions;)Ljava/util/Base64$Decoder;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "Zg",
+        "signature": "private static java.util.Base64$Decoder Zg(burp.api.montoya.utilities.Base64DecodingOptions[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zb3m",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zb3m (Java 21) extends Object: 1 fields, 9 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zb3m"
+    }
+  ],
+  "links": []
+}

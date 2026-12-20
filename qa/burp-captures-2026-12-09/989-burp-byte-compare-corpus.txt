@@ -1,0 +1,35 @@
+# #989: Burp Suite Professional 2026.7.3 Byte compare, "(N differences)" from the compare window title.
+# item1 | item2 | N
+"abxc" | "abc" | 1
+"hello world" | "aaaa" | 1
+"hello there world" | "abc" | 1
+"bbbb" | "abcdef" | 2
+"abcdef" | "ab" | 1
+"abc" | "same" | 2
+"ba" | "12345" | 1
+"same" | "abcd" | 2
+"1x3y5" | "abXYZd" | 1
+"abXYZd" | "abcd" | 1
+"abc" | "abd" | 1
+"abc" | "abc" | 0
+"gamma" | "abc" | 2
+"case=gamma&org=gamma" | "abc" | 2
+"abcdef" | "abc" | 1
+"hello world" | "abc" | 1
+"aaaa" | "abc" | 1
+"ab" | "gamma" | 2
+"same" | "case=gamma&org=gamma" | 3
+"12345" | "abcdef" | 1
+"abcd" | "abc" | 1
+"abc" | "xbc" | 1
+"gamma" | "delta" | 1
+"case=gamma&org=gamma" | "case=delta&org=delta" | 3
+"abcdef" | "abXYef" | 1
+"abc" | "abxc" | 1
+"hello world" | "hello there world" | 1
+"aaaa" | "bbbb" | 1
+"abc" | "abcdef" | 1
+"ab" | "ba" | 2
+"same" | "same" | 0
+"12345" | "1x3y5" | 2
+"abcd" | "abXYZd" | 1

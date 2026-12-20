@@ -1,0 +1,138 @@
+{
+  "id": "ev_0e4c47ec3ac3de3dc5dc18a970e75dce07d63f705c3b984a069bbf559045022c",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zgy3",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zgy3.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/api/montoya/collaborator/Collaborator;",
+        "name": "Zl",
+        "signature": null,
+        "type": "burp.api.montoya.collaborator.Collaborator"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.collaborator.Collaborator"
+    ],
+    "internal": "burp/Zgy3",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 42,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zet2;Lburp/Zfiw;Lburp/Zi0z;Lburp/Zgz9;)V",
+        "max_locals": 5,
+        "max_stack": 6,
+        "name": "<init>",
+        "signature": "public <init>(burp.Zet2, burp.Zfiw, burp.Zi0z, burp.Zgz9)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/collaborator/CollaboratorClient;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "createClient",
+        "signature": "public burp.api.montoya.collaborator.CollaboratorClient createClient()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 11,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/collaborator/SecretKey;)Lburp/api/montoya/collaborator/CollaboratorClient;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "restoreClient",
+        "signature": "public burp.api.montoya.collaborator.CollaboratorClient restoreClient(burp.api.montoya.collaborator.SecretKey)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/collaborator/CollaboratorPayloadGenerator;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "defaultPayloadGenerator",
+        "signature": "public burp.api.montoya.collaborator.CollaboratorPayloadGenerator defaultPayloadGenerator()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zgy3",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zgy3 (Java 21) extends Object: 1 fields, 4 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zgy3"
+    }
+  ],
+  "links": []
+}

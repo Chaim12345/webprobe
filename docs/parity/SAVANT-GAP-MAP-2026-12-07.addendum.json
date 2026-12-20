@@ -1,0 +1,82 @@
+{
+ "generated": "2026-12-07",
+ "by": "lead session verification addendum on SAVANT-GAP-MAP-2026-12-07.md",
+ "burp_build": 52685,
+ "corrections": [
+  {
+   "area": "Comparer",
+   "was": "UNVERIFIED GUI; Words/Bytes/Paste/Load never driven",
+   "now": "FULL LIVE-52685 verified",
+   "evidence": [
+    "qa/comparer-2026-12-07",
+    "qa/parity-live-2026-12-07"
+   ],
+   "facts": [
+    "Words + Bytes runs; 3 differences on test pair",
+    "Paste + Load",
+    "no Characters in live Burp",
+    "no Compressor BApp; Decompressor v1.2 checked",
+    "Burp unpacks responses; with unpack off Repeater still unpacked; no Decompressor tab observed"
+   ]
+  },
+  {
+   "area": "Target Scope advanced",
+   "now": "driven live; MISSING in WebProbe confirmed",
+   "burp_columns": [
+    "Enabled",
+    "Protocol",
+    "Host / IP range",
+    "Port",
+    "File"
+   ],
+   "checkbox": "Use advanced scope control",
+   "webprobe_scope_rule": [
+    "enabled",
+    "include",
+    "pattern",
+    "is_regex"
+   ],
+   "evidence": "qa/parity-live-2026-12-07/04-target-scope-advanced.png"
+  },
+  {
+   "area": "Target",
+   "driven": [
+    "Sitemap",
+    "Scope",
+    "Issues"
+   ],
+   "evidence": "qa/parity-live-2026-12-07/01-03"
+  },
+  {
+   "area": "Repeater",
+   "correction": "extension request hooks ARE dispatched; run_http_request_hooks in app/src/repeater_ops.rs; Nov-22 finding stale",
+   "ctx_menu": [
+    "Send to Intruder",
+    "Send to Repeater",
+    "Send to Sequencer",
+    "Send to Comparer",
+    "Send to Decoder",
+    "Send to Organizer",
+    "Insert Collaborator payload",
+    "Passive scan selected message",
+    "Active scan selected message",
+    "Record an issue",
+    "Change request method",
+    "Change body encoding",
+    "Engagement tools"
+   ]
+  },
+  {
+   "area": "Issue508",
+   "closed": true,
+   "comment_url": "https://github.com/Chaim12345/webprobe/issues/508#issuecomment-7477418620"
+  }
+ ],
+ "tests_run": [
+  "webprobe app 253 + 10 passed, 2 ignored",
+  "webprobe-engine project:: 46 passed",
+  "arch-gate ok",
+  "ca_isolation test-ca",
+  "support+core"
+ ]
+}

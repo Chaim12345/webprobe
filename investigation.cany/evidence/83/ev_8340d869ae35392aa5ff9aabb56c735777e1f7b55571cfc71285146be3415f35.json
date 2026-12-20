@@ -1,0 +1,53 @@
+{
+  "id": "ev_8340d869ae35392aa5ff9aabb56c735777e1f7b55571cfc71285146be3415f35",
+  "subject": {
+    "kind": "text",
+    "sha256": "913e5b2a0cff46196bcc93d738600fcc9bfc46865ed4f312397d8e746bb86f32",
+    "name": "montoya-encode-probe.txt"
+  },
+  "operation": "core_text_read",
+  "params": {
+    "limit": 5,
+    "offset": 0,
+    "path": "/root/Documents/Craft Anything/burpsuite/qa/burp-captures-2026-12-09/montoya-encode-probe.txt"
+  },
+  "result": {
+    "cut_lines": [],
+    "encoding": "utf8",
+    "file_size": 216,
+    "lines": 2,
+    "more": false,
+    "offset": 0,
+    "path": "/root/Documents/Craft Anything/burpsuite/qa/burp-captures-2026-12-09/montoya-encode-probe.txt",
+    "replaced_sequences": 0,
+    "text": "montoya urlUtils.encode: +%21%22%23%24%25%26%27%28%29*%2B%2C-.%2F09%3A%3B%3C%3D%3E%3F%40AZ%5B%5C%5D%5E_%60az%7B%7C%7D%7E%C3%A9\nmontoya withAddedParameters: GET /e?n= !\"#$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~é HTTP/1.1\n",
+    "total_lines": 2
+  },
+  "summary": "montoya-encode-probe.txt: lines 1–2 of 2 (UTF-8).",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [
+    {
+      "code": "text_as_stored",
+      "message": "The file is read as text as it is stored: nothing is run, rendered or formatted, and text a program builds or downloads while it runs isn't here."
+    }
+  ],
+  "coverage": {
+    "status": "complete",
+    "examined": 2,
+    "total": 2
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/Documents/Craft Anything/burpsuite/qa/burp-captures-2026-12-09/montoya-encode-probe.txt"
+    }
+  ],
+  "links": []
+}

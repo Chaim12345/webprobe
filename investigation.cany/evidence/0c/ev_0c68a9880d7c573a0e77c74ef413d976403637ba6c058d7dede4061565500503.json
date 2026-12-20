@@ -1,0 +1,131 @@
+{
+  "id": "ev_0c68a9880d7c573a0e77c74ef413d976403637ba6c058d7dede4061565500503",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zsk8",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public",
+      "interface",
+      "abstract"
+    ],
+    "annotations": [],
+    "entry": "burp/Zsk8.class",
+    "fields": [],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.ui.settings.SettingData"
+    ],
+    "internal": "burp/Zsk8",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public",
+          "abstract"
+        ],
+        "code_bytes": null,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Ljava/lang/String;)V",
+        "max_locals": null,
+        "max_stack": null,
+        "name": "Zg",
+        "signature": "public abstract void Zg(java.lang.String, java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": null
+      },
+      {
+        "access": [
+          "public",
+          "abstract"
+        ],
+        "code_bytes": null,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Z)V",
+        "max_locals": null,
+        "max_stack": null,
+        "name": "Z_",
+        "signature": "public abstract void Z_(java.lang.String, boolean)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": null
+      },
+      {
+        "access": [
+          "public",
+          "abstract"
+        ],
+        "code_bytes": null,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;I)V",
+        "max_locals": null,
+        "max_stack": null,
+        "name": "Zy",
+        "signature": "public abstract void Zy(java.lang.String, int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": null
+      },
+      {
+        "access": [
+          "public",
+          "abstract"
+        ],
+        "code_bytes": null,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Z",
+        "max_locals": null,
+        "max_stack": null,
+        "name": "ZsD",
+        "signature": "public abstract boolean ZsD(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": null
+      }
+    ],
+    "name": "burp.Zsk8",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zsk8 (Java 21) extends Object: 0 fields, 4 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zsk8"
+    }
+  ],
+  "links": []
+}

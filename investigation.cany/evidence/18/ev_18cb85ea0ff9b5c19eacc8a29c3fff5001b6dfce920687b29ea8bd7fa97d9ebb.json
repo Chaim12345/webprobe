@@ -1,0 +1,53 @@
+{
+  "id": "ev_18cb85ea0ff9b5c19eacc8a29c3fff5001b6dfce920687b29ea8bd7fa97d9ebb",
+  "subject": {
+    "kind": "text",
+    "sha256": "1f348c459d92dc3c473efb79b16f7cddaa79e26981e2b2755d82e92f94ab58ea",
+    "name": "1027-burp-new-scan-observed.txt"
+  },
+  "operation": "core_text_read",
+  "params": {
+    "limit": 200,
+    "offset": 0,
+    "path": "/root/Documents/Craft Anything/burpsuite/qa/burp-captures-2026-12-09/1027-burp-new-scan-observed.txt"
+  },
+  "result": {
+    "cut_lines": [],
+    "encoding": "utf8",
+    "file_size": 958,
+    "lines": 6,
+    "more": false,
+    "offset": 0,
+    "path": "/root/Documents/Craft Anything/burpsuite/qa/burp-captures-2026-12-09/1027-burp-new-scan-observed.txt",
+    "replaced_sequences": 0,
+    "text": "Burp Suite Professional 2026.7.3, Dashboard > New scan (observed 2026-12-09 on an isolated profile; screenshots 1027-burp-new-scan-*.png)\nScan type: Crawl and audit | Crawl | API-only scan\nScan details: URLs to scan; Protocol settings: (o) Scan using HTTP & HTTPS [default]  ( ) Scan using my specified protocols; Detailed scope configuration (collapsed); Advanced scan parameters: [ ] Run isolated scan\nLeft rail: Scan type, Scan details, Scan configuration, Application login, Resource pool\nResource pool: (o) Use existing resource pool [table: Selected | Resource pool | Concurrent requests | Request delay | Random delay | Delay increment | Auto throttle; row: Default resource pool | 10 | | | | Yes]\n  ( ) Create new resource pool: Name; [ ] Maximum concurrent requests; [ ] Delay between requests (ms): Fixed | With random variations | Increase delay in increments of (ms); [ ] Automatic throttling: 429 (checked), 503, Other (CSV format e.g. 504,505)\n",
+    "total_lines": 6
+  },
+  "summary": "1027-burp-new-scan-observed.txt: lines 1–6 of 6 (UTF-8).",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [
+    {
+      "code": "text_as_stored",
+      "message": "The file is read as text as it is stored: nothing is run, rendered or formatted, and text a program builds or downloads while it runs isn't here."
+    }
+  ],
+  "coverage": {
+    "status": "complete",
+    "examined": 6,
+    "total": 6
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/Documents/Craft Anything/burpsuite/qa/burp-captures-2026-12-09/1027-burp-new-scan-observed.txt"
+    }
+  ],
+  "links": []
+}

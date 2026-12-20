@@ -1,0 +1,235 @@
+{
+  "id": "ev_ebc5b2a368f40147ea54c730e9b2a6e5ce67e65353d634e517542cfade5aef3c",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zeh",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public",
+      "final"
+    ],
+    "annotations": [
+      "kotlin.Metadata (runtime)",
+      "kotlin.jvm.internal.SourceDebugExtension (class)"
+    ],
+    "entry": "burp/Zeh.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[Ljava/lang/String;",
+        "name": "a",
+        "signature": null,
+        "type": "java.lang.String[]"
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[Ljava/lang/String;",
+        "name": "b",
+        "signature": null,
+        "type": "java.lang.String[]"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [],
+    "internal": "burp/Zeh",
+    "java_version": "Java 8",
+    "methods": [
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "<init>",
+        "signature": "private <init>()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "final",
+          "varargs"
+        ],
+        "code_bytes": 614,
+        "deprecated": false,
+        "descriptor": "([Lburp/Zrhd;)Lburp/Zwr_;",
+        "max_locals": 16,
+        "max_stack": 11,
+        "name": "Z_",
+        "signature": "public final varargs burp.Zwr_ Z_(burp.Zrhd[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 5
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "code_bytes": 993,
+        "deprecated": false,
+        "descriptor": "(JLburp/Zw6j;ILjava/util/List;IILjava/util/List;)V",
+        "max_locals": 22,
+        "max_stack": 9,
+        "name": "ZB",
+        "signature": "private final void ZB(long, burp.Zw6j, int, java.util.List, int, int, java.util.List)",
+        "signature_attr": "(JLburp/Zw6j;ILjava/util/List<+Lburp/Zrhd;>;IILjava/util/List<Ljava/lang/Integer;>;)V",
+        "throws": [],
+        "try_blocks": 14
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 64,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zeh;JLburp/Zw6j;ILjava/util/List;IILjava/util/List;ILjava/lang/Object;)V",
+        "max_locals": 11,
+        "max_stack": 9,
+        "name": "Z_",
+        "signature": "static void Z_(burp.Zeh, long, burp.Zw6j, int, java.util.List, int, int, java.util.List, int, java.lang.Object)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "code_bytes": 8,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zw6j;)J",
+        "max_locals": 2,
+        "max_stack": 4,
+        "name": "Zu",
+        "signature": "private final long Zu(burp.Zw6j)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "(Lkotlin/jvm/internal/DefaultConstructorMarker;)V",
+        "max_locals": 2,
+        "max_stack": 1,
+        "name": "<init>",
+        "signature": "public <init>(kotlin.jvm.internal.DefaultConstructorMarker)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 2,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/IllegalArgumentException;)Ljava/lang/IllegalArgumentException;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "a",
+        "signature": "private static java.lang.IllegalArgumentException a(java.lang.IllegalArgumentException)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 301,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 7,
+        "max_stack": 10,
+        "name": "<clinit>",
+        "signature": "static <clinit>()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 2620,
+        "deprecated": false,
+        "descriptor": "(II)Ljava/lang/String;",
+        "max_locals": 9,
+        "max_stack": 5,
+        "name": "a",
+        "signature": "private static java.lang.String a(int, int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zeh",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 52,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zeh (Java 8) extends Object: 2 fields, 9 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zeh"
+    }
+  ],
+  "links": []
+}

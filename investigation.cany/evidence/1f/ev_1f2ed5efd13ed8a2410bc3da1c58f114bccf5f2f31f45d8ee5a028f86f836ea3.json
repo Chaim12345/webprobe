@@ -1,0 +1,693 @@
+{
+  "id": "ev_1f2ed5efd13ed8a2410bc3da1c58f114bccf5f2f31f45d8ee5a028f86f836ea3",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zp0v",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [],
+    "annotations": [],
+    "entry": "burp/Zp0v.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zp0a;",
+        "name": "ZR",
+        "signature": "Lburp/Zp0a<Lburp/Zx9j;>;",
+        "type": "burp.Zp0a"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zu89;",
+        "name": "ZD",
+        "signature": null,
+        "type": "burp.Zu89"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zu89;",
+        "name": "ZK",
+        "signature": null,
+        "type": "burp.Zu89"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.persistence.PersistedList",
+      "burp.Proxyable"
+    ],
+    "internal": "burp/Zp0v",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [],
+        "code_bytes": 20,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zp0a;Lburp/Zu89;Lburp/Zu89;)V",
+        "max_locals": 4,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "<init>(burp.Zp0a, burp.Zu89, burp.Zu89)",
+        "signature_attr": "(Lburp/Zp0a<Lburp/Zx9j;>;Lburp/Zu89;Lburp/Zu89;)V",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()I",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "size",
+        "signature": "public int size()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Z",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "isEmpty",
+        "signature": "public boolean isEmpty()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Object;)Z",
+        "max_locals": 2,
+        "max_stack": 3,
+        "name": "contains",
+        "signature": "public boolean contains(java.lang.Object)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 9,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Iterator;",
+        "max_locals": 1,
+        "max_stack": 3,
+        "name": "iterator",
+        "signature": "public java.util.Iterator iterator()",
+        "signature_attr": "()Ljava/util/Iterator<Lburp/api/montoya/core/ByteArray;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()[Ljava/lang/Object;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "toArray",
+        "signature": "public java.lang.Object[] toArray()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 132,
+        "deprecated": false,
+        "descriptor": "([Ljava/lang/Object;)[Ljava/lang/Object;",
+        "max_locals": 5,
+        "max_stack": 4,
+        "name": "toArray",
+        "signature": "public java.lang.Object[] toArray(java.lang.Object[])",
+        "signature_attr": "<T:Ljava/lang/Object;>([TT;)[TT;",
+        "throws": [],
+        "try_blocks": 2
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/core/ByteArray;)Z",
+        "max_locals": 2,
+        "max_stack": 3,
+        "name": "Zj",
+        "signature": "public boolean Zj(burp.api.montoya.core.ByteArray)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Object;)Z",
+        "max_locals": 2,
+        "max_stack": 3,
+        "name": "remove",
+        "signature": "public boolean remove(java.lang.Object)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/Collection;)Z",
+        "max_locals": 2,
+        "max_stack": 3,
+        "name": "containsAll",
+        "signature": "public boolean containsAll(java.util.Collection)",
+        "signature_attr": "(Ljava/util/Collection<*>;)Z",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 17,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/Collection;)Z",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "addAll",
+        "signature": "public boolean addAll(java.util.Collection)",
+        "signature_attr": "(Ljava/util/Collection<+Lburp/api/montoya/core/ByteArray;>;)Z",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 16,
+        "deprecated": false,
+        "descriptor": "(ILjava/util/Collection;)Z",
+        "max_locals": 3,
+        "max_stack": 4,
+        "name": "addAll",
+        "signature": "public boolean addAll(int, java.util.Collection)",
+        "signature_attr": "(ILjava/util/Collection<+Lburp/api/montoya/core/ByteArray;>;)Z",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/Collection;)Z",
+        "max_locals": 2,
+        "max_stack": 3,
+        "name": "removeAll",
+        "signature": "public boolean removeAll(java.util.Collection)",
+        "signature_attr": "(Ljava/util/Collection<*>;)Z",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/Collection;)Z",
+        "max_locals": 2,
+        "max_stack": 3,
+        "name": "retainAll",
+        "signature": "public boolean retainAll(java.util.Collection)",
+        "signature_attr": "(Ljava/util/Collection<*>;)Z",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 17,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/Comparator;)V",
+        "max_locals": 2,
+        "max_stack": 3,
+        "name": "sort",
+        "signature": "public void sort(java.util.Comparator)",
+        "signature_attr": "(Ljava/util/Comparator<-Lburp/api/montoya/core/ByteArray;>;)V",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "clear",
+        "signature": "public void clear()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 31,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Object;)Z",
+        "max_locals": 2,
+        "max_stack": 3,
+        "name": "equals",
+        "signature": "public boolean equals(java.lang.Object)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()I",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "hashCode",
+        "signature": "public int hashCode()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 21,
+        "deprecated": false,
+        "descriptor": "(I)Lburp/api/montoya/core/ByteArray;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "Zu",
+        "signature": "public burp.api.montoya.core.ByteArray Zu(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 26,
+        "deprecated": false,
+        "descriptor": "(ILburp/api/montoya/core/ByteArray;)Lburp/api/montoya/core/ByteArray;",
+        "max_locals": 3,
+        "max_stack": 4,
+        "name": "ZF",
+        "signature": "public burp.api.montoya.core.ByteArray ZF(int, burp.api.montoya.core.ByteArray)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 16,
+        "deprecated": false,
+        "descriptor": "(ILburp/api/montoya/core/ByteArray;)V",
+        "max_locals": 3,
+        "max_stack": 4,
+        "name": "Zd",
+        "signature": "public void Zd(int, burp.api.montoya.core.ByteArray)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 21,
+        "deprecated": false,
+        "descriptor": "(I)Lburp/api/montoya/core/ByteArray;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "Zj",
+        "signature": "public burp.api.montoya.core.ByteArray Zj(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Object;)I",
+        "max_locals": 2,
+        "max_stack": 3,
+        "name": "indexOf",
+        "signature": "public int indexOf(java.lang.Object)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Object;)I",
+        "max_locals": 2,
+        "max_stack": 3,
+        "name": "lastIndexOf",
+        "signature": "public int lastIndexOf(java.lang.Object)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 8,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/ListIterator;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "listIterator",
+        "signature": "public java.util.ListIterator listIterator()",
+        "signature_attr": "()Ljava/util/ListIterator<Lburp/api/montoya/core/ByteArray;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 8,
+        "deprecated": false,
+        "descriptor": "(I)Ljava/util/ListIterator;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "listIterator",
+        "signature": "public java.util.ListIterator listIterator(int)",
+        "signature_attr": "(I)Ljava/util/ListIterator<Lburp/api/montoya/core/ByteArray;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 8,
+        "deprecated": false,
+        "descriptor": "(II)Ljava/util/List;",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "subList",
+        "signature": "public java.util.List subList(int, int)",
+        "signature_attr": "(II)Ljava/util/List<Lburp/api/montoya/core/ByteArray;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 29,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/Collection;)Ljava/util/List;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "ZH",
+        "signature": "private java.util.List ZH(java.util.Collection)",
+        "signature_attr": "(Ljava/util/Collection<+Lburp/api/montoya/core/ByteArray;>;)Ljava/util/List<Lburp/Zx9j;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 28,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/core/ByteArray;)Lburp/Zx9j;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "ZJ",
+        "signature": "private burp.Zx9j ZJ(burp.api.montoya.core.ByteArray)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 29,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/Collection;)Ljava/util/List;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "Zb",
+        "signature": "private java.util.List Zb(java.util.Collection)",
+        "signature_attr": "(Ljava/util/Collection<*>;)Ljava/util/List<Ljava/lang/Object;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 28,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Object;)Ljava/lang/Object;",
+        "max_locals": 2,
+        "max_stack": 1,
+        "name": "ZA",
+        "signature": "private java.lang.Object ZA(java.lang.Object)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Lburp/Zp0a;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "ZT",
+        "signature": "burp.Zp0a ZT()",
+        "signature_attr": "()Lburp/Zp0a<Lburp/Zx9j;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "bridge",
+          "synthetic"
+        ],
+        "code_bytes": 6,
+        "deprecated": false,
+        "descriptor": "(I)Ljava/lang/Object;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "remove",
+        "signature": "public bridge synthetic java.lang.Object remove(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "bridge",
+          "synthetic"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "(ILjava/lang/Object;)V",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "add",
+        "signature": "public bridge synthetic void add(int, java.lang.Object)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "bridge",
+          "synthetic"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "(ILjava/lang/Object;)Ljava/lang/Object;",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "set",
+        "signature": "public bridge synthetic java.lang.Object set(int, java.lang.Object)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "bridge",
+          "synthetic"
+        ],
+        "code_bytes": 6,
+        "deprecated": false,
+        "descriptor": "(I)Ljava/lang/Object;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "get",
+        "signature": "public bridge synthetic java.lang.Object get(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "bridge",
+          "synthetic"
+        ],
+        "code_bytes": 9,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Object;)Z",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "add",
+        "signature": "public bridge synthetic boolean add(java.lang.Object)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/Comparator;Lburp/Zx9j;Lburp/Zx9j;)I",
+        "max_locals": 4,
+        "max_stack": 4,
+        "name": "lambda$sort$0",
+        "signature": "private int lambda$sort$0(java.util.Comparator, burp.Zx9j, burp.Zx9j)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 2,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/ArrayStoreException;)Ljava/lang/ArrayStoreException;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "a",
+        "signature": "private static java.lang.ArrayStoreException a(java.lang.ArrayStoreException)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zp0v",
+    "pseudo_java": null,
+    "signature": "Ljava/lang/Object;Lburp/api/montoya/persistence/PersistedList<Lburp/api/montoya/core/ByteArray;>;Lburp/Proxyable;",
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zp0v (Java 21) extends Object: 3 fields, 39 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zp0v"
+    }
+  ],
+  "links": []
+}

@@ -1,0 +1,1657 @@
+{
+  "id": "ev_d0b9463434d8a0c6e86bcf0836fd310494e2f7d2dcb74f41558925397a20b55e",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_users_find",
+  "params": {
+    "class_name": "burp.Zrop",
+    "limit": 200,
+    "method_name": null,
+    "offset": 0,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "callers": 5711,
+    "class": "burp/Zrop",
+    "defined_in": "burp/Zrop.class",
+    "method_name": null,
+    "references": [
+      {
+        "caller": "burp.Z_3.Zh:(Ljava/util/concurrent/atomic/AtomicReference;Ljava/net/Socket;Ljava/util/function/Consumer;)Lburp/Zx6d;",
+        "entry": "burp/Z_3.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0239",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Z_3.Zh:(Ljava/util/concurrent/atomic/AtomicReference;Ljava/net/Socket;Ljava/util/function/Consumer;)Lburp/Zx6d;",
+        "entry": "burp/Z_3.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "023c",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Z_8.Zn:(Lburp/Zu89;)Lburp/Zho5;",
+        "entry": "burp/Z_8.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0071",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Z_8.Zy:(Lburp/Zcv6;Lburp/Zho5;)V",
+        "entry": "burp/Z_8.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0079",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Z_8.Zy:(Lburp/Zcv6;Lburp/Zho5;)V",
+        "entry": "burp/Z_8.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "007c",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Z__.toString:()Ljava/lang/String;",
+        "entry": "burp/Z__.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0031",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Z_e.Zr:(Lburp/Zin1;Lburp/Zgx0;Lburp/Zpbl;Lburp/Zbu3;Ljava/util/List;)Lburp/Zeke;",
+        "entry": "burp/Z_e.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "005a",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Z_e.Zr:(Lburp/Zin1;Lburp/Zgx0;Lburp/Zpbl;Lburp/Zbu3;Ljava/util/List;)Lburp/Zeke;",
+        "entry": "burp/Z_e.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "005d",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Za4.Z_:(Lburp/Zcv6;Lburp/Zsu7;)V",
+        "entry": "burp/Za4.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0034",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Za4.Z_:(Lburp/Zcv6;Lburp/Zsu7;)V",
+        "entry": "burp/Za4.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0037",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Za6.<clinit>:()V",
+        "entry": "burp/Za6.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0007",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zak.ZR:(Lburp/Zp42;Lburp/Zi2s;)Lburp/Zeke;",
+        "entry": "burp/Zak.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "002b",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zak.ZR:(Lburp/Zp42;Lburp/Zi2s;)Lburp/Zeke;",
+        "entry": "burp/Zak.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "002e",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zal.ZV:(Lburp/Zw9a;)Lburp/Zc_h;",
+        "entry": "burp/Zal.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "007e",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zal.ZV:(Lburp/Zw9a;)Lburp/Zc_h;",
+        "entry": "burp/Zal.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0081",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zaq.<init>:(Lburp/Zgmn;Lburp/Zf8t;Lburp/Zimu;)V",
+        "entry": "burp/Zaq.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "018f",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zb.ZJ:(Lburp/Zcv6;Lburp/Zm2n;)V",
+        "entry": "burp/Zb.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0040",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zb00.<init>:(Lburp/Zxwb;)V",
+        "entry": "burp/Zb00.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0066",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb00.<init>:(Lburp/Zxwb;)V",
+        "entry": "burp/Zb00.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0069",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zb01.ZB:(Ljava/nio/ByteBuffer;)Lburp/Zcol;",
+        "entry": "burp/Zb01.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "00d9",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb01.ZB:(Ljava/nio/ByteBuffer;)Lburp/Zcol;",
+        "entry": "burp/Zb01.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "00dc",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zb02.ZpI:()V",
+        "entry": "burp/Zb02.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0170",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zb0g.<init>:(Lburp/Zu8e;)V",
+        "entry": "burp/Zb0g.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0041",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zb0g.<init>:(Lburp/Zu8e;)V",
+        "entry": "burp/Zb0g.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0048",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb0i.<init>:(Lburp/Zpny;Lburp/Zfiw;Lburp/Zuc_;Lburp/Zxay;)V",
+        "entry": "burp/Zb0i.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "001e",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zb0i.ZK:(Lburp/Zcsp;Lburp/Ziju;)V",
+        "entry": "burp/Zb0i.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0084",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb0i.ZK:(Lburp/Zcsp;Lburp/Ziju;)V",
+        "entry": "burp/Zb0i.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0087",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zb0k.<init>:(Ljavafx/collections/ObservableList;JLburp/Zed9;)V",
+        "entry": "burp/Zb0k.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "009b",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb0k.<init>:(Ljavafx/collections/ObservableList;JLburp/Zed9;)V",
+        "entry": "burp/Zb0k.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "009e",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zb0m.ZQ:(Lburp/Zu61;)V",
+        "entry": "burp/Zb0m.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "005c",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zb0o.<init>:(Lburp/Zxwm;)V",
+        "entry": "burp/Zb0o.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0069",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb0o.<init>:(Lburp/Zxwm;)V",
+        "entry": "burp/Zb0o.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "006c",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zb0o.<clinit>:()V",
+        "entry": "burp/Zb0o.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0007",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb0r.<init>:(Lburp/Zbs3;)V",
+        "entry": "burp/Zb0r.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "009d",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb0r.<init>:(Lburp/Zbs3;)V",
+        "entry": "burp/Zb0r.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "00a0",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zb13.ZP:(Lburp/Zw2_;)Lburp/Zw2_;",
+        "entry": "burp/Zb13.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0042",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb13.ZP:(Lburp/Zw2_;)Lburp/Zw2_;",
+        "entry": "burp/Zb13.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0045",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zb1e.<init>:(Lburp/Zsgc;)V",
+        "entry": "burp/Zb1e.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "000d",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zb1r.Zj:()Lburp/Znm;",
+        "entry": "burp/Zb1r.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "001b",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zb1u.ZW:(Lburp/Zx9j;Lburp/Zr5q;)Ljava/lang/Short;",
+        "entry": "burp/Zb1u.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0048",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zb20.Zj:([BLburp/Zuf8;)V",
+        "entry": "burp/Zb20.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "003d",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb20.Zj:([BLburp/Zuf8;)V",
+        "entry": "burp/Zb20.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0040",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zb21.ZW:(Lburp/Zcv6;Lburp/Zb0b;)V",
+        "entry": "burp/Zb21.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0045",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb21.ZW:(Lburp/Zcv6;Lburp/Zb0b;)V",
+        "entry": "burp/Zb21.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0048",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zb25.Zh:(Ljava/util/function/Supplier;Ljava/lang/String;Lburp/Zmlv;Lburp/Zr2k;Lburp/Zx3p;Lburp/Zx3p;Lburp/Zxsg;)Lburp/Zb25;",
+        "entry": "burp/Zb25.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "00bd",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb25.Zh:(Ljava/util/function/Supplier;Ljava/lang/String;Lburp/Zmlv;Lburp/Zr2k;Lburp/Zx3p;Lburp/Zx3p;Lburp/Zxsg;)Lburp/Zb25;",
+        "entry": "burp/Zb25.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "00c0",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zb27.Zk:(Lburp/Zhem;Ljava/util/List;)Lburp/Zs8i;",
+        "entry": "burp/Zb27.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0091",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zb29.<init>:(Lburp/Zp3n;Lburp/Zmlv;Lburp/Zh1i;Lburp/Zs06;Lburp/Zcik;Lburp/Zr2k;Lburp/Zg6c;)V",
+        "entry": "burp/Zb29.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0040",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb29.<init>:(Lburp/Zp3n;Lburp/Zmlv;Lburp/Zh1i;Lburp/Zs06;Lburp/Zcik;Lburp/Zr2k;Lburp/Zg6c;)V",
+        "entry": "burp/Zb29.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0043",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zb2d.ZZ:(Lburp/Zp42;Ljava/lang/String;BLburp/Zi2s;Lburp/Zi2s;B)Lburp/Zeke;",
+        "entry": "burp/Zb2d.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "003c",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb2d.ZZ:(Lburp/Zp42;Ljava/lang/String;BLburp/Zi2s;Lburp/Zi2s;B)Lburp/Zeke;",
+        "entry": "burp/Zb2d.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "003f",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zb2e.hashCode:()I",
+        "entry": "burp/Zb2e.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0041",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zb2e.hashCode:()I",
+        "entry": "burp/Zb2e.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0048",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb2o.Zv:(Lburp/Zb8w;Lburp/Zs8i;Lburp/Zhem;)Lburp/Zwb3;",
+        "entry": "burp/Zb2o.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "00a2",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zb2o.Zd:(Lburp/Zb8w;Lburp/Zw2_;)Lburp/Zwb3;",
+        "entry": "burp/Zb2o.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "00a3",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb2o.Zd:(Lburp/Zb8w;Lburp/Zw2_;)Lburp/Zwb3;",
+        "entry": "burp/Zb2o.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "00a6",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zb3l.hashCode:()I",
+        "entry": "burp/Zb3l.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0027",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zb3l.hashCode:()I",
+        "entry": "burp/Zb3l.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "002e",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb3s.<init>:(Lburp/Ze48;Lburp/Zels;IF)V",
+        "entry": "burp/Zb3s.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "00b5",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zb3t.ZQ:(Lburp/Zp42;Ljava/lang/String;Lburp/Zi2s;)Lburp/Zeke;",
+        "entry": "burp/Zb3t.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "002c",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb3t.ZQ:(Lburp/Zp42;Ljava/lang/String;Lburp/Zi2s;)Lburp/Zeke;",
+        "entry": "burp/Zb3t.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "002f",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zb40.Zz:(Lburp/Zx9j;I)I",
+        "entry": "burp/Zb40.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "002f",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb40.Zz:(Lburp/Zx9j;I)I",
+        "entry": "burp/Zb40.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0032",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zb44.Zx:(Ljava/nio/ByteBuffer;Lburp/Zxgc;I)V",
+        "entry": "burp/Zb44.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "005d",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zb4a.Zp:(Lburp/Zs8x;Lburp/Zcdq;)V",
+        "entry": "burp/Zb4a.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0024",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zb4j.<clinit>:()V",
+        "entry": "burp/Zb4j.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0007",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb4p.Zn:(Ljava/lang/String;)Ljava/lang/String;",
+        "entry": "burp/Zb4p.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0047",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb4p.Zn:(Ljava/lang/String;)Ljava/lang/String;",
+        "entry": "burp/Zb4p.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "004a",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zb4u.<init>:(Lburp/Zs06;Lburp/Zevk;)V",
+        "entry": "burp/Zb4u.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0026",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb4u.<init>:(Lburp/Zs06;Lburp/Zevk;)V",
+        "entry": "burp/Zb4u.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0029",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zb4u.ZI:()Z",
+        "entry": "burp/Zb4u.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0017",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zb59.<clinit>:()V",
+        "entry": "burp/Zb59.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0007",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb5f.ZH:(Lburp/Zp2e;ZLjava/util/List;Lburp/Zu89;Lburp/Zuws;)Z",
+        "entry": "burp/Zb5f.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0051",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zb5f.ZH:(Lburp/Zp2e;ZLjava/util/List;Lburp/Zu89;Lburp/Zuws;)Z",
+        "entry": "burp/Zb5f.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0058",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb5f.Zg:(Lburp/Zi_q;Ljava/lang/String;Ljava/lang/String;Lburp/Zu89;Z)Lburp/Zp2e;",
+        "entry": "burp/Zb5f.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "00f7",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb5f.Zg:(Lburp/Zi_q;Ljava/lang/String;Ljava/lang/String;Lburp/Zu89;Z)Lburp/Zp2e;",
+        "entry": "burp/Zb5f.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "00fa",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zb5j.<init>:(Lburp/Zuyn;Lburp/Zcos;Lburp/Zcnj;Lburp/Zbdv;Lburp/Ze41;Lburp/Zgmn;Lburp/Zsuu;Lburp/Zp6h;Lburp/Zgmm;Ljava/util/function/Consumer;Lburp/Zp6j;Ljava/util/concurrent/Semaphore;I)V",
+        "entry": "burp/Zb5j.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "005f",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zb5z.<init>:(Lburp/Zhnx;)V",
+        "entry": "burp/Zb5z.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0040",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zb6g.Zf:(Lburp/Zin1;)Ljava/util/List;",
+        "entry": "burp/Zb6g.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0030",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zb70.<init>:(Lburp/Zu89;Lburp/Zbp4;Lburp/Zp6j;Lburp/Zp61;Lburp/Zbgx;Lburp/Zpyt;Lburp/Zgmn;Lburp/Zgz9;)V",
+        "entry": "burp/Zb70.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "004a",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb70.<init>:(Lburp/Zu89;Lburp/Zbp4;Lburp/Zp6j;Lburp/Zp61;Lburp/Zbgx;Lburp/Zpyt;Lburp/Zgmn;Lburp/Zgz9;)V",
+        "entry": "burp/Zb70.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "004d",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zb78.<init>:()V",
+        "entry": "burp/Zb78.class",
+        "instruction": "new",
+        "kind": "type",
+        "offset": "000b",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb78.<init>:()V",
+        "entry": "burp/Zb78.class",
+        "instruction": "invokespecial",
+        "kind": "method",
+        "offset": "000f",
+        "target": "burp.Zrop.<init>:()V"
+      },
+      {
+        "caller": "burp.Zb7e.Zt:(Lburp/Zsj;Lburp/Zc58;)Lburp/Zs8i;",
+        "entry": "burp/Zb7e.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0045",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb7e.Zt:(Lburp/Zsj;Lburp/Zc58;)Lburp/Zs8i;",
+        "entry": "burp/Zb7e.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0048",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zb7g.Zp:(Lburp/Zfw3;)V",
+        "entry": "burp/Zb7g.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0036",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb7g.Zp:(Lburp/Zfw3;)V",
+        "entry": "burp/Zb7g.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0039",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zb7g.Zz:()Lburp/Zfw3;",
+        "entry": "burp/Zb7g.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "002a",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zb7g.Zz:()Lburp/Zfw3;",
+        "entry": "burp/Zb7g.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0031",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb7g.<clinit>:()V",
+        "entry": "burp/Zb7g.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0007",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb7h.setOrientation:(I)V",
+        "entry": "burp/Zb7h.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "004c",
+        "target": "burp.Zrop.add:(Ljava/awt/Component;)Ljava/awt/Component;"
+      },
+      {
+        "caller": "burp.Zb7h.setOrientation:(I)V",
+        "entry": "burp/Zb7h.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "005f",
+        "target": "burp.Zrop.add:(Ljava/awt/Component;)Ljava/awt/Component;"
+      },
+      {
+        "caller": "burp.Zb7h.setOrientation:(I)V",
+        "entry": "burp/Zb7h.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "0072",
+        "target": "burp.Zrop.add:(Ljava/awt/Component;)Ljava/awt/Component;"
+      },
+      {
+        "caller": "burp.Zb7h.setOrientation:(I)V",
+        "entry": "burp/Zb7h.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "0085",
+        "target": "burp.Zrop.add:(Ljava/awt/Component;)Ljava/awt/Component;"
+      },
+      {
+        "caller": "burp.Zb7h.setLeftComponent:(Ljava/awt/Component;)V",
+        "entry": "burp/Zb7h.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "000f",
+        "target": "burp.Zrop.remove:(Ljava/awt/Component;)V"
+      },
+      {
+        "caller": "burp.Zb7h.setLeftComponent:(Ljava/awt/Component;)V",
+        "entry": "burp/Zb7h.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "001c",
+        "target": "burp.Zrop.add:(Ljava/awt/Component;)Ljava/awt/Component;"
+      },
+      {
+        "caller": "burp.Zb7h.setRightComponent:(Ljava/awt/Component;)V",
+        "entry": "burp/Zb7h.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "000f",
+        "target": "burp.Zrop.remove:(Ljava/awt/Component;)V"
+      },
+      {
+        "caller": "burp.Zb7h.setRightComponent:(Ljava/awt/Component;)V",
+        "entry": "burp/Zb7h.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "001c",
+        "target": "burp.Zrop.add:(Ljava/awt/Component;)Ljava/awt/Component;"
+      },
+      {
+        "caller": "burp.Zb7h.ZM:(Ljava/awt/Component;)V",
+        "entry": "burp/Zb7h.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "000f",
+        "target": "burp.Zrop.remove:(Ljava/awt/Component;)V"
+      },
+      {
+        "caller": "burp.Zb7h.ZM:(Ljava/awt/Component;)V",
+        "entry": "burp/Zb7h.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "001c",
+        "target": "burp.Zrop.add:(Ljava/awt/Component;)Ljava/awt/Component;"
+      },
+      {
+        "caller": "burp.Zb7h.Zf:(Ljava/awt/Component;)V",
+        "entry": "burp/Zb7h.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "000f",
+        "target": "burp.Zrop.remove:(Ljava/awt/Component;)V"
+      },
+      {
+        "caller": "burp.Zb7h.Zf:(Ljava/awt/Component;)V",
+        "entry": "burp/Zb7h.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "001c",
+        "target": "burp.Zrop.add:(Ljava/awt/Component;)Ljava/awt/Component;"
+      },
+      {
+        "caller": "burp.Zb7h.ZZ:()Ljava/awt/Dimension;",
+        "entry": "burp/Zb7h.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "0008",
+        "target": "burp.Zrop.getWidth:()I"
+      },
+      {
+        "caller": "burp.Zb7h.ZZ:()Ljava/awt/Dimension;",
+        "entry": "burp/Zb7h.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "000f",
+        "target": "burp.Zrop.getHeight:()I"
+      },
+      {
+        "caller": "burp.Zb7h.ZD:()Ljava/awt/Dimension;",
+        "entry": "burp/Zb7h.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "0008",
+        "target": "burp.Zrop.getWidth:()I"
+      },
+      {
+        "caller": "burp.Zb7h.ZD:()Ljava/awt/Dimension;",
+        "entry": "burp/Zb7h.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "000f",
+        "target": "burp.Zrop.getHeight:()I"
+      },
+      {
+        "caller": "burp.Zb7h.Zs:()Lburp/Zrop;",
+        "entry": "burp/Zb7h.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "001c",
+        "target": "burp.Zrop.setBorder:(Ljavax/swing/border/Border;)V"
+      },
+      {
+        "caller": "burp.Zb7h.ZV:(Lburp/Zrop;)Lburp/Zrop;",
+        "entry": "burp/Zb7h.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "004f",
+        "target": "burp.Zrop.add:(Ljava/awt/Component;Ljava/lang/Object;)V"
+      },
+      {
+        "caller": "burp.Zb7h.ZV:(Lburp/Zrop;)Lburp/Zrop;",
+        "entry": "burp/Zb7h.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "0066",
+        "target": "burp.Zrop.add:(Ljava/awt/Component;Ljava/lang/Object;)V"
+      },
+      {
+        "caller": "burp.Zb7h.ZV:(Lburp/Zrop;)Lburp/Zrop;",
+        "entry": "burp/Zb7h.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "007f",
+        "target": "burp.Zrop.add:(Ljava/awt/Component;Ljava/lang/Object;)V"
+      },
+      {
+        "caller": "burp.Zb7i.Zx:(Lburp/Zu89;)Lburp/Zmbz;",
+        "entry": "burp/Zb7i.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0017",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zb7i.Za:(Lburp/Zcv6;Lburp/Zmbz;)V",
+        "entry": "burp/Zb7i.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "002d",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb7i.Za:(Lburp/Zcv6;Lburp/Zmbz;)V",
+        "entry": "burp/Zb7i.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0030",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zb7q.Zj:(Lburp/Zeak;)I",
+        "entry": "burp/Zb7q.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0022",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb7q.Zj:(Lburp/Zeak;)I",
+        "entry": "burp/Zb7q.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0025",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zb8n.toString:()Ljava/lang/String;",
+        "entry": "burp/Zb8n.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "004d",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zb8v.toString:()Ljava/lang/String;",
+        "entry": "burp/Zb8v.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "007f",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb8v.toString:()Ljava/lang/String;",
+        "entry": "burp/Zb8v.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0082",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zb8w.ZP:(I)Lburp/Zb8w;",
+        "entry": "burp/Zb8w.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "002e",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb8w.ZP:(I)Lburp/Zb8w;",
+        "entry": "burp/Zb8w.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0031",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zb9.<clinit>:()V",
+        "entry": "burp/Zb9.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0007",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb92.Zy:()[B",
+        "entry": "burp/Zb92.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0023",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb92.Zy:()[B",
+        "entry": "burp/Zb92.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0026",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zb95.<init>:(Lburp/Zx1z;Lburp/Ze4u;Lburp/Zre7;Lnet/portswigger/Zsm;Lburp/Zu61;)V",
+        "entry": "burp/Zb95.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0030",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zb95.<init>:(Lburp/Zx1z;Lburp/Ze4u;Lburp/Zre7;Lnet/portswigger/Zsm;Lburp/Zu61;)V",
+        "entry": "burp/Zb95.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0037",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb95.<clinit>:()V",
+        "entry": "burp/Zb95.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0007",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb99.<init>:(Lburp/Zx1z;Lburp/Ze4u;Lburp/Zre3;Lnet/portswigger/Zsm;Lburp/Zu61;)V",
+        "entry": "burp/Zb99.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0030",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zb9m.ZA:(Lburp/Zp9h;Lburp/Zp42;B[BLjava/util/List;)Lburp/Zeke;",
+        "entry": "burp/Zb9m.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0045",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb9m.ZA:(Lburp/Zp9h;Lburp/Zp42;B[BLjava/util/List;)Lburp/Zeke;",
+        "entry": "burp/Zb9m.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0048",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zb9m.<clinit>:()V",
+        "entry": "burp/Zb9m.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0007",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb_l.<clinit>:()V",
+        "entry": "burp/Zb_l.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0007",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb_v.Zc:(Lburp/Zu89;)Lburp/Zipl;",
+        "entry": "burp/Zb_v.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0023",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zb_v.Zg:(Lburp/Zcv6;Lburp/Zipl;)V",
+        "entry": "burp/Zb_v.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "003a",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zb_v.Zg:(Lburp/Zcv6;Lburp/Zipl;)V",
+        "entry": "burp/Zb_v.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "003d",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zba5.<init>:(Lburp/Zco9;)V",
+        "entry": "burp/Zba5.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0074",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zba5.<init>:(Lburp/Zco9;)V",
+        "entry": "burp/Zba5.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0077",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zba9.ZK:(Lburp/Zcv6;Lburp/Zssd;)V",
+        "entry": "burp/Zba9.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "009f",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zbab.<clinit>:()V",
+        "entry": "burp/Zbab.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0007",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zban.remove:()V",
+        "entry": "burp/Zban.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0187",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zban.remove:()V",
+        "entry": "burp/Zban.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "018a",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zbar.remove:(II)V",
+        "entry": "burp/Zbar.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0032",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zbb3.<init>:(Lburp/Zxm1;Lburp/Zsg;Lburp/Zc2p;Lburp/Zx;Lburp/Zxaa;Lburp/Zsot;Lburp/Zi5v;Lburp/Zwar;Ljava/util/Map;Lburp/Zfix;Lburp/Zwir;Lburp/Zps6;Lburp/Zhrl;Lburp/Zur5;Lburp/Zwqt;Lburp/Zpbk;Lburp/Zc43;Lburp/Zm5z;Lburp/Zcdy;Lburp/Zg_0;Lburp/Zu89;Lburp/Zx1z;Lburp/Zgcl;Lburp/Zb02;Lburp/Zur5;Lburp/Zsnk;Lburp/Zmqt;Lburp/Zgz9;Lburp/Zus1;)V",
+        "entry": "burp/Zbb3.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0108",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zbb3.<init>:(Lburp/Zxm1;Lburp/Zsg;Lburp/Zc2p;Lburp/Zx;Lburp/Zxaa;Lburp/Zsot;Lburp/Zi5v;Lburp/Zwar;Ljava/util/Map;Lburp/Zfix;Lburp/Zwir;Lburp/Zps6;Lburp/Zhrl;Lburp/Zur5;Lburp/Zwqt;Lburp/Zpbk;Lburp/Zc43;Lburp/Zm5z;Lburp/Zcdy;Lburp/Zg_0;Lburp/Zu89;Lburp/Zx1z;Lburp/Zgcl;Lburp/Zb02;Lburp/Zur5;Lburp/Zsnk;Lburp/Zmqt;Lburp/Zgz9;Lburp/Zus1;)V",
+        "entry": "burp/Zbb3.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "010b",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zbb4.<init>:(III)V",
+        "entry": "burp/Zbb4.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "001e",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zbb4.<init>:(III)V",
+        "entry": "burp/Zbb4.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0021",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zbbb.ZV:(Lburp/Zsls;)Lburp/Zbyr;",
+        "entry": "burp/Zbbb.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0132",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zbbl.toString:()Ljava/lang/String;",
+        "entry": "burp/Zbbl.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0062",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zbbo.Zg:(Lburp/Zcv6;Lburp/Zfwv;)V",
+        "entry": "burp/Zbbo.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "002c",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zbbo.Zg:(Lburp/Zcv6;Lburp/Zfwv;)V",
+        "entry": "burp/Zbbo.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0033",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zbbo.<clinit>:()V",
+        "entry": "burp/Zbbo.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0007",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zbc6.ZH:()Lburp/Zx9l;",
+        "entry": "burp/Zbc6.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "001b",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zbc7.ZS:(Lburp/Zhem;[BLburp/Zx2k;Lburp/Zgdx;J)I",
+        "entry": "burp/Zbc7.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "00ac",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zbc7.ZS:(Lburp/Zhem;[BLburp/Zx2k;Lburp/Zgdx;J)I",
+        "entry": "burp/Zbc7.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "00af",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zbcc.Zb:(Lburp/Zu61;Lburp/Zp6h;)V",
+        "entry": "burp/Zbcc.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0062",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zbcg.<clinit>:()V",
+        "entry": "burp/Zbcg.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0007",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zbcp.hashCode:()I",
+        "entry": "burp/Zbcp.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "001e",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zbcp.hashCode:()I",
+        "entry": "burp/Zbcp.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0021",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zbcr.<init>:(Lburp/Zp42;Lburp/Zwlh;)V",
+        "entry": "burp/Zbcr.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "002b",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zbcr.<init>:(Lburp/Zp42;Lburp/Zwlh;)V",
+        "entry": "burp/Zbcr.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "002e",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zbcz.componentAdded:(Ljava/awt/event/ContainerEvent;)V",
+        "entry": "burp/Zbcz.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "000b",
+        "target": "burp.Zrop.getComponentCount:()I"
+      },
+      {
+        "caller": "burp.Zbcz.componentRemoved:(Ljava/awt/event/ContainerEvent;)V",
+        "entry": "burp/Zbcz.class",
+        "instruction": "invokevirtual",
+        "kind": "method",
+        "offset": "000b",
+        "target": "burp.Zrop.getComponentCount:()I"
+      },
+      {
+        "caller": "burp.Zbd5.<init>:(Lburp/Zxm1;Lburp/Zm5z;Lburp/Zps6;Lburp/Zg_0;Lburp/Zei3;)V",
+        "entry": "burp/Zbd5.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0097",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zbd5.ZW:(Lburp/Zw2_;)Lburp/Zwhe;",
+        "entry": "burp/Zbd5.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0130",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zbd5.ZW:(Lburp/Zw2_;)Lburp/Zwhe;",
+        "entry": "burp/Zbd5.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0133",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zbdj.Zi:()Lburp/Zef0;",
+        "entry": "burp/Zbdj.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "00a6",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zbdk.ZQ:(Lburp/Zx5u;[Lburp/Ze8h;Lburp/Zcnh;)V",
+        "entry": "burp/Zbdk.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0054",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zbdk.ZQ:(Lburp/Zx5u;[Lburp/Ze8h;Lburp/Zcnh;)V",
+        "entry": "burp/Zbdk.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0057",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zbdu.<init>:(BLjava/util/function/Function;Lburp/Zin1;Lburp/Zfiw;Lburp/Zm41;Lburp/Zp9p;Lburp/Zc58;Lburp/Zsz4;Ljava/util/function/Predicate;Ljava/util/function/BiFunction;Ljava/util/function/Function;Ljava/util/function/BiFunction;)V",
+        "entry": "burp/Zbdu.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "00d5",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zbdu.<init>:(BLjava/util/function/Function;Lburp/Zin1;Lburp/Zfiw;Lburp/Zm41;Lburp/Zp9p;Lburp/Zc58;Lburp/Zsz4;Ljava/util/function/Predicate;Ljava/util/function/BiFunction;Ljava/util/function/Function;Ljava/util/function/BiFunction;)V",
+        "entry": "burp/Zbdu.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "00d8",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zbdz.<init>:(Ljava/awt/Component;Ljava/util/function/Consumer;)V",
+        "entry": "burp/Zbdz.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "003f",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zbe7.ZA:(Lburp/Zw9a;Lburp/Zu89;)Lburp/Zm2n;",
+        "entry": "burp/Zbe7.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "00b0",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zbe7.ZA:(Lburp/Zw9a;Lburp/Zu89;)Lburp/Zm2n;",
+        "entry": "burp/Zbe7.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "00b3",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zbe9.Zo:(II)V",
+        "entry": "burp/Zbe9.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0080",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zbe_.ZA:(Lburp/Zgt9;Lburp/Zgtw;Lburp/Zhmu;)Lburp/Zf2k;",
+        "entry": "burp/Zbe_.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "005c",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zbeg.ZP:(Lnet/portswigger/Zad;Lburp/Zg6r;)Ljava/util/List;",
+        "entry": "burp/Zbeg.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "00cb",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zbeq.Z_:(Lburp/Zg4q;)V",
+        "entry": "burp/Zbeq.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "017d",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zbez.ZC:(Lburp/Zcv6;Lburp/Zbhp;)V",
+        "entry": "burp/Zbez.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0019",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zbez.Zp:(Lburp/Zu89;Ljava/util/Set;Ljava/lang/String;)Lburp/Zgtd;",
+        "entry": "burp/Zbez.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "004c",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zbez.Zp:(Lburp/Zu89;Ljava/util/Set;Ljava/lang/String;)Lburp/Zgtd;",
+        "entry": "burp/Zbez.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "004f",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zbf1.ZR:()Ljava/lang/String;",
+        "entry": "burp/Zbf1.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "00e6",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zbf1.ZR:()Ljava/lang/String;",
+        "entry": "burp/Zbf1.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "00e9",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zbfk.Zj:(Lburp/Zw9a;Lburp/Zu89;)Lburp/Zgsm;",
+        "entry": "burp/Zbfk.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "00a5",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zbfk.Zj:(Lburp/Zw9a;Lburp/Zu89;)Lburp/Zgsm;",
+        "entry": "burp/Zbfk.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "00a8",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zbfp.<init>:(Ljava/util/function/Consumer;Lburp/Zgao;Ljava/lang/String;)V",
+        "entry": "burp/Zbfp.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0090",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zbfp.<init>:(Ljava/util/function/Consumer;Lburp/Zgao;Ljava/lang/String;)V",
+        "entry": "burp/Zbfp.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0093",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zbfp.ZY:(Lburp/Zgao;)V",
+        "entry": "burp/Zbfp.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0070",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zbg3.Zn:(B)Lburp/Zbg3;",
+        "entry": "burp/Zbg3.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0032",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zbg3.Zn:(B)Lburp/Zbg3;",
+        "entry": "burp/Zbg3.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0035",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zbgj.<clinit>:()V",
+        "entry": "burp/Zbgj.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0015",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zbgy.hashCode:()I",
+        "entry": "burp/Zbgy.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "003e",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zbgz.hashCode:()I",
+        "entry": "burp/Zbgz.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0059",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zbgz.hashCode:()I",
+        "entry": "burp/Zbgz.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "005c",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zbh4.<init>:(Lburp/Zpk6;Lburp/Zrwn;Lburp/Zenr;)V",
+        "entry": "burp/Zbh4.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "002d",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zbh4.<init>:(Lburp/Zpk6;Lburp/Zrwn;Lburp/Zenr;)V",
+        "entry": "burp/Zbh4.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0030",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zbh4.Zu:()Ljava/util/List;",
+        "entry": "burp/Zbh4.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0025",
+        "target": "burp.Zrop.ZlM:()[Lburp/Zrop;"
+      },
+      {
+        "caller": "burp.Zbhi.<init>:(Lburp/Zu8_;Lburp/Zbx2;Lburp/Zmqt;)V",
+        "entry": "burp/Zbhi.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "001e",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zbhi.<init>:(Lburp/Zu8_;Lburp/Zbx2;Lburp/Zmqt;)V",
+        "entry": "burp/Zbhi.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0021",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zbi3.Zt:(Lburp/Zcv6;Lburp/Zsng;)V",
+        "entry": "burp/Zbi3.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "0023",
+        "target": "burp.Zrop"
+      },
+      {
+        "caller": "burp.Zbi3.Zt:(Lburp/Zcv6;Lburp/Zsng;)V",
+        "entry": "burp/Zbi3.class",
+        "instruction": "invokestatic",
+        "kind": "method",
+        "offset": "0026",
+        "target": "burp.Zrop.Zg:([Lburp/Zrop;)V"
+      },
+      {
+        "caller": "burp.Zbiw.Zl:(Lburp/Zpu2;)Lburp/Ze2n;",
+        "entry": "burp/Zbiw.class",
+        "instruction": "anewarray",
+        "kind": "type",
+        "offset": "006d",
+        "target": "burp.Zrop"
+      }
+    ],
+    "references_total": 14246
+  },
+  "summary": "14246 reference(s) to burp.Zrop from 5711 method(s) across 54849 class(es); defined in burp/Zrop.class.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [
+    {
+      "code": "static_references_only",
+      "message": "Only direct bytecode references are found; reflection, invokedynamic bootstrap targets, service loaders and names built at run time are not."
+    }
+  ],
+  "coverage": {
+    "status": "partial",
+    "examined": 200,
+    "total": 14246,
+    "next_offset": 200
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zrop"
+    }
+  ],
+  "links": []
+}

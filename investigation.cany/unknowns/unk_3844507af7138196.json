@@ -1,16 +1,17 @@
 {
   "id": "unk_3844507af7138196",
-  "revision": 1,
+  "revision": 2,
   "question": "ViewState without MAC: Burp parses the response's __VIEWSTATE only under its setting Zb83.HTML_AND_VIEWSTATE_ANALYSIS. What selects that setting, and does WebProbe (which parses every HTML response) report where Burp would not?",
   "severity": "low",
   "domain": "scanner",
-  "status": "open",
+  "status": "resolved",
   "probes": [
     "Trace readers of Zb83.HTML_AND_VIEWSTATE_ANALYSIS in /root/burp-re/out/readable_strict/root",
     "Compare on a lab page with a MAC-less ViewState at each Burp audit speed"
   ],
   "evidence_for": [
-    "PR #218: check ported from burp.Zg3y / Zcnd / Zpqd / Zbdj; parser matched Burp on about 7,700 values"
+    "Decompiled build 51467: burp.Zb83 (enum), burp.Zcse line 35, call sites of Ze2p.ZR / ZV / Zz with a Zb83 constant"
   ],
-  "evidence_against": []
+  "evidence_against": [],
+  "resolution": "Zb83 is not a user or project setting. It is an enum of analysis depth (NO_HTML_ANALYSIS, HTML_HEAD_ANALYSIS, HTML_ANALYSIS, HTML_AND_VIEWSTATE_ANALYSIS) that each caller of burp.Ze2p passes as a constant. The scanner audit context (interface burp.Zcse, lambda$analyzeResponse$0) always passes HTML_AND_VIEWSTATE_ANALYSIS, as do burp.Zg8r, Zcbj, Zxkl and Zw4k; the lighter levels are used by other callers (Zfph, Zgtq, Zc7l, Zum9, Zi4g and others). So for an audited response Burp always parses __VIEWSTATE, and WebProbe parsing every HTML response does not report where Burp would not on account of this value. Read from the decompiled build 51467, not run. Inference, not traced: that every passive ViewState check input comes through Zcse.analyzeResponse."
 }

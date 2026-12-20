@@ -1,0 +1,55 @@
+{
+  "id": "ev_54c769e05302c6d249221b67a78086829225fb1ee60f2a686742b05813dc17a8",
+  "subject": {
+    "kind": "jar",
+    "sha256": "510bf1c87c766f09c3c20d3ef75e7a6978e60dd38346965dd4836ce64417becf",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_users_find",
+  "params": {
+    "class_name": "burp.Zp81",
+    "limit": 40,
+    "method_name": null,
+    "offset": 0,
+    "path": "/opt/BurpSuite/burpsuite.jar"
+  },
+  "result": {
+    "callers": 0,
+    "class": "burp/Zp81",
+    "defined_in": null,
+    "method_name": null,
+    "references": [],
+    "references_total": 0
+  },
+  "summary": "0 reference(s) to burp.Zp81 from 0 method(s) across 54868 class(es); not defined in this archive (JRE or external library class).",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [
+    {
+      "code": "static_references_only",
+      "message": "Only direct bytecode references are found; reflection, invokedynamic bootstrap targets, service loaders and names built at run time are not."
+    }
+  ],
+  "coverage": {
+    "status": "complete",
+    "examined": 0,
+    "total": 0
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/opt/BurpSuite/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zp81"
+    }
+  ],
+  "links": []
+}

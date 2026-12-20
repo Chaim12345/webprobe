@@ -1,0 +1,104 @@
+{
+  "id": "ev_47a7da86f23dfb3159a7cba1cd01e03a7bcc865931024765f1ae155f443f069c",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_method_show",
+  "params": {
+    "class_name": "burp.Zp2s",
+    "decompile": false,
+    "descriptor": null,
+    "limit": 5,
+    "method_name": "Zx",
+    "offset": 0,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public",
+      "static"
+    ],
+    "class": "burp.Zp2s",
+    "descriptor": "(DI)D",
+    "entry": "burp/Zp2s.class",
+    "exception_table": [],
+    "instructions": [
+      {
+        "len": 1,
+        "offset": "0000",
+        "opcode": "0x0e",
+        "text": "dconst_0"
+      },
+      {
+        "len": 2,
+        "offset": "0001",
+        "opcode": "0x39",
+        "text": "dstore 6"
+      },
+      {
+        "len": 3,
+        "offset": "0003",
+        "opcode": "0x14",
+        "text": "ldc2_w 0.5723649429247001"
+      },
+      {
+        "len": 2,
+        "offset": "0006",
+        "opcode": "0x39",
+        "text": "dstore 17"
+      },
+      {
+        "len": 3,
+        "offset": "0008",
+        "opcode": "0xb8",
+        "text": "invokestatic burp.Zp2s.Zx()[Ljava/lang/String;"
+      }
+    ],
+    "instructions_total": 144,
+    "listing": "0000: dconst_0\n0001: dstore 6\n0003: ldc2_w 0.5723649429247001\n0006: dstore 17\n0008: invokestatic burp.Zp2s.Zx()[Ljava/lang/String;",
+    "max_locals": 21,
+    "max_stack": 6,
+    "method": "burp.Zp2s.Zx(DI)D",
+    "overloads": [
+      "(DI)D",
+      "()[Ljava/lang/String;"
+    ],
+    "pseudo_java": null,
+    "signature": "public static double Zx(double, int)",
+    "throws": []
+  },
+  "summary": "burp.Zp2s.Zx(DI)D (burp/Zp2s.class): 144 instructions.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [
+    {
+      "code": "overload_chosen",
+      "message": "Zx has 2 overloads; showing the first. Pass descriptor to pick another."
+    }
+  ],
+  "coverage": {
+    "status": "partial",
+    "examined": 5,
+    "total": 144,
+    "next_offset": 5
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "method",
+      "value": "burp.Zp2s.Zx(DI)D"
+    }
+  ],
+  "links": []
+}

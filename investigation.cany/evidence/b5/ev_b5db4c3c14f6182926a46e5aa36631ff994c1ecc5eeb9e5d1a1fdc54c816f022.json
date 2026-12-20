@@ -1,0 +1,426 @@
+{
+  "id": "ev_b5db4c3c14f6182926a46e5aa36631ff994c1ecc5eeb9e5d1a1fdc54c816f022",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zs3m",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [],
+    "annotations": [],
+    "entry": "burp/Zs3m.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Ljava/util/function/Supplier;",
+        "name": "ZR",
+        "signature": "Ljava/util/function/Supplier<Lburp/Zmbh;>;",
+        "type": "java.util.function.Supplier"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Ljava/util/function/Supplier;",
+        "name": "Zn",
+        "signature": "Ljava/util/function/Supplier<Ljava/lang/String;>;",
+        "type": "java.util.function.Supplier"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Ljava/util/function/Consumer;",
+        "name": "ZD",
+        "signature": "Ljava/util/function/Consumer<Ljava/math/BigDecimal;>;",
+        "type": "java.util.function.Consumer"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zw54;",
+        "name": "Zf",
+        "signature": null,
+        "type": "burp.Zw54"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Ljava/util/function/Supplier;",
+        "name": "Z_",
+        "signature": "Ljava/util/function/Supplier<Ljava/lang/String;>;",
+        "type": "java.util.function.Supplier"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zps6;",
+        "name": "ZK",
+        "signature": null,
+        "type": "burp.Zps6"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zgz9;",
+        "name": "ZC",
+        "signature": null,
+        "type": "burp.Zgz9"
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[Ljava/lang/String;",
+        "name": "a",
+        "signature": null,
+        "type": "java.lang.String[]"
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[Ljava/lang/String;",
+        "name": "b",
+        "signature": null,
+        "type": "java.lang.String[]"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.ai.chat.Prompt"
+    ],
+    "internal": "burp/Zs3m",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [],
+        "code_bytes": 44,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/function/Supplier;Ljava/util/function/Supplier;Ljava/util/function/Consumer;Lburp/Zw54;Ljava/util/function/Supplier;Lburp/Zps6;Lburp/Zgz9;)V",
+        "max_locals": 8,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "<init>(java.util.function.Supplier, java.util.function.Supplier, java.util.function.Consumer, burp.Zw54, java.util.function.Supplier, burp.Zps6, burp.Zgz9)",
+        "signature_attr": "(Ljava/util/function/Supplier<Lburp/Zmbh;>;Ljava/util/function/Supplier<Ljava/lang/String;>;Ljava/util/function/Consumer<Ljava/math/BigDecimal;>;Lburp/Zw54;Ljava/util/function/Supplier<Ljava/lang/String;>;Lburp/Zps6;Lburp/Zgz9;)V",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "varargs"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "([Ljava/lang/String;)Lburp/api/montoya/ai/chat/PromptResponse;",
+        "max_locals": 2,
+        "max_stack": 3,
+        "name": "execute",
+        "signature": "public varargs burp.api.montoya.ai.chat.PromptResponse execute(java.lang.String[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "varargs"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/ai/chat/PromptOptions;[Ljava/lang/String;)Lburp/api/montoya/ai/chat/PromptResponse;",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "execute",
+        "signature": "public varargs burp.api.montoya.ai.chat.PromptResponse execute(burp.api.montoya.ai.chat.PromptOptions, java.lang.String[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "varargs"
+        ],
+        "code_bytes": 7,
+        "deprecated": false,
+        "descriptor": "([Lburp/api/montoya/ai/chat/Message;)Lburp/api/montoya/ai/chat/PromptResponse;",
+        "max_locals": 2,
+        "max_stack": 3,
+        "name": "execute",
+        "signature": "public varargs burp.api.montoya.ai.chat.PromptResponse execute(burp.api.montoya.ai.chat.Message[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "varargs"
+        ],
+        "code_bytes": 7,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/ai/chat/PromptOptions;[Lburp/api/montoya/ai/chat/Message;)Lburp/api/montoya/ai/chat/PromptResponse;",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "execute",
+        "signature": "public varargs burp.api.montoya.ai.chat.PromptResponse execute(burp.api.montoya.ai.chat.PromptOptions, burp.api.montoya.ai.chat.Message[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "varargs"
+        ],
+        "code_bytes": 160,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/ai/chat/PromptOptions;[Lburp/api/montoya/ai/chat/Message;)Lburp/api/montoya/ai/chat/PromptResponse;",
+        "max_locals": 7,
+        "max_stack": 4,
+        "name": "Zg",
+        "signature": "private varargs burp.api.montoya.ai.chat.PromptResponse Zg(burp.api.montoya.ai.chat.PromptOptions, burp.api.montoya.ai.chat.Message[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 2
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 147,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 1,
+        "max_stack": 4,
+        "name": "Zw",
+        "signature": "private void Zw()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 3
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 38,
+        "deprecated": false,
+        "descriptor": "([Lburp/api/montoya/ai/chat/Message;)V",
+        "max_locals": 1,
+        "max_stack": 4,
+        "name": "Zm",
+        "signature": "private static void Zm(burp.api.montoya.ai.chat.Message[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 2
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "varargs"
+        ],
+        "code_bytes": 65,
+        "deprecated": false,
+        "descriptor": "([Ljava/lang/String;)[Lburp/api/montoya/ai/chat/Message;",
+        "max_locals": 1,
+        "max_stack": 4,
+        "name": "ZN",
+        "signature": "private static varargs burp.api.montoya.ai.chat.Message[] ZN(java.lang.String[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 2
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 28,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 0,
+        "max_stack": 4,
+        "name": "ZR",
+        "signature": "private static void ZR()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "(I)[Lburp/api/montoya/ai/chat/Message;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "lambda$convert$2",
+        "signature": "private static burp.api.montoya.ai.chat.Message[] lambda$convert$2(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Lburp/Zxyz;",
+        "max_locals": 1,
+        "max_stack": 4,
+        "name": "lambda$convert$1",
+        "signature": "private static burp.Zxyz lambda$convert$1(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "(I)[Lburp/Zgd5;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "lambda$executeMessages$0",
+        "signature": "private static burp.Zgd5[] lambda$executeMessages$0(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 2,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Exception;)Ljava/lang/Exception;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "a",
+        "signature": "private static java.lang.Exception a(java.lang.Exception)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 301,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 7,
+        "max_stack": 10,
+        "name": "<clinit>",
+        "signature": "static <clinit>()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 2620,
+        "deprecated": false,
+        "descriptor": "(II)Ljava/lang/String;",
+        "max_locals": 9,
+        "max_stack": 5,
+        "name": "a",
+        "signature": "private static java.lang.String a(int, int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zs3m",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zs3m (Java 21) extends Object: 9 fields, 16 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zs3m"
+    }
+  ],
+  "links": []
+}

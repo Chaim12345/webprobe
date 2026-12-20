@@ -1,0 +1,523 @@
+{
+  "id": "ev_ac36d9a9614eeb379ca0fb394c402a83cd0b91e56b89266f188ec525550d2459",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_method_show",
+  "params": {
+    "class_name": "burp.Zhsq",
+    "decompile": true,
+    "descriptor": null,
+    "limit": 2000,
+    "method_name": "ZD",
+    "offset": 0,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "private"
+    ],
+    "class": "burp.Zhsq",
+    "descriptor": "(Lburp/Zgn7;Lburp/Zhdn;Ljava/util/function/Supplier;)V",
+    "entry": "burp/Zhsq.class",
+    "exception_table": [
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 56,
+        "handler_pc": 56,
+        "start_pc": 47
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 23,
+        "handler_pc": 23,
+        "start_pc": 14
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 105,
+        "handler_pc": 108,
+        "start_pc": 3
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 132,
+        "handler_pc": 135,
+        "start_pc": 118
+      },
+      {
+        "catch_type": "java.lang.Exception",
+        "end_pc": 145,
+        "handler_pc": 148,
+        "start_pc": 123
+      }
+    ],
+    "instructions": [
+      {
+        "len": 1,
+        "offset": "0000",
+        "opcode": "0x01",
+        "text": "aconst_null"
+      },
+      {
+        "len": 2,
+        "offset": "0001",
+        "opcode": "0x3a",
+        "text": "astore 4"
+      },
+      {
+        "len": 1,
+        "offset": "0003",
+        "opcode": "0x2a",
+        "text": "aload_0"
+      },
+      {
+        "len": 3,
+        "offset": "0004",
+        "opcode": "0xb4",
+        "text": "getfield burp.Zhsq.Zm:burp.Zmp7"
+      },
+      {
+        "len": 5,
+        "offset": "0007",
+        "opcode": "0xb9",
+        "text": "invokeinterface burp.Zmp7.ZW()Lburp/Zsls;"
+      },
+      {
+        "len": 2,
+        "offset": "000c",
+        "opcode": "0x3a",
+        "text": "astore 5"
+      },
+      {
+        "len": 2,
+        "offset": "000e",
+        "opcode": "0x19",
+        "text": "aload 5"
+      },
+      {
+        "len": 3,
+        "offset": "0010",
+        "opcode": "0xc7",
+        "text": "ifnonnull 27"
+      },
+      {
+        "len": 1,
+        "offset": "0013",
+        "opcode": "0x01",
+        "text": "aconst_null"
+      },
+      {
+        "len": 3,
+        "offset": "0014",
+        "opcode": "0xa7",
+        "text": "goto 34"
+      },
+      {
+        "len": 3,
+        "offset": "0017",
+        "opcode": "0xb8",
+        "text": "invokestatic burp.Zhsq.a(Ljava/lang/Exception;)Ljava/lang/Exception;"
+      },
+      {
+        "len": 1,
+        "offset": "001a",
+        "opcode": "0xbf",
+        "text": "athrow"
+      },
+      {
+        "len": 2,
+        "offset": "001b",
+        "opcode": "0x19",
+        "text": "aload 5"
+      },
+      {
+        "len": 5,
+        "offset": "001d",
+        "opcode": "0xb9",
+        "text": "invokeinterface burp.Zsls.Zd()Ljava/lang/String;"
+      },
+      {
+        "len": 2,
+        "offset": "0022",
+        "opcode": "0x3a",
+        "text": "astore 6"
+      },
+      {
+        "len": 1,
+        "offset": "0024",
+        "opcode": "0x2a",
+        "text": "aload_0"
+      },
+      {
+        "len": 3,
+        "offset": "0025",
+        "opcode": "0xb4",
+        "text": "getfield burp.Zhsq.Zm:burp.Zmp7"
+      },
+      {
+        "len": 5,
+        "offset": "0028",
+        "opcode": "0xb9",
+        "text": "invokeinterface burp.Zmp7.Zh()Ljava/net/Socket;"
+      },
+      {
+        "len": 2,
+        "offset": "002d",
+        "opcode": "0x3a",
+        "text": "astore 7"
+      },
+      {
+        "len": 2,
+        "offset": "002f",
+        "opcode": "0x19",
+        "text": "aload 7"
+      },
+      {
+        "len": 3,
+        "offset": "0031",
+        "opcode": "0xc7",
+        "text": "ifnonnull 60"
+      },
+      {
+        "len": 1,
+        "offset": "0034",
+        "opcode": "0x01",
+        "text": "aconst_null"
+      },
+      {
+        "len": 3,
+        "offset": "0035",
+        "opcode": "0xa7",
+        "text": "goto 65"
+      },
+      {
+        "len": 3,
+        "offset": "0038",
+        "opcode": "0xb8",
+        "text": "invokestatic burp.Zhsq.a(Ljava/lang/Exception;)Ljava/lang/Exception;"
+      },
+      {
+        "len": 1,
+        "offset": "003b",
+        "opcode": "0xbf",
+        "text": "athrow"
+      },
+      {
+        "len": 2,
+        "offset": "003c",
+        "opcode": "0x19",
+        "text": "aload 7"
+      },
+      {
+        "len": 3,
+        "offset": "003e",
+        "opcode": "0xb6",
+        "text": "invokevirtual java.net.Socket.getInetAddress()Ljava/net/InetAddress;"
+      },
+      {
+        "len": 2,
+        "offset": "0041",
+        "opcode": "0x3a",
+        "text": "astore 8"
+      },
+      {
+        "len": 1,
+        "offset": "0043",
+        "opcode": "0x2a",
+        "text": "aload_0"
+      },
+      {
+        "len": 1,
+        "offset": "0044",
+        "opcode": "0x2c",
+        "text": "aload_2"
+      },
+      {
+        "len": 1,
+        "offset": "0045",
+        "opcode": "0x2b",
+        "text": "aload_1"
+      },
+      {
+        "len": 1,
+        "offset": "0046",
+        "opcode": "0x2a",
+        "text": "aload_0"
+      },
+      {
+        "len": 3,
+        "offset": "0047",
+        "opcode": "0xb4",
+        "text": "getfield burp.Zhsq.Zz:int"
+      },
+      {
+        "len": 2,
+        "offset": "004a",
+        "opcode": "0x19",
+        "text": "aload 6"
+      },
+      {
+        "len": 2,
+        "offset": "004c",
+        "opcode": "0x19",
+        "text": "aload 8"
+      },
+      {
+        "len": 5,
+        "offset": "004e",
+        "opcode": "0xb9",
+        "text": "invokeinterface burp.Zhdn.ZB(Lburp/Zgn7;ILjava/lang/String;Ljava/net/InetAddress;)I"
+      },
+      {
+        "len": 3,
+        "offset": "0053",
+        "opcode": "0xb5",
+        "text": "putfield burp.Zhsq.Zz:int"
+      },
+      {
+        "len": 1,
+        "offset": "0056",
+        "opcode": "0x2d",
+        "text": "aload_3"
+      },
+      {
+        "len": 5,
+        "offset": "0057",
+        "opcode": "0xb9",
+        "text": "invokeinterface java.util.function.Supplier.get()Ljava/lang/Object;"
+      },
+      {
+        "len": 3,
+        "offset": "005c",
+        "opcode": "0xc0",
+        "text": "checkcast byte[]"
+      },
+      {
+        "len": 2,
+        "offset": "005f",
+        "opcode": "0x3a",
+        "text": "astore 4"
+      },
+      {
+        "len": 1,
+        "offset": "0061",
+        "opcode": "0x2a",
+        "text": "aload_0"
+      },
+      {
+        "len": 1,
+        "offset": "0062",
+        "opcode": "0x2b",
+        "text": "aload_1"
+      },
+      {
+        "len": 3,
+        "offset": "0063",
+        "opcode": "0xb6",
+        "text": "invokevirtual burp.Zgn7.ZR()Lburp/Zp42;"
+      },
+      {
+        "len": 3,
+        "offset": "0066",
+        "opcode": "0xb5",
+        "text": "putfield burp.Zhsq.ZA:burp.Zp42"
+      },
+      {
+        "len": 3,
+        "offset": "0069",
+        "opcode": "0xa7",
+        "text": "goto 118"
+      },
+      {
+        "len": 2,
+        "offset": "006c",
+        "opcode": "0x3a",
+        "text": "astore 5"
+      },
+      {
+        "len": 2,
+        "offset": "006e",
+        "opcode": "0x19",
+        "text": "aload 5"
+      },
+      {
+        "len": 3,
+        "offset": "0070",
+        "opcode": "0xb2",
+        "text": "getstatic net.portswigger.Zar.UNEXPECTED:net.portswigger.Zar"
+      },
+      {
+        "len": 3,
+        "offset": "0073",
+        "opcode": "0xb8",
+        "text": "invokestatic net.portswigger.Zo6.Zm(Ljava/lang/Throwable;Lnet/portswigger/Zar;)V"
+      },
+      {
+        "len": 2,
+        "offset": "0076",
+        "opcode": "0x19",
+        "text": "aload 4"
+      },
+      {
+        "len": 3,
+        "offset": "0078",
+        "opcode": "0xc6",
+        "text": "ifnull 152"
+      },
+      {
+        "len": 1,
+        "offset": "007b",
+        "opcode": "0x2a",
+        "text": "aload_0"
+      },
+      {
+        "len": 3,
+        "offset": "007c",
+        "opcode": "0xb4",
+        "text": "getfield burp.Zhsq.Zr:byte[]"
+      },
+      {
+        "len": 2,
+        "offset": "007f",
+        "opcode": "0x19",
+        "text": "aload 4"
+      },
+      {
+        "len": 3,
+        "offset": "0081",
+        "opcode": "0xa5",
+        "text": "if_acmpeq 152"
+      },
+      {
+        "len": 3,
+        "offset": "0084",
+        "opcode": "0xa7",
+        "text": "goto 139"
+      },
+      {
+        "len": 3,
+        "offset": "0087",
+        "opcode": "0xb8",
+        "text": "invokestatic burp.Zhsq.a(Ljava/lang/Exception;)Ljava/lang/Exception;"
+      },
+      {
+        "len": 1,
+        "offset": "008a",
+        "opcode": "0xbf",
+        "text": "athrow"
+      },
+      {
+        "len": 1,
+        "offset": "008b",
+        "opcode": "0x2a",
+        "text": "aload_0"
+      },
+      {
+        "len": 2,
+        "offset": "008c",
+        "opcode": "0x19",
+        "text": "aload 4"
+      },
+      {
+        "len": 3,
+        "offset": "008e",
+        "opcode": "0xb5",
+        "text": "putfield burp.Zhsq.Zr:byte[]"
+      },
+      {
+        "len": 3,
+        "offset": "0091",
+        "opcode": "0xa7",
+        "text": "goto 152"
+      },
+      {
+        "len": 3,
+        "offset": "0094",
+        "opcode": "0xb8",
+        "text": "invokestatic burp.Zhsq.a(Ljava/lang/Exception;)Ljava/lang/Exception;"
+      },
+      {
+        "len": 1,
+        "offset": "0097",
+        "opcode": "0xbf",
+        "text": "athrow"
+      },
+      {
+        "len": 1,
+        "offset": "0098",
+        "opcode": "0xb1",
+        "text": "return"
+      }
+    ],
+    "instructions_total": 66,
+    "listing": "0000: aconst_null\n0001: astore 4\n0003: aload_0\n0004: getfield burp.Zhsq.Zm:burp.Zmp7\n0007: invokeinterface burp.Zmp7.ZW()Lburp/Zsls;\n000c: astore 5\n000e: aload 5\n0010: ifnonnull 27\n0013: aconst_null\n0014: goto 34\n0017: invokestatic burp.Zhsq.a(Ljava/lang/Exception;)Ljava/lang/Exception;\n001a: athrow\n001b: aload 5\n001d: invokeinterface burp.Zsls.Zd()Ljava/lang/String;\n0022: astore 6\n0024: aload_0\n0025: getfield burp.Zhsq.Zm:burp.Zmp7\n0028: invokeinterface burp.Zmp7.Zh()Ljava/net/Socket;\n002d: astore 7\n002f: aload 7\n0031: ifnonnull 60\n0034: aconst_null\n0035: goto 65\n0038: invokestatic burp.Zhsq.a(Ljava/lang/Exception;)Ljava/lang/Exception;\n003b: athrow\n003c: aload 7\n003e: invokevirtual java.net.Socket.getInetAddress()Ljava/net/InetAddress;\n0041: astore 8\n0043: aload_0\n0044: aload_2\n0045: aload_1\n0046: aload_0\n0047: getfield burp.Zhsq.Zz:int\n004a: aload 6\n004c: aload 8\n004e: invokeinterface burp.Zhdn.ZB(Lburp/Zgn7;ILjava/lang/String;Ljava/net/InetAddress;)I\n0053: putfield burp.Zhsq.Zz:int\n0056: aload_3\n0057: invokeinterface java.util.function.Supplier.get()Ljava/lang/Object;\n005c: checkcast byte[]\n005f: astore 4\n0061: aload_0\n0062: aload_1\n0063: invokevirtual burp.Zgn7.ZR()Lburp/Zp42;\n0066: putfield burp.Zhsq.ZA:burp.Zp42\n0069: goto 118\n006c: astore 5\n006e: aload 5\n0070: getstatic net.portswigger.Zar.UNEXPECTED:net.portswigger.Zar\n0073: invokestatic net.portswigger.Zo6.Zm(Ljava/lang/Throwable;Lnet/portswigger/Zar;)V\n0076: aload 4\n0078: ifnull 152\n007b: aload_0\n007c: getfield burp.Zhsq.Zr:byte[]\n007f: aload 4\n0081: if_acmpeq 152\n0084: goto 139\n0087: invokestatic burp.Zhsq.a(Ljava/lang/Exception;)Ljava/lang/Exception;\n008a: athrow\n008b: aload_0\n008c: aload 4\n008e: putfield burp.Zhsq.Zr:byte[]\n0091: goto 152\n0094: invokestatic burp.Zhsq.a(Ljava/lang/Exception;)Ljava/lang/Exception;\n0097: athrow\n0098: return",
+    "max_locals": 9,
+    "max_stack": 6,
+    "method": "burp.Zhsq.ZD(Lburp/Zgn7;Lburp/Zhdn;Ljava/util/function/Supplier;)V",
+    "overloads": [
+      "(Lburp/Zgn7;Lburp/Zhdn;Ljava/util/function/Supplier;)V"
+    ],
+    "pseudo_java": {
+      "code": "private void ZD(burp.Zgn7, burp.Zhdn, java.util.function.Supplier) {\n    // 5 exception handler(s) in the table; try/catch structure not reconstructed here.\n    v4 = null;\n    v5 = this.Zm.ZW();\n    if (v5 == null) {\n        goto L22;\n        throw Zhsq.a(null);\n    }\n    L22:\n    v6 = v5.Zd();\n    v7 = this.Zm.Zh();\n    if (v7 == null) {\n        goto L41;\n        throw Zhsq.a(null);\n    }\n    L41:\n    v8 = v7.getInetAddress();\n    this.Zz = v2.ZB(v1, this.Zz, v6, v8);\n    v4 = (byte[]) v3.get();\n    this.ZA = v1.ZR();\n    goto L78;\n    v5 = ?;\n    Zo6.Zm(v5, Zar.UNEXPECTED);\n    L78:\n    if (v4 != null) {\n        if (this.Zr != v4) {\n            goto L8e;\n            throw Zhsq.a(?);\n            L8e:\n            this.Zr = v4;\n            goto L98;\n            throw Zhsq.a(?);\n        }\n    }\n    L98:\n    return;\n}",
+      "confidence": "inferred",
+      "fully_structured": false,
+      "signature": "private void ZD(burp.Zgn7, burp.Zhdn, java.util.function.Supplier)"
+    },
+    "signature": "private void ZD(burp.Zgn7, burp.Zhdn, java.util.function.Supplier)",
+    "throws": []
+  },
+  "summary": "burp.Zhsq.ZD(Lburp/Zgn7;Lburp/Zhdn;Ljava/util/function/Supplier;)V (burp/Zhsq.class): 66 instructions, 5 try block(s).",
+  "confidence": "inferred",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [
+    {
+      "code": "decompiler_inferred",
+      "message": "This pseudo-Java is reconstructed from bytecode by Craft Anything's built-in decompiler; it is a best guess, not the original source. The bytecode disassembly is the evidence."
+    },
+    {
+      "code": "generics_erased",
+      "message": "Generic type arguments are erased in bytecode and are not shown."
+    },
+    {
+      "code": "names_and_types_inferred",
+      "message": "Local variables are named v0, v1, … (no debug names); their declared types are not reconstructed."
+    },
+    {
+      "code": "desugaring_not_reversed",
+      "message": "Synthetic members, lambda/invokedynamic desugaring, enum scaffolding and string-switch hashing are not turned back into source."
+    },
+    {
+      "code": "control_flow_partly_structured",
+      "message": "Some control flow could not be recovered and is shown with labels and goto statements."
+    },
+    {
+      "code": "stack_reconstruction_approximate",
+      "message": "Some stack operations (complex dup/swap, invokedynamic/lambda, jsr/ret) are approximated; read the bytecode listing for the exact behaviour."
+    }
+  ],
+  "coverage": {
+    "status": "complete",
+    "examined": 66,
+    "total": 66
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "method",
+      "value": "burp.Zhsq.ZD(Lburp/Zgn7;Lburp/Zhdn;Ljava/util/function/Supplier;)V"
+    }
+  ],
+  "links": []
+}
