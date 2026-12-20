@@ -1,0 +1,272 @@
+schema: webprobe-uat/v1
+suite: webprobe-desktop-micro-interactions
+source_files:
+  - app/src/tools.rs
+  - app/src/ext_menu.rs
+  - app/src/bambda_ui.rs
+  - app/src/ui/views.rs
+  - app/src/ai.rs
+
+flows:
+  - id: extensions.micro
+    title: Micro-interactions for Extensions
+    entry: Extensions tab > Installed sub-tab
+    preconditions:
+      - Disposable data directory; only reviewed local extension or bundled catalogue.
+    cases:
+      - id: extensions.micro.installed-tab
+        status: not_run
+        actions:
+          - control: "System impact bar (Total estimated system impact)"
+            do: Read with 0 extensions; load one; verify impact increases.
+            expect: None → Low/High; explanation matches table.
+            risk: ui_only
+          - control: "Extension table (Loaded / Type / Name / Hooks)"
+            do: Scroll empty list; scroll with loaded extension.
+            expect: One row per extension; Type = Rust/Java/Process; Hooks summarize capabilities.
+            risk: ui_only
+          - control: "Add button (and menu)"
+            do: Click Add; inspect menu (Java .jar, Rust .so, etc.); Cancel.
+            expect: Menu shows supported types; Cancel loads no code.
+            risk: code_execution_gated
+          - control: "Remove button (per extension)"
+            do: Select disposable extension; click Remove.
+            expect: Only that extension unloads; menu items/hooks disappear.
+            risk: code_execution_gated
+          - control: "Up / Down buttons (reorder)"
+            do: With 2 extensions, click Up/Down.
+            expect: Load order changes; persists on restart.
+            risk: code_execution_gated
+          - control: "Details / Output / Errors tabs (per selection)"
+            do: Select extension; click each tab; include one with output/errors.
+            expect: Details describes extension; Output shows log lines; Errors shows failures without hiding row.
+            risk: ui_only
+          - control: "Retry / Forget on failed row"
+            do: Click Retry on failed load; then Forget.
+            expect: Retry re-attempts; Forget removes only that entry.
+            risk: code_execution_gated
+          - control: "Per-extension enabled checkbox"
+            do: Uncheck loaded extension; verify hooks stop; re-check.
+            expect: Disabled = hooks stop; re-enable restores without restart.
+            risk: code_execution_gated
+
+      - id: extensions.micro.bapp-store
+        status: not_run
+        actions:
+          - control: "BApp Store catalogue table (Name / Type / Requires / Detail)"
+            do: Scroll catalogue; inspect Requires column.
+            expect: Rows readable; Requires names deps or empty; Detail explains function.
+            risk: ui_only
+          - control: "Install button (enabled/disabled state)"
+            do: Observe disabled entry with unmet deps; install reviewed entry.
+            expect: Unmet deps disabled with explanation; approved install backgrounds and appears in Installed.
+            risk: code_execution_gated
+          - control: "Catalogue write failure notice"
+            do: Run with unwritable WEBPROBE_EXTENSIONS_DIR.
+            expect: Notice explains write failure; not silent empty list.
+            risk: ui_only
+
+      - id: extensions.micro.apis
+        status: not_run
+        actions:
+          - control: "APIs page"
+            do: Read page and links.
+            expect: Describes API surface; no live execution.
+            risk: ui_only
+
+      - id: extensions.micro.bchecks
+        status: not_run
+        actions:
+          - control: 'BChecks table (empty / loaded)'
+            do: Inspect empty; load reviewed .bcheck.
+            expect: '"No BChecks loaded" when empty; loaded shows name, severity, enabled.'
+            risk: ui_only
+          - control: "Load button (file path)"
+            do: Load reviewed .bcheck; test missing path; test >1 MiB file.
+            expect: Valid added; missing rejected; oversize logs limit error.
+            risk: code_execution_gated
+          - control: "Remove button"
+            do: Remove loaded check.
+            expect: Only that check removed; scanner no longer runs it.
+            risk: temporary_project_write
+
+      - id: extensions.micro.bambda
+        status: not_run
+        actions:
+          - control: "Bambda library table + Reload library"
+            do: Inspect list; add .bambda file to library folder; click Reload.
+            expect: Table shows Name, Function, Location; Reload reflects disk changes.
+            risk: ui_only
+          - control: "New filter / New custom column"
+            do: Click each; inspect editor template.
+            expect: Correct template created; unsaved changes guarded.
+            risk: temporary_project_write
+          - control: "Import into editor (path to .bambda)"
+            do: Import reviewed script; test missing file.
+            expect: Script loads into editor (no execution); missing reports error.
+            risk: code_execution_gated
+          - control: "Save to library / Replace confirmation"
+            do: Save new script; save again over same ID with confirmation.
+            expect: First save creates file; replace requires checkbox; no execution on save.
+            risk: temporary_project_write
+          - control: "Delete saved script (with Confirm delete)"
+            do: Check Confirm delete; click Delete.
+            expect: Delete disabled until checked; removes only that script.
+            risk: destructive_gated
+          - control: "Export"
+            do: Export disposable script to QA temp path.
+            expect: .bambda file written with same ID; no execution.
+            risk: destructive_gated
+          - control: "Trust checkbox + Compile and preview"
+            do: Check trust; click Compile and preview on reviewed filter; then broken script.
+            expect: Preview capped (20 exchanges, 5 rows/1MiB batch); compile error shown; previous preview unchanged.
+            risk: code_execution_gated
+          - control: "Cancel preview"
+            do: Start slow preview; click Cancel preview.
+            expect: Worker stops at safe point; UI reports cancellation.
+            risk: ui_only
+
+      - id: extensions.micro.settings
+        status: not_run
+        actions:
+          - control: "Extensions settings page"
+            do: Inspect options; toggle one.
+            expect: Options describe effect; persist; no extension loaded by toggle.
+            risk: temporary_project_write
+
+  - id: webprobe-ai.micro
+    title: Micro-interactions for WebProbe AI
+    entry: View menu > WebProbe AI or header lightning icon
+    preconditions:
+      - Default unconfigured; local OpenAI-compatible server for testing.
+    cases:
+      - id: webprobe-ai.micro.endpoint-config
+        status: not_run
+        actions:
+          - control: "Model endpoint disclosure (expand/collapse)"
+            do: Open unconfigured; then with endpoint+model set.
+            expect: Expanded when unconfigured; collapsed when configured; values persist.
+            risk: ui_only
+          - control: "Endpoint / Model / API key fields"
+            do: Enter local endpoint, model name, dummy key; verify key masked.
+            expect: Values accepted; key masked; Send enabled only when endpoint+model present.
+            risk: network_gated
+          - control: "Endpoint hint text"
+            do: Read disclosure under fields.
+            expect: States traffic transmitted to endpoint; recommends local model.
+            risk: ui_only
+
+      - id: webprobe-ai.micro.chat
+        status: not_run
+        actions:
+          - control: "Empty chat state"
+            do: Open with no messages.
+            expect: Prompt explains asking about request or using "Send to WebProbe AI".
+            risk: ui_only
+          - control: "New chat button"
+            do: Send one message; click New chat.
+            expect: History clears; endpoint config remains.
+            risk: temporary_project_write
+          - control: "Message input + Send button"
+            do: With local endpoint, send short question; also Ctrl+Enter.
+            expect: User msg appears; "Thinking..." shows; assistant reply appended; Enter alone doesn't send.
+            risk: network_gated
+          - control: "Send disabled states"
+            do: Try Send with no endpoint; with endpoint no model; while busy.
+            expect: Disabled with "Set the model endpoint first" or busy; no request made.
+            risk: ui_only
+          - control: "Failed request handling"
+            do: Point at closed local port; send.
+            expect: Connection error shown; user msg preserved; app responsive.
+            risk: network_gated
+          - control: "Send to WebProbe AI (history context menu)"
+            do: Right-click history item → Send to WebProbe AI.
+            expect: Request/response added to chat context; AI tab activates.
+            risk: network_gated
+          - control: "Long conversation scroll"
+            do: Exchange several messages; scroll.
+            expect: Auto-stick to bottom; older messages readable.
+            risk: ui_only
+
+  - id: collaborator.micro
+    title: Micro-interactions for Collaborator
+    entry: Collaborator tab
+    preconditions:
+      - Disposable project.
+      - Public interactsh = external (gated); loopback listeners local only.
+    cases:
+      - id: collaborator.micro.onboarding
+        status: not_run
+        actions:
+          - control: "Onboarding panel (Get started / Learn more)"
+            do: Read text; click Get started.
+            expect: Explains public vs loopback; Get started reveals polling bar; Learn more external.
+            risk: ui_only
+          - control: "Polling bar — Copy to clipboard / payload field / Include server location / Poll now / settings gear"
+            do: Generate payload; copy; toggle inclusion; click Poll now.
+            expect: Copy places payload; inclusion changes string; Poll refreshes without dup.
+            risk: network_gated
+
+      - id: collaborator.micro.server
+        status: not_run
+        actions:
+          - control: "Collaborator server field + Public list"
+            do: Inspect public list; do not activate without approval.
+            expect: List shows interactsh servers; Use server → Registering... → domain or error.
+            risk: network_gated
+          - control: "Stop button (active registration)"
+            do: Click Stop.
+            expect: Server inactive; payload hints revert to local-only; polling stops.
+            risk: network_gated
+          - control: "Auth token field (masked, disabled while active)"
+            do: Enter token for private server.
+            expect: Masked; sent only to configured server; retained for session.
+            risk: network_gated
+          - control: "Poll every (1–3600 s) / Keep interactions for (0–10080 min, 0=ever)"
+            do: Change each; verify bounds.
+            expect: Values enforced; reflected in behavior.
+            risk: ui_only
+          - control: "Registration status / error labels"
+            do: Observe idle, registering, active, forced failure.
+            expect: Status names server or shows concrete error; no false "registered".
+            risk: network_gated
+
+      - id: collaborator.micro.local-listeners
+        status: not_run
+        actions:
+          - control: "HTTP listener — port / Start HTTP / Stop HTTP"
+            do: Start on free loopback port; send request to generated HTTP payload; Stop.
+            expect: Status shows 127.0.0.1:port; request appears as interaction; Stop releases port.
+            risk: localhost_network
+          - control: "DNS listener — port / Start DNS / Stop DNS"
+            do: Start on free port; query generated payload name; Stop.
+            expect: DNS interaction recorded; Stop releases port.
+            risk: localhost_network
+          - control: "Listener error (port already bound)"
+            do: Start listener on port used by another process.
+            expect: Concrete bind error; not reported as running.
+            risk: localhost_network
+          - control: "Generated payloads — Generate / copy HTTP / copy DNS"
+            do: Generate several; copy each; check retained count and 500-cap message.
+            expect: Unique payloads; copies match displayed; cap enforced (oldest evicted).
+            risk: ui_only
+
+      - id: collaborator.micro.interactions
+        status: not_run
+        actions:
+          - control: "Interactions table (Time / Type / Payload / Source IP / Comment)"
+            do: Collect HTTP+DNS from local listeners; sort/scroll.
+            expect: Each row = one interaction; columns reflect protocol/source.
+            risk: ui_only
+          - control: "Row selection + detail tabs (Description / Request / Response)"
+            do: Select HTTP row → inspect 3 tabs; select DNS row.
+            expect: Details belong to row; HTTP shows request line/headers/body; DNS shows query/answer.
+            risk: ui_only
+          - control: "Comment on interaction"
+            do: Add comment to one interaction; reselect.
+            expect: Comment persists with that interaction only.
+            risk: temporary_project_write
+          - control: "Clear interactions / Clear payload log"
+            do: In disposable project, clear; verify new interactions arrive.
+            expect: Rows removed; listeners keep running; new interactions repopulate.
+            risk: destructive_gated

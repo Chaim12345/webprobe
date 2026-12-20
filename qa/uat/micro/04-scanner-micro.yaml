@@ -1,0 +1,197 @@
+schema: webprobe-uat/v1
+suite: webprobe-desktop-micro-interactions
+source_files:
+  - app/src/ui/scanner.rs
+  - app/src/issue_view.rs
+  - app/src/report.rs
+  - app/src/settings_dialog.rs
+
+flows:
+  - id: scanner.micro
+    title: Micro-interactions for Scanner
+    entry: Scanner tab
+    preconditions:
+      - Disposable project with seeded issues (from prior scan or fixture).
+    cases:
+      - id: scanner.micro.issue-filter-bar
+        status: not_run
+        actions:
+          - control: "Filter text input"
+            do: Type partial issue title; type host substring; clear.
+            expect: Live filtering; rows match; clear restores all.
+            risk: ui_only
+          - control: "Severity filter checkboxes (High / Medium / Low / Info)"
+            do: Uncheck High; verify High rows hidden; re-check; repeat for each.
+            expect: Rows filter per severity; count updates.
+            risk: ui_only
+          - control: "Confidence filter checkboxes (Certain / Firm / Tentative)"
+            do: Uncheck Firm; verify; repeat for each.
+            expect: Same behavior as severity.
+            risk: ui_only
+          - control: "False positives toggle"
+            do: Enable; verify false-positive rows appear; disable.
+            expect: Toggle controls inclusion of false-positive issues.
+            risk: ui_only
+          - control: "Group by dropdown (None / Host / Type / Severity / Confidence)"
+            do: Select each group mode; verify grouping headers and collapsibility.
+            expect: Groups render correctly; expand/collapse works; counts per group.
+            risk: ui_only
+          - control: "Column chooser"
+            do: Hide 'Type'; hide 'Confidence'; re-show.
+            expect: Columns disappear/appear; alignment maintained.
+            risk: ui_only
+          - control: "Column sort — click each header"
+            do: Click Type, Severity, Confidence, Host, Path, Location.
+            expect: Sort direction toggles; indicator shows; stable sort.
+            risk: ui_only
+          - control: "Search — regex / case-sensitive toggles"
+            do: Enable regex; type pattern; disable; verify behavior.
+            expect: Regex and case sensitivity work as in history.
+            risk: ui_only
+
+      - id: scanner.micro.issue-row
+        status: not_run
+        actions:
+          - control: "Single row click"
+            do: Click issue row.
+            expect: Row highlighted; detail pane shows Advisory, Request, Response tabs.
+            risk: ui_only
+          - control: "Arrow key navigation (Up/Down)"
+            do: With row selected, press Down/Up.
+            expect: Selection moves; detail pane follows.
+            risk: ui_only
+          - control: "Shift+Click range / Ctrl+Click toggle"
+            do: Select range; toggle individual.
+            expect: Multi-selection count shown; detail pane shows first selected.
+            risk: ui_only
+          - control: "Detail pane — Advisory tab"
+            do: Click Advisory sub-tab.
+            expect: Shows issue description, remediation, references, CWE.
+            risk: ui_only
+          - control: "Detail pane — Request tab"
+            do: Click Request sub-tab; view Pretty/Raw/Hex/Headers/Params.
+            expect: Captured request for that issue; all views work.
+            risk: ui_only
+          - control: "Detail pane — Response tab"
+            do: Click Response sub-tab; view Pretty/Raw/Hex/Headers/Params/Render.
+            expect: Captured response; Render safe for HTML.
+            risk: ui_only
+          - control: "Detail pane — Evidence tabs (if present)"
+            do: Click any additional evidence tabs.
+            expect: Shows supporting data (e.g., diff, script output).
+            risk: ui_only
+          - control: "Context menu — Set severity"
+            do: Right-click row → Set severity → choose each level.
+            expect: Row severity badge updates; detail pane matches.
+            risk: temporary_project_write
+          - control: "Context menu — Set confidence"
+            do: Right-click row → Set confidence → choose each level.
+            expect: Row confidence badge updates.
+            risk: temporary_project_write
+          - control: "Context menu — Copy URL"
+            do: Right-click → Copy URL; paste.
+            expect: Clipboard gets issue URL (host + path).
+            risk: ui_only
+          - control: "Context menu — Delete issue"
+            do: Right-click disposable issue → Delete; confirm.
+            expect: Only that issue removed.
+            risk: destructive_gated
+          - control: "Context menu — False positive toggle"
+            do: Right-click → Mark as false positive; verify badge; unmark.
+            expect: Badge toggles; filter respects state.
+            risk: temporary_project_write
+
+      - id: scanner.micro.toolbar-actions
+        status: not_run
+        actions:
+          - control: "New scan > Crawl and audit"
+            do: Click; enter localhost fixture URL; click Start; then Cancel before crawl.
+            expect: Dialog validates URL; Cancel creates no task.
+            risk: network_gated
+          - control: "New scan > Audit selected items"
+            do: Select 2 issues → Audit selected items; verify dialog; Cancel.
+            expect: Only selected issues queued for audit.
+            risk: network_gated
+          - control: "Live passive scan toggle"
+            do: Toggle ON; send fixture request; toggle OFF.
+            expect: Passive scan runs on proxied traffic; events logged.
+            risk: localhost_network
+          - control: "Active scan on selected request"
+            do: Select issue row → Active scan; verify prompt for missing selection; with row, start local-only.
+            expect: Selection required; local scan runs; progress shown.
+            risk: network_gated
+          - control: "Stop scan (during active run)"
+            do: Start a long local scan; click Stop.
+            expect: Scan stops; partial results retained; progress bar resets.
+            risk: localhost_network
+          - control: "Report issues / Report selected issues"
+            do: Click Report issues; inspect dialog tabs (Title, Summary, Issues, Content, Output); Cancel.
+            expect: All report options present; Cancel discards.
+            risk: ui_only
+          - control: "Clear issues"
+            do: In disposable project, click Clear issues; confirm.
+            expect: Issue list empties; history and project unaffected.
+            risk: destructive_gated
+
+      - id: scanner.micro.report-dialog
+        status: not_run
+        actions:
+          - control: "Report title / Organization / Table of contents"
+            do: Fill each field; verify preview.
+            expect: Fields accepted; preview updates.
+            risk: ui_only
+          - control: "Summary table / Summary bar chart toggles"
+            do: Toggle each independently.
+            expect: Report sections include/exclude accordingly.
+            risk: ui_only
+          - control: "Severity/Confidence/False positives selection"
+            do: Toggle each category; verify included issue count.
+            expect: Count matches selection.
+            risk: ui_only
+          - control: "Content sections (Issue detail, Request/Response, References, Remediation backgrounds)"
+            do: Toggle each; inspect preview.
+            expect: Each section independently included/excluded.
+            risk: ui_only
+          - control: "Output format (HTML / XML) and path"
+            do: Choose HTML; pick QA temp file; Save; verify file; repeat for XML.
+            expect: Valid files written; format matches selection.
+            risk: destructive_gated
+          - control: "Cancel button"
+            do: Fill form; click Cancel.
+            expect: No file written; dialog closes.
+            risk: ui_only
+
+  - id: scanner.issue-view.micro
+    title: Micro-interactions for Issue detail view (shared with Scanner and All issues)
+    entry: Select an issue in Scanner or status bar > All issues
+    cases:
+      - id: scanner.issue-view.micro.advisory
+        status: not_run
+        actions:
+          - control: "Advisory text rendering"
+            do: Scroll long advisory; verify links (CWE, references) clickable.
+            expect: Markdown/HTML rendered; external links marked.
+            risk: ui_only
+          - control: "Remediation background"
+            do: Expand remediation section.
+            expect: Shows detailed fix guidance.
+            risk: ui_only
+      - id: scanner.issue-view.micro.request-response
+        status: not_run
+        actions:
+          - control: "Request/Response view tabs (Pretty/Raw/Hex/Headers/Params/Render)"
+            do: Click each tab in both Request and Response panes.
+            expect: All formats render; Params parses query/form; Render safe.
+            risk: ui_only
+          - control: "Message search / wrap / font size (per pane)"
+            do: Ctrl+F in Request Raw; toggle wrap in Response; change font size.
+            expect: Each pane independent; search highlights work.
+            risk: ui_only
+          - control: "Inspector / Notes tabs"
+            do: Click Inspector sub-tabs; add a note in Notes.
+            expect: Attributes show request metadata; note persists.
+            risk: temporary_project_write
+          - control: "Splitters (horizontal/vertical)"
+            do: Drag both splitters through range.
+            expect: Smooth; minimum sizes; position restored on next issue.
+            risk: ui_only

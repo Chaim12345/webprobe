@@ -1,0 +1,341 @@
+schema: webprobe-uat/v1
+suite: webprobe-desktop-micro-interactions
+source_files:
+  - app/src/ui/intruder_tab.rs
+  - app/src/intruder_ui.rs
+  - app/src/ui/repeater.rs
+  - app/src/repeater_ops.rs
+  - app/src/repeater_groups.rs
+  - app/src/ui/actions.rs
+  - app/src/msgpane.rs
+
+flows:
+  - id: intruder.micro
+    title: Micro-interactions for Intruder
+    entry: Intruder tab
+    preconditions:
+      - Disposable project.
+      - Local fixture request available in history for "Send to Intruder".
+    cases:
+      - id: intruder.micro.positions-pane
+        status: not_run
+        actions:
+          - control: "Request editor — text input"
+            do: Click in editor; type a change to path; verify target host updates if Host header present.
+            expect: Editor accepts input; target field reflects Host header when checkbox enabled.
+            risk: ui_only
+          - control: "Target host/port fields"
+            do: Edit target to 127.0.0.1:17666; toggle "Use HTTPS" (requires local TLS fixture).
+            expect: Target field and HTTPS checkbox stay in sync with editor Host header.
+            risk: localhost_network
+          - control: "Attack type dropdown (Sniper / Battering ram / Pitchfork / Cluster bomb)"
+            do: Select each type; observe payload set requirements change.
+            expect: Sniper=1 set; Battering ram=1 set; Pitchfork=N sets; Cluster bomb=N sets.
+            risk: ui_only
+          - control: "Add § button (manual position marker)"
+            do: Select text in editor; click Add §; verify marker appears; click again to add another.
+            expect: Markers wrap selection; position count updates in Positions pane.
+            risk: ui_only
+          - control: "Clear § button"
+            do: With markers present, click Clear §.
+            expect: All markers removed; position count returns to 0.
+            risk: ui_only
+          - control: "Auto § button"
+            do: Click Auto §; verify parameters marked; click Clear §.
+            expect: Query params, form fields, headers marked per config; Clear removes all.
+            risk: ui_only
+          - control: "Payload positions pane — open/close"
+            do: Click Positions tab/dock handle to close; reopen from dock or View menu.
+            expect: Pane toggles without losing request or payload state.
+            risk: ui_only
+          - control: "Position list — select position 1, 2, ..."
+            do: Click each position row.
+            expect: Editor highlights corresponding marker; payload set selector updates.
+            risk: ui_only
+          - control: "Position list — edit base value / match type"
+            do: For a position, change "Base value of payload position" vs "Specific string"; edit base value.
+            expect: Payload generation uses selected mode.
+            risk: ui_only
+
+      - id: intruder.micro.payload-sets
+        status: not_run
+        actions:
+          - control: "Payload set selector (dropdown)"
+            do: Switch between set 1, set 2; add new set; remove set.
+            expect: Each position references correct set; removing set updates positions.
+            risk: temporary_project_write
+          - control: "Payload type dropdown (Simple list / Runtime file / Custom / ... generators)"
+            do: Open dropdown; inspect each type; select Simple list.
+            expect: Type-specific options shown (e.g., list editor for Simple list).
+            risk: ui_only
+          - control: "Simple list — Paste"
+            do: Copy 'alpha\nbeta\ngamma' to clipboard; click Paste in list editor.
+            expect: Three items added; count updates.
+            risk: temporary_project_write
+          - control: "Simple list — Load from file"
+            do: Create temp file with 2 lines; click Load; select file.
+            expect: Items loaded; count updates; invalid path shows error toast.
+            risk: temporary_project_write
+          - control: "Simple list — Remove last item"
+            do: Click Remove (×) on last row.
+            expect: Only last item removed.
+            risk: temporary_project_write
+          - control: "Simple list — Clear"
+            do: Click Clear; confirm.
+            expect: List empties; count 0.
+            risk: temporary_project_write
+          - control: "Simple list — Deduplicate"
+            do: Add 'alpha' twice; click Deduplicate.
+            expect: Duplicate removed; one 'alpha' remains.
+            risk: temporary_project_write
+          - control: "Add from list (built-in lists)"
+            do: Click Add from list; select a built-in (e.g., Fuzz - SQL injection); inspect inserted.
+            expect: Built-in payloads appended to active set only.
+            risk: temporary_project_write
+          - control: "Custom payload — Add"
+            do: Switch to Custom payload type; click Add; enter 'custom-value'; click OK.
+            expect: Item added to list; editable.
+            risk: temporary_project_write
+          - control: "Payload processor — add/remove/reorder"
+            do: 'Add "URL-encode" processor; add "Add prefix: test_"; reorder; remove one.'
+            expect: Processors apply in displayed order; preview shows transformed payload.
+            risk: ui_only
+          - control: "Payload encoding options (None / URL / HTML / Base64 / ...)"
+            do: Select each encoding; verify preview.
+            expect: Preview shows encoded form; "No change" passes through.
+            risk: ui_only
+          - control: "Character substitutions table"
+            do: Add substitution 'a→@'; verify preview shows substituted payloads.
+            expect: Substitutions applied per position.
+            risk: ui_only
+          - control: "Match / replace in list items"
+            do: Add match 'alpha' replace 'ALPHA'; verify preview.
+            expect: Match/replace applied after processors.
+            risk: ui_only
+          - control: "Payload set — case sensitive / match regex toggles"
+            do: Toggle each; verify preview updates.
+            expect: Options affect match/replace and grep-extract behavior.
+            risk: ui_only
+
+      - id: intruder.micro.attack-options
+        status: not_run
+        actions:
+          - control: "Resource Pool dock — select pool / configure limits"
+            do: Open Resource Pool; switch pool; adjust concurrent requests, delay.
+            expect: Pool selection persists; limits validated (positive integers).
+            risk: ui_only
+          - control: "Settings dock — thread count / retry / timeout / redirect / attack config"
+            do: Change each setting; verify validation (e.g., timeout > 0).
+            expect: Settings accepted; applied to next attack.
+            risk: temporary_project_write
+          - control: "Grep — Match (Simple string / Regex / Case sensitive / Exclude headers / Add / Paste / Clear / Restore defaults)"
+            do: Add match 'error'; send attack; verify match column in results.
+            expect: Match column shows 'error' presence; case sensitivity respected.
+            risk: localhost_network
+          - control: "Grep — Extract (Define extract item: start/end or regex group / Add / Remove / Reorder)"
+            do: Define extract with regex group; run attack; verify extract column.
+            expect: Extract column shows captured group per response.
+            risk: localhost_network
+          - control: "Grep — Payloads (search responses for payloads / case sensitive / exclude headers / pre-encoded / encoding)"
+            do: Enable payload search; run attack with known payload in response.
+            expect: Matches highlighted in results.
+            risk: localhost_network
+
+      - id: intruder.micro.attack-execution
+        status: not_run
+        actions:
+          - control: "Start attack button"
+            do: With 2-payload Sniper against 127.0.0.1:17666, click Start attack.
+            expect: Results window opens; progress bar advances; 2 requests sent; results table populates.
+            risk: network_gated
+          - control: "Pause button (during attack)"
+            do: Start longer attack (delay 500ms); click Pause.
+            expect: Requests stop; button changes to Resume; progress holds.
+            risk: localhost_network
+          - control: "Resume button"
+            do: After Pause, click Resume.
+            expect: Attack continues from paused point.
+            risk: localhost_network
+          - control: "Stop button"
+            do: During attack, click Stop.
+            expect: Attack ends; results finalized; no new requests.
+            risk: localhost_network
+          - control: "Attack results table — column sort"
+            do: Click Payload, Status, Length, Response headers columns.
+            expect: Sort works per column; indicator shows.
+            risk: ui_only
+          - control: "Attack results — row selection"
+            do: Click result row 1; verify request/response panes show that payload's exchange.
+            expect: Panes update per selection; multi-select supported.
+            risk: ui_only
+          - control: "Attack results — context menu: Send to Repeater / Send request to Comparer / Send response to Comparer"
+            do: Right-click row → each option.
+            expect: Target tool receives correct message.
+            risk: temporary_project_write
+          - control: "Attack results — Save as XML / Save as CSV"
+            do: Click Save as XML; choose QA temp path; verify file; repeat CSV.
+            expect: Valid files with all result columns.
+            risk: destructive_gated
+          - control: "Show last attack results button"
+            do: Close results window; click Show last attack results.
+            expect: Results window reopens with same data.
+            risk: ui_only
+          - control: "Escape key in results window"
+            do: With results window focused, press Escape.
+            expect: Window does NOT close (known gap); X button closes.
+            risk: ui_only
+
+  - id: repeater.micro
+    title: Micro-interactions for Repeater
+    entry: Repeater tab
+    preconditions:
+      - Disposable project (persistent or temporary).
+      - At least one local fixture request for "Send to Repeater".
+    cases:
+      - id: repeater.micro.tab-strip
+        status: not_run
+        actions:
+          - control: "New tab (+ button)"
+            do: Click +; verify empty tab created with default name.
+            expect: New tab selected; request editor empty; target "Not specified".
+            risk: temporary_project_write
+          - control: "Duplicate tab (right-click tab → Duplicate)"
+            do: Right-click tab → Duplicate.
+            expect: New tab with copied request, target, history; name suffixed.
+            risk: temporary_project_write
+          - control: "Close tab (× on tab / right-click → Close)"
+            do: Click × on non-last tab; then close last tab.
+            expect: Tab removed; selection moves to adjacent; last tab close shows empty state.
+            risk: temporary_project_write
+          - control: "Reorder tabs (drag)"
+            do: Drag tab 2 before tab 1.
+            expect: Tab order changes; selection follows.
+            risk: temporary_project_write
+          - control: "Rename tab (double-click tab label / right-click → Rename)"
+            do: Double-click label; type 'My Request'; Enter.
+            expect: Tab label updates; name persists.
+            risk: temporary_project_write
+          - control: "Reopen closed tab (right-click tab strip → Reopen closed tab)"
+            do: Close a tab; right-click strip → Reopen closed tab.
+            expect: Most recently closed tab restored with state.
+            risk: temporary_project_write
+          - control: "Tab keyboard navigation (Ctrl+Tab / Ctrl+Shift+Tab / Ctrl+1..9)"
+            do: Press Ctrl+Tab; Ctrl+Shift+Tab; Ctrl+2.
+            expect: Cycles through tabs in order; direct select works.
+            risk: ui_only
+
+      - id: repeater.micro.request-editor
+        status: not_run
+        actions:
+          - control: "Request editor — view tabs (Pretty / Raw / Hex / Headers / Params / Render)"
+            do: Click each tab; edit in Raw/Headers/Params.
+            expect: All views render; edits in Headers/Params parse correctly.
+            risk: ui_only
+          - control: "Target host/port field — edit"
+            do: Click target field; type '127.0.0.1:17666'; press Enter.
+            expect: Target updates; "Use HTTPS" checkbox toggles if port 443/HTTPS.
+            risk: localhost_network
+          - control: "Use HTTPS checkbox"
+            do: Toggle with target on 17666 (no TLS); then with local TLS fixture.
+            expect: Checkbox enables TLS; editor shows https:// scheme.
+            risk: localhost_network
+          - control: "Send button"
+            do: With valid target, click Send.
+            expect: Request sent; response populates Response pane with status, headers, body, timing.
+            risk: localhost_network
+          - control: "Cancel button (during in-flight request)"
+            do: Send to /seed/slow?ms=1200; click Cancel while spinning.
+            expect: Request cancelled; status bar shows "Request cancelled"; response pane empty; Cancel disabled.
+            risk: localhost_network
+          - control: "History back/forward (← / → buttons)"
+            do: Send request A; send request B; click ←; click →.
+            expect: Editor shows request A then B; buttons enable/disable at history bounds.
+            risk: localhost_network
+          - control: "Repeater settings gear — Update Content-Length / Follow redirections / Cookie processing / HTTP/2 ALPN / Action > Send request"
+            do: Toggle each; send request; observe behavior.
+            expect: Content-Length auto-updated; redirects followed per setting; cookies processed; ALPN overrides.
+            risk: localhost_network
+          - control: "Message editor — search (Ctrl+F) / wrap / newline markers / font size"
+            do: In Request Raw, Ctrl+F search; toggle wrap; toggle ¶; change font size.
+            expect: Each control affects only active pane; settings persist per pane.
+            risk: ui_only
+          - control: "Message editor — edit / Apply changes / Remove / Cancel"
+            do: In Headers view, edit header value; Apply; verify; edit again; Cancel.
+            expect: Apply updates stored request; Cancel reverts pending edit.
+            risk: temporary_project_write
+          - control: "Inspector dock — Request attributes / Request headers / Response headers / Notes"
+            do: Click each sub-tab; add a note in Notes.
+            expect: Attributes show timing, IDs; Notes persist per request tab.
+            risk: temporary_project_write
+          - control: "Splitters — vertical (req/resp) and horizontal (editor/inspector)"
+            do: Drag both splitters through full range.
+            expect: Smooth; minimum sizes; position restored on tab switch.
+            risk: ui_only
+          - control: "Send to Intruder / Comparer / Organizer (toolbar / context / menu)"
+            do: Click each Send to... button.
+            expect: Target tool receives current request; no auto-start.
+            risk: temporary_project_write
+
+      - id: repeater.micro.groups
+        status: not_run
+        actions:
+          - control: "Groups dock — Create group"
+            do: Click + in Groups dock; name 'Test Group'; pick color; click Create.
+            expect: Group appears in dock with color badge.
+            risk: temporary_project_write
+          - control: "Group — Edit (rename / recolor)"
+            do: Right-click group → Edit; change name and color.
+            expect: Group updates in dock and member tabs.
+            risk: temporary_project_write
+          - control: "Group — Add/Remove tabs"
+            do: Drag tabs into group; right-click tab in group → Remove from group.
+            expect: Tabs show group color; removing keeps tab, removes group association.
+            risk: temporary_project_write
+          - control: "Group — Reorder (drag in dock)"
+            do: Drag group 2 above group 1.
+            expect: Dock order changes.
+            risk: ui_only
+          - control: "Group — Send group"
+            do: With 2 tabs in group, click Send group (toolbar).
+            expect: Both requests sent sequentially; progress shown per tab; results in each tab.
+            risk: localhost_network
+          - control: "Group — Delete group"
+            do: Right-click group → Delete; confirm.
+            expect: Group removed; member tabs remain ungrouped.
+            risk: temporary_project_write
+          - control: "Group dialog — Cancel"
+            do: Open Create/Edit dialog; click Cancel.
+            expect: Pending changes discarded; group unchanged.
+            risk: ui_only
+
+      - id: repeater.micro.empty-state
+        status: not_run
+        actions:
+          - control: "Empty project — Repeater tab with zero entries"
+            do: Project > New temporary project; click Repeater tab.
+            expect: Shows "No Repeater tabs" with "New Repeater tab" button; process alive.
+            risk: ui_only
+          - control: "New Repeater tab button (empty state)"
+            do: Click button in empty state.
+            expect: Creates first tab with empty request; target "Not specified".
+            risk: temporary_project_write
+
+  - id: repeater-groups.micro
+    title: Micro-interactions for Repeater Groups (dock and dialogs)
+    entry: Repeater tab > Groups dock
+    cases:
+      - id: repeater-groups.micro.dock
+        status: not_run
+        actions:
+          - control: "Groups dock — expand/collapse"
+            do: Click dock header chevron.
+            expect: Dock collapses to icon; clicking restores.
+            risk: ui_only
+          - control: "Groups dock — drag to reorder"
+            do: Drag group handle up/down.
+            expect: Dock order changes; persists.
+            risk: ui_only
+          - control: "Group context menu — Edit / Delete / Send group"
+            do: Right-click group → each option.
+            expect: Opens dialog or executes action.
+            risk: temporary_project_write

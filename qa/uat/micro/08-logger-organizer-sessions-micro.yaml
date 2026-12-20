@@ -1,0 +1,261 @@
+schema: webprobe-uat/v1
+suite: webprobe-desktop-micro-interactions
+source_files:
+  - app/src/ui/views.rs
+  - app/src/tools.rs
+  - app/src/organizer.rs
+  - app/src/logger.rs
+  - app/src/cookie_jar.rs
+  - app/core/src/net/session.rs
+
+flows:
+  - id: logger.micro
+    title: Micro-interactions for Logger
+    entry: Logger tab
+    preconditions:
+      - At least one request proxied in current project.
+    cases:
+      - id: logger.micro.filter-bar
+        status: not_run
+        actions:
+          - control: "Search input"
+            do: Type host/path/method; clear.
+            expect: Rows narrow/expand; no deletion.
+            risk: ui_only
+          - control: "Logging on toggle"
+            do: Toggle OFF; send fixture request; toggle ON; send another.
+            expect: No capture while OFF; resumes when ON; state visually explicit.
+            risk: localhost_network
+          - control: "Clear log button"
+            do: In disposable project, click Clear; send new request.
+            expect: Log empties; new traffic captured; other tools unaffected.
+            risk: destructive_gated
+          - control: "Export > Save to (folder picker)"
+            do: Choose QA temp folder.
+            expect: Folder used for next export; shown in menu.
+            risk: ui_only
+          - control: "Export as CSV"
+            do: Click Export as CSV; open file.
+            expect: CSV columns match Time/Tool/Method/Host/Path/Status/Length/MIME; one row per visible entry.
+            risk: destructive_gated
+
+      - id: logger.micro.table
+        status: not_run
+        actions:
+          - control: "Column headers and sort"
+            do: Click Time, Tool, Method, Host, Path, Status, Length, MIME.
+            expect: Sort toggles; indicator shows; stable sort.
+            risk: ui_only
+          - control: "Column resize / reorder"
+            do: Drag boundaries; drag headers.
+            expect: Widths change; order changes; persists.
+            risk: ui_only
+          - control: "Row selection (click / arrow keys)"
+            do: Click rows; press Up/Down.
+            expect: Detail pane follows; highlight clear.
+            risk: ui_only
+          - control: "Shift+Click range / Ctrl+Click toggle"
+            do: Multi-select rows.
+            expect: Count shown; detail shows first selected.
+            risk: ui_only
+          - control: "Horizontal scroll"
+            do: Narrow window; scroll to MIME column.
+            expect: All columns reachable.
+            risk: ui_only
+          - control: 'Empty state'
+            do: Open Logger with no traffic.
+            expect: '"Logger is empty" shown.'
+            risk: ui_only
+
+      - id: logger.micro.row-detail
+        status: not_run
+        actions:
+          - control: "Context menu — Copy URL"
+            do: Right-click row → Copy URL; paste.
+            expect: Clipboard gets scheme/host/path.
+            risk: ui_only
+          - control: "Context menu — Copy as curl command (bash)"
+            do: Right-click → Copy as curl; inspect.
+            expect: Command reproduces method, URL, headers; shell-quoted.
+            risk: ui_only
+          - control: "Request / Response tabs"
+            do: Click each tab for retained row.
+            expect: Captured bytes shown; evicted rows show "message no longer retained".
+            risk: ui_only
+          - control: "Eviction notice"
+            do: Scroll to old row after long capture.
+            expect: Notice explains message not retained; no wrong content shown.
+            risk: ui_only
+
+  - id: organizer.micro
+    title: Micro-interactions for Organizer
+    entry: Organizer tab
+    preconditions:
+      - Logger/Proxy history has at least 2 captured messages.
+    cases:
+      - id: organizer.micro.collections-rail
+        status: not_run
+        actions:
+          - control: "Collections rail — Inbox selection"
+            do: Click Inbox.
+            expect: Content pane shows Inbox items.
+            risk: ui_only
+          - control: "New collection (+ button) / Create collection dialog"
+            do: Click +; enter name; click Create; cancel second attempt.
+            expect: Collection appears; Cancel creates nothing.
+            risk: temporary_project_write
+          - control: "Collection selection"
+            do: Click created collection; click Inbox.
+            expect: Pane switches; Inbox always available.
+            risk: ui_only
+          - control: "Search within collection"
+            do: Type in search; clear.
+            expect: Items filtered; non-matching hidden not deleted.
+            risk: ui_only
+          - control: "Rename collection"
+            do: Right-click collection → Rename; enter new name; test empty name.
+            expect: Name updates; empty rejected.
+            risk: temporary_project_write
+          - control: "Duplicate collection"
+            do: Right-click → Duplicate.
+            expect: Copy appears with same items/notes; independent.
+            risk: temporary_project_write
+          - control: "Delete collection"
+            do: Right-click disposable → Delete; read dialog.
+            expect: Dialog states items move to Inbox; collection gone; items in Inbox.
+            risk: destructive_gated
+          - control: "Share collection"
+            do: Right-click → Share; inspect export text; Copy to clipboard; Close.
+            expect: Export text complete; clipboard gets it; Close no change.
+            risk: ui_only
+          - control: "About / Contents tabs"
+            do: Switch tabs; edit description; leave and return.
+            expect: Description persists; Contents shows only collection items.
+            risk: temporary_project_write
+
+      - id: organizer.micro.items
+        status: not_run
+        actions:
+          - control: "Item table (Time / Item / Notes)"
+            do: Scroll; inspect long notes.
+            expect: Rows aligned; notes attributable; order stable.
+            risk: ui_only
+          - control: "Notes editor"
+            do: Add note to one item; reselect; verify other has no note.
+            expect: Notes per-item; persist across selection.
+            risk: temporary_project_write
+          - control: "Move to collection"
+            do: Drag or right-click Inbox item → Move to collection.
+            expect: Item removed from Inbox; appears in target.
+            risk: temporary_project_write
+          - control: "Copy to collection"
+            do: Right-click → Copy to collection.
+            expect: Both collections have item; original unchanged.
+            risk: temporary_project_write
+          - control: "Item Request / Response tabs"
+            do: Click both for moved item.
+            expect: Captured bytes preserved.
+            risk: ui_only
+          - control: "Delete item"
+            do: Right-click disposable item → Delete.
+            expect: Only that item removed from current collection.
+            risk: destructive_gated
+
+  - id: sessions.micro
+    title: Micro-interactions for Session handling (Settings > Sessions or View > Sessions)
+    entry: Settings > Sessions (Project pill)
+    preconditions:
+      - Local fixture setting a cookie; second endpoint echoing it.
+      - Macro steps built from fixture requests only.
+    cases:
+      - id: sessions.micro.rules-table
+        status: not_run
+        actions:
+          - control: "+ session rule button"
+            do: Click +; inspect default row.
+            expect: New row with enabled checkbox, name, action, host match, value, tool scope.
+            risk: temporary_project_write
+          - control: "Rule enabled checkbox"
+            do: Uncheck rule; send matching request; re-check.
+            expect: Disabled rule not applied; re-enabled applies.
+            risk: temporary_project_write
+          - control: "Rule name field"
+            do: Rename rule; verify uniqueness.
+            expect: Name persists; identifies rule.
+            risk: temporary_project_write
+          - control: "Action dropdown (set header / set cookie / use cookie / use cookie jar / run macro / check session / post-request macro / invoke extension)"
+            do: Select each; observe value control change.
+            expect: 'Value control matches action (header "Name: value", cookie "name=value", macro selector, etc.).'
+            risk: ui_only
+          - control: "Host match field"
+            do: Enter fixture host pattern; send matching/non-matching requests.
+            expect: Rule applies only to matching hosts.
+            risk: localhost_network
+          - control: "Tool scope checkboxes (per rule)"
+            do: Tick Proxy only; send from Proxy and Repeater.
+            expect: Rule affects only ticked tools.
+            risk: localhost_network
+          - control: "Value field per action"
+            do: 'For ''set header'' enter ''X-Test: 1''; for ''set cookie'' enter ''session=abc''; for macro select macro.'
+            expect: Field accepts appropriate format; macro selector lists macros.
+            risk: ui_only
+          - control: "Check session — expression + Match indicates invalid/valid"
+            do: Set expression 'Please log in'; toggle radios; send fixture.
+            expect: Rule triggers when expression+radio agree; event log shows outcome.
+            risk: localhost_network
+          - control: "Remove button (per rule)"
+            do: Click Remove on disposable rule.
+            expect: Only that rule removed.
+            risk: temporary_project_write
+          - control: "Rule ordering (implicit by list order)"
+            do: Add two rules setting same header; observe effective value.
+            expect: First rule in list wins (or last, per app behavior); order predictable.
+            risk: temporary_project_write
+
+      - id: sessions.micro.cookie-jar
+        status: not_run
+        actions:
+          - control: "Monitor tools checkboxes"
+            do: Tick only Proxy; send fixture with Set-Cookie; send from Repeater.
+            expect: Only Proxy traffic updates jar.
+            risk: localhost_network
+          - control: "Apply-to tools checkboxes"
+            do: Tick only Repeater; send fixture echoing cookies.
+            expect: Cookies attached only for Repeater.
+            risk: localhost_network
+          - control: "Cookie table (Domain / Path / Name / Value / Secure / Expires)"
+            do: Inspect cookie from fixture; scroll multi-cookie jar.
+            expect: Values match Set-Cookie attributes; flags correct.
+            risk: ui_only
+          - control: "Per-cookie Remove"
+            do: Click Remove on one cookie.
+            expect: Only that cookie gone; subsequent requests don't send it.
+            risk: temporary_project_write
+          - control: "Clear cookie jar"
+            do: Click Clear cookie jar in disposable project.
+            expect: Table empty; count 0; no cookies sent.
+            risk: destructive_gated
+
+      - id: sessions.micro.macros
+        status: not_run
+        actions:
+          - control: "Macro name + Save macro"
+            do: Enter name; click Save; save again with changed steps.
+            expect: New name creates entry; same name updates entry.
+            risk: temporary_project_write
+          - control: "Add step from selected history item"
+            do: Select fixture in Proxy history; click Add step.
+            expect: Disabled without selection; enabled with; step appended.
+            risk: temporary_project_write
+          - control: "Macro editor (### separators / https / derive=)"
+            do: Type steps with ###, 'https', 'derive=token'; inspect hint.
+            expect: Syntax documented; editor preserves exactly.
+            risk: ui_only
+          - control: "Test macro button"
+            do: Click Test macro on 2-step local macro.
+            expect: Per-step results shown; failed step identified.
+            risk: localhost_network
+          - control: "Macro list — Run / Load into editor / ×"
+            do: Run saved macro; load it back; × disposable macro.
+            expect: Run executes saved steps; load restores editor; × removes only that macro.
+            risk: localhost_network

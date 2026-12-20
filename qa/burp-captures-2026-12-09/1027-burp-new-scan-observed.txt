@@ -1,0 +1,6 @@
+Burp Suite Professional 2026.7.3, Dashboard > New scan (observed 2026-12-09 on an isolated profile; screenshots 1027-burp-new-scan-*.png)
+Scan type: Crawl and audit | Crawl | API-only scan
+Scan details: URLs to scan; Protocol settings: (o) Scan using HTTP & HTTPS [default]  ( ) Scan using my specified protocols; Detailed scope configuration (collapsed); Advanced scan parameters: [ ] Run isolated scan
+Left rail: Scan type, Scan details, Scan configuration, Application login, Resource pool
+Resource pool: (o) Use existing resource pool [table: Selected | Resource pool | Concurrent requests | Request delay | Random delay | Delay increment | Auto throttle; row: Default resource pool | 10 | | | | Yes]
+  ( ) Create new resource pool: Name; [ ] Maximum concurrent requests; [ ] Delay between requests (ms): Fixed | With random variations | Increase delay in increments of (ms); [ ] Automatic throttling: 429 (checked), 503, Other (CSV format e.g. 504,505)

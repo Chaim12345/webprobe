@@ -1,0 +1,11 @@
+#881: does Burp run extension unloading handlers when it exits? (observed 2026-12-09)
+Burp Suite Professional v2026.7.3, isolated profile (HOME=/var/tmp/m940-home), Xvfb :92, no network change.
+Probe: Unload881.java (own Montoya extension). initialize() writes loaded.txt; its registerUnloadingHandler writes unloaded.txt.
+
+1. SIGTERM to the Burp JVM after the extension loaded: loaded.txt written, unloaded.txt NOT written.
+2. Burp > Exit, then "Yes" in "Exit Burp - This will close all Burp windows - are you sure you want to exit?":
+   loaded.txt = "loaded 1796815015930", unloaded.txt = "unloaded 1796815050391"; the JVM exited.
+
+So Burp runs unloading handlers on a user exit from its own UI, not on a signal. Extensions such as Reshaper that save
+their state only in the unloading handler keep it across a normal Burp exit. WebProbe's on_exit unload (goal/881-unload-on-exit)
+matches case 2.
