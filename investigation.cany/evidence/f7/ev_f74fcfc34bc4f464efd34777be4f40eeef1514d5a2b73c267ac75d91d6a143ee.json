@@ -1,0 +1,129 @@
+{
+  "id": "ev_f74fcfc34bc4f464efd34777be4f40eeef1514d5a2b73c267ac75d91d6a143ee",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zsa8",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [],
+    "annotations": [],
+    "entry": "burp/Zsa8.class",
+    "fields": [
+      {
+        "access": [
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/IIntruderAttack;",
+        "name": "Zc",
+        "signature": null,
+        "type": "burp.IIntruderAttack"
+      },
+      {
+        "access": [
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zbx9;",
+        "name": "ZZ",
+        "signature": null,
+        "type": "burp.Zbx9"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.intruder.AttackConfiguration"
+    ],
+    "internal": "burp/Zsa8",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zbx9;Lburp/IIntruderAttack;)V",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "<init>(burp.Zbx9, burp.IIntruderAttack)",
+        "signature_attr": "()V",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 35,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Optional;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "httpService",
+        "signature": "public java.util.Optional httpService()",
+        "signature_attr": "()Ljava/util/Optional<Lburp/api/montoya/http/HttpService;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 17,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/intruder/HttpRequestTemplate;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "requestTemplate",
+        "signature": "public burp.api.montoya.intruder.HttpRequestTemplate requestTemplate()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zsa8",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zsa8 (Java 21) extends Object: 2 fields, 3 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zsa8"
+    }
+  ],
+  "links": []
+}

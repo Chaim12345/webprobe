@@ -1,0 +1,157 @@
+{
+  "id": "ev_e6ca606730cf96709bb5f0be606cf0eccb65a179329ec4467a346412caa7a655",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zgbf",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [],
+    "annotations": [],
+    "entry": "burp/Zgbf.class",
+    "fields": [
+      {
+        "access": [
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[B",
+        "name": "Zo",
+        "signature": null,
+        "type": "byte[]"
+      },
+      {
+        "access": [
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zbx9;",
+        "name": "Zg",
+        "signature": null,
+        "type": "burp.Zbx9"
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Ljava/lang/String;",
+        "name": "a",
+        "signature": null,
+        "type": "java.lang.String"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.intruder.HttpRequestTemplate"
+    ],
+    "internal": "burp/Zgbf",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zbx9;[B)V",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "<init>(burp.Zbx9, byte[])",
+        "signature_attr": "()V",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 17,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/core/ByteArray;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "content",
+        "signature": "public burp.api.montoya.core.ByteArray content()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 11,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/List;",
+        "max_locals": 1,
+        "max_stack": 3,
+        "name": "insertionPointOffsets",
+        "signature": "public java.util.List insertionPointOffsets()",
+        "signature_attr": "()Ljava/util/List<Lburp/api/montoya/core/Range;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 155,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 1,
+        "max_stack": 10,
+        "name": "<clinit>",
+        "signature": "static <clinit>()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zgbf",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zgbf (Java 21) extends Object: 3 fields, 4 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zgbf"
+    }
+  ],
+  "links": []
+}

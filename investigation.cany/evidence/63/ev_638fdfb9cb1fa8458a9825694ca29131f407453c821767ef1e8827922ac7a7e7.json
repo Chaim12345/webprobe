@@ -1,0 +1,205 @@
+{
+  "id": "ev_638fdfb9cb1fa8458a9825694ca29131f407453c821767ef1e8827922ac7a7e7",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zcfd",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zcfd.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/ISessionHandlingAction;",
+        "name": "Zt",
+        "signature": null,
+        "type": "burp.ISessionHandlingAction"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zfiw;",
+        "name": "Zs",
+        "signature": null,
+        "type": "burp.Zfiw"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zxtm;",
+        "name": "Zl",
+        "signature": null,
+        "type": "burp.Zxtm"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zbvw;",
+        "name": "Zu",
+        "signature": null,
+        "type": "burp.Zbvw"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.http.sessions.SessionHandlingAction"
+    ],
+    "internal": "burp/Zcfd",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 26,
+        "deprecated": false,
+        "descriptor": "(Lburp/ISessionHandlingAction;Lburp/Zfiw;Lburp/Zxtm;Lburp/Zbvw;)V",
+        "max_locals": 5,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "public <init>(burp.ISessionHandlingAction, burp.Zfiw, burp.Zxtm, burp.Zbvw)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Ljava/lang/String;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "name",
+        "signature": "public java.lang.String name()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 135,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/http/sessions/SessionHandlingActionData;)Lburp/api/montoya/http/sessions/ActionResult;",
+        "max_locals": 5,
+        "max_stack": 5,
+        "name": "performAction",
+        "signature": "public burp.api.montoya.http.sessions.ActionResult performAction(burp.api.montoya.http.sessions.SessionHandlingActionData)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "(I)[Lburp/IHttpRequestResponse;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "lambda$performAction$2",
+        "signature": "private static burp.IHttpRequestResponse[] lambda$performAction$2(int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 13,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zgzu;)Lburp/Zboh;",
+        "max_locals": 2,
+        "max_stack": 4,
+        "name": "lambda$performAction$1",
+        "signature": "private burp.Zboh lambda$performAction$1(burp.Zgzu)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 17,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/http/message/HttpRequestResponse;)Lburp/Zgzu;",
+        "max_locals": 2,
+        "max_stack": 5,
+        "name": "lambda$performAction$0",
+        "signature": "private burp.Zgzu lambda$performAction$0(burp.api.montoya.http.message.HttpRequestResponse)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zcfd",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zcfd (Java 21) extends Object: 4 fields, 6 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zcfd"
+    }
+  ],
+  "links": []
+}

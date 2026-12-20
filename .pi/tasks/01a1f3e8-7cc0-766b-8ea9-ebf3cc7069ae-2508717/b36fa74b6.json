@@ -1,0 +1,28 @@
+{
+  "id": "b36fa74b6",
+  "name": "Verify merged PR worktree",
+  "command": "cd '/root/Documents/Craft Anything/burpsuite/.worktrees/pr-merge-2026-11-19/app' && export WP_APP_DIR=\"$PWD\" && wp-queue fmt-check && wp-queue check --workspace --all-targets --locked && wp-queue test --workspace --locked",
+  "status": "completed",
+  "outputPath": ".pi/tasks/01a1f3e8-7cc0-766b-8ea9-ebf3cc7069ae-2508717/b36fa74b6.output",
+  "cwd": "/root/Documents/Craft Anything/burpsuite",
+  "startTime": 1795102023886,
+  "endTime": 1795102732467,
+  "exitCode": 0,
+  "signal": null,
+  "pid": 2594041,
+  "bytesWritten": 1883,
+  "isAgent": false,
+  "surviveReload": false,
+  "notified": true,
+  "notifyOnCompletion": true,
+  "triggerOnCompletion": true,
+  "timeoutSeconds": 3600,
+  "shellPolicy": {
+    "policy": "inherit",
+    "executable": "/bin/zsh",
+    "argvPrefix": [
+      "-c"
+    ],
+    "dialect": "posix"
+  }
+}

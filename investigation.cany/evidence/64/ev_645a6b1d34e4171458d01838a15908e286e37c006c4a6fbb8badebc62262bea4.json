@@ -1,0 +1,240 @@
+{
+  "id": "ev_645a6b1d34e4171458d01838a15908e286e37c006c4a6fbb8badebc62262bea4",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zc7k",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zc7k.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/IBurpCollaboratorClientContext;",
+        "name": "ZQ",
+        "signature": null,
+        "type": "burp.IBurpCollaboratorClientContext"
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[Ljava/lang/String;",
+        "name": "a",
+        "signature": null,
+        "type": "java.lang.String[]"
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[Ljava/lang/String;",
+        "name": "b",
+        "signature": null,
+        "type": "java.lang.String[]"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.IBurpCollaboratorClientContext"
+    ],
+    "internal": "burp/Zc7k",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "(Lburp/IBurpCollaboratorClientContext;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "public <init>(burp.IBurpCollaboratorClientContext)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Z)Ljava/lang/String;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "generatePayload",
+        "signature": "public java.lang.String generatePayload(boolean)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/List;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "fetchAllCollaboratorInteractions",
+        "signature": "public java.util.List fetchAllCollaboratorInteractions()",
+        "signature_attr": "()Ljava/util/List<Lburp/IBurpCollaboratorInteraction;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Ljava/util/List;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "fetchCollaboratorInteractionsFor",
+        "signature": "public java.util.List fetchCollaboratorInteractionsFor(java.lang.String)",
+        "signature_attr": "(Ljava/lang/String;)Ljava/util/List<Lburp/IBurpCollaboratorInteraction;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/List;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "fetchAllInfiltratorInteractions",
+        "signature": "public java.util.List fetchAllInfiltratorInteractions()",
+        "signature_attr": "()Ljava/util/List<Lburp/IBurpCollaboratorInteraction;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Ljava/util/List;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "fetchInfiltratorInteractionsFor",
+        "signature": "public java.util.List fetchInfiltratorInteractionsFor(java.lang.String)",
+        "signature_attr": "(Ljava/lang/String;)Ljava/util/List<Lburp/IBurpCollaboratorInteraction;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 22,
+        "deprecated": false,
+        "descriptor": "()Ljava/lang/String;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "getCollaboratorServerLocation",
+        "signature": "public java.lang.String getCollaboratorServerLocation()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 301,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 7,
+        "max_stack": 10,
+        "name": "<clinit>",
+        "signature": "static <clinit>()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 2620,
+        "deprecated": false,
+        "descriptor": "(II)Ljava/lang/String;",
+        "max_locals": 9,
+        "max_stack": 5,
+        "name": "a",
+        "signature": "private static java.lang.String a(int, int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zc7k",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zc7k (Java 21) extends Object: 3 fields, 9 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zc7k"
+    }
+  ],
+  "links": []
+}

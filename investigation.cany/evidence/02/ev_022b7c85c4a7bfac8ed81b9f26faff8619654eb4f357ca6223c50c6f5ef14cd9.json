@@ -1,0 +1,550 @@
+{
+  "id": "ev_022b7c85c4a7bfac8ed81b9f26faff8619654eb4f357ca6223c50c6f5ef14cd9",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zemw",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [],
+    "annotations": [],
+    "entry": "burp/Zemw.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zx1z;",
+        "name": "Zx",
+        "signature": null,
+        "type": "burp.Zx1z"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zm5z;",
+        "name": "Zi",
+        "signature": null,
+        "type": "burp.Zm5z"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zfiw;",
+        "name": "Ze",
+        "signature": null,
+        "type": "burp.Zfiw"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zu89;",
+        "name": "Zm",
+        "signature": null,
+        "type": "burp.Zu89"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zgjx;",
+        "name": "ZH",
+        "signature": null,
+        "type": "burp.Zgjx"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zr9w;",
+        "name": "Za",
+        "signature": null,
+        "type": "burp.Zr9w"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zwcn;",
+        "name": "ZL",
+        "signature": null,
+        "type": "burp.Zwcn"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zgi6;",
+        "name": "ZQ",
+        "signature": null,
+        "type": "burp.Zgi6"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zrmc;",
+        "name": "ZD",
+        "signature": null,
+        "type": "burp.Zrmc"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zhz9;",
+        "name": "Zd",
+        "signature": null,
+        "type": "burp.Zhz9"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zc5e;",
+        "name": "ZF",
+        "signature": null,
+        "type": "burp.Zc5e"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zsq4;",
+        "name": "Zo",
+        "signature": null,
+        "type": "burp.Zsq4"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zi0z;",
+        "name": "ZY",
+        "signature": null,
+        "type": "burp.Zi0z"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/api/montoya/scanner/bchecks/BChecks;",
+        "name": "Zh",
+        "signature": null,
+        "type": "burp.api.montoya.scanner.bchecks.BChecks"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zmqt;",
+        "name": "Zz",
+        "signature": null,
+        "type": "burp.Zmqt"
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[Ljava/lang/String;",
+        "name": "a",
+        "signature": null,
+        "type": "java.lang.String[]"
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[Ljava/lang/String;",
+        "name": "b",
+        "signature": null,
+        "type": "java.lang.String[]"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.scanner.Scanner"
+    ],
+    "internal": "burp/Zemw",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [],
+        "code_bytes": 92,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zx1z;Lburp/Zm5z;Lburp/Zfiw;Lburp/Zu89;Lburp/Zgjx;Lburp/Zr9w;Lburp/Zwcn;Lburp/Zgi6;Lburp/Zrmc;Lburp/Zhz9;Lburp/Zc5e;Lburp/Zsq4;Lburp/Zi0z;Lburp/api/montoya/scanner/bchecks/BChecks;Lburp/Zmqt;)V",
+        "max_locals": 16,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "<init>(burp.Zx1z, burp.Zm5z, burp.Zfiw, burp.Zu89, burp.Zgjx, burp.Zr9w, burp.Zwcn, burp.Zgi6, burp.Zrmc, burp.Zhz9, burp.Zc5e, burp.Zsq4, burp.Zi0z, burp.api.montoya.scanner.bchecks.BChecks, burp.Zmqt)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 48,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/scanner/audit/AuditIssueHandler;)Lburp/api/montoya/core/Registration;",
+        "max_locals": 2,
+        "max_stack": 4,
+        "name": "registerAuditIssueHandler",
+        "signature": "public burp.api.montoya.core.Registration registerAuditIssueHandler(burp.api.montoya.scanner.audit.AuditIssueHandler)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 48,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/scanner/ScanCheck;)Lburp/api/montoya/core/Registration;",
+        "max_locals": 2,
+        "max_stack": 4,
+        "name": "registerScanCheck",
+        "signature": "public burp.api.montoya.core.Registration registerScanCheck(burp.api.montoya.scanner.ScanCheck)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 74,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/scanner/scancheck/ActiveScanCheck;Lburp/api/montoya/scanner/scancheck/ScanCheckType;)Lburp/api/montoya/core/Registration;",
+        "max_locals": 3,
+        "max_stack": 4,
+        "name": "registerActiveScanCheck",
+        "signature": "public burp.api.montoya.core.Registration registerActiveScanCheck(burp.api.montoya.scanner.scancheck.ActiveScanCheck, burp.api.montoya.scanner.scancheck.ScanCheckType)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 2
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 116,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/scanner/scancheck/PassiveScanCheck;Lburp/api/montoya/scanner/scancheck/ScanCheckType;)Lburp/api/montoya/core/Registration;",
+        "max_locals": 3,
+        "max_stack": 4,
+        "name": "registerPassiveScanCheck",
+        "signature": "public burp.api.montoya.core.Registration registerPassiveScanCheck(burp.api.montoya.scanner.scancheck.PassiveScanCheck, burp.api.montoya.scanner.scancheck.ScanCheckType)",
+        "signature_attr": null,
+        "throws": [
+          "java/lang/IllegalArgumentException"
+        ],
+        "try_blocks": 4
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 48,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/scanner/audit/insertionpoint/AuditInsertionPointProvider;)Lburp/api/montoya/core/Registration;",
+        "max_locals": 2,
+        "max_stack": 4,
+        "name": "registerInsertionPointProvider",
+        "signature": "public burp.api.montoya.core.Registration registerInsertionPointProvider(burp.api.montoya.scanner.audit.insertionpoint.AuditInsertionPointProvider)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 97,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/scanner/CrawlConfiguration;)Lburp/api/montoya/scanner/Crawl;",
+        "max_locals": 6,
+        "max_stack": 5,
+        "name": "startCrawl",
+        "signature": "public burp.api.montoya.scanner.Crawl startCrawl(burp.api.montoya.scanner.CrawlConfiguration)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 2
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 207,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/scanner/AuditConfiguration;)Lburp/api/montoya/scanner/audit/Audit;",
+        "max_locals": 5,
+        "max_stack": 8,
+        "name": "startAudit",
+        "signature": "public burp.api.montoya.scanner.audit.Audit startAudit(burp.api.montoya.scanner.AuditConfiguration)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 86,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/List;Lburp/api/montoya/scanner/ReportFormat;Ljava/nio/file/Path;)V",
+        "max_locals": 7,
+        "max_stack": 4,
+        "name": "generateReport",
+        "signature": "public void generateReport(java.util.List, burp.api.montoya.scanner.ReportFormat, java.nio.file.Path)",
+        "signature_attr": "(Ljava/util/List<Lburp/api/montoya/scanner/audit/issues/AuditIssue;>;Lburp/api/montoya/scanner/ReportFormat;Ljava/nio/file/Path;)V",
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/scanner/bchecks/BChecks;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "bChecks",
+        "signature": "public burp.api.montoya.scanner.bchecks.BChecks bChecks()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 41,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/List;)Lburp/Zwp3;",
+        "max_locals": 3,
+        "max_stack": 6,
+        "name": "ZY",
+        "signature": "private burp.Zwp3 ZY(java.util.List)",
+        "signature_attr": "(Ljava/util/List<Ljava/lang/String;>;)Lburp/Zwp3;",
+        "throws": [
+          "java/net/MalformedURLException",
+          "java/net/URISyntaxException"
+        ],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 153,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/List;)Lburp/Ziwg;",
+        "max_locals": 8,
+        "max_stack": 4,
+        "name": "Z_",
+        "signature": "private burp.Ziwg Z_(java.util.List)",
+        "signature_attr": "(Ljava/util/List<Ljava/lang/String;>;)Lburp/Ziwg;",
+        "throws": [
+          "java/net/MalformedURLException",
+          "java/net/URISyntaxException"
+        ],
+        "try_blocks": 2
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 100,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/List;)Ljava/util/List;",
+        "max_locals": 6,
+        "max_stack": 3,
+        "name": "Za",
+        "signature": "private java.util.List Za(java.util.List)",
+        "signature_attr": "(Ljava/util/List<Ljava/lang/String;>;)Ljava/util/List<Ljava/lang/String;>;",
+        "throws": [
+          "java/net/URISyntaxException"
+        ],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 140,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/scanner/audit/issues/AuditIssue;)Lburp/Zco9;",
+        "max_locals": 5,
+        "max_stack": 6,
+        "name": "ZG",
+        "signature": "private burp.Zco9 ZG(burp.api.montoya.scanner.audit.issues.AuditIssue)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 42,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/concurrent/atomic/AtomicReference;Lburp/Ze57;Lburp/Zmx4;Lburp/Zur5;Lburp/Zh3x;Lburp/Zf9d;Lburp/Zgg3;Ljava/util/function/Supplier;Lburp/Zu61;Lburp/Zmtf;Lburp/Zu61;Z)V",
+        "max_locals": 13,
+        "max_stack": 12,
+        "name": "lambda$startCrawl$0",
+        "signature": "private void lambda$startCrawl$0(java.util.concurrent.atomic.AtomicReference, burp.Ze57, burp.Zmx4, burp.Zur5, burp.Zh3x, burp.Zf9d, burp.Zgg3, java.util.function.Supplier, burp.Zu61, burp.Zmtf, burp.Zu61, boolean)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 2,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Exception;)Ljava/lang/Exception;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "a",
+        "signature": "private static java.lang.Exception a(java.lang.Exception)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 301,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 7,
+        "max_stack": 10,
+        "name": "<clinit>",
+        "signature": "static <clinit>()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 2620,
+        "deprecated": false,
+        "descriptor": "(II)Ljava/lang/String;",
+        "max_locals": 9,
+        "max_stack": 5,
+        "name": "a",
+        "signature": "private static java.lang.String a(int, int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zemw",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zemw (Java 21) extends Object: 17 fields, 18 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zemw"
+    }
+  ],
+  "links": []
+}

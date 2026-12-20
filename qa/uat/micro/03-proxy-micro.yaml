@@ -1,0 +1,581 @@
+schema: webprobe-uat/v1
+suite: webprobe-desktop-micro-interactions
+source_files:
+  - app/src/ui/proxy.rs
+  - app/src/ui/history.rs
+  - app/src/history_filter.rs
+  - app/src/proxy_settings.rs
+  - app/src/msgpane.rs
+  - app/src/repeater_ops.rs
+  - app/src/ui/actions.rs
+
+flows:
+  - id: proxy.intercept.micro
+    title: Micro-interactions for Proxy > Intercept
+    entry: Proxy > Intercept sub-tab
+    preconditions:
+      - Proxy listener on 127.0.0.1:6566 verified in footer.
+      - Intercept OFF initially.
+      - Local fixture origin on 127.0.0.1:17666 running.
+    cases:
+      - id: proxy.intercept.micro.toggle-button
+        status: not_run
+        actions:
+          - control: "Intercept on/off button (label 'Intercept is off' / 'Intercept is on')"
+            do: Click the button once.
+            expect: Label changes to 'Intercept is on', footer held-count badge appears at 0, button styling indicates active state.
+            risk: ui_only
+          - control: "Intercept on/off button — second click"
+            do: Click the button again.
+            expect: Label returns to 'Intercept is off', held-count badge disappears, any queued requests are released per app behavior.
+            risk: ui_only
+          - control: "Intercept on/off button — keyboard focus"
+            do: Tab to the button, press Space.
+            expect: Toggles identically to click; focus ring visible.
+            risk: ui_only
+          - control: "Intercept on/off button — right-click context"
+            do: Right-click the button.
+            expect: No context menu (button is not a menu source).
+            risk: ui_only
+
+      - id: proxy.intercept.micro.held-request-row
+        status: not_run
+        actions:
+          - control: "Held request row (appears when Intercept ON and a request arrives)"
+            do: Send one GET to fixture origin; wait for row to appear.
+            expect: Row shows method, host, path, and a 'Held' badge; row is selected by default.
+            risk: localhost_network
+          - control: "Held request row — click selection"
+            do: Click the row (if multiple, click each).
+            expect: Selection highlight moves; request/response panes update to the selected held message.
+            risk: ui_only
+          - control: "Held request row — double-click"
+            do: Double-click the row.
+            expect: No special action (double-click not mapped); single-click behavior only.
+            risk: ui_only
+          - control: "Held request row — right-click context menu"
+            do: Right-click the held row.
+            expect: 'Context menu shows: Forward, Drop, Copy, Edit and apply, Send to Repeater, Send to Intruder, Send to Comparer (request/response), Highlight colors, Delete.'
+            risk: ui_only
+          - control: "Held request row — Forward (context menu)"
+            do: Choose Forward from context menu.
+            expect: Request is forwarded to origin; row disappears from held list; held-count decrements.
+            risk: localhost_network
+          - control: "Held request row — Drop (context menu)"
+            do: With a second held request, choose Drop.
+            expect: Request is dropped; client receives no response; row disappears; held-count decrements.
+            risk: localhost_network
+          - control: "Held request row — Copy (context menu)"
+            do: Choose Copy; paste into scratch buffer.
+            expect: Clipboard receives the raw request bytes (method, URL, headers, body).
+            risk: ui_only
+          - control: "Held request row — Edit and apply (context menu)"
+            do: 'Choose Edit and apply; change a harmless header (e.g., add X-Test: 1); apply.'
+            expect: Held request updates; subsequent Forward sends the edited request.
+            risk: localhost_network
+          - control: "Held request row — Send to Repeater (context menu)"
+            do: Choose Send to Repeater.
+            expect: Repeater tab opens/activates with a new tab containing the held request; target host/port match.
+            risk: temporary_project_write
+          - control: "Held request row — Send to Intruder (context menu)"
+            do: Choose Send to Intruder.
+            expect: Intruder tab opens/activates; request loaded into Positions pane with markers.
+            risk: temporary_project_write
+          - control: "Held request row — Highlight color (context menu)"
+            do: Apply each highlight color (red, orange, yellow, green, cyan, blue, purple, pink) then None.
+            expect: Row background changes to selected color; None restores default.
+            risk: temporary_project_write
+          - control: "Held request row — Delete (context menu)"
+            do: Choose Delete on a disposable held request.
+            expect: Row removed from held list; held-count decrements; no Forward/Drop occurs.
+            risk: destructive_gated
+
+      - id: proxy.intercept.micro.toolbar-actions
+        status: not_run
+        actions:
+          - control: "Forward button (toolbar, enabled when a held row is selected)"
+            do: Click Forward with one held row selected.
+            expect: Selected request forwarded; row removed; held-count updates.
+            risk: localhost_network
+          - control: "Forward button — dropdown > Forward all"
+            do: With 2+ held rows, open dropdown and choose Forward all.
+            expect: All held rows forwarded in order; held list empties; held-count returns to 0.
+            risk: localhost_network
+          - control: "Drop button (toolbar)"
+            do: Click Drop with one held row selected.
+            expect: Selected request dropped; row removed; held-count updates.
+            risk: localhost_network
+          - control: "Drop button — dropdown > Drop all"
+            do: With 2+ held rows, choose Drop all.
+            expect: All held rows dropped; held list empties; held-count returns to 0.
+            risk: localhost_network
+          - control: "Intercept client-to-server WebSocket messages (checkbox)"
+            do: Toggle checkbox; send a WebSocket frame from fixture.
+            expect: When ON, client→server frames are held; when OFF, they pass through.
+            risk: localhost_network
+          - control: "Intercept server-to-client WebSocket messages (checkbox)"
+            do: Toggle checkbox; send a WebSocket frame from fixture.
+            expect: When ON, server→client frames are held; when OFF, they pass through.
+            risk: localhost_network
+          - control: "Only intercept in-scope messages (checkbox)"
+            do: Define a loopback scope rule; toggle checkbox; send in-scope and out-of-scope requests.
+            expect: When ON, only in-scope requests are held; out-of-scope pass through.
+            risk: localhost_network
+
+      - id: proxy.intercept.micro.message-editor
+        status: not_run
+        actions:
+          - control: "Request pane — view selector tabs (Pretty / Raw / Hex / Headers / Params)"
+            do: Click each tab for a held request.
+            expect: Content renders in selected format; Pretty shows formatted headers/body; Raw shows exact bytes; Hex shows offset+ASCII; Headers shows parsed headers; Params shows parsed query/form params.
+            risk: ui_only
+          - control: "Response pane — view selector tabs"
+            do: Click each tab (when a response exists after Forward).
+            expect: Same format options as request; Render tab attempts safe rendering of HTML.
+            risk: ui_only
+          - control: "Message editor — text input"
+            do: In Raw or Params view, edit a header value or body parameter.
+            expect: Cursor appears; typing inserts; Backspace/Delete removes; Ctrl+A selects all.
+            risk: ui_only
+          - control: "Message editor — Apply changes button"
+            do: Make an edit; click Apply changes.
+            expect: Held request updates; subsequent Forward uses edited version.
+            risk: localhost_network
+          - control: "Message editor — Cancel button"
+            do: Make an edit; click Cancel.
+            expect: Edit reverted; held request unchanged.
+            risk: ui_only
+          - control: "Message editor — Remove button (per field)"
+            do: In Headers/Params view, select a field and click Remove.
+            expect: Only that field removed from the held request.
+            risk: ui_only
+          - control: "Message editor — search (Ctrl+F)"
+            do: Press Ctrl+F; type a substring present in the message; press Enter/Next.
+            expect: Search bar appears; matches highlighted; Next/Prev cycle through hits; hit count shown.
+            risk: ui_only
+          - control: "Message editor — wrap toggle"
+            do: Click wrap button (↩ icon).
+            expect: Long lines wrap/unwrap; horizontal scrollbar appears/disappears accordingly.
+            risk: ui_only
+          - control: "Message editor — newline markers toggle"
+            do: Click ¶ button.
+            expect: Line endings shown as ¶ or •; toggle off hides them.
+            risk: ui_only
+          - control: "Message editor — font size controls (− / +)"
+            do: Click − then +; verify text size changes.
+            expect: Font size decreases/increases; content unchanged.
+            risk: ui_only
+          - control: "Message editor — Inspector dock tabs (Request attributes / Request headers / Response headers / Notes)"
+            do: Click each Inspector sub-tab.
+            expect: Attributes shows metadata (timestamp, tool, IDs); Headers show parsed headers; Notes shows per-message note area.
+            risk: ui_only
+          - control: "Inspector / Notes — add a note"
+            do: Switch to Notes tab; type a note; switch away and back.
+            expect: Note persists with the held request.
+            risk: temporary_project_write
+          - control: "Splitter between held list and message panes (horizontal drag)"
+            do: Drag the splitter up/down.
+            expect: Panes resize smoothly; minimum sizes respected; position persists during session.
+            risk: ui_only
+          - control: "Vertical splitter between Request and Response panes"
+            do: Drag the vertical splitter left/right.
+            expect: Request/Response width ratio changes; both remain readable.
+            risk: ui_only
+          - control: "Collapse/expand Inspector dock"
+            do: Click the dock collapse button (◀/▶).
+            expect: Dock collapses to icon strip; clicking restores.
+            risk: ui_only
+
+  - id: proxy.http-history.micro
+    title: Micro-interactions for Proxy > HTTP history
+    entry: Proxy > HTTP history sub-tab
+    preconditions:
+      - Seeded history with at least 7 fixture requests (GET, HEAD, HTML, JSON, 302, 404, POST).
+    cases:
+      - id: proxy.history.micro.filter-bar
+        status: not_run
+        actions:
+          - control: "Filter settings disclosure (▼ button)"
+            do: Click to expand/collapse.
+            expect: Panel expands showing all filter groups; collapses hiding them; state persists.
+            risk: ui_only
+          - control: "Search input field"
+            do: Type 'seed' (present), 'xyzzy' (absent), then clear.
+            expect: Row count updates live; 'seed' shows 6+ rows; 'xyzzy' shows 0; clear restores all.
+            risk: ui_only
+          - control: "Search — regex toggle"
+            do: Enable regex; type 'seed.*json'; disable; type 'seed.*json'.
+            expect: Regex ON matches 1 row (JSON); Regex OFF matches 0 (literal).
+            risk: ui_only
+          - control: "Search — case sensitive toggle"
+            do: Type 'SEED' with case-sensitive ON, then OFF.
+            expect: ON = 0 matches; OFF = 6+ matches.
+            risk: ui_only
+          - control: "Search — previous/next buttons"
+            do: With matches, click Prev/Next.
+            expect: Selection moves through matching rows in order; wraps at ends.
+            risk: ui_only
+          - control: "Method filter input (dropdown / multi-select)"
+            do: Open dropdown; select GET only; then add POST; then clear.
+            expect: Rows filter to selected methods; multi-select works; clear restores all.
+            risk: ui_only
+          - control: "Status filter input"
+            do: Select 200 only; then 302; then 404; then clear.
+            expect: Rows match selected status codes; multi-select supported.
+            risk: ui_only
+          - control: "MIME filter input"
+            do: Select 'text/html'; then 'application/json'; then clear.
+            expect: Rows match selected MIME types.
+            risk: ui_only
+          - control: "Hide/Show method groups (checkbox grid)"
+            do: Uncheck GET; verify GET rows hidden; re-check; repeat for POST, HEAD.
+            expect: Hidden rows removed from view; count updates; re-check restores.
+            risk: ui_only
+          - control: "Hide/Show status groups"
+            do: Uncheck 2xx; verify 200 rows hidden; re-check.
+            expect: Same behavior as method groups.
+            risk: ui_only
+          - control: "Hide/Show MIME groups"
+            do: Uncheck HTML; verify HTML row hidden; re-check.
+            expect: Same behavior.
+            risk: ui_only
+          - control: "In-scope only toggle"
+            do: With a scope rule defined, toggle ON; send out-of-scope request.
+            expect: Out-of-scope row does not appear in history while ON.
+            risk: localhost_network
+          - control: "Regex filter toggle (global)"
+            do: Enable regex; type 'seed/.*'; verify matches.
+            expect: Regex applies to all searchable columns.
+            risk: ui_only
+          - control: "Revert changes button"
+            do: Apply several filters; click Revert changes.
+            expect: All filters reset to defaults; full history restored.
+            risk: ui_only
+          - control: "Show all / Hide all buttons (method/status/MIME)"
+            do: Click Hide all (methods); verify zero rows; click Show all; verify restored.
+            expect: Bulk actions work per group.
+            risk: ui_only
+
+      - id: proxy.history.micro.column-controls
+        status: not_run
+        actions:
+          - control: "Column chooser (☰ button)"
+            do: Open; uncheck 'Length'; uncheck 'MIME type'; re-check both.
+            expect: Selected columns disappear/appear from table; header labels update.
+            risk: ui_only
+          - control: "Column sort — click # header"
+            do: Click '#'; click again; click third time.
+            expect: Ascending → Descending → Unsorted (original order); sort indicator updates.
+            risk: ui_only
+          - control: "Column sort — click Method header"
+            do: Click Method; verify alphabetic sort; click again for reverse.
+            expect: GET/HEAD/POST sorted; indicator shows direction.
+            risk: ui_only
+          - control: "Column sort — click Host header"
+            do: Click Host; verify sort.
+            expect: Hosts sorted alphabetically.
+            risk: ui_only
+          - control: "Column sort — click URL header"
+            do: Click URL; verify sort.
+            expect: Paths sorted.
+            risk: ui_only
+          - control: "Column sort — click Status header"
+            do: Click Status; verify numeric sort.
+            expect: 200, 302, 404 order.
+            risk: ui_only
+          - control: "Column sort — click Length header"
+            do: Click Length; verify numeric sort.
+            expect: Smallest to largest.
+            risk: ui_only
+          - control: "Column sort — click MIME header"
+            do: Click MIME type; verify sort.
+            expect: Alphabetic by MIME.
+            risk: ui_only
+          - control: "Column resize — drag header boundary"
+            do: Drag boundary between Host and URL; drag between Status and Length.
+            expect: Column widths change; content reflows; minimum widths respected.
+            risk: ui_only
+          - control: "Column reorder — drag header"
+            do: Drag 'Method' header after 'Host'.
+            expect: Column order changes; persists during session.
+            risk: ui_only
+
+      - id: proxy.history.micro.row-selection
+        status: not_run
+        actions:
+          - control: "Single row click"
+            do: Click row 3.
+            expect: Row highlighted; request/response panes show that request.
+            risk: ui_only
+          - control: "Arrow key navigation (Up/Down)"
+            do: With a row selected, press Down 3x, Up 2x.
+            expect: Selection moves; panes follow; held at first/last row.
+            risk: ui_only
+          - control: "Shift+Click range selection"
+            do: Click row 1; Shift+Click row 4.
+            expect: Rows 1–4 highlighted; multi-selection count shown.
+            risk: ui_only
+          - control: "Ctrl+Click toggle selection"
+            do: Click row 2; Ctrl+Click row 5; Ctrl+Click row 2 again.
+            expect: Rows 2 and 5 selected; row 2 toggled off on second Ctrl+Click.
+            risk: ui_only
+          - control: "Ctrl+A select all"
+            do: Press Ctrl+A.
+            expect: All visible rows selected; count matches visible rows.
+            risk: ui_only
+          - control: "Escape to clear selection"
+            do: With multi-selection, press Escape.
+            expect: Selection cleared; no row highlighted.
+            risk: ui_only
+
+      - id: proxy.history.micro.message-panes
+        status: not_run
+        actions:
+          - control: "Request pane — view tabs (Pretty/Raw/Hex/Headers/Params)"
+            do: Click each tab for selected row.
+            expect: Content renders correctly per format; Params parses query/form.
+            risk: ui_only
+          - control: "Response pane — view tabs (Pretty/Raw/Hex/Headers/Params/Render)"
+            do: Click each tab.
+            expect: Render tab shows safe HTML rendering for HTML responses; others as request.
+            risk: ui_only
+          - control: "Message search (Ctrl+F in pane)"
+            do: In Raw view, press Ctrl+F; search for 'Content-Type'; Next/Prev.
+            expect: Matches highlighted in pane only; hit count shown.
+            risk: ui_only
+          - control: "Wrap / newline markers / font size (per pane)"
+            do: Toggle each in Request pane; verify Response pane independent.
+            expect: Each pane controls its own display settings.
+            risk: ui_only
+          - control: "Edit message / Apply / Remove / Cancel (per pane)"
+            do: In Headers view, edit a header value; Apply; verify in pane; Cancel on next edit.
+            expect: Apply updates the stored message (if editable); Cancel reverts.
+            risk: temporary_project_write
+          - control: "Inspector dock — Request attributes / Request headers / Response headers / Notes"
+            do: Click each sub-tab.
+            expect: Attributes show ID, tool, timestamps; Headers show parsed; Notes editable.
+            risk: ui_only
+          - control: "Notes — type and persist"
+            do: Type a note in Notes tab; select another row; reselect original.
+            expect: Note persists per row.
+            risk: temporary_project_write
+          - control: "Splitters — horizontal (history/detail) and vertical (req/resp)"
+            do: Drag both splitters through full range.
+            expect: Smooth resize; minimum sizes; position restored on row change.
+            risk: ui_only
+
+      - id: proxy.history.micro.context-menu
+        status: not_run
+        actions:
+          - control: "Send to Repeater"
+            do: Right-click row → Send to Repeater.
+            expect: Repeater opens with new tab containing that request.
+            risk: temporary_project_write
+          - control: "Send to Intruder"
+            do: Right-click row → Send to Intruder.
+            expect: Intruder loads request into Positions pane.
+            risk: temporary_project_write
+          - control: "Open browser"
+            do: Right-click localhost row → Open browser.
+            expect: Browser launches (isolated profile) to that URL via proxy.
+            risk: localhost_network
+          - control: "Create CSRF proof"
+            do: Right-click row → Create CSRF proof.
+            expect: Generated proof HTML copied/opens; references selected request.
+            risk: ui_only
+          - control: "Copy / Copy HTML"
+            do: Right-click → Copy; paste into scratch.
+            expect: Clipboard gets raw request (Copy) or HTML-formatted (Copy HTML).
+            risk: ui_only
+          - control: "Open history in separate window"
+            do: Right-click → Open history in separate window.
+            expect: New window with independent history view; filter/search independent.
+            risk: ui_only
+          - control: "Engagement tools submenu"
+            do: Open submenu; inspect items (Add to scope, Scan, Passive scan, Send to Sequencer, Send to Comparer).
+            expect: Each item enabled for localhost; clicking routes correctly.
+            risk: ui_only
+          - control: "Highlight color / None"
+            do: Apply each color; verify row background; choose None.
+            expect: Color applied/removed; does not affect request data.
+            risk: temporary_project_write
+          - control: "Delete selected row(s)"
+            do: Select 2 rows → Delete.
+            expect: Only selected rows removed; count updates.
+            risk: destructive_gated
+
+      - id: proxy.history.micro.scroll
+        status: not_run
+        actions:
+          - control: "Vertical scroll (wheel/trackpad)"
+            do: Scroll down through 50+ seeded rows; scroll up.
+            expect: Smooth; row rendering on demand; no blank gaps.
+            risk: ui_only
+          - control: "Horizontal scroll (when columns exceed width)"
+            do: Resize window narrow; scroll horizontally.
+            expect: All columns reachable; header stays aligned.
+            risk: ui_only
+          - control: "Scroll with selection"
+            do: Select row 10; scroll so row 10 off-screen; scroll back.
+            expect: Selection highlight remains on row 10; panes still show row 10.
+            risk: ui_only
+
+      - id: proxy.history.micro.clear-history
+        status: not_run
+        actions:
+          - control: "Clear history button"
+            do: In disposable project, click Clear history; confirm.
+            expect: History table empties; request/response panes show empty state; other tools unaffected.
+            risk: destructive_gated
+
+  - id: proxy.websocket-history.micro
+    title: Micro-interactions for Proxy > WebSockets history
+    entry: Proxy > WebSockets history sub-tab
+    preconditions:
+      - Local WebSocket fixture used to generate frames.
+    cases:
+      - id: proxy.ws.micro.direction-filter
+        status: not_run
+        actions:
+          - control: "Hide incoming / Hide outgoing / Hide ping/pong/close checkboxes"
+            do: Toggle each; verify frame list updates.
+            expect: Frames filtered by direction and control-frame type.
+            risk: ui_only
+      - id: proxy.ws.micro.message-editor
+        status: not_run
+        actions:
+          - control: "WebSocket frame editor — edit payload / Apply / Forward / Drop"
+            do: Edit a text frame payload; Apply; Forward.
+            expect: Edited frame forwarded; original frame unchanged in history.
+            risk: localhost_network
+      - id: proxy.ws.micro.send-to-repeater
+        status: not_run
+        actions:
+          - control: "Send to Repeater from WS frame"
+            do: Right-click frame → Send to Repeater.
+            expect: Repeater receives frame as a WebSocket repeater tab.
+            risk: temporary_project_write
+
+  - id: proxy.match-replace.micro
+    title: Micro-interactions for Proxy > Match and replace
+    entry: Proxy > Match and replace sub-tab (or Proxy settings gear)
+    cases:
+      - id: proxy.mr.micro.request-rules
+        status: not_run
+        actions:
+          - control: "Request rule table — Add"
+            do: 'Click Add; fill Match: ''X-Test'', Replace: ''X-Test: modified''; Type: Request header; Operator: Replace all; click OK.'
+            expect: Rule appears in table; enabled by default.
+            risk: temporary_project_write
+          - control: "Request rule table — Enable/Disable toggle"
+            do: Uncheck the rule; send request with X-Test header.
+            expect: Header not modified when disabled; modified when re-enabled.
+            risk: localhost_network
+          - control: "Request rule table — Edit"
+            do: 'Double-click rule; change Replace to ''X-Test: edited''; OK.'
+            expect: Rule updates; subsequent requests use new replacement.
+            risk: temporary_project_write
+          - control: "Request rule table — Move Up/Down"
+            do: Add second rule matching same header; move up/down; send request.
+            expect: Rules apply in displayed order; final value reflects order.
+            risk: localhost_network
+          - control: "Request rule table — Remove"
+            do: Select rule; click Remove.
+            expect: Rule deleted; no longer applies.
+            risk: temporary_project_write
+          - control: "Match type dropdown (Header / Body / URL / Parameter / Cookie)"
+            do: Add rules for each type; send matching request.
+            expect: Each type matches correct part of request.
+            risk: localhost_network
+          - control: "Operator dropdown (Replace all / Replace first / Regex replace / Remove)"
+            do: Test each operator with a multi-occurrence match.
+            expect: Behavior matches operator semantics.
+            risk: localhost_network
+
+      - id: proxy.mr.micro.response-rules
+        status: not_run
+        actions:
+          - control: "Response rule table (same controls as request)"
+            do: Repeat Add/Enable/Edit/Move/Remove for response rules.
+            expect: Identical behavior on response side.
+            risk: localhost_network
+
+      - id: proxy.mr.micro.test-application
+        status: not_run
+        actions:
+          - control: "Test rule application with local fixture"
+            do: 'Enable one request rule (header X-Test: 1 → X-Test: modified); send GET to fixture; inspect recorded request in history.'
+            expect: Recorded request shows modified header; event log notes rule applied.
+            risk: localhost_network
+
+  - id: proxy.settings.micro
+    title: Micro-interactions for Proxy settings (listeners, certificate, interception, WebSocket, upstream)
+    entry: Proxy settings gear > each sub-section
+    cases:
+      - id: proxy.settings.micro.listeners
+        status: not_run
+        actions:
+          - control: "Listener table — Add"
+            do: Click Add; enter 127.0.0.1:6568; click OK.
+            expect: Listener appears with 'Stopped' status.
+            risk: destructive_gated
+          - control: "Listener — Start/Stop"
+            do: Click Start on new listener; verify status 'Running' and footer port; click Stop.
+            expect: Listener binds/unbinds; footer updates.
+            risk: destructive_gated
+          - control: "Listener — Edit"
+            do: Double-click; change port to 6569; OK.
+            expect: Listener updates; Start binds to new port.
+            risk: destructive_gated
+          - control: "Listener — Remove"
+            do: Select listener; click Remove; confirm.
+            expect: Listener removed; not in table.
+            risk: destructive_gated
+          - control: "Restart button (current listener)"
+            do: Click Restart on 6566 listener.
+            expect: Listener stops and restarts; footer shows 6566 again.
+            risk: destructive_gated
+
+      - id: proxy.settings.micro.certificate
+        status: not_run
+        actions:
+          - control: "Export CA certificate"
+            do: Click Export; choose QA temp path; save; verify PEM.
+            expect: File contains valid CA cert; key usage correct.
+            risk: destructive_gated
+          - control: "Import CA certificate (if supported)"
+            do: Click Import; select a PEM file.
+            expect: Cert imported; trusted for intercept.
+            risk: destructive_gated
+
+      - id: proxy.settings.micro.interception-rules
+        status: not_run
+        actions:
+          - control: "Interception rule table — Add/Edit/Remove/Up/Down"
+            do: 'Add rule: ''Host contains localhost'', Intercept; send request.'
+            expect: Rule applies; only matching requests intercepted.
+            risk: temporary_project_write
+
+      - id: proxy.settings.micro.websocket-options
+        status: not_run
+        actions:
+          - control: "Intercept client-to-server / server-to-client / extension-header checkboxes"
+            do: Toggle each independently; send WS frames.
+            expect: Each direction independently held/released per checkbox.
+            risk: localhost_network
+
+      - id: proxy.settings.micro.streaming-response
+        status: not_run
+        actions:
+          - control: "Streaming response options (if present)"
+            do: Toggle; send streaming response from fixture.
+            expect: History shows streamed chunks or reassembled per setting.
+            risk: localhost_network
+
+      - id: proxy.settings.micro.upstream-proxy
+        status: not_run
+        actions:
+          - control: "Upstream proxy rules — Add/Edit/Remove/Up/Down"
+            do: Add rule for 127.0.0.1:8888 (HTTP); send request.
+            expect: Traffic routes to upstream; errors surfaced if upstream down.
+            risk: network_gated

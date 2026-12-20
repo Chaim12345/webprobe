@@ -1,0 +1,129 @@
+{
+  "id": "ev_d6434a099a80506e16be5bf44301e5fdf8f922222d568b65cc84581c47e7c597",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zcd7",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [],
+    "annotations": [],
+    "entry": "burp/Zcd7.class",
+    "fields": [
+      {
+        "access": [
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/api/montoya/http/message/responses/analysis/AttributeType;",
+        "name": "ZV",
+        "signature": null,
+        "type": "burp.api.montoya.http.message.responses.analysis.AttributeType"
+      },
+      {
+        "access": [
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "I",
+        "name": "Zr",
+        "signature": null,
+        "type": "int"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.http.message.responses.analysis.Attribute"
+    ],
+    "internal": "burp/Zcd7",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "(Lburp/Ziwz;Lburp/api/montoya/http/message/responses/analysis/AttributeType;I)V",
+        "max_locals": 4,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "<init>(burp.Ziwz, burp.api.montoya.http.message.responses.analysis.AttributeType, int)",
+        "signature_attr": "()V",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/http/message/responses/analysis/AttributeType;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "type",
+        "signature": "public burp.api.montoya.http.message.responses.analysis.AttributeType type()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()I",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "value",
+        "signature": "public int value()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zcd7",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zcd7 (Java 21) extends Object: 2 fields, 3 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zcd7"
+    }
+  ],
+  "links": []
+}

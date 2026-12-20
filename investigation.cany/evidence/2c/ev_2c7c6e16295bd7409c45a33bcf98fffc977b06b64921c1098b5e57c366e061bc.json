@@ -1,0 +1,177 @@
+{
+  "id": "ev_2c7c6e16295bd7409c45a33bcf98fffc977b06b64921c1098b5e57c366e061bc",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zw73",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zw73.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zbi5;",
+        "name": "ZA",
+        "signature": null,
+        "type": "burp.Zbi5"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zb60;",
+        "name": "ZV",
+        "signature": null,
+        "type": "burp.Zb60"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Ljava/util/List;",
+        "name": "Za",
+        "signature": "Ljava/util/List<Lburp/api/montoya/proxy/websocket/ProxyMessageHandler;>;",
+        "type": "java.util.List"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.proxy.websocket.ProxyWebSocket"
+    ],
+    "internal": "burp/Zw73",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 90,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zbi5;Lburp/Zb60;Lburp/Zi0z;)V",
+        "max_locals": 7,
+        "max_stack": 7,
+        "name": "<init>",
+        "signature": "public <init>(burp.Zbi5, burp.Zb60, burp.Zi0z)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 21,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/proxy/websocket/ProxyMessageHandler;)Lburp/api/montoya/core/Registration;",
+        "max_locals": 2,
+        "max_stack": 4,
+        "name": "registerProxyMessageHandler",
+        "signature": "public burp.api.montoya.core.Registration registerProxyMessageHandler(burp.api.montoya.proxy.websocket.ProxyMessageHandler)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 36,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Lburp/api/montoya/websocket/Direction;)V",
+        "max_locals": 5,
+        "max_stack": 4,
+        "name": "sendTextMessage",
+        "signature": "public void sendTextMessage(java.lang.String, burp.api.montoya.websocket.Direction)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 41,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/core/ByteArray;Lburp/api/montoya/websocket/Direction;)V",
+        "max_locals": 5,
+        "max_stack": 4,
+        "name": "sendBinaryMessage",
+        "signature": "public void sendBinaryMessage(burp.api.montoya.core.ByteArray, burp.api.montoya.websocket.Direction)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "close",
+        "signature": "public void close()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zw73",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zw73 (Java 21) extends Object: 3 fields, 5 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zw73"
+    }
+  ],
+  "links": []
+}

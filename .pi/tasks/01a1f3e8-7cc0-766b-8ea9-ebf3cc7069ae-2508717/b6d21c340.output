@@ -1,0 +1,17 @@
+
+──────── wp-queue: cargo clippy -p webprobe-core --locked --all-targets -- -D warnings (slot 1)
+exit:     101
+duration: 78s (2026-11-19T16:52:20Z -> 2026-11-19T16:53:38Z)
+log:      /tmp/wp-queue/20261119T165220Z-clippy.log
+errors:   first 10 matching lines
+          42:error: redundant pattern matching
+          64:error: redundant closure
+          74:error: redundant closure
+          82:error: redundant closure
+          90:error: redundant closure
+          98:error: redundant closure
+          106:error: redundant closure
+          114:error: redundant closure
+          122:error: redundant closure
+          130:error: could not compile `webprobe-core` (lib test) due to 9 previous errors
+────────

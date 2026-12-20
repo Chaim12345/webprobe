@@ -1,0 +1,230 @@
+{
+  "id": "ev_04b9da2b39c231d4025822faf42454fce8d29d5780f5b211a9e7d5fe0be8da27",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zsaz",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zsaz.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[I",
+        "name": "ZF",
+        "signature": null,
+        "type": "int[]"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.intruder.Intruder"
+    ],
+    "internal": "burp/Zsaz",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 14,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/intruder/PayloadProcessor;)Lburp/api/montoya/core/Registration;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "registerPayloadProcessor",
+        "signature": "public burp.api.montoya.core.Registration registerPayloadProcessor(burp.api.montoya.intruder.PayloadProcessor)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 14,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/intruder/PayloadGeneratorProvider;)Lburp/api/montoya/core/Registration;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "registerPayloadGeneratorProvider",
+        "signature": "public burp.api.montoya.core.Registration registerPayloadGeneratorProvider(burp.api.montoya.intruder.PayloadGeneratorProvider)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/http/HttpService;Lburp/api/montoya/intruder/HttpRequestTemplate;)V",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "sendToIntruder",
+        "signature": "public void sendToIntruder(burp.api.montoya.http.HttpService, burp.api.montoya.intruder.HttpRequestTemplate)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 16,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/http/HttpService;Lburp/api/montoya/intruder/HttpRequestTemplate;Ljava/lang/String;)V",
+        "max_locals": 4,
+        "max_stack": 4,
+        "name": "sendToIntruder",
+        "signature": "public void sendToIntruder(burp.api.montoya.http.HttpService, burp.api.montoya.intruder.HttpRequestTemplate, java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 14,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/http/message/requests/HttpRequest;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "sendToIntruder",
+        "signature": "public void sendToIntruder(burp.api.montoya.http.message.requests.HttpRequest)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/http/message/requests/HttpRequest;Ljava/lang/String;)V",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "sendToIntruder",
+        "signature": "public void sendToIntruder(burp.api.montoya.http.message.requests.HttpRequest, java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 6,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/intruder/Intruder;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "public <init>(burp.api.montoya.intruder.Intruder)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "([I)V",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "Zx",
+        "signature": "public static void Zx(int[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 4,
+        "deprecated": false,
+        "descriptor": "()[I",
+        "max_locals": 0,
+        "max_stack": 1,
+        "name": "ZM",
+        "signature": "public static int[] ZM()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 13,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 0,
+        "max_stack": 1,
+        "name": "<clinit>",
+        "signature": "static <clinit>()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zsaz",
+    "pseudo_java": null,
+    "signature": "Lburp/Zsaj<Lburp/api/montoya/intruder/Intruder;>;Lburp/api/montoya/intruder/Intruder;",
+    "source_file": null,
+    "superclass": "burp.Zsaj",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zsaz (Java 21) extends burp.Zsaj: 1 fields, 10 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zsaz"
+    }
+  ],
+  "links": []
+}

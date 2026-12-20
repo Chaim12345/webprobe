@@ -1,0 +1,64 @@
+{
+  "id": "ev_fd1663e4f1f9193d7433854f7abc556ecde270935d2c7cbd7d67ad47ce02f1a7",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_users_find",
+  "params": {
+    "class_name": "burp.Zbh5",
+    "limit": 20,
+    "method_name": "ZQ",
+    "offset": 0,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "callers": 1,
+    "class": "burp/Zbh5",
+    "defined_in": "burp/Zbh5.class",
+    "method_name": "ZQ",
+    "references": [
+      {
+        "caller": "burp.Zhsq.ZQ:()V",
+        "entry": "burp/Zhsq.class",
+        "instruction": "invokedynamic",
+        "kind": "method-handle",
+        "offset": "003c",
+        "target": "burp.Zbh5.ZQ:(Lburp/Zb3_;ILjava/lang/String;Ljava/net/InetAddress;)I"
+      }
+    ],
+    "references_total": 1
+  },
+  "summary": "1 reference(s) to burp.Zbh5.ZQ from 1 method(s) across 54849 class(es); defined in burp/Zbh5.class.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [
+    {
+      "code": "static_references_only",
+      "message": "Only direct bytecode references are found; reflection, invokedynamic bootstrap targets, service loaders and names built at run time are not."
+    }
+  ],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zbh5"
+    }
+  ],
+  "links": []
+}

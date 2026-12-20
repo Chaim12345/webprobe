@@ -1,0 +1,213 @@
+{
+  "id": "ev_90608cb87eb01f8ae05ff712a42ea1389cee5ce47bd8fdad769d25d8387a3eb6",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zgl0",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "final"
+    ],
+    "annotations": [],
+    "entry": "burp/Zgl0.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/api/montoya/bambda/BambdaImportResult$Status;",
+        "name": "status",
+        "signature": null,
+        "type": "burp.api.montoya.bambda.BambdaImportResult$Status"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Ljava/util/List;",
+        "name": "Zv",
+        "signature": "Ljava/util/List<Ljava/lang/String;>;",
+        "type": "java.util.List"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.bambda.BambdaImportResult"
+    ],
+    "internal": "burp/Zgl0",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/bambda/BambdaImportResult$Status;Ljava/util/List;)V",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "private <init>(burp.api.montoya.bambda.BambdaImportResult$Status, java.util.List)",
+        "signature_attr": "(Lburp/api/montoya/bambda/BambdaImportResult$Status;Ljava/util/List<Ljava/lang/String;>;)V",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/List;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "importErrors",
+        "signature": "public java.util.List importErrors()",
+        "signature_attr": "()Ljava/util/List<Ljava/lang/String;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 14,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/bambda/BambdaImportResult;",
+        "max_locals": 0,
+        "max_stack": 4,
+        "name": "Zj",
+        "signature": "static burp.api.montoya.bambda.BambdaImportResult Zj()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/List;)Lburp/api/montoya/bambda/BambdaImportResult;",
+        "max_locals": 1,
+        "max_stack": 4,
+        "name": "Zy",
+        "signature": "static burp.api.montoya.bambda.BambdaImportResult Zy(java.util.List)",
+        "signature_attr": "(Ljava/util/List<Ljava/lang/String;>;)Lburp/api/montoya/bambda/BambdaImportResult;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "final"
+        ],
+        "code_bytes": 7,
+        "deprecated": false,
+        "descriptor": "()Ljava/lang/String;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "toString",
+        "signature": "public final java.lang.String toString()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "final"
+        ],
+        "code_bytes": 7,
+        "deprecated": false,
+        "descriptor": "()I",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "hashCode",
+        "signature": "public final int hashCode()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "final"
+        ],
+        "code_bytes": 8,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Object;)Z",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "equals",
+        "signature": "public final boolean equals(java.lang.Object)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/bambda/BambdaImportResult$Status;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "status",
+        "signature": "public burp.api.montoya.bambda.BambdaImportResult$Status status()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zgl0",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Record",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zgl0 (Java 21) extends java.lang.Record: 2 fields, 8 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zgl0"
+    }
+  ],
+  "links": []
+}

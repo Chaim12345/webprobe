@@ -1,0 +1,160 @@
+{
+  "id": "ev_a22f5ec6ff6bf9ea8624c478b48f8d0e7d5938bf0d5911054a5abbe6e9ee4770",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zh3e",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [],
+    "annotations": [],
+    "entry": "burp/Zh3e.class",
+    "fields": [
+      {
+        "access": [
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zem8;",
+        "name": "Zp",
+        "signature": null,
+        "type": "burp.Zem8"
+      },
+      {
+        "access": [
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zsic;",
+        "name": "ZD",
+        "signature": null,
+        "type": "burp.Zsic"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.collaborator.HttpDetails"
+    ],
+    "internal": "burp/Zh3e",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zsic;Lburp/Zem8;)V",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "<init>(burp.Zsic, burp.Zem8)",
+        "signature_attr": "()V",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/http/HttpProtocol;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "protocol",
+        "signature": "public burp.api.montoya.http.HttpProtocol protocol()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 31,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/http/message/HttpRequestResponse;",
+        "max_locals": 1,
+        "max_stack": 4,
+        "name": "requestResponse",
+        "signature": "public burp.api.montoya.http.message.HttpRequestResponse requestResponse()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 56,
+        "deprecated": false,
+        "descriptor": "()Lburp/Zp42;",
+        "max_locals": 3,
+        "max_stack": 4,
+        "name": "ZT",
+        "signature": "private burp.Zp42 ZT()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 2
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 2,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/Exception;)Ljava/lang/Exception;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "a",
+        "signature": "private static java.lang.Exception a(java.lang.Exception)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zh3e",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zh3e (Java 21) extends Object: 2 fields, 5 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zh3e"
+    }
+  ],
+  "links": []
+}

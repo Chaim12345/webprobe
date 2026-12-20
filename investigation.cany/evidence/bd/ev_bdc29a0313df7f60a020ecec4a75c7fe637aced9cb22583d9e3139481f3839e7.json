@@ -1,0 +1,160 @@
+{
+  "id": "ev_bdc29a0313df7f60a020ecec4a75c7fe637aced9cb22583d9e3139481f3839e7",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_method_show",
+  "params": {
+    "class_name": "burp.Zsiz",
+    "decompile": false,
+    "descriptor": null,
+    "limit": 5,
+    "method_name": "ZgC",
+    "offset": 0,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "class": "burp.Zsiz",
+    "descriptor": "(Z)Lburp/Zey8;",
+    "entry": "burp/Zsiz.class",
+    "exception_table": [
+      {
+        "catch_type": "burp.Zxcd",
+        "end_pc": 11,
+        "handler_pc": 14,
+        "start_pc": 0
+      },
+      {
+        "catch_type": "burp.Zxcd",
+        "end_pc": 25,
+        "handler_pc": 28,
+        "start_pc": 4
+      },
+      {
+        "catch_type": "burp.Zxcd",
+        "end_pc": 39,
+        "handler_pc": 42,
+        "start_pc": 18
+      },
+      {
+        "catch_type": "burp.Zxcd",
+        "end_pc": 53,
+        "handler_pc": 56,
+        "start_pc": 32
+      },
+      {
+        "catch_type": "burp.Zxcd",
+        "end_pc": 67,
+        "handler_pc": 70,
+        "start_pc": 46
+      },
+      {
+        "catch_type": "burp.Zxcd",
+        "end_pc": 81,
+        "handler_pc": 84,
+        "start_pc": 60
+      },
+      {
+        "catch_type": "burp.Zxcd",
+        "end_pc": 95,
+        "handler_pc": 98,
+        "start_pc": 74
+      },
+      {
+        "catch_type": "burp.Zxcd",
+        "end_pc": 109,
+        "handler_pc": 112,
+        "start_pc": 88
+      },
+      {
+        "catch_type": "burp.Zxcd",
+        "end_pc": 123,
+        "handler_pc": 126,
+        "start_pc": 102
+      },
+      {
+        "catch_type": "burp.Zxcd",
+        "end_pc": 138,
+        "handler_pc": 138,
+        "start_pc": 116
+      }
+    ],
+    "instructions": [
+      {
+        "len": 1,
+        "offset": "0000",
+        "opcode": "0x1b",
+        "text": "iload_1"
+      },
+      {
+        "len": 3,
+        "offset": "0001",
+        "opcode": "0x99",
+        "text": "ifeq 142"
+      },
+      {
+        "len": 1,
+        "offset": "0004",
+        "opcode": "0x2a",
+        "text": "aload_0"
+      },
+      {
+        "len": 3,
+        "offset": "0005",
+        "opcode": "0xb6",
+        "text": "invokevirtual burp.Zsiz.ZlG()Z"
+      },
+      {
+        "len": 3,
+        "offset": "0008",
+        "opcode": "0x9a",
+        "text": "ifne 142"
+      }
+    ],
+    "instructions_total": 117,
+    "listing": "0000: iload_1\n0001: ifeq 142\n0004: aload_0\n0005: invokevirtual burp.Zsiz.ZlG()Z\n0008: ifne 142",
+    "max_locals": 3,
+    "max_stack": 2,
+    "method": "burp.Zsiz.ZgC(Z)Lburp/Zey8;",
+    "overloads": [
+      "(Z)Lburp/Zey8;"
+    ],
+    "pseudo_java": null,
+    "signature": "public burp.Zey8 ZgC(boolean)",
+    "throws": [
+      "burp/Zxcd"
+    ]
+  },
+  "summary": "burp.Zsiz.ZgC(Z)Lburp/Zey8; (burp/Zsiz.class): 117 instructions, 10 try block(s).",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "partial",
+    "examined": 5,
+    "total": 117,
+    "next_offset": 5
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "method",
+      "value": "burp.Zsiz.ZgC(Z)Lburp/Zey8;"
+    }
+  ],
+  "links": []
+}

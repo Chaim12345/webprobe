@@ -1,0 +1,180 @@
+{
+  "id": "ev_183153f877062706e7c45a4cbc5c89a6144c15de5a3de7f54b2f40c07b9d0023",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zsg5",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [],
+    "annotations": [],
+    "entry": "burp/Zsg5.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zx00;",
+        "name": "ZK",
+        "signature": null,
+        "type": "burp.Zx00"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/api/montoya/ui/contextmenu/InvocationType;",
+        "name": "ZB",
+        "signature": null,
+        "type": "burp.api.montoya.ui.contextmenu.InvocationType"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.ui.contextmenu.ComponentEvent",
+      "burp.api.montoya.core.ToolSource",
+      "burp.api.montoya.ui.contextmenu.InvocationSource"
+    ],
+    "internal": "burp/Zsg5",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zx00;Lburp/api/montoya/ui/contextmenu/InvocationType;)V",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "<init>(burp.Zx00, burp.api.montoya.ui.contextmenu.InvocationType)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 33,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/core/ToolType;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "toolType",
+        "signature": "public burp.api.montoya.core.ToolType toolType()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "varargs"
+        ],
+        "code_bytes": 14,
+        "deprecated": false,
+        "descriptor": "([Lburp/api/montoya/core/ToolType;)Z",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "isFromTool",
+        "signature": "public varargs boolean isFromTool(burp.api.montoya.core.ToolType[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Ljava/awt/event/InputEvent;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "inputEvent",
+        "signature": "public java.awt.event.InputEvent inputEvent()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/ui/contextmenu/InvocationType;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "invocationType",
+        "signature": "public burp.api.montoya.ui.contextmenu.InvocationType invocationType()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "varargs"
+        ],
+        "code_bytes": 14,
+        "deprecated": false,
+        "descriptor": "([Lburp/api/montoya/ui/contextmenu/InvocationType;)Z",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "isFrom",
+        "signature": "public varargs boolean isFrom(burp.api.montoya.ui.contextmenu.InvocationType[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zsg5",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zsg5 (Java 21) extends Object: 2 fields, 6 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zsg5"
+    }
+  ],
+  "links": []
+}

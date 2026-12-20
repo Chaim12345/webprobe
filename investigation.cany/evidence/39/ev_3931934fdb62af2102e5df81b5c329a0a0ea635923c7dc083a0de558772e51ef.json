@@ -1,0 +1,54 @@
+{
+  "id": "ev_3931934fdb62af2102e5df81b5c329a0a0ea635923c7dc083a0de558772e51ef",
+  "subject": {
+    "kind": "text",
+    "sha256": "41aa7cb77676a9665c2f88a193837700baf89363406ce0fbd6bc6933a433f240",
+    "name": "match-replace-presets-http.json"
+  },
+  "operation": "core_text_read",
+  "params": {
+    "limit": 5,
+    "offset": 0,
+    "path": "/root/Documents/Craft Anything/burpsuite/qa/burp-captures-2026-12-09/match-replace-presets-http.json"
+  },
+  "result": {
+    "cut_lines": [],
+    "encoding": "utf8",
+    "file_size": 3617,
+    "lines": 5,
+    "more": true,
+    "offset": 0,
+    "path": "/root/Documents/Craft Anything/burpsuite/qa/burp-captures-2026-12-09/match-replace-presets-http.json",
+    "replaced_sequences": 0,
+    "text": "{\n    \"proxy\":{\n        \"match_replace_rules\":[\n            {\n                \"category\":\"regex\",\n",
+    "total_lines": 94
+  },
+  "summary": "match-replace-presets-http.json: lines 1–5 of 94 (UTF-8).",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [
+    {
+      "code": "text_as_stored",
+      "message": "The file is read as text as it is stored: nothing is run, rendered or formatted, and text a program builds or downloads while it runs isn't here."
+    }
+  ],
+  "coverage": {
+    "status": "partial",
+    "examined": 5,
+    "total": 94,
+    "next_offset": 5
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/Documents/Craft Anything/burpsuite/qa/burp-captures-2026-12-09/match-replace-presets-http.json"
+    }
+  ],
+  "links": []
+}

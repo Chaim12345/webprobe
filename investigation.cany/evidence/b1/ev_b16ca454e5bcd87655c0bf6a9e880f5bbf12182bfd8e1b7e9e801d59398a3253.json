@@ -1,0 +1,195 @@
+{
+  "id": "ev_b16ca454e5bcd87655c0bf6a9e880f5bbf12182bfd8e1b7e9e801d59398a3253",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zgc8",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zgc8.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/api/montoya/proxy/MessageReceivedAction;",
+        "name": "ZF",
+        "signature": null,
+        "type": "burp.api.montoya.proxy.MessageReceivedAction"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/api/montoya/core/ByteArray;",
+        "name": "ZB",
+        "signature": null,
+        "type": "burp.api.montoya.core.ByteArray"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.proxy.websocket.BinaryMessageReceivedAction"
+    ],
+    "internal": "burp/Zgc8",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/proxy/MessageReceivedAction;Lburp/api/montoya/core/ByteArray;)V",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "private <init>(burp.api.montoya.proxy.MessageReceivedAction, burp.api.montoya.core.ByteArray)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/proxy/MessageReceivedAction;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "action",
+        "signature": "public burp.api.montoya.proxy.MessageReceivedAction action()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/core/ByteArray;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "payload",
+        "signature": "public burp.api.montoya.core.ByteArray payload()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/core/ByteArray;)Lburp/api/montoya/proxy/websocket/BinaryMessageReceivedAction;",
+        "max_locals": 1,
+        "max_stack": 4,
+        "name": "Z_",
+        "signature": "static burp.api.montoya.proxy.websocket.BinaryMessageReceivedAction Z_(burp.api.montoya.core.ByteArray)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/core/ByteArray;)Lburp/api/montoya/proxy/websocket/BinaryMessageReceivedAction;",
+        "max_locals": 1,
+        "max_stack": 4,
+        "name": "Zt",
+        "signature": "static burp.api.montoya.proxy.websocket.BinaryMessageReceivedAction Zt(burp.api.montoya.core.ByteArray)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/core/ByteArray;)Lburp/api/montoya/proxy/websocket/BinaryMessageReceivedAction;",
+        "max_locals": 1,
+        "max_stack": 4,
+        "name": "ZD",
+        "signature": "static burp.api.montoya.proxy.websocket.BinaryMessageReceivedAction ZD(burp.api.montoya.core.ByteArray)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/proxy/websocket/BinaryMessageReceivedAction;",
+        "max_locals": 0,
+        "max_stack": 4,
+        "name": "ZG",
+        "signature": "static burp.api.montoya.proxy.websocket.BinaryMessageReceivedAction ZG()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zgc8",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zgc8 (Java 21) extends Object: 2 fields, 7 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zgc8"
+    }
+  ],
+  "links": []
+}

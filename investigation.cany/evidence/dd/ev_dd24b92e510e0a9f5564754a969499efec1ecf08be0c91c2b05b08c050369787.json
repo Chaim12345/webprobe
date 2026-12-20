@@ -1,0 +1,53 @@
+{
+  "id": "ev_dd24b92e510e0a9f5564754a969499efec1ecf08be0c91c2b05b08c050369787",
+  "subject": {
+    "kind": "text",
+    "sha256": "1df0f88b6369eccc05a7b36ab8c020fcdf208fa9db865c3386190ffa55eb6e48",
+    "name": "parity-scores-2026-12-09.md"
+  },
+  "operation": "core_text_read",
+  "params": {
+    "limit": 200,
+    "offset": 0,
+    "path": "/var/tmp/wt-r19doc/qa/parity-scores-2026-12-09.md"
+  },
+  "result": {
+    "cut_lines": [],
+    "encoding": "utf8",
+    "file_size": 5570,
+    "lines": 62,
+    "more": false,
+    "offset": 0,
+    "path": "/var/tmp/wt-r19doc/qa/parity-scores-2026-12-09.md",
+    "replaced_sequences": 0,
+    "text": "# UI parity re-score, all 13 tabs — 2026-12-09 (live Burp, GUI-driven)\n\nTask: R-19 (#258), follow-up to #605. WebProbe: `origin/parity/2026-11-17` at `adb96a36`, built with `--features mcp`.\nBurp: **Burp Suite Professional v2026.7.3, run live** on a fresh isolated profile (own HOME, Xvfb :92, proxy listener 127.0.0.1:6570, no extensions).\nThis is the first pass with live Burp as the reference; the 2026-12-07 pass used Burp's documentation screenshots.\n\n## Method\n\n- Both apps were opened fresh and each of the 13 tabs was opened in turn. WebProbe ran on Xvfb :98 through `qa/qa.sh` (proxy 127.0.0.1:6566, collaborator 6567, own HOME/config). Every WebProbe control was reached by **label** over egui-mcp (`find_by_label_exact` + `click_element`), not by coordinates.\n- Traffic came only from a local fixture (`/var/tmp/r19/token_server.py` on 127.0.0.1:18766), sent through each app's own proxy listener.\n- Burp workflows driven live this pass: Sequencer live capture (start, pause, stop, analyse), Dashboard live crawl view, Comparer (Words, navigation, Sync views, Hex), Organizer (send-to, status, notes, delete). Notes: `burp-*-observed.txt` in this folder.\n- WebProbe workflows driven this pass over egui-mcp: all 13 tabs by label; Proxy > Intercept; HTTP history row context menu; Send to Organizer (Ctrl+O) and Organizer Delete item; Logger rows from proxied fixture traffic; **WebSocket intercept in both directions** (a local echo server on 127.0.0.1:17668 reached through the proxy: the upgrade request, the client-to-server frame `r19-hello` and the server-to-client frame were each held and forwarded, and the client received `echo:r19-hello`; `wp-ws-1-held.png`, `wp-ws-2-msg-held.png`, `wp-ws-4.png`).\n- Evidence: WebProbe screenshots in `qa/r19-2026-12-09/wp-*.png`. Burp screenshots are **not** committed (clean room: no Burp images in the repository); they stay with the tester under `/root/webprobe-shots/burp-live-2026-12-09/` with side-by-side pairs.\n- Scoring follows `docs/decisions/OWNER-DECISIONS-2026-12-09.md`: a difference the owner decided to keep (keep WebProbe / keep both) or a pure presentation difference does not hold a tab at partial. A missing workflow or a behaviour difference does.\n\n## Rubric\n\n| Score | Meaning |\n|---|---|\n| **match** | Burp's surface is present, its main workflows were driven, and every remaining difference is a recorded decision or presentation only. |\n| **partial** | The main workflow works, but a Burp workflow or behaviour is missing or different (issue linked). |\n| **gap** | The tab's defining surface is missing. |\n\n## Scores\n\n| # | Tab | 2026-12-07 | 2026-12-09 | Open items |\n|---:|---|---|---|---|\n| 1 | Dashboard | partial | partial | #1207 Summary \"View all\" / \"View configuration\" links |\n| 2 | Target | partial | **match** | — (Scope tables #953 decided and closed) |\n| 3 | Proxy | partial | partial | #1204 Proxy opens on HTTP history, Burp on Intercept |\n| 4 | Intruder | partial | **match** | — (empty Intruder shows a \"1 +\" tab strip; Burp shows none: presentation) |\n| 5 | Repeater | partial | partial | #1205 no Custom actions panel (Explanations is Burp AI, out of scope) |\n| 6 | Collaborator | partial | partial | #610 never verified against a real or private Collaborator server (deferred) |\n| 7 | Sequencer | partial | partial | #1203 token location preselects Cookie \"session\" |\n| 8 | Decoder | partial | **match** | — (extra Clear button: additive) |\n| 9 | Comparer | partial | **match** | — (Characters mode #988 and file-path field #991 kept by decision) |\n| 10 | Logger | match | partial | #1206 capture limits: 5000 entries vs Burp's 50MB memory and 1MB per message |\n| 11 | Organizer | partial | **match** | — |\n| 12 | Extensions | partial | partial | #606 / #630 legacy BApps (InQL shows Loaded but registers no suite tab yet) |\n| 13 | Discover | partial | **match** | — (setup checklist #1037 and CA actions #1038 kept by decision; Burp's promotional content not copied) |\n\n**6 match, 7 partial, 0 gap** (2026-12-07: 1 match, 12 partial).\n\n## Corrections to the inventory (`qa/parity-inventory-2026-12-08.md`)\n\n- **Organizer \"Delete item\"**: the inventory recorded a confirmation dialog. Live Burp 2026.7.3 removes the item at once with no confirmation, and so does WebProbe (driven this pass). Both match.\n- **Logger** was scored match on 2026-12-07 from documentation. Live Burp's capture filter shows a memory limit and per-message caps WebProbe does not have (#1206).\n\n## Presentation differences recorded, not filed\n\nUnder the owner policy (\"keep WebProbe for pure presentation\") these stay as they are:\n\n- Burp's empty states carry illustrations and, on Intruder and Collaborator, a \"Don't show this again\" link; WebProbe uses icons and has no such link.\n- Burp's empty Logger and Organizer hide their toolbars; WebProbe shows Search, filters and Export on an empty view.\n- Learn more is missing from WebProbe's empty Logger, empty Organizer and empty Inspector.\n- Sequencer: WebProbe shows \"Stop after / Auto analyze\" beside Start live capture; Burp keeps them in Sequencer settings.\n- Extensions: Burp's Details pane is an \"Extension loaded\" checkbox over an Item/Detail table; WebProbe shows text.\n\n## Not covered in this pass\n\n- Scanner and Collaborator accuracy (#609, #610): deferred by the owner on 2026-12-09.\n- Intruder, Repeater, Decoder and Target workflows were not re-driven end to end today; their scores carry the 2026-12-07 driven evidence plus the divergence issues closed since, and today's first-screen comparison against live Burp.\n",
+    "total_lines": 62
+  },
+  "summary": "parity-scores-2026-12-09.md: lines 1–62 of 62 (UTF-8).",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [
+    {
+      "code": "text_as_stored",
+      "message": "The file is read as text as it is stored: nothing is run, rendered or formatted, and text a program builds or downloads while it runs isn't here."
+    }
+  ],
+  "coverage": {
+    "status": "complete",
+    "examined": 62,
+    "total": 62
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/var/tmp/wt-r19doc/qa/parity-scores-2026-12-09.md"
+    }
+  ],
+  "links": []
+}

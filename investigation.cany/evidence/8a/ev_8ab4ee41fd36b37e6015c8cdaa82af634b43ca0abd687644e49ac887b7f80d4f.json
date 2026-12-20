@@ -1,0 +1,126 @@
+{
+  "id": "ev_8ab4ee41fd36b37e6015c8cdaa82af634b43ca0abd687644e49ac887b7f80d4f",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zxg5",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public",
+      "interface",
+      "abstract"
+    ],
+    "annotations": [],
+    "entry": "burp/Zxg5.class",
+    "fields": [
+      {
+        "access": [
+          "public",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zxg5;",
+        "name": "Zw",
+        "signature": null,
+        "type": "burp.Zxg5"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [],
+    "internal": "burp/Zxg5",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public",
+          "abstract"
+        ],
+        "code_bytes": null,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zgdx;Lburp/Zxa8;)V",
+        "max_locals": null,
+        "max_stack": null,
+        "name": "Zc",
+        "signature": "public abstract void Zc(burp.Zgdx, burp.Zxa8)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": null
+      },
+      {
+        "access": [
+          "public",
+          "abstract"
+        ],
+        "code_bytes": null,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zgdx;Lburp/Zb3_;)V",
+        "max_locals": null,
+        "max_stack": null,
+        "name": "Zb",
+        "signature": "public abstract void Zb(burp.Zgdx, burp.Zb3_)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": null
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 11,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 0,
+        "max_stack": 2,
+        "name": "<clinit>",
+        "signature": "static <clinit>()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zxg5",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zxg5 (Java 21) extends Object: 1 fields, 3 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zxg5"
+    }
+  ],
+  "links": []
+}

@@ -1,0 +1,199 @@
+{
+  "id": "ev_fdc12e2494ce66fa832fc307dc671f2860e0c9cba31c9f7b4b7b748747bd8ece",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zbpp",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zbpp.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Ljava/lang/Object;",
+        "name": "ZO",
+        "signature": null,
+        "type": "java.lang.Object"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Ljava/util/List;",
+        "name": "Zc",
+        "signature": "Ljava/util/List<Lburp/api/montoya/http/handler/HttpHandler;>;",
+        "type": "java.util.List"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zp1;",
+        "name": "Zk",
+        "signature": null,
+        "type": "burp.Zp1"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zi0z;",
+        "name": "Zu",
+        "signature": null,
+        "type": "burp.Zi0z"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zfiw;",
+        "name": "ZK",
+        "signature": null,
+        "type": "burp.Zfiw"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.Zxg5"
+    ],
+    "internal": "burp/Zbpp",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 37,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zfiw;Ljava/util/List;Lburp/Zp1;Lburp/Zi0z;)V",
+        "max_locals": 5,
+        "max_stack": 3,
+        "name": "<init>",
+        "signature": "public <init>(burp.Zfiw, java.util.List, burp.Zp1, burp.Zi0z)",
+        "signature_attr": "(Lburp/Zfiw;Ljava/util/List<Lburp/api/montoya/http/handler/HttpHandler;>;Lburp/Zp1;Lburp/Zi0z;)V",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 259,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zgdx;Lburp/Zxa8;)V",
+        "max_locals": 14,
+        "max_stack": 7,
+        "name": "Zc",
+        "signature": "public void Zc(burp.Zgdx, burp.Zxa8)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 175,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zgdx;Lburp/Zb3_;)V",
+        "max_locals": 12,
+        "max_stack": 8,
+        "name": "Zb",
+        "signature": "public void Zb(burp.Zgdx, burp.Zb3_)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [],
+        "code_bytes": 40,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "ZI",
+        "signature": "void ZI()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 2
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 18,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zcld;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "lambda$refresh$0",
+        "signature": "private void lambda$refresh$0(burp.Zcld)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zbpp",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zbpp (Java 21) extends Object: 5 fields, 5 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zbpp"
+    }
+  ],
+  "links": []
+}

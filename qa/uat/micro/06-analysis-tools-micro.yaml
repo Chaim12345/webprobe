@@ -1,0 +1,251 @@
+schema: webprobe-uat/v1
+suite: webprobe-desktop-micro-interactions
+source_files:
+  - app/src/tools.rs
+  - app/src/ui/views.rs
+  - app/src/ui/decoder.rs
+  - app/src/decoder_ops.rs
+  - app/src/analysis_ui.rs
+  - app/src/seq_bits.rs
+  - app/src/ui/views.rs
+  - app/src/ui/decoder.rs
+
+flows:
+  - id: sequencer.micro
+    title: Micro-interactions for Sequencer
+    entry: Sequencer tab
+    preconditions:
+      - Disposable project.
+      - At least one request whose response carries a token (Set-Cookie or form field).
+    cases:
+      - id: sequencer.micro.sub-tabs
+        status: not_run
+        actions:
+          - control: "Sub-tabs: Live capture / Manual load / Sequencer settings"
+            do: Click each sub-tab; verify content switches; return to Live capture.
+            expect: Each pane renders independently; state preserved per sub-tab.
+            risk: ui_only
+
+      - id: sequencer.micro.live-capture
+        status: not_run
+        actions:
+          - control: "Selected request table — Remove / Clear"
+            do: Send request from Proxy; select row; click Remove; re-send; click Clear.
+            expect: Table lists host + method/path; Remove deletes selection; Clear empties list and disables Start.
+            risk: temporary_project_write
+          - control: "Start live capture button"
+            do: With one selected fixture request, click Start live capture.
+            expect: Button becomes "Stop live capture (N tokens)"; requests repeat; token count increases.
+            risk: localhost_network
+          - control: "Stop live capture (N tokens) button"
+            do: After a few tokens, click Stop.
+            expect: Requests stop; tokens retained; button reverts to "Start live capture".
+            risk: localhost_network
+          - control: "Stop after N tokens (DragValue 100–20000)"
+            do: Set to 5; start capture; observe stop near 5.
+            expect: Capture ends near configured count; value clamped to range.
+            risk: localhost_network
+          - control: "Auto analyze checkbox"
+            do: Toggle ON during capture; toggle OFF.
+            expect: Results refresh live when ON; no auto-refresh when OFF.
+            risk: ui_only
+          - control: "Analyze now (N tokens) button"
+            do: Click after collecting tokens.
+            expect: Summary shows sample count, token length, pooled byte entropy; per-position report generated.
+            risk: ui_only
+          - control: "Clear tokens button"
+            do: Click Clear tokens.
+            expect: Tokens and stats cleared; selected request remains.
+            risk: temporary_project_write
+          - control: "Token location — Cookie dropdown"
+            do: Select Cookie; choose a cookie from dropdown.
+            expect: Dropdown lists cookie names from selected response.
+            risk: ui_only
+          - control: "Token location — Form field dropdown"
+            do: Select Form field; choose a field from dropdown.
+            expect: Dropdown lists form field names from selected response.
+            risk: ui_only
+          - control: "Token location — Custom location (regex with one capture group)"
+            do: Select Custom; enter regex with one group; click Configure.
+            expect: Regex accepted; status shows match or "no token found".
+            risk: ui_only
+          - control: "Sequencer settings — Ignore tokens whose length deviates by more than 5 characters"
+            do: Toggle; run capture with varied-length tokens.
+            expect: Deviant tokens excluded; status explains count.
+            risk: temporary_project_write
+
+      - id: sequencer.micro.manual-load
+        status: not_run
+        actions:
+          - control: "Manual token text box"
+            do: Paste newline-separated tokens.
+            expect: One token per line accepted; count stable.
+            risk: ui_only
+          - control: "Load ... (file path)"
+            do: Enter path to token file; click Load; also test missing path.
+            expect: Valid file appends; missing file shows error toast.
+            risk: temporary_project_write
+          - control: "Clear (manual)"
+            do: Click Clear.
+            expect: Text box empties; Analyze unavailable.
+            risk: temporary_project_write
+          - control: "Analyze now (manual)"
+            do: Click Analyze with weak and strong token sets.
+            expect: Low entropy reported as weak; results match visible count.
+            risk: ui_only
+
+      - id: sequencer.micro.results
+        status: not_run
+        actions:
+          - control: "Summary display (sample count, token length, entropy)"
+            do: Verify numbers match collected tokens.
+            expect: Values consistent with token set.
+            risk: ui_only
+          - control: "Character-level analysis table"
+            do: Scroll through per-position character distribution.
+            expect: Table shows position, character frequencies, entropy per position.
+            risk: ui_only
+          - control: "Bit-level analysis (if available)"
+            do: Inspect bit entropy display.
+            expect: Per-bit entropy shown.
+            risk: ui_only
+
+  - id: comparer.micro
+    title: Micro-interactions for Comparer
+    entry: Comparer tab
+    preconditions:
+      - Two different local fixture messages available.
+    cases:
+      - id: comparer.micro.item-panes
+        status: not_run
+        actions:
+          - control: "Item 1 / Item 2 — Select item 1: / Select item 2:"
+            do: Load two distinct messages; switch each selection.
+            expect: Length and Data columns correspond; sides independent (but currently share store — known bug).
+            risk: ui_only
+          - control: "Paste (per side)"
+            do: Paste 'test' into Item 1; verify Item 2 unchanged (expected) or also updated (current bug).
+            expect: Pasted text appears in that side only.
+            risk: ui_only
+          - control: "Load (per side)"
+            do: Load file into Item 1; test missing path.
+            expect: Valid file replaces that side; error doesn't affect other side.
+            risk: temporary_project_write
+          - control: "Remove / Clear (per side)"
+            do: Remove Item 1; Clear both.
+            expect: Remove affects only its side; Clear empties both.
+            risk: temporary_project_write
+
+      - id: comparer.micro.compare-actions
+        status: not_run
+        actions:
+          - control: "Compare ... Words / Bytes / Characters"
+            do: With two different items, click each compare mode.
+            expect: Comparison window opens in selected unit; differences counted.
+            risk: ui_only
+          - control: "Comparison window — key (Modified / Deleted / Added colors)"
+            do: Inspect each color against known edits.
+            expect: Colors match legend.
+            risk: ui_only
+          - control: "Comparison window — Text / Hex view toggle"
+            do: Click Hex toggle.
+            expect: Hex shows byte/ASCII columns; Text shows rendered.
+            risk: ui_only
+          - control: "Comparison window — Sync views checkbox"
+            do: Toggle Sync; scroll one pane.
+            expect: Both panes scroll together when ON; independently when OFF.
+            risk: ui_only
+          - control: "Comparison window — Export button"
+            do: Click Export; choose QA temp HTML path.
+            expect: HTML file with highlighted diff written.
+            risk: destructive_gated
+          - control: "Comparison window — Close / Escape"
+            do: Click X; press Escape.
+            expect: Window closes; returns to Comparer tab.
+            risk: ui_only
+
+  - id: decoder.micro
+    title: Micro-interactions for Decoder
+    entry: Decoder tab
+    cases:
+      - id: decoder.micro.input-area
+        status: not_run
+        actions:
+          - control: "Top input area — Text / Hex toggle"
+            do: Type text in Text mode; switch to Hex; enter hex bytes; switch back.
+            expect: Text mode edits chars; Hex mode accepts hex; invalid hex reported.
+            risk: ui_only
+          - control: "Stage stack — scroll"
+            do: Apply multiple operations; scroll stack.
+            expect: All stages visible; order preserved.
+            risk: ui_only
+
+      - id: decoder.micro.operations
+        status: not_run
+        actions:
+          - control: "Decode as... menu (URL, HTML, Base64, ASCII hex, Hex, Octal, Binary, Gzip)"
+            do: Apply each to suitable known values; verify output.
+            expect: Each produces documented result; Gzip on non-gzip shows error.
+            risk: ui_only
+          - control: "Encode as... menu (URL, HTML, Base64, ASCII hex, Hex, Octal, Binary, Gzip)"
+            do: Encode a value; decode result back.
+            expect: Round-trip to original.
+            risk: ui_only
+          - control: "Hash... menu (MD5, SHA-1, SHA-256, SHA-512, ROT13)"
+            do: Hash known string; verify against test vectors.
+            expect: Digests match; hashing is one-way (replaces stage).
+            risk: ui_only
+          - control: "Smart decode button"
+            do: Run on single-encoded, double-encoded, plain text.
+            expect: Recognized encodings unwrapped in order; unrecognized left intact.
+            risk: ui_only
+          - control: "Stage removal — remove intermediate / final stage"
+            do: Apply 3 operations; remove stage 2; verify stage 3 gone, stage 1 remains.
+            expect: Only chosen stage and dependents affected.
+            risk: temporary_project_write
+          - control: "Stage reset — clear all / new input"
+            do: Click clear or enter fresh input.
+            expect: Stack resets to single input stage.
+            risk: temporary_project_write
+
+  - id: search.micro
+    title: Micro-interactions for Search (across tools)
+    entry: View menu > Search or header Search icon
+    preconditions:
+      - Seeded Proxy history, at least one issue, one WebSocket message.
+    cases:
+      - id: search.micro.query
+        status: not_run
+        actions:
+          - control: "Query field — present string"
+            do: Search 'seed' (in history/request/response); verify hits.
+            expect: Matches listed with tool label, title, excerpt.
+            risk: ui_only
+          - control: 'Query field — absent string'
+            do: Search 'xyzzy'.
+            expect: '"no results yet"'
+            risk: ui_only
+          - control: "Case sensitive toggle"
+            do: Search 'SEED' with ON/OFF.
+            expect: ON = 0; OFF = matches.
+            risk: ui_only
+          - control: "Search all tools button (empty query)"
+            do: Click with empty field.
+            expect: No action or explains requirement.
+            risk: ui_only
+          - control: "Search all tools button (valid query)"
+            do: Click with 'seed'.
+            expect: Searches Proxy, Repeater, Scanner, WebSocket; UI responsive.
+            risk: ui_only
+
+      - id: search.micro.results
+        status: not_run
+        actions:
+          - control: "Result rows — tool label, title, excerpt"
+            do: Click several results; scroll long list.
+            expect: Labels correct; excerpts match source; selection doesn't alter source.
+            risk: ui_only
+          - control: "Large result set behavior"
+            do: Search common substring (e.g., 'HTTP').
+            expect: Results collected responsively; excerpts truncated clearly.
+            risk: ui_only

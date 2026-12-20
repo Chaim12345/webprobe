@@ -1,0 +1,28 @@
+{
+  "id": "bb2101ccd",
+  "name": "Recheck Clippy and BChecks",
+  "command": "cd '/root/Documents/Craft Anything/burpsuite/.worktrees/pr-merge-2026-11-19/app' && export WP_APP_DIR=\"$PWD\" && wp-queue fmt-check && wp-queue clippy -p webprobe-core --locked --all-targets -- -D warnings && wp-queue test -p webprobe-core --locked bcheck::",
+  "status": "completed",
+  "outputPath": ".pi/tasks/01a1f3e8-7cc0-766b-8ea9-ebf3cc7069ae-2508717/bb2101ccd.output",
+  "cwd": "/root/Documents/Craft Anything/burpsuite",
+  "startTime": 1795109084770,
+  "endTime": 1795109201996,
+  "exitCode": 0,
+  "signal": null,
+  "pid": 2691941,
+  "bytesWritten": 905,
+  "isAgent": false,
+  "surviveReload": false,
+  "notified": true,
+  "notifyOnCompletion": true,
+  "triggerOnCompletion": true,
+  "timeoutSeconds": 1800,
+  "shellPolicy": {
+    "policy": "inherit",
+    "executable": "/bin/zsh",
+    "argvPrefix": [
+      "-c"
+    ],
+    "dialect": "posix"
+  }
+}

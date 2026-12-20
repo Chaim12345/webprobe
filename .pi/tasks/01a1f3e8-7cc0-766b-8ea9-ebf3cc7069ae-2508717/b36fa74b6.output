@@ -1,0 +1,27 @@
+
+──────── wp-queue: cargo fmt --check (slot 1)
+exit:     0
+duration: 3s (2026-11-19T15:27:03Z -> 2026-11-19T15:27:06Z)
+log:      /tmp/wp-queue/20261119T152703Z-fmt-check.log
+────────
+
+──────── wp-queue: cargo check --workspace --all-targets --locked (slot 1)
+exit:     0
+duration: 191s (2026-11-19T15:27:06Z -> 2026-11-19T15:30:17Z)
+log:      /tmp/wp-queue/20261119T152706Z-check.log
+────────
+
+──────── wp-queue: cargo test --workspace --locked (slot 1)
+exit:     0
+duration: 515s (2026-11-19T15:30:17Z -> 2026-11-19T15:38:52Z)
+log:      /tmp/wp-queue/20261119T153017Z-test-workspace-locked.log
+tests:    ok total=136 passed=136 failed=0 ignored=0; ok total=5 passed=5 failed=0 ignored=0; ok total=675 passed=664 failed=0 ignored=11; ok total=12 passed=12 failed=0 ignored=0; ok total=86 passed=85 failed=0 ignored=1; ok total=0 passed=0 failed=0 ignored=0; ok total=0 passed=0 failed=0 ignored=0; ok total=0 passed=0 failed=0 ignored=0
+          test result: ok. 136 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.48s
+          test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+          test result: ok. 664 passed; 0 failed; 11 ignored; 0 measured; 0 filtered out; finished in 162.01s
+          test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+          test result: ok. 85 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 9.77s
+          test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+          test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+          test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+────────

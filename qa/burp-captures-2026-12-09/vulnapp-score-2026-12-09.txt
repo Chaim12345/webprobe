@@ -1,0 +1,4 @@
+issues 600; vulnerable endpoints 367: detected on path 101 (27%), row seen only elsewhere 53
+safe twins 321: false positives 5
+by class (class, detected):  {('other', False): 229, ('other', True): 76, ('dom', True): 18, ('dom', False): 33, ('stored', True): 7, ('stored', False): 4}
+rows never detected: 130 of 203

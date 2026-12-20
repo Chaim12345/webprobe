@@ -1,0 +1,327 @@
+{
+  "id": "ev_3b678fd438c63996a6e22597800a0210e39dfc9c58af47e098f0b1fcf4df3838",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zxzt",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public",
+      "final",
+      "enum"
+    ],
+    "annotations": [],
+    "entry": "burp/Zxzt.class",
+    "fields": [
+      {
+        "access": [
+          "public",
+          "static",
+          "final",
+          "enum"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zxzt;",
+        "name": "MARKDOWN_EDITOR_ENTER_PLAIN_TEXT_MODE",
+        "signature": null,
+        "type": "burp.Zxzt"
+      },
+      {
+        "access": [
+          "public",
+          "static",
+          "final",
+          "enum"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zxzt;",
+        "name": "MARKDOWN_EDITOR_EXIT_PLAIN_TEXT_MODE",
+        "signature": null,
+        "type": "burp.Zxzt"
+      },
+      {
+        "access": [
+          "public",
+          "static",
+          "final",
+          "enum"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zxzt;",
+        "name": "MARKDOWN_EDITOR_HEADING_CHANGED",
+        "signature": null,
+        "type": "burp.Zxzt"
+      },
+      {
+        "access": [
+          "public",
+          "static",
+          "final",
+          "enum"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zxzt;",
+        "name": "MARKDOWN_EDITOR_TOGGLE_BOLD",
+        "signature": null,
+        "type": "burp.Zxzt"
+      },
+      {
+        "access": [
+          "public",
+          "static",
+          "final",
+          "enum"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zxzt;",
+        "name": "MARKDOWN_EDITOR_TOGGLE_ITALIC",
+        "signature": null,
+        "type": "burp.Zxzt"
+      },
+      {
+        "access": [
+          "public",
+          "static",
+          "final",
+          "enum"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zxzt;",
+        "name": "MARKDOWN_EDITOR_TOGGLE_STRIKETHROUGH",
+        "signature": null,
+        "type": "burp.Zxzt"
+      },
+      {
+        "access": [
+          "public",
+          "static",
+          "final",
+          "enum"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zxzt;",
+        "name": "MARKDOWN_EDITOR_TOGGLE_BULLETED_LIST",
+        "signature": null,
+        "type": "burp.Zxzt"
+      },
+      {
+        "access": [
+          "public",
+          "static",
+          "final",
+          "enum"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zxzt;",
+        "name": "MARKDOWN_EDITOR_TOGGLE_NUMBERED_LIST",
+        "signature": null,
+        "type": "burp.Zxzt"
+      },
+      {
+        "access": [
+          "public",
+          "static",
+          "final",
+          "enum"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zxzt;",
+        "name": "MARKDOWN_EDITOR_CREATE_LINK",
+        "signature": null,
+        "type": "burp.Zxzt"
+      },
+      {
+        "access": [
+          "public",
+          "static",
+          "final",
+          "enum"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zxzt;",
+        "name": "MARKDOWN_EDITOR_EDIT_LINK",
+        "signature": null,
+        "type": "burp.Zxzt"
+      },
+      {
+        "access": [
+          "public",
+          "static",
+          "final",
+          "enum"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zxzt;",
+        "name": "MARKDOWN_EDITOR_DETACH",
+        "signature": null,
+        "type": "burp.Zxzt"
+      },
+      {
+        "access": [
+          "public",
+          "static",
+          "final",
+          "enum"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zxzt;",
+        "name": "MARKDOWN_EDITOR_REATTACH",
+        "signature": null,
+        "type": "burp.Zxzt"
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[Lburp/Zxzt;",
+        "name": "Zk",
+        "signature": null,
+        "type": "burp.Zxzt[]"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "net.portswigger.Zgy"
+    ],
+    "internal": "burp/Zxzt",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()[Lburp/Zxzt;",
+        "max_locals": 0,
+        "max_stack": 1,
+        "name": "values",
+        "signature": "public static burp.Zxzt[] values()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "static"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Lburp/Zxzt;",
+        "max_locals": 1,
+        "max_stack": 2,
+        "name": "valueOf",
+        "signature": "public static burp.Zxzt valueOf(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 7,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;I)V",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "<init>",
+        "signature": "private <init>(java.lang.String, int)",
+        "signature_attr": "()V",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 84,
+        "deprecated": false,
+        "descriptor": "()[Lburp/Zxzt;",
+        "max_locals": 0,
+        "max_stack": 4,
+        "name": "ZM",
+        "signature": "private static burp.Zxzt[] ZM()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 475,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 7,
+        "max_stack": 10,
+        "name": "<clinit>",
+        "signature": "static <clinit>()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zxzt",
+    "pseudo_java": null,
+    "signature": "Ljava/lang/Enum<Lburp/Zxzt;>;Lnet/portswigger/Zgy;",
+    "source_file": null,
+    "superclass": "java.lang.Enum",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zxzt (Java 21) extends java.lang.Enum: 13 fields, 5 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zxzt"
+    }
+  ],
+  "links": []
+}

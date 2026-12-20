@@ -1,0 +1,262 @@
+{
+  "id": "ev_35e5e5b48f595808206c79efab51d57b91639fdc3d1c27e0ab73767606e6c2e2",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zflq",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zflq.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zsa9;",
+        "name": "ZD",
+        "signature": null,
+        "type": "burp.Zsa9"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zm5z;",
+        "name": "ZX",
+        "signature": null,
+        "type": "burp.Zm5z"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zi0z;",
+        "name": "ZW",
+        "signature": null,
+        "type": "burp.Zi0z"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zmqt;",
+        "name": "Zt",
+        "signature": null,
+        "type": "burp.Zmqt"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.collaborator.Interaction"
+    ],
+    "internal": "burp/Zflq",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [],
+        "code_bytes": 26,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zsa9;Lburp/Zm5z;Lburp/Zi0z;Lburp/Zmqt;)V",
+        "max_locals": 5,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "<init>(burp.Zsa9, burp.Zm5z, burp.Zi0z, burp.Zmqt)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 9,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/collaborator/InteractionId;",
+        "max_locals": 1,
+        "max_stack": 3,
+        "name": "id",
+        "signature": "public burp.api.montoya.collaborator.InteractionId id()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 13,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/collaborator/InteractionType;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "type",
+        "signature": "public burp.api.montoya.collaborator.InteractionType type()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 13,
+        "deprecated": false,
+        "descriptor": "()Ljava/time/ZonedDateTime;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "timeStamp",
+        "signature": "public java.time.ZonedDateTime timeStamp()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 23,
+        "deprecated": false,
+        "descriptor": "()Ljava/net/InetAddress;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "clientIp",
+        "signature": "public java.net.InetAddress clientIp()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()I",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "clientPort",
+        "signature": "public int clientPort()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 35,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Optional;",
+        "max_locals": 2,
+        "max_stack": 4,
+        "name": "dnsDetails",
+        "signature": "public java.util.Optional dnsDetails()",
+        "signature_attr": "()Ljava/util/Optional<Lburp/api/montoya/collaborator/DnsDetails;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 35,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Optional;",
+        "max_locals": 2,
+        "max_stack": 4,
+        "name": "httpDetails",
+        "signature": "public java.util.Optional httpDetails()",
+        "signature_attr": "()Ljava/util/Optional<Lburp/api/montoya/collaborator/HttpDetails;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 35,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Optional;",
+        "max_locals": 2,
+        "max_stack": 4,
+        "name": "smtpDetails",
+        "signature": "public java.util.Optional smtpDetails()",
+        "signature_attr": "()Ljava/util/Optional<Lburp/api/montoya/collaborator/SmtpDetails;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 4,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Optional;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "customData",
+        "signature": "public java.util.Optional customData()",
+        "signature_attr": "()Ljava/util/Optional<Ljava/lang/String;>;",
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zflq",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zflq (Java 21) extends Object: 4 fields, 10 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zflq"
+    }
+  ],
+  "links": []
+}

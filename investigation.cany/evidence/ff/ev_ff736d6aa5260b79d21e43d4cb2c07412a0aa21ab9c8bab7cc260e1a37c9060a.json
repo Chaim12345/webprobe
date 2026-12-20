@@ -1,0 +1,98 @@
+{
+  "id": "ev_ff736d6aa5260b79d21e43d4cb2c07412a0aa21ab9c8bab7cc260e1a37c9060a",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_method_show",
+  "params": {
+    "class_name": "burp.Zc6a",
+    "decompile": false,
+    "descriptor": null,
+    "limit": 5,
+    "method_name": "ZH",
+    "offset": 0,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public",
+      "static"
+    ],
+    "class": "burp.Zc6a",
+    "descriptor": "(BIII)D",
+    "entry": "burp/Zc6a.class",
+    "exception_table": [],
+    "instructions": [
+      {
+        "len": 3,
+        "offset": "0000",
+        "opcode": "0xb8",
+        "text": "invokestatic burp.Zp2s.Zx()[Ljava/lang/String;"
+      },
+      {
+        "len": 2,
+        "offset": "0003",
+        "opcode": "0x3a",
+        "text": "astore 4"
+      },
+      {
+        "len": 1,
+        "offset": "0005",
+        "opcode": "0x1c",
+        "text": "iload_2"
+      },
+      {
+        "len": 3,
+        "offset": "0006",
+        "opcode": "0xb2",
+        "text": "getstatic burp.Zsge.Ze:int[]"
+      },
+      {
+        "len": 1,
+        "offset": "0009",
+        "opcode": "0x03",
+        "text": "iconst_0"
+      }
+    ],
+    "instructions_total": 214,
+    "listing": "0000: invokestatic burp.Zp2s.Zx()[Ljava/lang/String;\n0003: astore 4\n0005: iload_2\n0006: getstatic burp.Zsge.Ze:int[]\n0009: iconst_0",
+    "max_locals": 16,
+    "max_stack": 8,
+    "method": "burp.Zc6a.ZH(BIII)D",
+    "overloads": [
+      "(BIII)D"
+    ],
+    "pseudo_java": null,
+    "signature": "public static double ZH(byte, int, int, int)",
+    "throws": []
+  },
+  "summary": "burp.Zc6a.ZH(BIII)D (burp/Zc6a.class): 214 instructions.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "partial",
+    "examined": 5,
+    "total": 214,
+    "next_offset": 5
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "method",
+      "value": "burp.Zc6a.ZH(BIII)D"
+    }
+  ],
+  "links": []
+}

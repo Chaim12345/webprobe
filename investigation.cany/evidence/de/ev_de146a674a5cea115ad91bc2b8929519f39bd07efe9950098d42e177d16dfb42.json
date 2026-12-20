@@ -1,0 +1,230 @@
+{
+  "id": "ev_de146a674a5cea115ad91bc2b8929519f39bd07efe9950098d42e177d16dfb42",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zfij",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zfij.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/api/montoya/scanner/Scanner;",
+        "name": "Zh",
+        "signature": null,
+        "type": "burp.api.montoya.scanner.Scanner"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.scanner.Scanner"
+    ],
+    "internal": "burp/Zfij",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 66,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zx1z;Lburp/Zm5z;Lburp/Zfiw;Lburp/Zu89;Lburp/Zgjx;Lburp/Zr9w;Lburp/Zwcn;Lburp/Zgi6;Lburp/Zrmc;Lburp/Zhz9;Lburp/Zc5e;Lburp/Zsq4;Lburp/Zi0z;Lburp/api/montoya/scanner/bchecks/BChecks;Lburp/Zmqt;Lburp/Zgz9;)V",
+        "max_locals": 17,
+        "max_stack": 18,
+        "name": "<init>",
+        "signature": "public <init>(burp.Zx1z, burp.Zm5z, burp.Zfiw, burp.Zu89, burp.Zgjx, burp.Zr9w, burp.Zwcn, burp.Zgi6, burp.Zrmc, burp.Zhz9, burp.Zc5e, burp.Zsq4, burp.Zi0z, burp.api.montoya.scanner.bchecks.BChecks, burp.Zmqt, burp.Zgz9)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 11,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/scanner/audit/AuditIssueHandler;)Lburp/api/montoya/core/Registration;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "registerAuditIssueHandler",
+        "signature": "public burp.api.montoya.core.Registration registerAuditIssueHandler(burp.api.montoya.scanner.audit.AuditIssueHandler)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 11,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/scanner/ScanCheck;)Lburp/api/montoya/core/Registration;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "registerScanCheck",
+        "signature": "public burp.api.montoya.core.Registration registerScanCheck(burp.api.montoya.scanner.ScanCheck)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/scanner/scancheck/ActiveScanCheck;Lburp/api/montoya/scanner/scancheck/ScanCheckType;)Lburp/api/montoya/core/Registration;",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "registerActiveScanCheck",
+        "signature": "public burp.api.montoya.core.Registration registerActiveScanCheck(burp.api.montoya.scanner.scancheck.ActiveScanCheck, burp.api.montoya.scanner.scancheck.ScanCheckType)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/scanner/scancheck/PassiveScanCheck;Lburp/api/montoya/scanner/scancheck/ScanCheckType;)Lburp/api/montoya/core/Registration;",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "registerPassiveScanCheck",
+        "signature": "public burp.api.montoya.core.Registration registerPassiveScanCheck(burp.api.montoya.scanner.scancheck.PassiveScanCheck, burp.api.montoya.scanner.scancheck.ScanCheckType)",
+        "signature_attr": null,
+        "throws": [
+          "java/lang/IllegalArgumentException"
+        ],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 11,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/scanner/audit/insertionpoint/AuditInsertionPointProvider;)Lburp/api/montoya/core/Registration;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "registerInsertionPointProvider",
+        "signature": "public burp.api.montoya.core.Registration registerInsertionPointProvider(burp.api.montoya.scanner.audit.insertionpoint.AuditInsertionPointProvider)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 11,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/scanner/CrawlConfiguration;)Lburp/api/montoya/scanner/Crawl;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "startCrawl",
+        "signature": "public burp.api.montoya.scanner.Crawl startCrawl(burp.api.montoya.scanner.CrawlConfiguration)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 11,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/scanner/AuditConfiguration;)Lburp/api/montoya/scanner/audit/Audit;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "startAudit",
+        "signature": "public burp.api.montoya.scanner.audit.Audit startAudit(burp.api.montoya.scanner.AuditConfiguration)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 13,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/List;Lburp/api/montoya/scanner/ReportFormat;Ljava/nio/file/Path;)V",
+        "max_locals": 4,
+        "max_stack": 4,
+        "name": "generateReport",
+        "signature": "public void generateReport(java.util.List, burp.api.montoya.scanner.ReportFormat, java.nio.file.Path)",
+        "signature_attr": "(Ljava/util/List<Lburp/api/montoya/scanner/audit/issues/AuditIssue;>;Lburp/api/montoya/scanner/ReportFormat;Ljava/nio/file/Path;)V",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/scanner/bchecks/BChecks;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "bChecks",
+        "signature": "public burp.api.montoya.scanner.bchecks.BChecks bChecks()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zfij",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zfij (Java 21) extends Object: 1 fields, 10 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zfij"
+    }
+  ],
+  "links": []
+}

@@ -1,0 +1,53 @@
+{
+  "id": "ev_a19f1f90a6bb35564e330657be93b2351053c1d478f10edac22c04a2ae9cb05c",
+  "subject": {
+    "kind": "text",
+    "sha256": "e9befe83f199064c37c18f2c6a6fef4409fabd6381da8ca34f010a69d19a5537",
+    "name": "Corpus989.java"
+  },
+  "operation": "core_text_read",
+  "params": {
+    "limit": 200,
+    "offset": 0,
+    "path": "/root/Documents/Craft Anything/burpsuite/qa/burp-captures-2026-12-09/Corpus989.java"
+  },
+  "result": {
+    "cut_lines": [],
+    "encoding": "utf8",
+    "file_size": 1105,
+    "lines": 35,
+    "more": false,
+    "offset": 0,
+    "path": "/root/Documents/Craft Anything/burpsuite/qa/burp-captures-2026-12-09/Corpus989.java",
+    "replaced_sequences": 0,
+    "text": "package burp;\n\nimport burp.api.montoya.BurpExtension;\nimport burp.api.montoya.MontoyaApi;\nimport burp.api.montoya.core.ByteArray;\n\n/** #989: load byte-compare pairs into Burp's Comparer, in order a1, b1, a2, b2, ... */\npublic class Corpus989 implements BurpExtension {\n    static final String[][] PAIRS = {\n            {\"abc\", \"abd\"},\n            {\"abc\", \"xbc\"},\n            {\"gamma\", \"delta\"},\n            {\"case=gamma&org=gamma\", \"case=delta&org=delta\"},\n            {\"abcdef\", \"abXYef\"},\n            {\"abc\", \"abxc\"},\n            {\"abxc\", \"abc\"},\n            {\"hello world\", \"hello there world\"},\n            {\"aaaa\", \"bbbb\"},\n            {\"abc\", \"abcdef\"},\n            {\"abcdef\", \"abc\"},\n            {\"ab\", \"ba\"},\n            {\"same\", \"same\"},\n            {\"12345\", \"1x3y5\"},\n            {\"abcd\", \"abXYZd\"},\n            {\"abXYZd\", \"abcd\"}\n    };\n\n    @Override\n    public void initialize(MontoyaApi api) {\n        api.extension().setName(\"corpus989\");\n        for (String[] p : PAIRS) {\n            api.comparer().sendToComparer(ByteArray.byteArray(p[0]), ByteArray.byteArray(p[1]));\n        }\n    }\n}\n",
+    "total_lines": 35
+  },
+  "summary": "Corpus989.java: lines 1–35 of 35 (UTF-8).",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [
+    {
+      "code": "text_as_stored",
+      "message": "The file is read as text as it is stored: nothing is run, rendered or formatted, and text a program builds or downloads while it runs isn't here."
+    }
+  ],
+  "coverage": {
+    "status": "complete",
+    "examined": 35,
+    "total": 35
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/Documents/Craft Anything/burpsuite/qa/burp-captures-2026-12-09/Corpus989.java"
+    }
+  ],
+  "links": []
+}

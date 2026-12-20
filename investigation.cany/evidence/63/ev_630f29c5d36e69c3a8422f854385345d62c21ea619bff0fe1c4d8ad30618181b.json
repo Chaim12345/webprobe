@@ -1,0 +1,223 @@
+{
+  "id": "ev_630f29c5d36e69c3a8422f854385345d62c21ea619bff0fe1c4d8ad30618181b",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zeyk",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [],
+    "annotations": [],
+    "entry": "burp/Zeyk.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Ljava/util/function/Supplier;",
+        "name": "Zo",
+        "signature": "Ljava/util/function/Supplier<Ljava/lang/String;>;",
+        "type": "java.util.function.Supplier"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Ljava/util/function/Consumer;",
+        "name": "Zy",
+        "signature": "Ljava/util/function/Consumer<Ljava/lang/String;>;",
+        "type": "java.util.function.Consumer"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.core.Annotations"
+    ],
+    "internal": "burp/Zeyk",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/function/Supplier;Ljava/util/function/Consumer;)V",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "public <init>(java.util.function.Supplier, java.util.function.Consumer)",
+        "signature_attr": "(Ljava/util/function/Supplier<Ljava/lang/String;>;Ljava/util/function/Consumer<Ljava/lang/String;>;)V",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 13,
+        "deprecated": false,
+        "descriptor": "()Ljava/lang/String;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "notes",
+        "signature": "public java.lang.String notes()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 30,
+        "deprecated": false,
+        "descriptor": "()Z",
+        "max_locals": 2,
+        "max_stack": 1,
+        "name": "hasNotes",
+        "signature": "public boolean hasNotes()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 2,
+        "deprecated": false,
+        "descriptor": "()Z",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "hasHighlightColor",
+        "signature": "public boolean hasHighlightColor()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 11,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "setNotes",
+        "signature": "public void setNotes(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 2,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/core/HighlightColor;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "highlightColor",
+        "signature": "public burp.api.montoya.core.HighlightColor highlightColor()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 1,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/core/HighlightColor;)V",
+        "max_locals": 2,
+        "max_stack": 0,
+        "name": "setHighlightColor",
+        "signature": "public void setHighlightColor(burp.api.montoya.core.HighlightColor)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 16,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Lburp/api/montoya/core/Annotations;",
+        "max_locals": 2,
+        "max_stack": 1,
+        "name": "withNotes",
+        "signature": "public burp.api.montoya.core.Annotations withNotes(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/core/HighlightColor;)Lburp/api/montoya/core/Annotations;",
+        "max_locals": 2,
+        "max_stack": 1,
+        "name": "withHighlightColor",
+        "signature": "public burp.api.montoya.core.Annotations withHighlightColor(burp.api.montoya.core.HighlightColor)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zeyk",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zeyk (Java 21) extends Object: 2 fields, 9 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zeyk"
+    }
+  ],
+  "links": []
+}

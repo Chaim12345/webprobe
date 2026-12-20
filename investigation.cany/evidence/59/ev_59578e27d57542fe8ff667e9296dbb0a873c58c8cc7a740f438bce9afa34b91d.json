@@ -1,0 +1,1439 @@
+{
+  "id": "ev_59578e27d57542fe8ff667e9296dbb0a873c58c8cc7a740f438bce9afa34b91d",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zwk_",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zwk_.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zcg7;",
+        "name": "ZU",
+        "signature": null,
+        "type": "burp.Zcg7"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zfiw;",
+        "name": "Zn",
+        "signature": null,
+        "type": "burp.Zfiw"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zu89;",
+        "name": "Zh",
+        "signature": null,
+        "type": "burp.Zu89"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zu89;",
+        "name": "ZY",
+        "signature": null,
+        "type": "burp.Zu89"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Ziku;",
+        "name": "ZX",
+        "signature": null,
+        "type": "burp.Ziku"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zpbk;",
+        "name": "Zf",
+        "signature": null,
+        "type": "burp.Zpbk"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zm41;",
+        "name": "ZD",
+        "signature": null,
+        "type": "burp.Zm41"
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[Ljava/lang/String;",
+        "name": "a",
+        "signature": null,
+        "type": "java.lang.String[]"
+      },
+      {
+        "access": [
+          "private",
+          "static",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "[Ljava/lang/String;",
+        "name": "b",
+        "signature": null,
+        "type": "java.lang.String[]"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.persistence.PersistedObject",
+      "burp.Proxyable"
+    ],
+    "internal": "burp/Zwk_",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 44,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zcg7;Lburp/Zfiw;Lburp/Zu89;Lburp/Zu89;Lburp/Ziku;Lburp/Zpbk;Lburp/Zm41;)V",
+        "max_locals": 8,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "public <init>(burp.Zcg7, burp.Zfiw, burp.Zu89, burp.Zu89, burp.Ziku, burp.Zpbk, burp.Zm41)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 11,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Ljava/lang/Boolean;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "getBoolean",
+        "signature": "public java.lang.Boolean getBoolean(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Z)V",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "setBoolean",
+        "signature": "public void setBoolean(java.lang.String, boolean)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "deleteBoolean",
+        "signature": "public void deleteBoolean(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Set;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "booleanKeys",
+        "signature": "public java.util.Set booleanKeys()",
+        "signature_attr": "()Ljava/util/Set<Ljava/lang/String;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 32,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Lburp/api/montoya/persistence/PersistedList;",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "getBooleanList",
+        "signature": "public burp.api.montoya.persistence.PersistedList getBooleanList(java.lang.String)",
+        "signature_attr": "(Ljava/lang/String;)Lburp/api/montoya/persistence/PersistedList<Ljava/lang/Boolean;>;",
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 115,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Lburp/api/montoya/persistence/PersistedList;)V",
+        "max_locals": 7,
+        "max_stack": 4,
+        "name": "setBooleanList",
+        "signature": "public void setBooleanList(java.lang.String, burp.api.montoya.persistence.PersistedList)",
+        "signature_attr": "(Ljava/lang/String;Lburp/api/montoya/persistence/PersistedList<Ljava/lang/Boolean;>;)V",
+        "throws": [],
+        "try_blocks": 3
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "deleteBooleanList",
+        "signature": "public void deleteBooleanList(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Set;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "booleanListKeys",
+        "signature": "public java.util.Set booleanListKeys()",
+        "signature_attr": "()Ljava/util/Set<Ljava/lang/String;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 11,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Ljava/lang/Byte;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "getByte",
+        "signature": "public java.lang.Byte getByte(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;B)V",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "setByte",
+        "signature": "public void setByte(java.lang.String, byte)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "deleteByte",
+        "signature": "public void deleteByte(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Set;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "byteKeys",
+        "signature": "public java.util.Set byteKeys()",
+        "signature_attr": "()Ljava/util/Set<Ljava/lang/String;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 20,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Lburp/api/montoya/core/ByteArray;",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "getByteArray",
+        "signature": "public burp.api.montoya.core.ByteArray getByteArray(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 38,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Lburp/api/montoya/core/ByteArray;)V",
+        "max_locals": 3,
+        "max_stack": 4,
+        "name": "setByteArray",
+        "signature": "public void setByteArray(java.lang.String, burp.api.montoya.core.ByteArray)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "deleteByteArray",
+        "signature": "public void deleteByteArray(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Set;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "byteArrayKeys",
+        "signature": "public java.util.Set byteArrayKeys()",
+        "signature_attr": "()Ljava/util/Set<Ljava/lang/String;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 40,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Lburp/api/montoya/persistence/PersistedList;",
+        "max_locals": 3,
+        "max_stack": 5,
+        "name": "getByteArrayList",
+        "signature": "public burp.api.montoya.persistence.PersistedList getByteArrayList(java.lang.String)",
+        "signature_attr": "(Ljava/lang/String;)Lburp/api/montoya/persistence/PersistedList<Lburp/api/montoya/core/ByteArray;>;",
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 115,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Lburp/api/montoya/persistence/PersistedList;)V",
+        "max_locals": 7,
+        "max_stack": 4,
+        "name": "setByteArrayList",
+        "signature": "public void setByteArrayList(java.lang.String, burp.api.montoya.persistence.PersistedList)",
+        "signature_attr": "(Ljava/lang/String;Lburp/api/montoya/persistence/PersistedList<Lburp/api/montoya/core/ByteArray;>;)V",
+        "throws": [],
+        "try_blocks": 3
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "deleteByteArrayList",
+        "signature": "public void deleteByteArrayList(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Set;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "byteArrayListKeys",
+        "signature": "public java.util.Set byteArrayListKeys()",
+        "signature_attr": "()Ljava/util/Set<Ljava/lang/String;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 11,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Ljava/lang/Short;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "getShort",
+        "signature": "public java.lang.Short getShort(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;S)V",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "setShort",
+        "signature": "public void setShort(java.lang.String, short)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "deleteShort",
+        "signature": "public void deleteShort(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Set;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "shortKeys",
+        "signature": "public java.util.Set shortKeys()",
+        "signature_attr": "()Ljava/util/Set<Ljava/lang/String;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 32,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Lburp/api/montoya/persistence/PersistedList;",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "getShortList",
+        "signature": "public burp.api.montoya.persistence.PersistedList getShortList(java.lang.String)",
+        "signature_attr": "(Ljava/lang/String;)Lburp/api/montoya/persistence/PersistedList<Ljava/lang/Short;>;",
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 115,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Lburp/api/montoya/persistence/PersistedList;)V",
+        "max_locals": 7,
+        "max_stack": 4,
+        "name": "setShortList",
+        "signature": "public void setShortList(java.lang.String, burp.api.montoya.persistence.PersistedList)",
+        "signature_attr": "(Ljava/lang/String;Lburp/api/montoya/persistence/PersistedList<Ljava/lang/Short;>;)V",
+        "throws": [],
+        "try_blocks": 3
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "deleteShortList",
+        "signature": "public void deleteShortList(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Set;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "shortListKeys",
+        "signature": "public java.util.Set shortListKeys()",
+        "signature_attr": "()Ljava/util/Set<Ljava/lang/String;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 11,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Ljava/lang/Integer;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "getInteger",
+        "signature": "public java.lang.Integer getInteger(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;I)V",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "setInteger",
+        "signature": "public void setInteger(java.lang.String, int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "deleteInteger",
+        "signature": "public void deleteInteger(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Set;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "integerKeys",
+        "signature": "public java.util.Set integerKeys()",
+        "signature_attr": "()Ljava/util/Set<Ljava/lang/String;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 32,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Lburp/api/montoya/persistence/PersistedList;",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "getIntegerList",
+        "signature": "public burp.api.montoya.persistence.PersistedList getIntegerList(java.lang.String)",
+        "signature_attr": "(Ljava/lang/String;)Lburp/api/montoya/persistence/PersistedList<Ljava/lang/Integer;>;",
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 115,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Lburp/api/montoya/persistence/PersistedList;)V",
+        "max_locals": 7,
+        "max_stack": 4,
+        "name": "setIntegerList",
+        "signature": "public void setIntegerList(java.lang.String, burp.api.montoya.persistence.PersistedList)",
+        "signature_attr": "(Ljava/lang/String;Lburp/api/montoya/persistence/PersistedList<Ljava/lang/Integer;>;)V",
+        "throws": [],
+        "try_blocks": 3
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "deleteIntegerList",
+        "signature": "public void deleteIntegerList(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Set;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "integerListKeys",
+        "signature": "public java.util.Set integerListKeys()",
+        "signature_attr": "()Ljava/util/Set<Ljava/lang/String;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 11,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Ljava/lang/Long;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "getLong",
+        "signature": "public java.lang.Long getLong(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;J)V",
+        "max_locals": 4,
+        "max_stack": 4,
+        "name": "setLong",
+        "signature": "public void setLong(java.lang.String, long)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "deleteLong",
+        "signature": "public void deleteLong(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Set;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "longKeys",
+        "signature": "public java.util.Set longKeys()",
+        "signature_attr": "()Ljava/util/Set<Ljava/lang/String;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 32,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Lburp/api/montoya/persistence/PersistedList;",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "getLongList",
+        "signature": "public burp.api.montoya.persistence.PersistedList getLongList(java.lang.String)",
+        "signature_attr": "(Ljava/lang/String;)Lburp/api/montoya/persistence/PersistedList<Ljava/lang/Long;>;",
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 115,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Lburp/api/montoya/persistence/PersistedList;)V",
+        "max_locals": 7,
+        "max_stack": 4,
+        "name": "setLongList",
+        "signature": "public void setLongList(java.lang.String, burp.api.montoya.persistence.PersistedList)",
+        "signature_attr": "(Ljava/lang/String;Lburp/api/montoya/persistence/PersistedList<Ljava/lang/Long;>;)V",
+        "throws": [],
+        "try_blocks": 3
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "deleteLongList",
+        "signature": "public void deleteLongList(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Set;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "longListKeys",
+        "signature": "public java.util.Set longListKeys()",
+        "signature_attr": "()Ljava/util/Set<Ljava/lang/String;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 30,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Ljava/lang/String;",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "getString",
+        "signature": "public java.lang.String getString(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 33,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Ljava/lang/String;)V",
+        "max_locals": 3,
+        "max_stack": 4,
+        "name": "setString",
+        "signature": "public void setString(java.lang.String, java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "deleteString",
+        "signature": "public void deleteString(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Set;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "stringKeys",
+        "signature": "public java.util.Set stringKeys()",
+        "signature_attr": "()Ljava/util/Set<Ljava/lang/String;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 36,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Lburp/api/montoya/persistence/PersistedList;",
+        "max_locals": 3,
+        "max_stack": 4,
+        "name": "getStringList",
+        "signature": "public burp.api.montoya.persistence.PersistedList getStringList(java.lang.String)",
+        "signature_attr": "(Ljava/lang/String;)Lburp/api/montoya/persistence/PersistedList<Ljava/lang/String;>;",
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 115,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Lburp/api/montoya/persistence/PersistedList;)V",
+        "max_locals": 7,
+        "max_stack": 4,
+        "name": "setStringList",
+        "signature": "public void setStringList(java.lang.String, burp.api.montoya.persistence.PersistedList)",
+        "signature_attr": "(Ljava/lang/String;Lburp/api/montoya/persistence/PersistedList<Ljava/lang/String;>;)V",
+        "throws": [],
+        "try_blocks": 3
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "deleteStringList",
+        "signature": "public void deleteStringList(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Set;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "stringListKeys",
+        "signature": "public java.util.Set stringListKeys()",
+        "signature_attr": "()Ljava/util/Set<Ljava/lang/String;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 32,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Lburp/api/montoya/http/message/requests/HttpRequest;",
+        "max_locals": 3,
+        "max_stack": 5,
+        "name": "getHttpRequest",
+        "signature": "public burp.api.montoya.http.message.requests.HttpRequest getHttpRequest(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 43,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Lburp/api/montoya/http/message/requests/HttpRequest;)V",
+        "max_locals": 4,
+        "max_stack": 3,
+        "name": "setHttpRequest",
+        "signature": "public void setHttpRequest(java.lang.String, burp.api.montoya.http.message.requests.HttpRequest)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "deleteHttpRequest",
+        "signature": "public void deleteHttpRequest(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Set;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "httpRequestKeys",
+        "signature": "public java.util.Set httpRequestKeys()",
+        "signature_attr": "()Ljava/util/Set<Ljava/lang/String;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 52,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Lburp/api/montoya/persistence/PersistedList;",
+        "max_locals": 3,
+        "max_stack": 8,
+        "name": "getHttpRequestList",
+        "signature": "public burp.api.montoya.persistence.PersistedList getHttpRequestList(java.lang.String)",
+        "signature_attr": "(Ljava/lang/String;)Lburp/api/montoya/persistence/PersistedList<Lburp/api/montoya/http/message/requests/HttpRequest;>;",
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 115,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Lburp/api/montoya/persistence/PersistedList;)V",
+        "max_locals": 7,
+        "max_stack": 4,
+        "name": "setHttpRequestList",
+        "signature": "public void setHttpRequestList(java.lang.String, burp.api.montoya.persistence.PersistedList)",
+        "signature_attr": "(Ljava/lang/String;Lburp/api/montoya/persistence/PersistedList<Lburp/api/montoya/http/message/requests/HttpRequest;>;)V",
+        "throws": [],
+        "try_blocks": 3
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "deleteHttpRequestList",
+        "signature": "public void deleteHttpRequestList(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Set;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "httpRequestListKeys",
+        "signature": "public java.util.Set httpRequestListKeys()",
+        "signature_attr": "()Ljava/util/Set<Ljava/lang/String;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 40,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Lburp/api/montoya/http/message/responses/HttpResponse;",
+        "max_locals": 3,
+        "max_stack": 4,
+        "name": "getHttpResponse",
+        "signature": "public burp.api.montoya.http.message.responses.HttpResponse getHttpResponse(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 19,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Lburp/api/montoya/http/message/responses/HttpResponse;)V",
+        "max_locals": 3,
+        "max_stack": 4,
+        "name": "setHttpResponse",
+        "signature": "public void setHttpResponse(java.lang.String, burp.api.montoya.http.message.responses.HttpResponse)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "deleteHttpResponse",
+        "signature": "public void deleteHttpResponse(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Set;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "httpResponseKeys",
+        "signature": "public java.util.Set httpResponseKeys()",
+        "signature_attr": "()Ljava/util/Set<Ljava/lang/String;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 48,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Lburp/api/montoya/persistence/PersistedList;",
+        "max_locals": 3,
+        "max_stack": 7,
+        "name": "getHttpResponseList",
+        "signature": "public burp.api.montoya.persistence.PersistedList getHttpResponseList(java.lang.String)",
+        "signature_attr": "(Ljava/lang/String;)Lburp/api/montoya/persistence/PersistedList<Lburp/api/montoya/http/message/responses/HttpResponse;>;",
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 115,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Lburp/api/montoya/persistence/PersistedList;)V",
+        "max_locals": 7,
+        "max_stack": 4,
+        "name": "setHttpResponseList",
+        "signature": "public void setHttpResponseList(java.lang.String, burp.api.montoya.persistence.PersistedList)",
+        "signature_attr": "(Ljava/lang/String;Lburp/api/montoya/persistence/PersistedList<Lburp/api/montoya/http/message/responses/HttpResponse;>;)V",
+        "throws": [],
+        "try_blocks": 3
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "deleteHttpResponseList",
+        "signature": "public void deleteHttpResponseList(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Set;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "httpResponseListKeys",
+        "signature": "public java.util.Set httpResponseListKeys()",
+        "signature_attr": "()Ljava/util/Set<Ljava/lang/String;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 48,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Lburp/api/montoya/http/message/HttpRequestResponse;",
+        "max_locals": 3,
+        "max_stack": 6,
+        "name": "getHttpRequestResponse",
+        "signature": "public burp.api.montoya.http.message.HttpRequestResponse getHttpRequestResponse(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 19,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Lburp/api/montoya/http/message/HttpRequestResponse;)V",
+        "max_locals": 3,
+        "max_stack": 4,
+        "name": "setHttpRequestResponse",
+        "signature": "public void setHttpRequestResponse(java.lang.String, burp.api.montoya.http.message.HttpRequestResponse)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "deleteHttpRequestResponse",
+        "signature": "public void deleteHttpRequestResponse(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Set;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "httpRequestResponseKeys",
+        "signature": "public java.util.Set httpRequestResponseKeys()",
+        "signature_attr": "()Ljava/util/Set<Ljava/lang/String;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 56,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Lburp/api/montoya/persistence/PersistedList;",
+        "max_locals": 3,
+        "max_stack": 9,
+        "name": "getHttpRequestResponseList",
+        "signature": "public burp.api.montoya.persistence.PersistedList getHttpRequestResponseList(java.lang.String)",
+        "signature_attr": "(Ljava/lang/String;)Lburp/api/montoya/persistence/PersistedList<Lburp/api/montoya/http/message/HttpRequestResponse;>;",
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 115,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Lburp/api/montoya/persistence/PersistedList;)V",
+        "max_locals": 7,
+        "max_stack": 4,
+        "name": "setHttpRequestResponseList",
+        "signature": "public void setHttpRequestResponseList(java.lang.String, burp.api.montoya.persistence.PersistedList)",
+        "signature_attr": "(Ljava/lang/String;Lburp/api/montoya/persistence/PersistedList<Lburp/api/montoya/http/message/HttpRequestResponse;>;)V",
+        "throws": [],
+        "try_blocks": 3
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "deleteHttpRequestResponseList",
+        "signature": "public void deleteHttpRequestResponseList(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Set;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "httpRequestResponseListKeys",
+        "signature": "public java.util.Set httpRequestResponseListKeys()",
+        "signature_attr": "()Ljava/util/Set<Ljava/lang/String;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 56,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)Lburp/api/montoya/persistence/PersistedObject;",
+        "max_locals": 3,
+        "max_stack": 9,
+        "name": "getChildObject",
+        "signature": "public burp.api.montoya.persistence.PersistedObject getChildObject(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 1
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 115,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Lburp/api/montoya/persistence/PersistedObject;)V",
+        "max_locals": 7,
+        "max_stack": 4,
+        "name": "setChildObject",
+        "signature": "public void setChildObject(java.lang.String, burp.api.montoya.persistence.PersistedObject)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 3
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;)V",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "deleteChildObject",
+        "signature": "public void deleteChildObject(java.lang.String)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Set;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "childObjectKeys",
+        "signature": "public java.util.Set childObjectKeys()",
+        "signature_attr": "()Ljava/util/Set<Ljava/lang/String;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 2,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/IllegalArgumentException;)Ljava/lang/IllegalArgumentException;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "a",
+        "signature": "private static java.lang.IllegalArgumentException a(java.lang.IllegalArgumentException)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "static"
+        ],
+        "code_bytes": 228,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 7,
+        "max_stack": 10,
+        "name": "<clinit>",
+        "signature": "static <clinit>()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private",
+          "static"
+        ],
+        "code_bytes": 2620,
+        "deprecated": false,
+        "descriptor": "(II)Ljava/lang/String;",
+        "max_locals": 9,
+        "max_stack": 5,
+        "name": "a",
+        "signature": "private static java.lang.String a(int, int)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zwk_",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zwk_ (Java 21) extends Object: 9 fields, 84 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zwk_"
+    }
+  ],
+  "links": []
+}

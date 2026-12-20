@@ -1,0 +1,29 @@
+{
+  "id": "b6d21c340",
+  "name": "Run strict core Clippy",
+  "command": "cd '/root/Documents/Craft Anything/burpsuite/.worktrees/pr-merge-2026-11-19/app' && export WP_APP_DIR=\"$PWD\" && wp-queue clippy -p webprobe-core --locked --all-targets -- -D warnings",
+  "status": "failed",
+  "outputPath": ".pi/tasks/01a1f3e8-7cc0-766b-8ea9-ebf3cc7069ae-2508717/b6d21c340.output",
+  "cwd": "/root/Documents/Craft Anything/burpsuite",
+  "startTime": 1795107140265,
+  "endTime": 1795107218654,
+  "exitCode": 101,
+  "signal": null,
+  "pid": 2677859,
+  "bytesWritten": 744,
+  "isAgent": false,
+  "surviveReload": false,
+  "error": "Exited with code 101",
+  "notified": true,
+  "notifyOnCompletion": true,
+  "triggerOnCompletion": true,
+  "timeoutSeconds": 1800,
+  "shellPolicy": {
+    "policy": "inherit",
+    "executable": "/bin/zsh",
+    "argvPrefix": [
+      "-c"
+    ],
+    "dialect": "posix"
+  }
+}

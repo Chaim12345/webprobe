@@ -1,0 +1,97 @@
+{
+  "id": "ev_55cc2a88317a8dcf808922e74965d03f69a94e8b8edb705bb421dcea50fa7f27",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_method_show",
+  "params": {
+    "class_name": "burp.Zbzm",
+    "decompile": false,
+    "descriptor": null,
+    "limit": 5,
+    "method_name": "ZX",
+    "offset": 0,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "static"
+    ],
+    "class": "burp.Zbzm",
+    "descriptor": "([B)D",
+    "entry": "burp/Zbzm.class",
+    "exception_table": [],
+    "instructions": [
+      {
+        "len": 3,
+        "offset": "0000",
+        "opcode": "0xb8",
+        "text": "invokestatic burp.Zg4y.Zv()Z"
+      },
+      {
+        "len": 3,
+        "offset": "0003",
+        "opcode": "0xbb",
+        "text": "new java.util.zip.Deflater"
+      },
+      {
+        "len": 1,
+        "offset": "0006",
+        "opcode": "0x59",
+        "text": "dup"
+      },
+      {
+        "len": 1,
+        "offset": "0007",
+        "opcode": "0x02",
+        "text": "iconst_m1"
+      },
+      {
+        "len": 1,
+        "offset": "0008",
+        "opcode": "0x03",
+        "text": "iconst_0"
+      }
+    ],
+    "instructions_total": 44,
+    "listing": "0000: invokestatic burp.Zg4y.Zv()Z\n0003: new java.util.zip.Deflater\n0006: dup\n0007: iconst_m1\n0008: iconst_0",
+    "max_locals": 5,
+    "max_stack": 5,
+    "method": "burp.Zbzm.ZX([B)D",
+    "overloads": [
+      "([B)D"
+    ],
+    "pseudo_java": null,
+    "signature": "static double ZX(byte[])",
+    "throws": []
+  },
+  "summary": "burp.Zbzm.ZX([B)D (burp/Zbzm.class): 44 instructions.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "partial",
+    "examined": 5,
+    "total": 44,
+    "next_offset": 5
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "method",
+      "value": "burp.Zbzm.ZX([B)D"
+    }
+  ],
+  "links": []
+}

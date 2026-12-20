@@ -1,0 +1,20 @@
+
+──────── wp-queue: cargo fmt --check (slot 1)
+exit:     0
+duration: 2s (2026-11-19T17:24:44Z -> 2026-11-19T17:24:46Z)
+log:      /tmp/wp-queue/20261119T172444Z-fmt-check.log
+────────
+
+──────── wp-queue: cargo clippy -p webprobe-core --locked --all-targets -- -D warnings (slot 1)
+exit:     0
+duration: 23s (2026-11-19T17:24:46Z -> 2026-11-19T17:25:09Z)
+log:      /tmp/wp-queue/20261119T172446Z-clippy.log
+────────
+
+──────── wp-queue: cargo test -p webprobe-core --locked bcheck:: (slot 1)
+exit:     0
+duration: 92s (2026-11-19T17:25:09Z -> 2026-11-19T17:26:41Z)
+log:      /tmp/wp-queue/20261119T172509Z-test-p-webprobe-core-locked-bcheck.log
+tests:    ok total=49 passed=49 failed=0 ignored=0
+          test result: ok. 49 passed; 0 failed; 0 ignored; 0 measured; 626 filtered out; finished in 6.03s
+────────

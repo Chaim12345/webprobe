@@ -1,0 +1,98 @@
+{
+  "id": "ev_1c4bd3368422b5801dcf0480b02a6f65f07e0861459387206670e6f07ec8b5d2",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_method_show",
+  "params": {
+    "class_name": "burp.Zp2s",
+    "decompile": false,
+    "descriptor": null,
+    "limit": 5,
+    "method_name": "ZI",
+    "offset": 0,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public",
+      "static"
+    ],
+    "class": "burp.Zp2s",
+    "descriptor": "(II)Ljava/util/Map;",
+    "entry": "burp/Zp2s.class",
+    "exception_table": [],
+    "instructions": [
+      {
+        "len": 1,
+        "offset": "0000",
+        "opcode": "0x1a",
+        "text": "iload_0"
+      },
+      {
+        "len": 1,
+        "offset": "0001",
+        "opcode": "0x1b",
+        "text": "iload_1"
+      },
+      {
+        "len": 1,
+        "offset": "0002",
+        "opcode": "0x6c",
+        "text": "idiv"
+      },
+      {
+        "len": 1,
+        "offset": "0003",
+        "opcode": "0x3e",
+        "text": "istore_3"
+      },
+      {
+        "len": 1,
+        "offset": "0004",
+        "opcode": "0x1d",
+        "text": "iload_3"
+      }
+    ],
+    "instructions_total": 80,
+    "listing": "0000: iload_0\n0001: iload_1\n0002: idiv\n0003: istore_3\n0004: iload_3",
+    "max_locals": 10,
+    "max_stack": 6,
+    "method": "burp.Zp2s.ZI(II)Ljava/util/Map;",
+    "overloads": [
+      "(II)Ljava/util/Map;"
+    ],
+    "pseudo_java": null,
+    "signature": "public static java.util.Map ZI(int, int)",
+    "throws": []
+  },
+  "summary": "burp.Zp2s.ZI(II)Ljava/util/Map; (burp/Zp2s.class): 80 instructions.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "partial",
+    "examined": 5,
+    "total": 80,
+    "next_offset": 5
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "method",
+      "value": "burp.Zp2s.ZI(II)Ljava/util/Map;"
+    }
+  ],
+  "links": []
+}

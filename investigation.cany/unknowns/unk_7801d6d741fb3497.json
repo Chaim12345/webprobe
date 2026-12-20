@@ -1,0 +1,18 @@
+{
+  "id": "unk_7801d6d741fb3497",
+  "revision": 2,
+  "question": "Sequencer: how does Burp compute its spectral, correlation and compression bit-level tests? WebProbe (support/src/seq_bits.rs) has only the four FIPS tests. The analysis is in burp.Zpix (build 51467), one very large method that the decompiler could not structure (bytecode only, compression at offset 1629 calls burp.Zbzm.ZX); Zbzm.ZX is (len - deflated_len)/len with java.util.zip.Deflater level 9, nowrap=false.",
+  "severity": "medium",
+  "domain": "sequencer",
+  "status": "resolved",
+  "probes": [
+    "Read the bytecode of burp.Zpix around the three tests in /root/burp-re/out/readable_strict/root/Zpix.java (offsets near 1629 for compression) or re-decompile that method with CFR",
+    "Tab names and help text: burp.Zr8b lines 856-886 and the Zhwe constructors near line 427",
+    "A port of the compression test must produce zlib's exact deflate sizes (flate2 with the zlib backend, not miniz), or its p-values will differ from Burp's"
+  ],
+  "evidence_for": [
+    "2026-12-07: Zrdz.java:47-53 lists fips monobit, fips poker, fips runs, (long runs), spectral, correlation, compression; Zbzm.java is the compression ratio helper"
+  ],
+  "evidence_against": [],
+  "resolution": "Implemented from published statistics, not from Burp code: support/src/seq_bits.rs runs the NIST SP 800-22 DFT (spectral) test, a pairwise autocorrelation-style correlation test with a corrected smallest p-value, and a zlib level 9 compression test, beside the four FIPS tests; unit tests cover a random column, a periodic column and copied positions. Checked 2026-12-09 on parity/2026-11-17."
+}

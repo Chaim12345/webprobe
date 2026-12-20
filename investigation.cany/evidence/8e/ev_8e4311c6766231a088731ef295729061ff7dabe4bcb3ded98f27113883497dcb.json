@@ -1,0 +1,53 @@
+{
+  "id": "ev_8e4311c6766231a088731ef295729061ff7dabe4bcb3ded98f27113883497dcb",
+  "subject": {
+    "kind": "text",
+    "sha256": "dff8056e9cc53210aeb7de90c43aea36829e32c3bd8248066a5a51e084c58021",
+    "name": "881-burp-unload-on-exit-observed.txt"
+  },
+  "operation": "core_text_read",
+  "params": {
+    "limit": 200,
+    "offset": 0,
+    "path": "/root/Documents/Craft Anything/burpsuite/qa/burp-captures-2026-12-09/881-burp-unload-on-exit-observed.txt"
+  },
+  "result": {
+    "cut_lines": [],
+    "encoding": "utf8",
+    "file_size": 898,
+    "lines": 11,
+    "more": false,
+    "offset": 0,
+    "path": "/root/Documents/Craft Anything/burpsuite/qa/burp-captures-2026-12-09/881-burp-unload-on-exit-observed.txt",
+    "replaced_sequences": 0,
+    "text": "#881: does Burp run extension unloading handlers when it exits? (observed 2026-12-09)\nBurp Suite Professional v2026.7.3, isolated profile (HOME=/var/tmp/m940-home), Xvfb :92, no network change.\nProbe: Unload881.java (own Montoya extension). initialize() writes loaded.txt; its registerUnloadingHandler writes unloaded.txt.\n\n1. SIGTERM to the Burp JVM after the extension loaded: loaded.txt written, unloaded.txt NOT written.\n2. Burp > Exit, then \"Yes\" in \"Exit Burp - This will close all Burp windows - are you sure you want to exit?\":\n   loaded.txt = \"loaded 1796815015930\", unloaded.txt = \"unloaded 1796815050391\"; the JVM exited.\n\nSo Burp runs unloading handlers on a user exit from its own UI, not on a signal. Extensions such as Reshaper that save\ntheir state only in the unloading handler keep it across a normal Burp exit. WebProbe's on_exit unload (goal/881-unload-on-exit)\nmatches case 2.\n",
+    "total_lines": 11
+  },
+  "summary": "881-burp-unload-on-exit-observed.txt: lines 1–11 of 11 (UTF-8).",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [
+    {
+      "code": "text_as_stored",
+      "message": "The file is read as text as it is stored: nothing is run, rendered or formatted, and text a program builds or downloads while it runs isn't here."
+    }
+  ],
+  "coverage": {
+    "status": "complete",
+    "examined": 11,
+    "total": 11
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/Documents/Craft Anything/burpsuite/qa/burp-captures-2026-12-09/881-burp-unload-on-exit-observed.txt"
+    }
+  ],
+  "links": []
+}

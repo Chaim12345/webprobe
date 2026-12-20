@@ -1,0 +1,219 @@
+{
+  "id": "ev_33b313abffa0e93371f1ccb5e5554249a7a1963bb1417ae3263057950e0f7e2e",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zwt5",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zwt5.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/api/montoya/ui/contextmenu/ContextMenuEvent;",
+        "name": "Zs",
+        "signature": null,
+        "type": "burp.api.montoya.ui.contextmenu.ContextMenuEvent"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zfiw;",
+        "name": "Zl",
+        "signature": null,
+        "type": "burp.Zfiw"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zbvw;",
+        "name": "Zr",
+        "signature": null,
+        "type": "burp.Zbvw"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "B",
+        "name": "Zg",
+        "signature": null,
+        "type": "byte"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.IContextMenuInvocation"
+    ],
+    "internal": "burp/Zwt5",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 26,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/ui/contextmenu/ContextMenuEvent;Lburp/Zfiw;Lburp/Zbvw;B)V",
+        "max_locals": 5,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "public <init>(burp.api.montoya.ui.contextmenu.ContextMenuEvent, burp.Zfiw, burp.Zbvw, byte)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Ljava/awt/event/InputEvent;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "getInputEvent",
+        "signature": "public java.awt.event.InputEvent getInputEvent()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 13,
+        "deprecated": false,
+        "descriptor": "()I",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "getToolFlag",
+        "signature": "public int getToolFlag()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()B",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "getInvocationContext",
+        "signature": "public byte getInvocationContext()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 127,
+        "deprecated": false,
+        "descriptor": "()[I",
+        "max_locals": 6,
+        "max_stack": 4,
+        "name": "getSelectionBounds",
+        "signature": "public int[] getSelectionBounds()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 172,
+        "deprecated": false,
+        "descriptor": "()[Lburp/IHttpRequestResponse;",
+        "max_locals": 5,
+        "max_stack": 6,
+        "name": "getSelectedMessages",
+        "signature": "public burp.IHttpRequestResponse[] getSelectedMessages()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 62,
+        "deprecated": false,
+        "descriptor": "()[Lburp/IScanIssue;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "getSelectedIssues",
+        "signature": "public burp.IScanIssue[] getSelectedIssues()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zwt5",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zwt5 (Java 21) extends Object: 4 fields, 7 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zwt5"
+    }
+  ],
+  "links": []
+}

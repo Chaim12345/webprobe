@@ -1,0 +1,121 @@
+{
+  "id": "ev_2a22beab4de72c9dc269c00dbf77991747ee46369e9c06683ed86bbc31a6b2c6",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zi5w",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [],
+    "annotations": [],
+    "entry": "burp/Zi5w.class",
+    "fields": [],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.collaborator.Collaborator"
+    ],
+    "internal": "burp/Zi5w",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()V",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "<init>",
+        "signature": "<init>()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 2,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/collaborator/CollaboratorClient;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "createClient",
+        "signature": "public burp.api.montoya.collaborator.CollaboratorClient createClient()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 2,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/collaborator/SecretKey;)Lburp/api/montoya/collaborator/CollaboratorClient;",
+        "max_locals": 2,
+        "max_stack": 1,
+        "name": "restoreClient",
+        "signature": "public burp.api.montoya.collaborator.CollaboratorClient restoreClient(burp.api.montoya.collaborator.SecretKey)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 2,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/collaborator/CollaboratorPayloadGenerator;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "defaultPayloadGenerator",
+        "signature": "public burp.api.montoya.collaborator.CollaboratorPayloadGenerator defaultPayloadGenerator()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zi5w",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zi5w (Java 21) extends Object: 0 fields, 4 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zi5w"
+    }
+  ],
+  "links": []
+}

@@ -1,0 +1,1008 @@
+{
+  "id": "ev_19fef52e33da232d31550848a1b9a76ea481b003ae8cadee84455609c93cbc7c",
+  "subject": {
+    "kind": "jar",
+    "sha256": "510bf1c87c766f09c3c20d3ef75e7a6978e60dd38346965dd4836ce64417becf",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_classes_find",
+  "params": {
+    "include_methods": true,
+    "limit": 40,
+    "offset": 0,
+    "path": "/opt/BurpSuite/burpsuite.jar",
+    "query": "encod"
+  },
+  "result": {
+    "classes": [
+      {
+        "access": [
+          "public",
+          "interface",
+          "abstract"
+        ],
+        "entry": "burp/IExtensionHelpers.class",
+        "fields": 0,
+        "interfaces": [],
+        "internal": "burp/IExtensionHelpers",
+        "matched_methods": [
+          {
+            "name": "urlEncode",
+            "signature": "public abstract java.lang.String urlEncode(java.lang.String)"
+          },
+          {
+            "name": "urlEncode",
+            "signature": "public abstract byte[] urlEncode(byte[])"
+          },
+          {
+            "name": "base64Encode",
+            "signature": "public abstract java.lang.String base64Encode(java.lang.String)"
+          },
+          {
+            "name": "base64Encode",
+            "signature": "public abstract java.lang.String base64Encode(byte[])"
+          }
+        ],
+        "methods": 29,
+        "name": "burp.IExtensionHelpers",
+        "superclass": "java.lang.Object"
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "entry": "burp/Z_nu.class",
+        "fields": 12,
+        "interfaces": [],
+        "internal": "burp/Z_nu",
+        "matched_methods": [
+          {
+            "name": "lambda$autoDetectPocEncoding$0",
+            "signature": "private static boolean lambda$autoDetectPocEncoding$0(burp.Zl4l)"
+          }
+        ],
+        "methods": 21,
+        "name": "burp.Z_nu",
+        "superclass": "java.lang.Object"
+      },
+      {
+        "access": [],
+        "entry": "burp/Zarx.class",
+        "fields": 1,
+        "interfaces": [
+          "burp.IExtensionHelpers"
+        ],
+        "internal": "burp/Zarx",
+        "matched_methods": [
+          {
+            "name": "urlEncode",
+            "signature": "public java.lang.String urlEncode(java.lang.String)"
+          },
+          {
+            "name": "urlEncode",
+            "signature": "public byte[] urlEncode(byte[])"
+          },
+          {
+            "name": "base64Encode",
+            "signature": "public java.lang.String base64Encode(java.lang.String)"
+          },
+          {
+            "name": "base64Encode",
+            "signature": "public java.lang.String base64Encode(byte[])"
+          }
+        ],
+        "methods": 31,
+        "name": "burp.Zarx",
+        "superclass": "java.lang.Object"
+      },
+      {
+        "access": [],
+        "entry": "burp/Zcrp.class",
+        "fields": 9,
+        "interfaces": [
+          "burp.Zfad"
+        ],
+        "internal": "burp/Zcrp",
+        "matched_methods": [
+          {
+            "name": "lambda$configureStripChunkedEncodingCheckbox$1",
+            "signature": "private void lambda$configureStripChunkedEncodingCheckbox$1(java.awt.event.ActionEvent)"
+          }
+        ],
+        "methods": 15,
+        "name": "burp.Zcrp",
+        "superclass": "burp.Zcaj"
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "entry": "burp/Zcum.class",
+        "fields": 11,
+        "interfaces": [
+          "burp.Zj4t"
+        ],
+        "internal": "burp/Zcum",
+        "matched_methods": [
+          {
+            "name": "lambda$convertUrlEncodedToJson$5",
+            "signature": "private static boolean lambda$convertUrlEncodedToJson$5(burp.Zl4l)"
+          },
+          {
+            "name": "lambda$convertMultipartToUrlEncoded$4",
+            "signature": "private static boolean lambda$convertMultipartToUrlEncoded$4(burp.Zl4l)"
+          }
+        ],
+        "methods": 29,
+        "name": "burp.Zcum",
+        "superclass": "java.lang.Object"
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "entry": "burp/Zda.class",
+        "fields": 3,
+        "interfaces": [
+          "burp.Zy9"
+        ],
+        "internal": "burp/Zda",
+        "matched_methods": [
+          {
+            "name": "lambda$reportBase64EncodedDataInParameterIssues$2",
+            "signature": "private static java.util.Collection lambda$reportBase64EncodedDataInParameterIssues$2(java.lang.String)"
+          }
+        ],
+        "methods": 16,
+        "name": "burp.Zda",
+        "superclass": "java.lang.Object"
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "entry": "burp/Zft4.class",
+        "fields": 3,
+        "interfaces": [],
+        "internal": "burp/Zft4",
+        "matched_methods": [
+          {
+            "name": "lambda$encode$1",
+            "signature": "private static java.lang.Object[] lambda$encode$1(int)"
+          },
+          {
+            "name": "lambda$encode$0",
+            "signature": "private static java.lang.Object lambda$encode$0(java.lang.Object)"
+          }
+        ],
+        "methods": 8,
+        "name": "burp.Zft4",
+        "superclass": "java.lang.Object"
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "entry": "burp/Zj15.class",
+        "fields": 4,
+        "interfaces": [],
+        "internal": "burp/Zj15",
+        "matched_methods": [
+          {
+            "name": "lambda$encode$1",
+            "signature": "private static java.lang.Object[] lambda$encode$1(int)"
+          },
+          {
+            "name": "lambda$encode$0",
+            "signature": "private static java.lang.Object lambda$encode$0(java.lang.Object)"
+          }
+        ],
+        "methods": 5,
+        "name": "burp.Zj15",
+        "superclass": "java.lang.Object"
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "entry": "burp/Zk35.class",
+        "fields": 3,
+        "interfaces": [
+          "burp.IExtensionHelpers"
+        ],
+        "internal": "burp/Zk35",
+        "matched_methods": [
+          {
+            "name": "urlEncode",
+            "signature": "public java.lang.String urlEncode(java.lang.String)"
+          },
+          {
+            "name": "urlEncode",
+            "signature": "public byte[] urlEncode(byte[])"
+          },
+          {
+            "name": "base64Encode",
+            "signature": "public java.lang.String base64Encode(java.lang.String)"
+          },
+          {
+            "name": "base64Encode",
+            "signature": "public java.lang.String base64Encode(byte[])"
+          }
+        ],
+        "methods": 32,
+        "name": "burp.Zk35",
+        "superclass": "java.lang.Object"
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "entry": "burp/Zk7r.class",
+        "fields": 1,
+        "interfaces": [
+          "burp.api.montoya.utilities.Base64Utils"
+        ],
+        "internal": "burp/Zk7r",
+        "matched_methods": [
+          {
+            "name": "encode",
+            "signature": "public varargs burp.api.montoya.core.ByteArray encode(burp.api.montoya.core.ByteArray, burp.api.montoya.utilities.Base64EncodingOptions[])"
+          },
+          {
+            "name": "encode",
+            "signature": "public varargs burp.api.montoya.core.ByteArray encode(java.lang.String, burp.api.montoya.utilities.Base64EncodingOptions[])"
+          },
+          {
+            "name": "encodeToString",
+            "signature": "public varargs java.lang.String encodeToString(burp.api.montoya.core.ByteArray, burp.api.montoya.utilities.Base64EncodingOptions[])"
+          },
+          {
+            "name": "encodeToString",
+            "signature": "public varargs java.lang.String encodeToString(java.lang.String, burp.api.montoya.utilities.Base64EncodingOptions[])"
+          }
+        ],
+        "methods": 9,
+        "name": "burp.Zk7r",
+        "superclass": "java.lang.Object"
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "entry": "burp/Zkhu.class",
+        "fields": 3,
+        "interfaces": [],
+        "internal": "burp/Zkhu",
+        "matched_methods": [
+          {
+            "name": "lambda$encode$1",
+            "signature": "private static java.lang.Object[] lambda$encode$1(int)"
+          },
+          {
+            "name": "lambda$encode$0",
+            "signature": "private static java.lang.Object lambda$encode$0(java.lang.Object)"
+          }
+        ],
+        "methods": 6,
+        "name": "burp.Zkhu",
+        "superclass": "java.lang.Object"
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "entry": "burp/Zlal.class",
+        "fields": 7,
+        "interfaces": [
+          "burp.IExtensionHelpers"
+        ],
+        "internal": "burp/Zlal",
+        "matched_methods": [
+          {
+            "name": "urlEncode",
+            "signature": "public byte[] urlEncode(byte[])"
+          },
+          {
+            "name": "urlEncode",
+            "signature": "public java.lang.String urlEncode(java.lang.String)"
+          },
+          {
+            "name": "base64Encode",
+            "signature": "public java.lang.String base64Encode(byte[])"
+          },
+          {
+            "name": "base64Encode",
+            "signature": "public java.lang.String base64Encode(java.lang.String)"
+          }
+        ],
+        "methods": 35,
+        "name": "burp.Zlal",
+        "superclass": "java.lang.Object"
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "entry": "burp/Zly3.class",
+        "fields": 3,
+        "interfaces": [
+          "burp.api.montoya.utilities.URLUtils"
+        ],
+        "internal": "burp/Zly3",
+        "matched_methods": [
+          {
+            "name": "encode",
+            "signature": "public java.lang.String encode(java.lang.String)"
+          },
+          {
+            "name": "encode",
+            "signature": "public java.lang.String encode(java.lang.String, burp.api.montoya.utilities.URLEncoding)"
+          },
+          {
+            "name": "encode",
+            "signature": "public burp.api.montoya.core.ByteArray encode(burp.api.montoya.core.ByteArray)"
+          }
+        ],
+        "methods": 8,
+        "name": "burp.Zly3",
+        "superclass": "java.lang.Object"
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "entry": "burp/Zm0_.class",
+        "fields": 1,
+        "interfaces": [
+          "burp.api.montoya.utilities.URLUtils"
+        ],
+        "internal": "burp/Zm0_",
+        "matched_methods": [
+          {
+            "name": "encode",
+            "signature": "public java.lang.String encode(java.lang.String)"
+          },
+          {
+            "name": "encode",
+            "signature": "public java.lang.String encode(java.lang.String, burp.api.montoya.utilities.URLEncoding)"
+          },
+          {
+            "name": "encode",
+            "signature": "public burp.api.montoya.core.ByteArray encode(burp.api.montoya.core.ByteArray)"
+          }
+        ],
+        "methods": 7,
+        "name": "burp.Zm0_",
+        "superclass": "java.lang.Object"
+      },
+      {
+        "access": [
+          "public",
+          "final"
+        ],
+        "entry": "burp/Zmit.class",
+        "fields": 10,
+        "interfaces": [],
+        "internal": "burp/Zmit",
+        "matched_methods": [
+          {
+            "name": "lambda$encodeFormBody$1",
+            "signature": "private static java.lang.String lambda$encodeFormBody$1(java.lang.String, java.lang.String)"
+          },
+          {
+            "name": "lambda$encodeFormBody$0",
+            "signature": "private static java.lang.String lambda$encodeFormBody$0(java.util.Map$Entry)"
+          }
+        ],
+        "methods": 38,
+        "name": "burp.Zmit",
+        "superclass": "burp.Zmyk"
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "entry": "burp/Zmrr.class",
+        "fields": 3,
+        "interfaces": [
+          "burp.api.montoya.utilities.HtmlUtils"
+        ],
+        "internal": "burp/Zmrr",
+        "matched_methods": [
+          {
+            "name": "encode",
+            "signature": "public java.lang.String encode(java.lang.String)"
+          },
+          {
+            "name": "encode",
+            "signature": "public java.lang.String encode(java.lang.String, burp.api.montoya.utilities.HtmlEncoding)"
+          }
+        ],
+        "methods": 6,
+        "name": "burp.Zmrr",
+        "superclass": "java.lang.Object"
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "entry": "burp/Zo5.class",
+        "fields": 3,
+        "interfaces": [
+          "burp.api.montoya.utilities.Base64Utils"
+        ],
+        "internal": "burp/Zo5",
+        "matched_methods": [
+          {
+            "name": "encode",
+            "signature": "public varargs burp.api.montoya.core.ByteArray encode(burp.api.montoya.core.ByteArray, burp.api.montoya.utilities.Base64EncodingOptions[])"
+          },
+          {
+            "name": "encode",
+            "signature": "public varargs burp.api.montoya.core.ByteArray encode(java.lang.String, burp.api.montoya.utilities.Base64EncodingOptions[])"
+          },
+          {
+            "name": "encodeToString",
+            "signature": "public varargs java.lang.String encodeToString(burp.api.montoya.core.ByteArray, burp.api.montoya.utilities.Base64EncodingOptions[])"
+          },
+          {
+            "name": "encodeToString",
+            "signature": "public varargs java.lang.String encodeToString(java.lang.String, burp.api.montoya.utilities.Base64EncodingOptions[])"
+          }
+        ],
+        "methods": 9,
+        "name": "burp.Zo5",
+        "superclass": "java.lang.Object"
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "entry": "burp/Zsc.class",
+        "fields": 12,
+        "interfaces": [
+          "burp.Zkq1"
+        ],
+        "internal": "burp/Zsc",
+        "matched_methods": [
+          {
+            "name": "lambda$isOffsetInUrlEncodedBodyParameter$2",
+            "signature": "private static boolean lambda$isOffsetInUrlEncodedBodyParameter$2(int, burp.Zl9m)"
+          }
+        ],
+        "methods": 73,
+        "name": "burp.Zsc",
+        "superclass": "java.lang.Object"
+      },
+      {
+        "access": [],
+        "entry": "burp/Zu9.class",
+        "fields": 0,
+        "interfaces": [
+          "burp.IExtensionHelpers"
+        ],
+        "internal": "burp/Zu9",
+        "matched_methods": [
+          {
+            "name": "urlEncode",
+            "signature": "public java.lang.String urlEncode(java.lang.String)"
+          },
+          {
+            "name": "urlEncode",
+            "signature": "public byte[] urlEncode(byte[])"
+          },
+          {
+            "name": "base64Encode",
+            "signature": "public java.lang.String base64Encode(java.lang.String)"
+          },
+          {
+            "name": "base64Encode",
+            "signature": "public java.lang.String base64Encode(byte[])"
+          }
+        ],
+        "methods": 30,
+        "name": "burp.Zu9",
+        "superclass": "java.lang.Object"
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "entry": "burp/Zzf7.class",
+        "fields": 0,
+        "interfaces": [
+          "burp.api.montoya.utilities.HtmlUtils"
+        ],
+        "internal": "burp/Zzf7",
+        "matched_methods": [
+          {
+            "name": "encode",
+            "signature": "public java.lang.String encode(java.lang.String)"
+          },
+          {
+            "name": "encode",
+            "signature": "public java.lang.String encode(java.lang.String, burp.api.montoya.utilities.HtmlEncoding)"
+          }
+        ],
+        "methods": 5,
+        "name": "burp.Zzf7",
+        "superclass": "java.lang.Object"
+      },
+      {
+        "access": [
+          "public",
+          "final"
+        ],
+        "entry": "burp/agentic/toolargs/DeliveredFile.class",
+        "fields": 2,
+        "interfaces": [],
+        "internal": "burp/agentic/toolargs/DeliveredFile",
+        "matched_methods": [
+          {
+            "name": "encoding",
+            "signature": "public burp.agentic.toolargs.FileEncoding encoding()"
+          }
+        ],
+        "methods": 6,
+        "name": "burp.agentic.toolargs.DeliveredFile",
+        "superclass": "java.lang.Record"
+      },
+      {
+        "access": [
+          "public",
+          "final"
+        ],
+        "entry": "burp/agentic/toolargs/EncodeDecodeArgs.class",
+        "fields": 3,
+        "interfaces": [],
+        "internal": "burp/agentic/toolargs/EncodeDecodeArgs",
+        "matched_methods": [
+          {
+            "name": "encoding",
+            "signature": "public burp.agentic.toolargs.EncodeDecodeArgs$Encoding encoding()"
+          }
+        ],
+        "methods": 7,
+        "name": "burp.agentic.toolargs.EncodeDecodeArgs",
+        "superclass": "java.lang.Record"
+      },
+      {
+        "access": [
+          "public",
+          "final",
+          "enum"
+        ],
+        "entry": "burp/agentic/toolargs/EncodeDecodeArgs$Encoding.class",
+        "fields": 5,
+        "interfaces": [],
+        "internal": "burp/agentic/toolargs/EncodeDecodeArgs$Encoding",
+        "matched_methods": [],
+        "methods": 5,
+        "name": "burp.agentic.toolargs.EncodeDecodeArgs$Encoding",
+        "superclass": "java.lang.Enum"
+      },
+      {
+        "access": [
+          "public",
+          "final",
+          "enum"
+        ],
+        "entry": "burp/agentic/toolargs/EncodeDecodeArgs$Operation.class",
+        "fields": 3,
+        "interfaces": [],
+        "internal": "burp/agentic/toolargs/EncodeDecodeArgs$Operation",
+        "matched_methods": [],
+        "methods": 5,
+        "name": "burp.agentic.toolargs.EncodeDecodeArgs$Operation",
+        "superclass": "java.lang.Enum"
+      },
+      {
+        "access": [
+          "public",
+          "final",
+          "enum"
+        ],
+        "entry": "burp/agentic/toolargs/FileEncoding.class",
+        "fields": 2,
+        "interfaces": [],
+        "internal": "burp/agentic/toolargs/FileEncoding",
+        "matched_methods": [],
+        "methods": 5,
+        "name": "burp.agentic.toolargs.FileEncoding",
+        "superclass": "java.lang.Enum"
+      },
+      {
+        "access": [
+          "public",
+          "final"
+        ],
+        "entry": "burp/agentic/toolargs/FuzzRequestArtifactArgs.class",
+        "fields": 6,
+        "interfaces": [],
+        "internal": "burp/agentic/toolargs/FuzzRequestArtifactArgs",
+        "matched_methods": [
+          {
+            "name": "urlEncodeCharacters",
+            "signature": "public java.util.Optional urlEncodeCharacters()"
+          }
+        ],
+        "methods": 10,
+        "name": "burp.agentic.toolargs.FuzzRequestArtifactArgs",
+        "superclass": "java.lang.Record"
+      },
+      {
+        "access": [
+          "public",
+          "final",
+          "enum"
+        ],
+        "entry": "burp/api/montoya/utilities/Base64EncodingOptions.class",
+        "fields": 3,
+        "interfaces": [],
+        "internal": "burp/api/montoya/utilities/Base64EncodingOptions",
+        "matched_methods": [],
+        "methods": 5,
+        "name": "burp.api.montoya.utilities.Base64EncodingOptions",
+        "superclass": "java.lang.Enum"
+      },
+      {
+        "access": [
+          "public",
+          "interface",
+          "abstract"
+        ],
+        "entry": "burp/api/montoya/utilities/Base64Utils.class",
+        "fields": 0,
+        "interfaces": [],
+        "internal": "burp/api/montoya/utilities/Base64Utils",
+        "matched_methods": [
+          {
+            "name": "encode",
+            "signature": "public varargs abstract burp.api.montoya.core.ByteArray encode(burp.api.montoya.core.ByteArray, burp.api.montoya.utilities.Base64EncodingOptions[])"
+          },
+          {
+            "name": "encode",
+            "signature": "public varargs abstract burp.api.montoya.core.ByteArray encode(java.lang.String, burp.api.montoya.utilities.Base64EncodingOptions[])"
+          },
+          {
+            "name": "encodeToString",
+            "signature": "public varargs abstract java.lang.String encodeToString(burp.api.montoya.core.ByteArray, burp.api.montoya.utilities.Base64EncodingOptions[])"
+          },
+          {
+            "name": "encodeToString",
+            "signature": "public varargs abstract java.lang.String encodeToString(java.lang.String, burp.api.montoya.utilities.Base64EncodingOptions[])"
+          }
+        ],
+        "methods": 6,
+        "name": "burp.api.montoya.utilities.Base64Utils",
+        "superclass": "java.lang.Object"
+      },
+      {
+        "access": [
+          "public",
+          "final",
+          "enum"
+        ],
+        "entry": "burp/api/montoya/utilities/HtmlEncoding.class",
+        "fields": 5,
+        "interfaces": [],
+        "internal": "burp/api/montoya/utilities/HtmlEncoding",
+        "matched_methods": [],
+        "methods": 5,
+        "name": "burp.api.montoya.utilities.HtmlEncoding",
+        "superclass": "java.lang.Enum"
+      },
+      {
+        "access": [
+          "public",
+          "interface",
+          "abstract"
+        ],
+        "entry": "burp/api/montoya/utilities/HtmlUtils.class",
+        "fields": 0,
+        "interfaces": [],
+        "internal": "burp/api/montoya/utilities/HtmlUtils",
+        "matched_methods": [
+          {
+            "name": "encode",
+            "signature": "public abstract java.lang.String encode(java.lang.String)"
+          },
+          {
+            "name": "encode",
+            "signature": "public abstract java.lang.String encode(java.lang.String, burp.api.montoya.utilities.HtmlEncoding)"
+          }
+        ],
+        "methods": 3,
+        "name": "burp.api.montoya.utilities.HtmlUtils",
+        "superclass": "java.lang.Object"
+      },
+      {
+        "access": [
+          "public",
+          "final",
+          "enum"
+        ],
+        "entry": "burp/api/montoya/utilities/URLEncoding.class",
+        "fields": 6,
+        "interfaces": [],
+        "internal": "burp/api/montoya/utilities/URLEncoding",
+        "matched_methods": [],
+        "methods": 5,
+        "name": "burp.api.montoya.utilities.URLEncoding",
+        "superclass": "java.lang.Enum"
+      },
+      {
+        "access": [
+          "public",
+          "interface",
+          "abstract"
+        ],
+        "entry": "burp/api/montoya/utilities/URLUtils.class",
+        "fields": 0,
+        "interfaces": [],
+        "internal": "burp/api/montoya/utilities/URLUtils",
+        "matched_methods": [
+          {
+            "name": "encode",
+            "signature": "public abstract java.lang.String encode(java.lang.String)"
+          },
+          {
+            "name": "encode",
+            "signature": "public abstract java.lang.String encode(java.lang.String, burp.api.montoya.utilities.URLEncoding)"
+          },
+          {
+            "name": "encode",
+            "signature": "public abstract burp.api.montoya.core.ByteArray encode(burp.api.montoya.core.ByteArray)"
+          }
+        ],
+        "methods": 5,
+        "name": "burp.api.montoya.utilities.URLUtils",
+        "superclass": "java.lang.Object"
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "entry": "com/ejt/internal/util/CommonStringUtil.class",
+        "fields": 0,
+        "interfaces": [],
+        "internal": "com/ejt/internal/util/CommonStringUtil",
+        "matched_methods": [
+          {
+            "name": "encodeUrlSpaces",
+            "signature": "public static java.lang.String encodeUrlSpaces(java.lang.String)"
+          }
+        ],
+        "methods": 19,
+        "name": "com.ejt.internal.util.CommonStringUtil",
+        "superclass": "java.lang.Object"
+      },
+      {
+        "access": [
+          "public",
+          "final"
+        ],
+        "entry": "com/fasterxml/jackson/core/Base64Variant.class",
+        "fields": 15,
+        "interfaces": [
+          "java.io.Serializable"
+        ],
+        "internal": "com/fasterxml/jackson/core/Base64Variant",
+        "matched_methods": [
+          {
+            "name": "encodeBase64BitsAsChar",
+            "signature": "public char encodeBase64BitsAsChar(int)"
+          },
+          {
+            "name": "encodeBase64Chunk",
+            "signature": "public int encodeBase64Chunk(int, char[], int)"
+          },
+          {
+            "name": "encodeBase64Chunk",
+            "signature": "public void encodeBase64Chunk(java.lang.StringBuilder, int)"
+          },
+          {
+            "name": "encodeBase64Partial",
+            "signature": "public int encodeBase64Partial(int, int, char[], int)"
+          },
+          {
+            "name": "encodeBase64Partial",
+            "signature": "public void encodeBase64Partial(java.lang.StringBuilder, int, int)"
+          },
+          {
+            "name": "encodeBase64BitsAsByte",
+            "signature": "public byte encodeBase64BitsAsByte(int)"
+          },
+          {
+            "name": "encodeBase64Chunk",
+            "signature": "public int encodeBase64Chunk(int, byte[], int)"
+          },
+          {
+            "name": "encodeBase64Partial",
+            "signature": "public int encodeBase64Partial(int, int, byte[], int)"
+          },
+          {
+            "name": "encode",
+            "signature": "public java.lang.String encode(byte[])"
+          },
+          {
+            "name": "encode",
+            "signature": "public java.lang.String encode(byte[], boolean)"
+          },
+          {
+            "name": "encode",
+            "signature": "public java.lang.String encode(byte[], boolean, java.lang.String)"
+          }
+        ],
+        "methods": 48,
+        "name": "com.fasterxml.jackson.core.Base64Variant",
+        "superclass": "java.lang.Object"
+      },
+      {
+        "access": [
+          "public",
+          "final",
+          "enum"
+        ],
+        "entry": "com/fasterxml/jackson/core/JsonEncoding.class",
+        "fields": 9,
+        "interfaces": [],
+        "internal": "com/fasterxml/jackson/core/JsonEncoding",
+        "matched_methods": [],
+        "methods": 7,
+        "name": "com.fasterxml.jackson.core.JsonEncoding",
+        "superclass": "java.lang.Enum"
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "entry": "com/fasterxml/jackson/core/io/IOContext.class",
+        "fields": 18,
+        "interfaces": [
+          "java.lang.AutoCloseable"
+        ],
+        "internal": "com/fasterxml/jackson/core/io/IOContext",
+        "matched_methods": [
+          {
+            "name": "setEncoding",
+            "signature": "public void setEncoding(com.fasterxml.jackson.core.JsonEncoding)"
+          },
+          {
+            "name": "withEncoding",
+            "signature": "public com.fasterxml.jackson.core.io.IOContext withEncoding(com.fasterxml.jackson.core.JsonEncoding)"
+          },
+          {
+            "name": "getEncoding",
+            "signature": "public com.fasterxml.jackson.core.JsonEncoding getEncoding()"
+          },
+          {
+            "name": "allocWriteEncodingBuffer",
+            "signature": "public byte[] allocWriteEncodingBuffer()"
+          },
+          {
+            "name": "allocWriteEncodingBuffer",
+            "signature": "public byte[] allocWriteEncodingBuffer(int)"
+          },
+          {
+            "name": "releaseWriteEncodingBuffer",
+            "signature": "public void releaseWriteEncodingBuffer(byte[])"
+          }
+        ],
+        "methods": 41,
+        "name": "com.fasterxml.jackson.core.io.IOContext",
+        "superclass": "java.lang.Object"
+      },
+      {
+        "access": [
+          "public",
+          "final"
+        ],
+        "entry": "com/fasterxml/jackson/core/io/JsonStringEncoder.class",
+        "fields": 13,
+        "interfaces": [],
+        "internal": "com/fasterxml/jackson/core/io/JsonStringEncoder",
+        "matched_methods": [
+          {
+            "name": "encodeAsUTF8",
+            "signature": "public byte[] encodeAsUTF8(java.lang.String)"
+          },
+          {
+            "name": "encodeAsUTF8",
+            "signature": "public byte[] encodeAsUTF8(java.lang.CharSequence)"
+          }
+        ],
+        "methods": 19,
+        "name": "com.fasterxml.jackson.core.io.JsonStringEncoder",
+        "superclass": "java.lang.Object"
+      },
+      {
+        "access": [
+          "public",
+          "final"
+        ],
+        "entry": "com/fasterxml/jackson/core/json/ByteSourceJsonBootstrapper.class",
+        "fields": 14,
+        "interfaces": [],
+        "internal": "com/fasterxml/jackson/core/json/ByteSourceJsonBootstrapper",
+        "matched_methods": [
+          {
+            "name": "detectEncoding",
+            "signature": "public com.fasterxml.jackson.core.JsonEncoding detectEncoding()"
+          }
+        ],
+        "methods": 18,
+        "name": "com.fasterxml.jackson.core.json.ByteSourceJsonBootstrapper",
+        "superclass": "java.lang.Object"
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "entry": "com/fasterxml/jackson/core/util/BufferRecyclers.class",
+        "fields": 3,
+        "interfaces": [],
+        "internal": "com/fasterxml/jackson/core/util/BufferRecyclers",
+        "matched_methods": [
+          {
+            "name": "getJsonStringEncoder",
+            "signature": "public static com.fasterxml.jackson.core.io.JsonStringEncoder getJsonStringEncoder()"
+          },
+          {
+            "name": "encodeAsUTF8",
+            "signature": "public static byte[] encodeAsUTF8(java.lang.String)"
+          }
+        ],
+        "methods": 10,
+        "name": "com.fasterxml.jackson.core.util.BufferRecyclers",
+        "superclass": "java.lang.Object"
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "entry": "com/fasterxml/jackson/databind/PropertyName.class",
+        "fields": 8,
+        "interfaces": [
+          "java.io.Serializable"
+        ],
+        "internal": "com/fasterxml/jackson/databind/PropertyName",
+        "matched_methods": [
+          {
+            "name": "simpleAsEncoded",
+            "signature": "public com.fasterxml.jackson.core.SerializableString simpleAsEncoded(com.fasterxml.jackson.databind.cfg.MapperConfig)"
+          }
+        ],
+        "methods": 21,
+        "name": "com.fasterxml.jackson.databind.PropertyName",
+        "superclass": "java.lang.Object"
+      }
+    ],
+    "classes_total": 54868,
+    "matches": 966,
+    "query": "encod"
+  },
+  "summary": "966 of 54868 classes match \"encod\" ; showing 40.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "partial",
+    "examined": 40,
+    "total": 966,
+    "next_offset": 40
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/opt/BurpSuite/burpsuite.jar"
+    }
+  ],
+  "links": []
+}

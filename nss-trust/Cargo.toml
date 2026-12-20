@@ -1,0 +1,16 @@
+[package]
+name = "nss-trust"
+version = "0.1.0"
+edition = "2021"
+description = "Pure-Rust wrapper: add a CA certificate to a Mozilla NSS (cert9.db) database as trusted, without shelling out to certutil"
+license = "MIT"
+
+[lib]
+name = "nss_trust"
+crate-type = ["rlib"]
+
+[[bin]]
+name = "nss-trust"
+path = "src/main.rs"
+
+[dependencies]

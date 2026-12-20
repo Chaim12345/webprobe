@@ -1,0 +1,390 @@
+{
+  "id": "ev_e26555817c413c84d7d7d2ed7f3b88627db6fdd09d0ca9e152a5ecda0bec45ce",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zet9",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [],
+    "annotations": [],
+    "entry": "burp/Zet9.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/api/montoya/http/message/HttpRequestResponse;",
+        "name": "ZE",
+        "signature": null,
+        "type": "burp.api.montoya.http.message.HttpRequestResponse"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/api/montoya/http/handler/TimingData;",
+        "name": "Zk",
+        "signature": null,
+        "type": "burp.api.montoya.http.handler.TimingData"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.http.message.HttpRequestResponse"
+    ],
+    "internal": "burp/Zet9",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 15,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/http/message/HttpRequestResponse;Lburp/api/montoya/http/handler/TimingData;)V",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "private <init>(burp.api.montoya.http.message.HttpRequestResponse, burp.api.montoya.http.handler.TimingData)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/core/Annotations;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "annotations",
+        "signature": "public burp.api.montoya.core.Annotations annotations()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 11,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/regex/Pattern;)Z",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "contains",
+        "signature": "public boolean contains(java.util.regex.Pattern)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 12,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;Z)Z",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "contains",
+        "signature": "public boolean contains(java.lang.String, boolean)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/http/message/ContentType;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "contentType",
+        "signature": "public burp.api.montoya.http.message.ContentType contentType()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/http/message/HttpRequestResponse;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "copyToTempFile",
+        "signature": "public burp.api.montoya.http.message.HttpRequestResponse copyToTempFile()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Z",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "hasResponse",
+        "signature": "public boolean hasResponse()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/http/HttpService;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "httpService",
+        "signature": "public burp.api.montoya.http.HttpService httpService()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/http/message/requests/HttpRequest;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "request",
+        "signature": "public burp.api.montoya.http.message.requests.HttpRequest request()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/List;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "requestMarkers",
+        "signature": "public java.util.List requestMarkers()",
+        "signature_attr": "()Ljava/util/List<Lburp/api/montoya/core/Marker;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/http/message/responses/HttpResponse;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "response",
+        "signature": "public burp.api.montoya.http.message.responses.HttpResponse response()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/List;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "responseMarkers",
+        "signature": "public java.util.List responseMarkers()",
+        "signature_attr": "()Ljava/util/List<Lburp/api/montoya/core/Marker;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()S",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "statusCode",
+        "signature": "public short statusCode()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 8,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Optional;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "timingData",
+        "signature": "public java.util.Optional timingData()",
+        "signature_attr": "()Ljava/util/Optional<Lburp/api/montoya/http/handler/TimingData;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "()Ljava/lang/String;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "url",
+        "signature": "public java.lang.String url()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 11,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/core/Annotations;)Lburp/api/montoya/http/message/HttpRequestResponse;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "withAnnotations",
+        "signature": "public burp.api.montoya.http.message.HttpRequestResponse withAnnotations(burp.api.montoya.core.Annotations)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 11,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/List;)Lburp/api/montoya/http/message/HttpRequestResponse;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "withRequestMarkers",
+        "signature": "public burp.api.montoya.http.message.HttpRequestResponse withRequestMarkers(java.util.List)",
+        "signature_attr": "(Ljava/util/List<Lburp/api/montoya/core/Marker;>;)Lburp/api/montoya/http/message/HttpRequestResponse;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "varargs"
+        ],
+        "code_bytes": 11,
+        "deprecated": false,
+        "descriptor": "([Lburp/api/montoya/core/Marker;)Lburp/api/montoya/http/message/HttpRequestResponse;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "withRequestMarkers",
+        "signature": "public varargs burp.api.montoya.http.message.HttpRequestResponse withRequestMarkers(burp.api.montoya.core.Marker[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 11,
+        "deprecated": false,
+        "descriptor": "(Ljava/util/List;)Lburp/api/montoya/http/message/HttpRequestResponse;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "withResponseMarkers",
+        "signature": "public burp.api.montoya.http.message.HttpRequestResponse withResponseMarkers(java.util.List)",
+        "signature_attr": "(Ljava/util/List<Lburp/api/montoya/core/Marker;>;)Lburp/api/montoya/http/message/HttpRequestResponse;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "varargs"
+        ],
+        "code_bytes": 11,
+        "deprecated": false,
+        "descriptor": "([Lburp/api/montoya/core/Marker;)Lburp/api/montoya/http/message/HttpRequestResponse;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "withResponseMarkers",
+        "signature": "public varargs burp.api.montoya.http.message.HttpRequestResponse withResponseMarkers(burp.api.montoya.core.Marker[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zet9",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zet9 (Java 21) extends Object: 2 fields, 20 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zet9"
+    }
+  ],
+  "links": []
+}

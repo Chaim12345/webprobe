@@ -1,0 +1,6 @@
+# Pinned nightly: needed for the Cranelift dev backend and -Zthreads (see .cargo/config.toml).
+# Bump deliberately; a dated pin keeps every worktree/agent on the same compiler.
+[toolchain]
+channel = "nightly-2026-12-02"
+components = ["rustc-codegen-cranelift-preview", "clippy", "rustfmt"]
+profile = "minimal"

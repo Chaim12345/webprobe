@@ -1,0 +1,821 @@
+schema: webprobe-uat/v1
+suite: webprobe-desktop-micro-interactions
+source_files:
+  - app/src/settings_dialog.rs
+  - app/src/scan_library_ui.rs
+  - app/src/tools.rs
+  - app/src/menus.rs
+  - app/src/shortcuts.rs
+  - app/src/theme.rs
+  - app/src/ui/mod.rs
+
+flows:
+  - id: settings.micro
+    title: Micro-interactions for Settings window
+    entry: WebProbe menu > Settings or header gear icon
+    cases:
+      - id: settings.micro.window
+        status: not_run
+        actions:
+          - control: "Open from menu / header gear"
+            do: 'Click each entry point.'
+            expect: 'Same window opens; focus in search field.'
+            risk: ui_only
+          - control: "Close via Close button / Escape"
+            do: 'Click Close; reopen; press Escape.'
+            expect: 'Both close; return to prior tool; no settings changed.'
+            risk: ui_only
+          - control: "Search settings field"
+            do: 'Type page name, keyword, no-match string.'
+            expect: 'Pages narrow by label+keywords; no-match shows "No settings match"; selection falls back.'
+            risk: ui_only
+          - control: "All / User / Project pills"
+            do: 'Click each; note visible pages.'
+            expect: 'All=all; User=user-only; Project=project-only; pane header labels kind.'
+            risk: ui_only
+          - control: "Grouped page list navigation"
+            do: 'Visit every group/page: Tools(Proxy,Intruder,Repeater,Sequencer,Comparer), Project(Scope,Collaborator,Tasks), Sessions, Network(Connections), User interface(Appearance,Hotkeys), Suite(Project file), Extensions, Configuration library.'
+            expect: 'Each page renders own controls; group headings correct; no cross-page bleed.'
+            risk: ui_only
+          - control: "Manage settings > Save settings"
+            do: 'Save to QA temp path.'
+            expect: 'File written; menu reports success.'
+            risk: destructive_gated
+          - control: "Manage settings > Load settings"
+            do: 'Load saved file; load invalid file.'
+            expect: 'Valid restores values; invalid reports error, leaves current intact.'
+            risk: destructive_gated
+          - control: "Manage settings > Restore defaults (menu + button)"
+            do: 'In disposable project, click Restore defaults; confirm.'
+            expect: 'Defaults apply to affected settings; confirmation/undo clear.'
+            risk: destructive_gated
+          - control: "Persistence across restart"
+            do: 'Change one user + one project setting; close app; reopen project.'
+            expect: 'User setting persists for user; project setting with project file.'
+            risk: temporary_project_write
+
+      - id: settings.micro.appearance
+        status: not_run
+        actions:
+          - control: "Palette selector (Dark / Light / High Contrast)"
+            do: 'Click each; inspect chrome, tables, dialogs, message editors.'
+            expect: 'All three readable; distinct selection/highlight; no invisible controls.'
+            risk: ui_only
+          - control: "Density selector (Compact / Comfortable)"
+            do: 'Toggle each.'
+            expect: 'Row heights/spacing change; no label clipping.'
+            risk: ui_only
+          - control: "Font size DragValue (0.85× – 1.4×)"
+            do: 'Drag through range; verify at 1024×768.'
+            expect: 'Text scales; layout usable at extremes.'
+            risk: ui_only
+          - control: "Persistence after restart"
+            do: 'Restart app after changes.'
+            expect: 'Palette, density, scale restored.'
+            risk: temporary_project_write
+
+      - id: settings.micro.hotkeys
+        status: not_run
+        actions:
+          - control: "Hotkey table + search"
+            do: 'Search action name; inspect wired/editor-native/missing.'
+            expect: 'Every global action listed with current key+support state; missing labeled.'
+            risk: ui_only
+          - control: "Rebind an action"
+            do: 'Rebind to unused combo; trigger; restore default.'
+            expect: 'New key works immediately; table updates; restore removes custom binding.'
+            risk: temporary_project_write
+          - control: "Conflict handling"
+            do: 'Attempt to bind already-used combo.'
+            expect: 'Conflict explained; existing not silently overwritten.'
+            risk: ui_only
+          - control: "Reset hotkeys button"
+            do: 'Click Reset all custom bindings.'
+            expect: 'All actions return to shipped shortcuts.'
+            risk: destructive_gated
+
+      - id: settings.micro.proxy
+        status: not_run
+        actions:
+          - control: "Proxy settings page (listeners, interception, certificate, WebSocket, upstream, streaming)"
+            do: 'Navigate each sub-section; toggle one reversible option.'
+            expect: 'Each option explains scope; toggle persists.'
+            risk: temporary_project_write
+
+      - id: settings.micro.intruder
+        status: not_run
+        actions:
+          - control: "Intruder settings (resource pool, retry, timeout, redirect, grep defaults)"
+            do: 'Inspect each; change one; restore.'
+            expect: 'Values validated; persist.'
+            risk: temporary_project_write
+
+      - id: settings.micro.repeater
+        status: not_run
+        actions:
+          - control: "Repeater settings (Content-Length, follow redirects, cookies, HTTP/2 ALPN)"
+            do: 'Toggle each; send request.'
+            expect: 'Behavior matches toggle; persists.'
+            risk: localhost_network
+
+      - id: settings.micro.sequencer
+        status: not_run
+        actions:
+          - control: "Sequencer settings (token handling, length deviation)"
+            do: 'Toggle length deviation; run capture.'
+            expect: 'Filtering follows setting; status explains rejects.'
+            risk: temporary_project_write
+
+      - id: settings.micro.comparer
+        status: not_run
+        actions:
+          - control: "Comparer settings (diff algorithm, whitespace handling)"
+            do: 'Inspect options.'
+            expect: 'Options documented; persist.'
+            risk: ui_only
+
+      - id: settings.micro.scope
+        status: not_run
+        actions:
+          - control: "Scope page (include/exclude rules, URL patterns)"
+            do: 'Add rule; toggle; verify in Target.'
+            expect: 'Rules apply to Target site map.'
+            risk: temporary_project_write
+
+      - id: settings.micro.collaborator
+        status: not_run
+        actions:
+          - control: "Collaborator settings (server, listeners, payloads)"
+            do: 'Navigate sub-sections.'
+            expect: 'Each renders own controls.'
+            risk: ui_only
+
+      - id: settings.micro.tasks
+        status: not_run
+        actions:
+          - control: "Tasks settings (scan speed, accuracy, live passive, crawl)"
+            do: 'Change speed/accuracy; verify in Scanner.'
+            expect: 'Scanner reflects settings.'
+            risk: temporary_project_write
+
+      - id: settings.micro.sessions
+        status: not_run
+        actions:
+          - control: "Sessions page (rules, cookie jar, macros)"
+            do: 'Exercise rules/cookie-jar/macros per sessions.micro.'
+            expect: 'Same behavior as View > Sessions.'
+            risk: temporary_project_write
+
+      - id: settings.micro.network
+        status: not_run
+        actions:
+          - control: "Connections page (upstream proxy, SOCKS, platform auth, timeouts, hostname resolution)"
+            do: 'Inspect each sub-section; toggle one.'
+            expect: 'Options documented; persist.'
+            risk: network_gated
+
+      - id: settings.micro.suite
+        status: not_run
+        actions:
+          - control: "Project file page (save/restore/autosave/backup/temp files/startup/shutdown)"
+            do: 'Toggle autosave; make change; wait for timer; inspect backup path.'
+            expect: 'Backup written at interval; path named.'
+            risk: temporary_project_write
+
+      - id: settings.micro.extensions
+        status: not_run
+        actions:
+          - control: "Extensions settings page"
+            do: 'Inspect options; toggle.'
+            expect: 'Options describe effect; persist; no extension loaded by toggle.'
+            risk: temporary_project_write
+
+      - id: settings.micro.configuration-library
+        status: not_run
+        actions:
+          - control: "Library table (Name / Functions / Source / Not applied)"
+            do: 'Scroll; select built-in/user/project configs.'
+            expect: 'Source labels correct; Not applied lists undriven functions.'
+            risk: ui_only
+          - control: "New / Edit (name, source, speed, accuracy, function toggles, Cancel)"
+            do: 'Create config; edit fields; Cancel.'
+            expect: 'Save creates/updates; Cancel discards; nameless rejected.'
+            risk: temporary_project_write
+          - control: "Duplicate"
+            do: 'Duplicate config; edit copy.'
+            expect: 'Independent; unique name.'
+            risk: temporary_project_write
+          - control: "Delete"
+            do: 'Delete disposable config.'
+            expect: 'Only that entry removed; built-ins protected.'
+            risk: destructive_gated
+          - control: "Reload"
+            do: 'Add config file on disk; click Reload.'
+            expect: 'Table reflects disk; editor state not silently lost.'
+            risk: ui_only
+          - control: "Import / Export (Burp JSON)"
+            do: 'Import Burp scan config; export selected to QA temp.'
+            expect: 'Import adds entry; parse errors reported; export valid JSON.'
+            risk: destructive_gated
+
+  - id: help.micro
+    title: Micro-interactions for Help menu and status bar
+    entry: Help menu (header) and status bar
+    cases:
+      - id: help.micro.menu-items
+        status: not_run
+        actions:
+          - control: "Getting started"
+            do: 'Click; read; follow one internal nav.'
+            expect: 'Describes first-run setup; no external page without action.'
+            risk: ui_only
+          - control: "Keyboard shortcuts"
+            do: 'Open; compare entries with Hotkeys settings table.'
+            expect: 'Reference and settings agree on wired shortcuts.'
+            risk: ui_only
+          - control: "Diagnostics"
+            do: 'Open; read version, data dir, proxy ports, config paths.'
+            expect: 'Matches running instance; copy/export produces same text.'
+            risk: ui_only
+          - control: "Health check for WebProbe's browser"
+            do: 'Run with no browser; then with local profile.'
+            expect: 'Missing reported with remedy; working reports pass+proxy/CA state.'
+            risk: localhost_network
+          - control: "License"
+            do: 'Open license window.'
+            expect: 'Text readable, scrollable, closable.'
+            risk: ui_only
+
+      - id: help.micro.status-bar
+        status: not_run
+        actions:
+          - control: "Event log window (click status bar)"
+            do: 'Click; trigger logging action; scroll.'
+            expect: 'Entries timestamped + attributable; window stays open.'
+            risk: ui_only
+          - control: "All issues (click status bar)"
+            do: 'Click after scan produced issues.'
+            expect: 'Opens issue view with same set as Scanner; count matches.'
+            risk: ui_only
+          - control: "Proxy status indicator (click)"
+            do: 'Click proxy area; compare with listener state.'
+            expect: 'Text names bound address; opens Proxy settings.'
+            risk: ui_only
+          - control: "Collaborator status indicator (click)"
+            do: 'Click collaborator area.'
+            expect: 'Names bound address; opens Collaborator settings.'
+            risk: ui_only
+          - control: "Task progress area"
+            do: 'Start local scan/attack; watch status bar.'
+            expect: 'Progress + cancel affordances appear; clear on finish.'
+            risk: localhost_network
+
+  - id: shell.micro
+    title: Micro-interactions for shell (menus, tabs, header, command palette, shortcuts)
+    entry: Any open project
+    cases:
+      - id: shell.micro.tab-strip
+        status: not_run
+        actions:
+          - control: "Visible tab labels (13 tabs)"
+            do: 'Click each: Dashboard, Target, Proxy, Intruder, Repeater, Collaborator, Sequencer, Decoder, Comparer, Logger, Organizer, Extensions, Discover.'
+            expect: 'Selection changes; underline follows; page responsive.'
+            risk: ui_only
+          - control: "View menu > each tab (including Sessions, Search, Burp AI)"
+            do: 'Open View; click each.'
+            expect: 'Page matches menu item; menu closes.'
+            risk: ui_only
+          - control: "WebProbe menu > WebProbe Collaborator client"
+            do: 'Click menu item.'
+            expect: 'Collaborator becomes selected page.'
+            risk: ui_only
+          - control: "Header WebProbe AI pill"
+            do: 'Click pill.'
+            expect: 'AI page opens; no prompt submitted.'
+            risk: ui_only
+          - control: "View > Restore default tab layout"
+            do: 'Click item.'
+            expect: 'Dashboard selected.'
+            risk: ui_only
+
+      - id: shell.micro.webprobe-menu
+        status: not_run
+        actions:
+          - control: "WebProbe > Search"
+            do: 'Click.'
+            expect: 'Opens Search window (app.search_open = true).'
+            risk: ui_only
+          - control: "WebProbe > Settings"
+            do: 'Click.'
+            expect: 'Opens Settings window (app.settings_open = true).'
+            risk: ui_only
+          - control: "WebProbe > Configuration library"
+            do: 'Click.'
+            expect: 'Opens Settings window at Configuration Library pane.'
+            risk: ui_only
+          - control: "WebProbe > WebProbe Infiltrator (disabled)"
+            do: 'Click disabled button.'
+            expect: 'No action; button visually disabled (off()).'
+            risk: ui_only
+          - control: "WebProbe > WebProbe Clickbandit (disabled)"
+            do: 'Click disabled button.'
+            expect: 'No action; button visually disabled.'
+            risk: ui_only
+          - control: "WebProbe > WebProbe Collaborator client"
+            do: 'Click.'
+            expect: 'Switches to Collaborator tab; menu closes.'
+            risk: ui_only
+          - control: "WebProbe > Exit"
+            do: 'Click.'
+            expect: 'Sends ViewportCommand::Close; application closes.'
+            risk: ui_only
+
+      - id: shell.micro.project-menu
+        status: not_run
+        actions:
+          - control: "Project > New temporary project"
+            do: 'Click.'
+            expect: 'Creates new temporary project; clean state; toast on error.'
+            risk: temporary_project_write
+          - control: "Project > New or open project\u2026"
+            do: 'Click.'
+            expect: 'Opens project chooser dialog (app.chooser.open = true).'
+            risk: ui_only
+          - control: "Project > Open recent project (submenu)"
+            do: 'Hover/Open submenu; inspect dynamic list of recent files.'
+            expect: 'Submenu shows recent project paths; disabled entries for missing files; clicking existing loads project.'
+            risk: temporary_project_write
+          - control: "Project > Rename (disabled)"
+            do: 'Click disabled item.'
+            expect: 'No action; visually disabled.'
+            risk: ui_only
+          - control: "Project > Save copy"
+            do: 'Click.'
+            expect: 'Writes project to <path>-copy.<ext>; shows success/error toast.'
+            risk: destructive_gated
+          - control: "Project > Import project file"
+            do: 'Click.'
+            expect: 'Opens project file window (Save/Load controls).'
+            risk: ui_only
+          - control: "Project > Project file\u2026"
+            do: 'Click.'
+            expect: 'Opens project file window (same as Import).'
+            risk: ui_only
+
+      - id: shell.micro.intruder-menu
+        status: not_run
+        actions:
+          - control: "Intruder > Start attack"
+            do: 'Click (enabled only when request has payload markers).'
+            expect: 'Starts attack; switches to Intruder tab; toast on error.'
+            risk: network_gated
+          - control: "Intruder > Open saved attack (disabled)"
+            do: 'Click disabled.'
+            expect: 'No action.'
+            risk: ui_only
+          - control: "Intruder > Send to Repeater"
+            do: 'Click (enabled with request).'
+            expect: 'Opens request in new Repeater tab; switches to Repeater.'
+            risk: temporary_project_write
+          - control: "Intruder > Save attack config (submenu)"
+            do: 'Open submenu; inspect "With payload positions" / "Without payload positions" (both disabled).'
+            expect: 'Submenu opens; both items disabled (off()).'
+            risk: ui_only
+          - control: "Intruder > Load attack config (submenu)"
+            do: 'Open submenu; inspect items.'
+            expect: 'Both items disabled.'
+            risk: ui_only
+          - control: "Intruder > Copy attack config (submenu)"
+            do: 'Open submenu; inspect items.'
+            expect: 'Both items disabled.'
+            risk: ui_only
+          - control: "Intruder > New tab behavior (submenu)"
+            do: 'Open; select each radio: "Use default attack configuration", "Copy configuration from first tab", "Copy configuration from last tab".'
+            expect: 'Radio selection persists in session UI memory; ui.close() on select.'
+            risk: ui_only
+          - control: "Intruder > Automatic payload positions (submenu)"
+            do: 'Open; select "Replace base parameter value" or "Append to base parameter value".'
+            expect: 'Radio toggles prefs.append; persists.'
+            risk: ui_only
+          - control: "Intruder > Configure predefined payload lists (disabled)"
+            do: 'Click disabled.'
+            expect: 'No action.'
+            risk: ui_only
+          - control: "Intruder > Close attack results preferences (disabled)"
+            do: 'Click disabled.'
+            expect: 'No action.'
+            risk: ui_only
+          - control: "Intruder > Scan defined insertion points (submenu)"
+            do: 'Open; inspect "Do passive scan" / "Do active scan" (both disabled).'
+            expect: 'Submenu opens; both items disabled.'
+            risk: ui_only
+
+      - id: shell.micro.repeater-menu
+        status: not_run
+        actions:
+          - control: "Repeater > Update Content-Length (checkbox)"
+            do: 'Toggle.'
+            expect: 'Checkbox state persists; affects send behavior.'
+            risk: ui_only
+          - control: "Repeater > Unpack compressed responses (disabled checkbox)"
+            do: 'Click disabled.'
+            expect: 'Always checked but disabled; no action.'
+            risk: ui_only
+          - control: "Repeater > Follow redirections (submenu)"
+            do: 'Open; select each FollowMode (Never, On same host, Always).'
+            expect: 'Radio updates app.rops.follow; closes on select.'
+            risk: ui_only
+          - control: "Repeater > Process cookies in redirections (checkbox)"
+            do: 'Toggle.'
+            expect: 'Checkbox persists.'
+            risk: ui_only
+          - control: "Repeater > Enforce protocol choice on cross-domain redirections (disabled)"
+            do: 'Click disabled.'
+            expect: 'No action.'
+            risk: ui_only
+          - control: "Repeater > Normalize HTTP/1 line endings (disabled)"
+            do: 'Click disabled.'
+            expect: 'No action.'
+            risk: ui_only
+          - control: "Repeater > Enable HTTP/1 connection reuse (disabled)"
+            do: 'Click disabled.'
+            expect: 'No action.'
+            risk: ui_only
+          - control: "Repeater > Enable HTTP/2 connection reuse (disabled)"
+            do: 'Click disabled.'
+            expect: 'No action.'
+            risk: ui_only
+          - control: "Repeater > Strip Connection header over HTTP/2 (checkbox)"
+            do: 'Toggle.'
+            expect: 'Persists.'
+            risk: ui_only
+          - control: "Repeater > Allow HTTP/2 ALPN override (checkbox)"
+            do: 'Toggle.'
+            expect: 'Persists.'
+            risk: ui_only
+          - control: "Repeater > Streaming response timeout (disabled)"
+            do: 'Click disabled.'
+            expect: 'No action.'
+            risk: ui_only
+          - control: "Repeater > Action > Send request"
+            do: 'Click.'
+            expect: 'Sends current Repeater request; closes menu.'
+            risk: localhost_network
+          - control: "Repeater > Action > Send to Repeater"
+            do: 'Click.'
+            expect: 'Opens selected Proxy history request in new Repeater tab.'
+            risk: temporary_project_write
+
+      - id: shell.micro.view-menu
+        status: not_run
+        actions:
+          - control: "View > Restore default tab layout"
+            do: 'Click.'
+            expect: 'Switches to Dashboard tab.'
+            risk: ui_only
+          - control: "View > each tool tab (13 visible + Sessions, Search, Burp AI)"
+            do: 'Click each in alphabetical order.'
+            expect: 'Tab switches; menu closes.'
+            risk: ui_only
+
+      - id: shell.micro.help-menu
+        status: not_run
+        actions:
+          - control: "Help > WebProbe documentation (disabled)"
+            do: 'Click disabled.'
+            expect: 'No action.'
+            risk: ui_only
+          - control: "Help > Getting started"
+            do: 'Click.'
+            expect: 'Shows onboarding; switches to Dashboard.'
+            risk: ui_only
+          - control: "Help > Using WebProbe (disabled)"
+            do: 'Click disabled.'
+            expect: 'No action.'
+            risk: ui_only
+          - control: "Help > Keyboard shortcuts"
+            do: 'Click.'
+            expect: 'Opens Settings at Hotkeys pane.'
+            risk: ui_only
+          - control: "Help > Support Center (disabled)"
+            do: 'Click disabled.'
+            expect: 'No action.'
+            risk: ui_only
+          - control: "Help > Release notes (disabled)"
+            do: 'Click disabled.'
+            expect: 'No action.'
+            risk: ui_only
+          - control: "Help > Report bug (disabled)"
+            do: 'Click disabled.'
+            expect: 'No action.'
+            risk: ui_only
+          - control: "Help > Diagnostics"
+            do: 'Click.'
+            expect: 'Opens event log window (app.event_log_open = true).'
+            risk: ui_only
+          - control: "Help > Health check for WebProbe's browser"
+            do: 'Click.'
+            expect: 'Runs chromium_binary check; toast shows found path or warning.'
+            risk: localhost_network
+          - control: "Help > License"
+            do: 'Click.'
+            expect: 'Toast "WebProbe needs no licence key".'
+            risk: ui_only
+          - control: "Help > Check for updates (disabled)"
+            do: 'Click disabled.'
+            expect: 'No action.'
+            risk: ui_only
+          - control: "Help > Download other installers (disabled)"
+            do: 'Click disabled.'
+            expect: 'No action.'
+            risk: ui_only
+          - control: "Help > Clean WebProbe from computer (disabled)"
+            do: 'Click disabled.'
+            expect: 'No action.'
+            risk: ui_only
+
+      - id: shell.micro.header-icons
+        status: not_run
+        actions:
+          - control: "Header browser icon"
+            do: 'Click.'
+            expect: 'Opens browser launch dialog; no navigation without approval.'
+            risk: localhost_network
+          - control: "Header command palette icon (Ctrl+K)"
+            do: 'Click icon; type partial command; select; Escape.'
+            expect: 'Palette opens; filters; Return runs; Escape closes.'
+            risk: ui_only
+          - control: "Header Search icon"
+            do: 'Click.'
+            expect: 'Opens Search window floating over current tab.'
+            risk: ui_only
+          - control: "Header Settings gear"
+            do: 'Click.'
+            expect: 'Opens Settings window.'
+            risk: ui_only
+          - control: "Header WebProbe AI lightning icon"
+            do: 'Click.'
+            expect: 'Activates AI tab; config panel visible if unconfigured.'
+            risk: ui_only
+
+      - id: shell.micro.command-palette
+        status: not_run
+        actions:
+          - control: "Ctrl+K / palette icon — open"
+            do: 'Press Ctrl+K; click icon.'
+            expect: 'Palette opens in both cases.'
+            risk: ui_only
+          - control: "Filter commands (type partial)"
+            do: 'Type ''proxy''; ''intruder''; ''settings''.'
+            expect: 'Results narrow to matching commands.'
+            risk: ui_only
+          - control: "Select with arrows + Return"
+            do: 'Arrow down/up; press Return.'
+            expect: 'Selection visible; Return executes command.'
+            risk: ui_only
+          - control: "Escape to dismiss"
+            do: 'Press Escape.'
+            expect: 'Palette closes; no command executed.'
+            risk: ui_only
+          - control: "Navigation commands (Go to Intruder, Go to Repeater, etc.)"
+            do: 'Filter ''Go to''; select each.'
+            expect: 'Tab switches to target; palette closes.'
+            risk: ui_only
+          - control: "Action commands (New tab, Clear history, etc.)"
+            do: 'Filter action names; select safe ones.'
+            expect: 'Action executes; palette closes.'
+            risk: ui_only
+
+      - id: shell.micro.shortcuts
+        status: not_run
+        actions:
+          - control: "Global wired shortcuts (Ctrl+Shift+D/T/P/I/R, Ctrl+K, Ctrl+R, Ctrl+F, Ctrl+T, Ctrl+Space, Ctrl+Minus/Equals)"
+            do: 'Press each with local fixture selected.'
+            expect: 'Each performs same action as UI control; send/forward use local fixture.'
+            risk: localhost_network
+          - control: "Editor-native shortcuts (in message editors: Ctrl+A, Ctrl+C, Ctrl+V, Ctrl+Z, Ctrl+Y, Ctrl+F)"
+            do: 'Focus editor; press each.'
+            expect: 'Editor responds; global shortcuts not triggered.'
+            risk: ui_only
+          - control: "Missing shortcuts (labelled in Hotkeys settings)"
+            do: 'Open Hotkeys settings; verify missing actions show "Not set" not blank.'
+            expect: 'Missing disclosed explicitly.'
+            risk: ui_only
+
+      - id: shell.micro.window-resize
+        status: known_failure
+        actions:
+          - control: "Resize to 1024×768"
+            do: 'Drag window corners; verify header/tab collision.'
+            expect: 'Utilities overlap tabs (known defect).'
+            risk: ui_only
+          - control: "Resize to 800×600"
+            do: 'Drag to 800×600; verify menu/tab collision; Discover actions unreachable; Scanner Group by clipped.'
+            expect: 'All three known failures reproduce.'
+            risk: ui_only
+          - control: "Resize to 1440×900 (base)"
+            do: 'Restore base size.'
+            expect: 'No collisions; all controls reachable.'
+            risk: ui_only
+
+      - id: shell.micro.context-menus
+        title: Context menus across tools
+        entry: Right-click in various panes
+        status: not_run
+        cases:
+          - id: shell.context.history-row
+            status: not_run
+            actions:
+              - control: "Proxy history row — right-click"
+                do: 'Right-click a history row.'
+                expect: 'Menu shows: Send to Repeater, Send to Intruder, Open browser, Create CSRF proof, Copy, Copy HTML, Open history in separate window, Engagement tools >, Highlight color >, None, Delete.'
+                risk: ui_only
+              - control: "Proxy history row — Engagement tools submenu"
+                do: 'Open submenu.'
+                expect: 'Add to scope, Scan, Passive scan selected message, Send to Sequencer, Send to Comparer (request), Send to Comparer (response).'
+                risk: ui_only
+              - control: "Proxy history row — Highlight color submenu"
+                do: 'Open submenu; select each color; then None.'
+                expect: 'Row background changes; None restores default.'
+                risk: temporary_project_write
+              - control: "Proxy history row — Delete"
+                do: 'Select disposable row; choose Delete.'
+                expect: 'Row removed; count updates.'
+                risk: destructive_gated
+
+          - id: shell.context.intruder-positions
+            status: not_run
+            actions:
+              - control: "Intruder Positions pane — right-click position marker"
+                do: 'Right-click a § marker in request editor.'
+                expect: 'Context menu for position editing (if implemented).'
+                risk: ui_only
+
+          - id: shell.context.repeater-tab
+            status: not_run
+            actions:
+              - control: "Repeater tab — right-click tab label"
+                do: 'Right-click a tab.'
+                expect: 'Menu: Duplicate, Close, Rename, Reopen closed tab.'
+                risk: ui_only
+
+          - id: shell.context.organizer-item
+            status: not_run
+            actions:
+              - control: "Organizer item — right-click"
+                do: 'Right-click an item in collection.'
+                expect: 'Move to collection >, Copy to collection >, Delete.'
+                risk: ui_only
+
+          - id: shell.context.logger-row
+            status: not_run
+            actions:
+              - control: "Logger row — right-click"
+                do: 'Right-click a logger row.'
+                expect: 'Copy URL, Copy as curl command (bash).'
+                risk: ui_only
+
+          - id: shell.context.issue-row
+            status: not_run
+            actions:
+              - control: "Scanner issue row — right-click"
+                do: 'Right-click an issue.'
+                expect: 'Set severity >, Set confidence >, Copy URL, Delete issue, False positive toggle.'
+                risk: ui_only
+
+          - id: shell.context.settings-rule
+            status: not_run
+            actions:
+              - control: "Settings > Sessions rule row — right-click"
+                do: 'Right-click a session rule row.'
+                expect: 'Remove (if implemented) or context actions.'
+                risk: ui_only
+
+      - id: shell.micro.dynamic-elements
+        title: Dynamic UI elements (toasts, dialogs, popups, inline editors)
+        entry: Triggered by actions above
+        status: not_run
+        cases:
+          - id: shell.dynamic.toasts
+            status: not_run
+            actions:
+              - control: "Feedback toast (success/warn/error/info)"
+                do: 'Trigger any action that shows toast (e.g., save project, health check).'
+                expect: 'Toast appears at top-right; auto-dismisses; level color/icon correct; message matches action.'
+                risk: ui_only
+              - control: "Toast with long message"
+                do: 'Trigger error with long text.'
+                expect: 'Text wraps or truncates with ellipsis; remains readable.'
+                risk: ui_only
+
+          - id: shell.dynamic.dialogs
+            status: not_run
+            actions:
+              - control: "Project chooser dialog (New or open project)"
+                do: 'Click Project > New or open project...'
+                expect: 'Dialog shows recent, create new, open existing; Cancel closes.'
+                risk: ui_only
+              - control: "Project file window (Save/Load)"
+                do: 'Project > Import project file / Project file...'
+                expect: 'Window shows Save project, Load project, Restore defaults; path editable.'
+                risk: destructive_gated
+              - control: "Settings > Manage settings > Save settings"
+                do: 'Click; choose path; Save.'
+                expect: 'File dialog opens; saves; success toast.'
+                risk: destructive_gated
+              - control: "Settings > Manage settings > Load settings"
+                do: 'Click; choose file; Load.'
+                expect: 'File dialog; loads; success/error toast.'
+                risk: destructive_gated
+              - control: "Settings > Manage settings > Restore defaults"
+                do: 'Click; confirm.'
+                expect: 'Confirmation dialog; defaults applied.'
+                risk: destructive_gated
+              - control: "Scan configuration dialog (New scan)"
+                do: 'Dashboard > New scan.'
+                expect: 'Dialog with Crawl and audit / Audit selected items; URL input; Start/Cancel.'
+                risk: network_gated
+              - control: "Report issues dialog"
+                do: 'Scanner > Report issues.'
+                expect: 'Tabs: Title, Summary, Issues, Content, Output; HTML/XML; path picker; Save/Cancel.'
+                risk: destructive_gated
+              - control: "Scan configuration library dialog (New/Edit)"
+                do: 'Settings > Configuration library > New.'
+                expect: 'Name, Source (User/Project), Speed, Accuracy, function toggles; Save/Cancel.'
+                risk: temporary_project_write
+              - control: "Bambda editor dialog (New filter/column, Import, Save)"
+                do: 'Extensions > Bambda library > New filter.'
+                expect: 'Editor with Name, Function, Location; Import/Save/Delete/Export; trust checkbox.'
+                risk: code_execution_gated
+              - control: "BCheck Load dialog"
+                do: 'Extensions > BChecks > Load.'
+                expect: 'File path input; Load button; error toast for missing/oversize.'
+                risk: code_execution_gated
+              - control: "Extension Add dialog"
+                do: 'Extensions > Installed > Add.'
+                expect: 'File picker for .jar/.so; background load; appears in table.'
+                risk: code_execution_gated
+              - control: "Collaborator payload generation"
+                do: 'Collaborator > Generate payload.'
+                expect: 'New row in payloads list with HTTP/DNS URLs and token; copy buttons work.'
+                risk: network_gated
+
+          - id: shell.dynamic.popups
+            status: not_run
+            actions:
+              - control: "Color picker (if any)"
+                do: 'Trigger color selection (e.g., Repeater group color).'
+                expect: 'Popup shows palette; selection updates badge.'
+                risk: ui_only
+              - control: "Column chooser popup (☰ button in tables)"
+                do: 'Click column chooser in Proxy history, Scanner, Logger.'
+                expect: 'Popup with checkboxes per column; check/uncheck updates table immediately.'
+                risk: ui_only
+              - control: "Filter settings disclosure (▼ in Proxy history)"
+                do: 'Click ▼ button.'
+                expect: 'Panel expands with all filter groups; collapses on second click.'
+                risk: ui_only
+              - control: "Submenu popups (all menu_button submenus)"
+                do: 'Hover/click each menu_button submenu (Save attack config, New tab behavior, Follow redirections, Action, etc.).'
+                expect: 'Submenu opens on click; closes on outside click or selection; keyboard navigation works.'
+                risk: ui_only
+              - control: "ComboBox dropdowns (all egui::ComboBox)"
+                do: 'Click each dropdown (attack type, payload type, severity filter, group by, palette, density, etc.).'
+                expect: 'Dropdown opens; selection updates; closes on select or outside click.'
+                risk: ui_only
+              - control: "DragValue steppers (font size, poll interval, port numbers, etc.)"
+                do: 'Drag each DragValue up/down; verify min/max clamping.'
+                expect: 'Value changes smoothly; respects bounds; updates live.'
+                risk: ui_only
+              - control: "File picker dialogs (Export CA, Save report, Import config, etc.)"
+                do: 'Trigger each file save/load action.'
+                expect: 'Native file dialog; path returned; action completes on confirm.'
+                risk: destructive_gated
+
+          - id: shell.dynamic.inline-editors
+            status: not_run
+            actions:
+              - control: "Message editor inline edit (Headers/Params view)"
+                do: 'Click a header value; type change; Apply.'
+                expect: 'Cell becomes editable; Apply updates stored message; Cancel reverts.'
+                risk: temporary_project_write
+              - control: "Notes editor (Inspector dock)"
+                do: 'Click Notes tab; type; switch away/back.'
+                expect: 'Text persists per message/collection.'
+                risk: temporary_project_write
+              - control: "Macro editor (Sessions)"
+                do: 'Type steps with ###, https, derive=; Save macro.'
+                expect: 'Editor accepts multi-line; syntax preserved; Save creates/updates macro.'
+                risk: temporary_project_write
+              - control: "Search query field (Proxy history, Logger, Search, Settings)"
+                do: 'Type in each search field; verify live filtering.'
+                expect: 'Live filter; case-sensitive/regex toggles work; clear restores.'
+                risk: ui_only
+              - control: "Custom location regex (Sequencer)"
+                do: 'Enter regex with one capture group; click Configure.'
+                expect: 'Regex validated; status shows match or error.'
+                risk: ui_only
+              - control: "Upstream proxy rule fields (Host, Type, Proxy host, Port, User, Pass)"
+                do: 'Add rule; fill each field.'
+                expect: 'All fields editable; Type dropdown HTTP/SOCKS5; validation on port.'
+                risk: network_gated

@@ -1,0 +1,235 @@
+{
+  "id": "ev_3d04220e7dffd05dd09fecf6ecffbb9bb093c4a490cd19a81dcef4dc80211903",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zsgl",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zsgl.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zwbf;",
+        "name": "ZD",
+        "signature": null,
+        "type": "burp.Zwbf"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zi0z;",
+        "name": "ZE",
+        "signature": null,
+        "type": "burp.Zi0z"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.ui.contextmenu.WebSocketContextMenuEvent"
+    ],
+    "internal": "burp/Zsgl",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 16,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zwbf;Lburp/Zi0z;)V",
+        "max_locals": 3,
+        "max_stack": 2,
+        "name": "<init>",
+        "signature": "public <init>(burp.Zwbf, burp.Zi0z)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 87,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/Optional;",
+        "max_locals": 3,
+        "max_stack": 5,
+        "name": "messageEditorWebSocket",
+        "signature": "public java.util.Optional messageEditorWebSocket()",
+        "signature_attr": "()Ljava/util/Optional<Lburp/api/montoya/ui/contextmenu/WebSocketEditorEvent;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 62,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/List;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "selectedWebSocketMessages",
+        "signature": "public java.util.List selectedWebSocketMessages()",
+        "signature_attr": "()Ljava/util/List<Lburp/api/montoya/ui/contextmenu/WebSocketMessage;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "bridge",
+          "synthetic"
+        ],
+        "code_bytes": 6,
+        "deprecated": false,
+        "descriptor": "([Lburp/api/montoya/ui/contextmenu/InvocationType;)Z",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "isFrom",
+        "signature": "public bridge synthetic boolean isFrom(burp.api.montoya.ui.contextmenu.InvocationType[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "bridge",
+          "synthetic"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/ui/contextmenu/InvocationType;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "invocationType",
+        "signature": "public bridge synthetic burp.api.montoya.ui.contextmenu.InvocationType invocationType()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "bridge",
+          "synthetic"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Ljava/awt/event/InputEvent;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "inputEvent",
+        "signature": "public bridge synthetic java.awt.event.InputEvent inputEvent()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "bridge",
+          "synthetic"
+        ],
+        "code_bytes": 6,
+        "deprecated": false,
+        "descriptor": "([Lburp/api/montoya/core/ToolType;)Z",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "isFromTool",
+        "signature": "public bridge synthetic boolean isFromTool(burp.api.montoya.core.ToolType[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "bridge",
+          "synthetic"
+        ],
+        "code_bytes": 5,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/core/ToolType;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "toolType",
+        "signature": "public bridge synthetic burp.api.montoya.core.ToolType toolType()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "private"
+        ],
+        "code_bytes": 13,
+        "deprecated": false,
+        "descriptor": "(Lburp/Zs0i;)Lburp/Zw4v;",
+        "max_locals": 2,
+        "max_stack": 4,
+        "name": "lambda$selectedWebSocketMessages$0",
+        "signature": "private burp.Zw4v lambda$selectedWebSocketMessages$0(burp.Zs0i)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zsgl",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "burp.Zsg9",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zsgl (Java 21) extends burp.Zsg9: 2 fields, 9 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zsgl"
+    }
+  ],
+  "links": []
+}

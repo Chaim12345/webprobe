@@ -1,0 +1,197 @@
+{
+  "id": "ev_fa23fafa40fb1c88f20dd7109e436958926077d1ab19958c1834b3e42fd47929",
+  "subject": {
+    "kind": "jar",
+    "sha256": "6346b73dcc8931b5a99ef62de722a621388f148a759c7f3bc8d25a43876f2cc1",
+    "name": "burpsuite.jar"
+  },
+  "operation": "java_class_show",
+  "params": {
+    "class_name": "burp.Zuii",
+    "decompile": false,
+    "path": "/root/burp-re/in/burpsuite.jar"
+  },
+  "result": {
+    "access": [
+      "public"
+    ],
+    "annotations": [],
+    "entry": "burp/Zuii.class",
+    "fields": [
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zw7z;",
+        "name": "ZQ",
+        "signature": null,
+        "type": "burp.Zw7z"
+      },
+      {
+        "access": [
+          "private",
+          "final"
+        ],
+        "constant_value": null,
+        "deprecated": false,
+        "descriptor": "Lburp/Zie;",
+        "name": "ZY",
+        "signature": null,
+        "type": "burp.Zie"
+      }
+    ],
+    "inner_classes": [],
+    "interfaces": [
+      "burp.api.montoya.collaborator.CollaboratorClient"
+    ],
+    "internal": "burp/Zuii",
+    "java_version": "Java 21",
+    "methods": [
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 29,
+        "deprecated": false,
+        "descriptor": "(IILburp/Zbep;ILburp/Zie;)V",
+        "max_locals": 6,
+        "max_stack": 8,
+        "name": "<init>",
+        "signature": "public <init>(int, int, burp.Zbep, int, burp.Zie)",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "varargs"
+        ],
+        "code_bytes": 9,
+        "deprecated": false,
+        "descriptor": "([Lburp/api/montoya/collaborator/PayloadOption;)Lburp/api/montoya/collaborator/CollaboratorPayload;",
+        "max_locals": 2,
+        "max_stack": 2,
+        "name": "generatePayload",
+        "signature": "public varargs burp.api.montoya.collaborator.CollaboratorPayload generatePayload(burp.api.montoya.collaborator.PayloadOption[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public",
+          "varargs"
+        ],
+        "code_bytes": 10,
+        "deprecated": false,
+        "descriptor": "(Ljava/lang/String;[Lburp/api/montoya/collaborator/PayloadOption;)Lburp/api/montoya/collaborator/CollaboratorPayload;",
+        "max_locals": 3,
+        "max_stack": 3,
+        "name": "generatePayload",
+        "signature": "public varargs burp.api.montoya.collaborator.CollaboratorPayload generatePayload(java.lang.String, burp.api.montoya.collaborator.PayloadOption[])",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 4,
+        "deprecated": false,
+        "descriptor": "()Ljava/util/List;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "getAllInteractions",
+        "signature": "public java.util.List getAllInteractions()",
+        "signature_attr": "()Ljava/util/List<Lburp/api/montoya/collaborator/Interaction;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 4,
+        "deprecated": false,
+        "descriptor": "(Lburp/api/montoya/collaborator/InteractionFilter;)Ljava/util/List;",
+        "max_locals": 2,
+        "max_stack": 1,
+        "name": "getInteractions",
+        "signature": "public java.util.List getInteractions(burp.api.montoya.collaborator.InteractionFilter)",
+        "signature_attr": "(Lburp/api/montoya/collaborator/InteractionFilter;)Ljava/util/List<Lburp/api/montoya/collaborator/Interaction;>;",
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 20,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/collaborator/CollaboratorServer;",
+        "max_locals": 1,
+        "max_stack": 3,
+        "name": "server",
+        "signature": "public burp.api.montoya.collaborator.CollaboratorServer server()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      },
+      {
+        "access": [
+          "public"
+        ],
+        "code_bytes": 2,
+        "deprecated": false,
+        "descriptor": "()Lburp/api/montoya/collaborator/SecretKey;",
+        "max_locals": 1,
+        "max_stack": 1,
+        "name": "getSecretKey",
+        "signature": "public burp.api.montoya.collaborator.SecretKey getSecretKey()",
+        "signature_attr": null,
+        "throws": [],
+        "try_blocks": 0
+      }
+    ],
+    "name": "burp.Zuii",
+    "pseudo_java": null,
+    "signature": null,
+    "source_file": null,
+    "superclass": "java.lang.Object",
+    "version": {
+      "major": 65,
+      "minor": 0
+    }
+  },
+  "summary": "burp.Zuii (Java 21) extends Object: 2 fields, 7 methods.",
+  "confidence": "observed",
+  "authority": "original-files",
+  "environment": {
+    "clean_room": false,
+    "engine": "builtin",
+    "engine_version": "0.6.1",
+    "host": "linux-x86_64"
+  },
+  "limitations": [],
+  "coverage": {
+    "status": "complete",
+    "examined": 1,
+    "total": 1
+  },
+  "locations": [
+    {
+      "kind": "path",
+      "value": "/root/burp-re/in/burpsuite.jar"
+    },
+    {
+      "kind": "class",
+      "value": "burp/Zuii"
+    }
+  ],
+  "links": []
+}
