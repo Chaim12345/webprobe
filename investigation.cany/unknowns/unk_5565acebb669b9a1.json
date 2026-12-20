@@ -1,16 +1,18 @@
 {
   "id": "unk_5565acebb669b9a1",
-  "revision": 1,
+  "revision": 2,
   "question": "Which Burp build is which? /opt/BurpSuite/burpsuite.jar (sha256 510bf1c8.., 6 Aug) and /root/burp-re/in/burpsuite.jar (sha256 6346b73d.., 26 Jul, the one the decompiled sources and every burp.Zxxx citation in WebProbe come from) have different obfuscated class names: burp.Zcot is the 183-type issue enum only in the second. Which of them is 'build 52685', and do behaviour claims taken from one hold for the other?",
   "severity": "medium",
   "domain": "reference",
-  "status": "open",
+  "status": "resolved",
   "probes": [
     "Read the version/build resource in each jar",
     "Evidence for a burp.Zxxx claim must be taken from /root/burp-re/in/burpsuite.jar"
   ],
   "evidence_for": [
-    "java_class_show burp.Zcot: extends Object with 18 fields in the /opt jar, extends Enum with 193 fields in the burp-re jar"
+    "java_class_show burp.Zcot: extends Object with 18 fields in the /opt jar, extends Enum with 193 fields in the burp-re jar",
+    "2026-12-07 META-INF/MANIFEST.MF: /opt/BurpSuite/burpsuite.jar (sha256 510bf1c87c766f09..) Implementation-Version 52685; /root/burp-re/in/burpsuite.jar (sha256 6346b73dcc8931b5..) Implementation-Version 51467"
   ],
-  "evidence_against": []
+  "evidence_against": [],
+  "resolution": "/opt/BurpSuite/burpsuite.jar is build 52685 (the live reference). /root/burp-re/in/burpsuite.jar, the source of the decompiled tree and of every burp.Zxxx citation, is build 51467. Class names differ between the two (ZKM renames per build, fnd_6), so a burp.Zxxx name is valid only for 51467. A behaviour claim from 51467 source holds for 52685 only once it is confirmed on the live app; the 2026-12-07 gap map already tags claims SRC-51467 or LIVE-52685."
 }
