@@ -19,6 +19,9 @@ pub struct Chooser {
     /// Burp's "Name" for a new project on disk (`newProjectNameTextBox`):
     /// with no file chosen, the file is named from it.
     name: String,
+    /// A new project named here is a database (`.wpdb`) unless this is
+    /// ticked (#1694).
+    single_file: bool,
     checked: Option<(String, Result<project_files::Summary, String>)>,
     /// F-26 "Connect to team server" state: address and bearer token, the
     /// fetched project list, the pick, and the last connect error.
@@ -70,6 +73,34 @@ pub fn project_file_name(name: &str, today: time::Date) -> String {
             today.day()
         )
     }
+}
+
+/// The file for a new project called `name`: a database (`.wpdb`, #1694)
+/// unless `single_file`, which gives Burp's `.burp` name.
+pub fn new_project_file(name: &str, today: time::Date, single_file: bool) -> String {
+    let burp = project_file_name(name, today);
+    if single_file {
+        return burp;
+    }
+    format!(
+        "{}.{}",
+        burp.strip_suffix(".burp").unwrap_or(&burp),
+        webprobe_core::project::db::EXTENSION
+    )
+}
+
+/// The project WebProbe keeps in `data_dir` when none is named: the JSON
+/// file an earlier version left there, or else a database, whose
+/// once-a-minute save writes only what changed (#1694).
+pub fn default_project_file(data_dir: &std::path::Path) -> std::path::PathBuf {
+    let json = data_dir.join("webprobe-project.json");
+    if json.exists() {
+        return json;
+    }
+    data_dir.join(format!(
+        "webprobe-project.{}",
+        webprobe_core::project::db::EXTENSION
+    ))
 }
 
 fn after_switch(app: &mut App, path: &str, what: &str) {
@@ -426,7 +457,11 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 {
                     // Burp: with no file chosen, the name gives the file.
                     let p = if path.is_empty() {
-                        project_file_name(&name, time::OffsetDateTime::now_utc().date())
+                        new_project_file(
+                            &name,
+                            time::OffsetDateTime::now_utc().date(),
+                            app.proj.chooser.single_file,
+                        )
                     } else {
                         path.clone()
                     };
@@ -445,16 +480,24 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                     ui.label(
                         RichText::new(format!(
                             "File: {}",
-                            project_file_name(name, time::OffsetDateTime::now_utc().date())
+                            new_project_file(
+                                name,
+                                time::OffsetDateTime::now_utc().date(),
+                                app.proj.chooser.single_file
+                            )
                         ))
                         .size(12.0)
                         .color(theme::ink_dim()),
                     );
                 }
             });
+            ui.checkbox(
+                &mut app.proj.chooser.single_file,
+                "Store a project named here as a single .burp file",
+            );
             ui.label(
                 RichText::new(
-                    "A file name ending in .wpdb is stored as a database: each save writes only the history items that changed, and the 1 GB project limit does not apply.",
+                    "A new project is a database (.wpdb) unless that is ticked or the file is named otherwise: each save writes only the history items that changed, and the 1 GB limit of a single-file project does not apply.",
                 )
                 .size(12.0)
                 .color(theme::ink_dim()),
@@ -695,6 +738,37 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests {
+    /// #1694: a new project is a database unless a single file is asked
+    /// for, and the default project stays the JSON file when one exists.
+    #[test]
+    fn new_projects_default_to_the_database_form() {
+        let today = time::Date::from_calendar_date(2026, time::Month::December, 9).unwrap();
+        assert_eq!(
+            super::new_project_file("My scan", today, false),
+            "2026-12-09-My-scan.wpdb"
+        );
+        assert_eq!(
+            super::new_project_file("My scan", today, true),
+            "2026-12-09-My-scan.burp"
+        );
+        let dir = std::env::temp_dir().join(format!(
+            "webprobe-default-project-{}-{:x}",
+            std::process::id(),
+            webprobe_core::util::now_millis()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(
+            super::default_project_file(&dir),
+            dir.join("webprobe-project.wpdb")
+        );
+        std::fs::write(dir.join("webprobe-project.json"), "{}").unwrap();
+        assert_eq!(
+            super::default_project_file(&dir),
+            dir.join("webprobe-project.json")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Outputs of burp.Zb4p.Zn / Ziqt.Ze from Burp 2026.7.1 (reflection, 2026-12-09).
     #[test]
     fn new_project_files_are_named_as_burp_names_them() {

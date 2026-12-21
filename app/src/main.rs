@@ -1478,9 +1478,7 @@ fn main() {
     // directory WebProbe was started from (a checkout must not collect one).
     // --project-file opens that project instead (Burp's flag).
     let project_path = project_file.clone().unwrap_or_else(|| {
-        webprobe_core::paths::Lookup::process()
-            .data_dir()
-            .join("webprobe-project.json")
+        project_start::default_project_file(&webprobe_core::paths::Lookup::process().data_dir())
             .display()
             .to_string()
     });
