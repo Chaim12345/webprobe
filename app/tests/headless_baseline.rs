@@ -154,7 +154,7 @@ fn a_new_issue_breaches_the_baseline_gate() {
     let err = String::from_utf8_lossy(&second.stderr);
     assert_eq!(second.status.code(), Some(4), "{err}");
     assert!(err.contains("--fail-on high:"), "{err}");
-    assert!(err.contains("new issue(s)"), "{err}");
+    assert!(err.contains("1 new issue at or above it"), "{err}");
     let _ = std::fs::remove_dir_all(&data);
 }
 
