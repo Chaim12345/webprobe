@@ -4264,3 +4264,33 @@ mod comparer_clear_tests {
         assert!(app.comparer.items.is_empty(), "Enter clears them");
     }
 }
+
+/// #1705: the Logger's filter strip says what the view filter narrows to.
+#[cfg(test)]
+mod logger_filter_strip {
+    use crate::logger::LogQuery;
+    use crate::ui::views::logger_view_summary;
+
+    #[test]
+    fn the_summary_names_each_view_filter_that_is_set() {
+        assert_eq!(
+            logger_view_summary(&LogQuery::default()),
+            "Showing all items"
+        );
+        let q = LogQuery {
+            tool: Some("Proxy".into()),
+            status_class: Some(4),
+            mime: " json ".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            logger_view_summary(&q),
+            "Showing only Proxy; status 4xx; MIME type containing \"json\""
+        );
+        let q = LogQuery {
+            status_class: Some(5),
+            ..Default::default()
+        };
+        assert_eq!(logger_view_summary(&q), "Status 5xx");
+    }
+}
