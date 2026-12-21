@@ -112,6 +112,66 @@ pub fn negotiated(conn: &UpstreamConn) -> Option<String> {
     }
 }
 
+/// A local HTTPS server that accepts TLS 1.0 only, for this crate's tests
+/// and the tests of crates that build on it: it answers `connections`
+/// connections with a small page and records the protocol of each. Returns
+/// its port and that record.
+#[cfg(feature = "legacy-tls")]
+#[doc(hidden)]
+pub fn tls10_only_server(
+    connections: usize,
+) -> (
+    u16,
+    std::sync::Arc<webprobe_support::sync::Mutex<Vec<String>>>,
+) {
+    use openssl::ssl::{SslAcceptor, SslMethod, SslVersion};
+    let key = openssl::pkey::PKey::from_rsa(openssl::rsa::Rsa::generate(2048).unwrap()).unwrap();
+    let mut name = openssl::x509::X509NameBuilder::new().unwrap();
+    name.append_entry_by_text("CN", "localhost").unwrap();
+    let name = name.build();
+    let mut cert = openssl::x509::X509::builder().unwrap();
+    cert.set_version(2).unwrap();
+    cert.set_subject_name(&name).unwrap();
+    cert.set_issuer_name(&name).unwrap();
+    cert.set_pubkey(&key).unwrap();
+    cert.set_not_before(&openssl::asn1::Asn1Time::days_from_now(0).unwrap())
+        .unwrap();
+    cert.set_not_after(&openssl::asn1::Asn1Time::days_from_now(2).unwrap())
+        .unwrap();
+    cert.sign(&key, openssl::hash::MessageDigest::sha256())
+        .unwrap();
+    let cert = cert.build();
+    let mut acceptor = SslAcceptor::mozilla_intermediate(SslMethod::tls_server()).unwrap();
+    acceptor
+        .set_min_proto_version(Some(SslVersion::TLS1))
+        .unwrap();
+    acceptor
+        .set_max_proto_version(Some(SslVersion::TLS1))
+        .unwrap();
+    acceptor.set_cipher_list("ALL:@SECLEVEL=0").unwrap();
+    acceptor.set_private_key(&key).unwrap();
+    acceptor.set_certificate(&cert).unwrap();
+    let acceptor = acceptor.build();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let versions = std::sync::Arc::new(webprobe_support::sync::Mutex::new(Vec::new()));
+    let seen = versions.clone();
+    let _ = webprobe_support::util::try_spawn_named("legacy-tls-test-server", move || {
+        for tcp in listener.incoming().take(connections).flatten() {
+            let Ok(mut tls) = acceptor.accept(tcp) else {
+                continue;
+            };
+            seen.lock().push(tls.ssl().version_str().to_string());
+            let mut buf = [0u8; 2048];
+            let _ = tls.read(&mut buf);
+            let _ = tls
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            let _ = tls.shutdown();
+        }
+    });
+    (port, versions)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,54 +209,7 @@ mod tests {
     #[cfg(feature = "legacy-tls")]
     #[test]
     fn a_tls_1_0_only_server_is_reached_once_its_host_is_listed() {
-        use openssl::ssl::{SslAcceptor, SslMethod, SslVersion};
-        let key =
-            openssl::pkey::PKey::from_rsa(openssl::rsa::Rsa::generate(2048).unwrap()).unwrap();
-        let mut name = openssl::x509::X509NameBuilder::new().unwrap();
-        name.append_entry_by_text("CN", "localhost").unwrap();
-        let name = name.build();
-        let mut cert = openssl::x509::X509::builder().unwrap();
-        cert.set_version(2).unwrap();
-        cert.set_subject_name(&name).unwrap();
-        cert.set_issuer_name(&name).unwrap();
-        cert.set_pubkey(&key).unwrap();
-        cert.set_not_before(&openssl::asn1::Asn1Time::days_from_now(0).unwrap())
-            .unwrap();
-        cert.set_not_after(&openssl::asn1::Asn1Time::days_from_now(2).unwrap())
-            .unwrap();
-        cert.sign(&key, openssl::hash::MessageDigest::sha256())
-            .unwrap();
-        let cert = cert.build();
-        let mut acceptor = SslAcceptor::mozilla_intermediate(SslMethod::tls_server()).unwrap();
-        acceptor
-            .set_min_proto_version(Some(SslVersion::TLS1))
-            .unwrap();
-        acceptor
-            .set_max_proto_version(Some(SslVersion::TLS1))
-            .unwrap();
-        acceptor.set_cipher_list("ALL:@SECLEVEL=0").unwrap();
-        acceptor.set_private_key(&key).unwrap();
-        acceptor.set_certificate(&cert).unwrap();
-        let acceptor = acceptor.build();
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let versions = std::sync::Arc::new(webprobe_support::sync::Mutex::new(Vec::new()));
-        let seen = versions.clone();
-        let server = webprobe_support::util::try_spawn_named("legacy-tls-test-server", move || {
-            for tcp in listener.incoming().take(3).flatten() {
-                let Ok(mut tls) = acceptor.accept(tcp) else {
-                    continue;
-                };
-                seen.lock().push(tls.ssl().version_str().to_string());
-                let mut buf = [0u8; 2048];
-                let _ = tls.read(&mut buf);
-                let _ = tls.write_all(
-                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
-                );
-                let _ = tls.shutdown();
-            }
-        })
-        .unwrap();
+        let (port, versions) = tls10_only_server(3);
         let shared = Shared::in_memory();
         let req = b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
         // Not listed: the usual connector cannot agree a protocol.
@@ -233,6 +246,5 @@ mod tests {
         let up = send_tls_raw(&shared, "localhost", port, req);
         assert!(up.resp.is_none());
         assert!(up.error.unwrap_or_default().contains("do not verify"));
-        drop(server);
     }
 }

@@ -1009,7 +1009,7 @@ pub fn tls_negotiation(app: &mut App, ui: &mut Ui) {
         if webprobe_core::net::legacy_tls::AVAILABLE {
             "One host per line (exact, or *.example.com). Requests to these hosts use TLS 1.0 to \
              1.2 with old cipher suites allowed, over HTTP/1.1, and the server's certificate is \
-             not checked. WebSockets and HTTP/2 to these hosts are not covered."
+             not checked. WebSockets to these hosts are not opened."
         } else {
             "This build cannot speak TLS 1.0 or 1.1: it was built without the legacy-tls feature. \
              Hosts listed here are kept with the project and refused until a build has it."
