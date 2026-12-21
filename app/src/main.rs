@@ -1488,9 +1488,18 @@ fn main() {
     // Debug hook: WEBPROBE_PALETTE=<query> opens the command palette with that
     // text already typed (used by the screenshot checks).
     let palette_query = std::env::var("WEBPROBE_PALETTE").unwrap_or_default();
-    // QA hook: WEBPROBE_DENSITY=compact|comfortable and WEBPROBE_THEME=light|dark.
-    if std::env::var("WEBPROBE_DENSITY").is_ok() || std::env::var("WEBPROBE_THEME").is_ok() {
+    // QA hook: WEBPROBE_DENSITY=compact|comfortable, WEBPROBE_THEME=light|dark
+    // and WEBPROBE_FONT_SCALE=<number> (the Font size setting).
+    if std::env::var("WEBPROBE_DENSITY").is_ok()
+        || std::env::var("WEBPROBE_THEME").is_ok()
+        || std::env::var("WEBPROBE_FONT_SCALE").is_ok()
+    {
         let (p, d, f) = theme::appearance();
+        let f = std::env::var("WEBPROBE_FONT_SCALE")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite())
+            .map_or(f, |v| v.clamp(0.5, 3.0));
         let p = std::env::var("WEBPROBE_THEME")
             .map(|v| theme::Palette::parse(&v))
             .unwrap_or(p);
