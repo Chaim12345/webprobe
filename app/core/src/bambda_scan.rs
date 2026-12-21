@@ -102,7 +102,7 @@ pub fn run_enabled(shared: &crate::net::Shared, entries: &[HistEntry]) -> usize 
     if checks.is_empty() || entries.is_empty() {
         return 0;
     }
-    let (java, api) = match (crate::paths::java(), crate::paths::montoya_jar()) {
+    let (java, api) = match (crate::paths::java(), crate::paths::montoya_jar_fetching()) {
         (Ok(java), Ok(api)) => (java, api),
         (Err(e), _) | (_, Err(e)) => {
             shared.log(&format!(

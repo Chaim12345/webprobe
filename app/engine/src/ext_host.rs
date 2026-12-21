@@ -565,11 +565,16 @@ impl JavaSidecar {
         // bridge is WebProbe's own source, embedded and written out.
         let java =
             webprobe_support::paths::java().map_err(|m| SidecarError::Resource(m.to_string()))?;
-        let api_jar = webprobe_support::paths::montoya_jar()
-            .map_err(|m| SidecarError::Resource(m.to_string()))?;
         if !std::path::Path::new(ext_jar).exists() {
             return Err(SidecarError::JarNotFound(ext_jar.to_string()));
         }
+        let fetch_error = webprobe_support::maven::ensure_extension_apis();
+        let api_jar = webprobe_support::paths::montoya_jar().map_err(|m| {
+            SidecarError::Resource(match &fetch_error {
+                Some(e) => format!("{m} ({e})"),
+                None => m.to_string(),
+            })
+        })?;
         let classes = webprobe_support::paths::montoya_bridge_classes(&java, &api_jar)
             .map_err(SidecarError::Resource)?;
         let mut cmd = Command::new(&java);
@@ -577,7 +582,12 @@ impl JavaSidecar {
         if opts.headless {
             cmd.arg("-Djava.awt.headless=true");
         }
-        let cp = sidecar_class_path(&api_jar, &classes, &opts.library_jars)
+        let mut libs = opts.library_jars.clone();
+        let legacy = webprobe_support::maven::LEGACY_EXTENDER_API.cached_path();
+        if legacy.is_file() && !libs.contains(&legacy) {
+            libs.push(legacy);
+        }
+        let cp = sidecar_class_path(&api_jar, &classes, &libs)
             .map_err(|e| SidecarError::ClassPath(e.to_string()))?;
         #[cfg(test)]
         if ext_jar.contains("wp-stage-StandIn") {
@@ -2189,6 +2199,9 @@ mod tests {
         std::env::var_os("WEBPROBE_BURP_LEGACY_JAR")
             .map(std::path::PathBuf::from)
             .into_iter()
+            .chain(Some(
+                webprobe_support::maven::LEGACY_EXTENDER_API.cached_path(),
+            ))
             .chain(webprobe_support::paths::montoya_jar().ok())
             .find(|p| {
                 jar_listing(p)

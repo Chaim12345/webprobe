@@ -1575,11 +1575,15 @@ pub fn inspector_ex(
     // looked at through its preview prefix only.
     let resp = resp.map(|r| preview_of(r).0);
     let Some(req) = req else {
-        ui.label(
-            RichText::new("Select a message to inspect it.")
-                .size(12.0)
-                .color(theme::ink_hint()),
-        );
+        // Indented like the title above it.
+        ui.horizontal(|ui| {
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new("Select a message to inspect it.")
+                    .size(12.0)
+                    .color(theme::ink_hint()),
+            );
+        });
         return None;
     };
     let key = inspector_req_key(req);

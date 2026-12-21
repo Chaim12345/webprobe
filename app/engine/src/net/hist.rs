@@ -520,6 +520,41 @@ pub fn burp_mime_of(entry: &HistEntry) -> &'static str {
     let Some(resp) = &entry.resp_raw else {
         return "";
     };
+    let bytes: &[u8] = resp;
+    let key = mime_key(bytes);
+    if let Some(label) = MIME_LABELS.lock().get(&key).copied() {
+        return label;
+    }
+    let label = burp_mime_uncached(bytes);
+    let mut labels = MIME_LABELS.lock();
+    if labels.len() >= MIME_LABELS_MAX {
+        labels.clear();
+    }
+    labels.insert(key, label);
+    label
+}
+
+/// Working a label out parses the response and sniffs its whole body. Tables
+/// ask for it for every visible row on every frame (Proxy history, the site
+/// map, the dashboard), and redoing it each time held the UI at a few frames
+/// a second, so labels are remembered per response.
+type MimeLabels = std::collections::HashMap<(usize, usize, u64), &'static str>;
+static MIME_LABELS: std::sync::LazyLock<webprobe_support::sync::Mutex<MimeLabels>> =
+    std::sync::LazyLock::new(Default::default);
+const MIME_LABELS_MAX: usize = 200_000;
+
+/// A response's identity for [`MIME_LABELS`]: where its bytes are, how many
+/// there are, and a hash of the first and last 256 bytes, so a new response
+/// that reuses a freed buffer of the same length is not taken for the old one.
+fn mime_key(bytes: &[u8]) -> (usize, usize, u64) {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes[..bytes.len().min(256)].hash(&mut h);
+    bytes[bytes.len().saturating_sub(256)..].hash(&mut h);
+    (bytes.as_ptr() as usize, bytes.len(), h.finish())
+}
+
+fn burp_mime_uncached(resp: &[u8]) -> &'static str {
     let parts = webprobe_support::util::parse_http(resp);
     let types = parts
         .headers

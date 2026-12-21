@@ -33,6 +33,13 @@ pub struct ExtView {
     pub bcheck_ui_cache: crate::extensions_ui::BcheckUiCache,
     /// #1003: the Installed table's Search text (matches names).
     pub search: String,
+    /// Extensions > BApp Store: the store's list and what is in flight.
+    pub store: std::sync::Arc<std::sync::Mutex<crate::extensions_ui::StoreState>>,
+    pub store_table: table::TableState,
+    /// The selected BApp (its uuid).
+    pub store_sel: Option<String>,
+    /// The table's rows, keyed by what they were built from.
+    pub store_rows: (String, std::sync::Arc<Vec<webprobe_core::bapp_store::Bapp>>),
 }
 
 impl ExtView {
@@ -77,6 +84,10 @@ impl Default for ExtView {
             bcheck_ui_cache: Default::default(),
             search: String::new(),
             ai_consent: crate::extensions_ui::AiConsent::default(),
+            store: Default::default(),
+            store_table: table::TableState::sorted(),
+            store_sel: None,
+            store_rows: Default::default(),
         }
     }
 }

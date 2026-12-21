@@ -11,6 +11,7 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
     let stages = 1 + app.decoder.chain.len();
     let mut apply: Option<(usize, Op)> = None;
     let mut clear: Option<usize> = None;
+    let mut edited = false;
     egui::ScrollArea::vertical().id_salt("decoder_stages").auto_shrink([false, false]).show(ui, |ui| {
         for k in 0..stages {
             ui.horizontal_top(|ui| {
@@ -28,12 +29,15 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
                             && let Some(parsed) = parse_hex_pairs(buf)
                         {
                             *bytes = parsed;
+                            // The error was about the old bytes (#1674).
+                            edited = true;
                         }
                     } else {
                         app.decoder.hex_edit.remove(&k);
                         let mut text = String::from_utf8_lossy(bytes).into_owned();
                         if ui.add(egui::TextEdit::multiline(&mut text).font(egui::TextStyle::Monospace).desired_rows(6).desired_width(w - 8.0).frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))).changed() {
                             *bytes = text.into_bytes();
+                            edited = true;
                         }
                     }
                 });
@@ -76,6 +80,9 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
             ui.label(RichText::new(&app.decoder.error).size(12.5).color(theme::issue_colour("high")));
         }
     });
+    if edited {
+        app.decoder.error.clear();
+    }
     if let Some(k) = clear {
         clear_stage(&mut app.decoder, k);
     } else if let Some((k, op)) = apply {

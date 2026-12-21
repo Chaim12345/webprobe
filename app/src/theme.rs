@@ -678,8 +678,12 @@ pub fn apply_as(ctx: &egui::Context, palette: Palette, density: Density, font_sc
         v.widgets.active.fg_stroke = egui::Stroke::new(1.0, c(MONO7));
         v.hyperlink_color = c(ORANGE_5);
         dark.text_styles = base_text_styles(font_scale);
+        // The light palette paints scroll handles in the widget fill; the
+        // others keep egui's text-coloured handle.
+        dark.spacing.scroll.foreground_color = true;
         sty = dark;
     } else {
+        sty.spacing.scroll.foreground_color = true;
         let v = &mut sty.visuals;
         *v = if palette == Palette::HighContrast {
             egui::Visuals::dark()
@@ -704,6 +708,13 @@ pub fn apply_as(ctx: &egui::Context, palette: Palette, density: Density, font_sc
         v.widgets.active.fg_stroke = egui::Stroke::new(1.0, c(MONO7));
         v.hyperlink_color = c(ORANGE_5);
         if palette == Palette::Light {
+            // egui paints a scroll handle in the text colour by default,
+            // which made every light-palette scroll bar a near-black slab
+            // (#1669). Paint it in the widget fill instead, a mid grey on
+            // the white track, as Burp's light theme does.
+            sty.spacing.scroll.foreground_color = false;
+            v.widgets.inactive.bg_fill = Color32::from_rgb(0xCD, 0xCD, 0xCD);
+            v.widgets.hovered.bg_fill = Color32::from_rgb(0xB4, 0xB4, 0xB4);
             // egui's stock light selection is a saturated blue that fights the
             // orange accent; use Burp's pale selection tint with dark ink.
             let t = Tokens::for_palette(palette);
@@ -715,6 +726,7 @@ pub fn apply_as(ctx: &egui::Context, palette: Palette, density: Density, font_sc
             // ui.text.link = primary[1] (LightTheme.json).
             v.hyperlink_color = c(0xAD5B28);
             // Burp's light scroll bars are thin grey thumbs, not ink-black.
+            // (The opacities below apply only to floating bars.)
             sty.spacing.scroll.bar_width = 8.0;
             sty.spacing.scroll.dormant_handle_opacity = 0.3;
             sty.spacing.scroll.active_handle_opacity = 0.45;
@@ -999,8 +1011,32 @@ pub fn set_appearance(palette: Palette, density: Density, font_scale: f32) {
 /// Apply the live appearance (call once per frame; cheap).
 pub fn apply_current(ctx: &egui::Context) {
     let (palette, density, scale) = appearance();
+    // Called every frame. Rebuilding the style clones it, rebuilds every
+    // colour and text style and makes egui recompute what depends on it, so
+    // it only runs when an input changed, or when something else replaced
+    // the style since this last set it.
+    let prefs = crate::ui_prefs::get();
+    let key = (palette as u8, density as u8, scale.to_bits());
+    let style_ptr = std::sync::Arc::as_ptr(&ctx.global_style()) as usize;
+    {
+        let last = LAST_APPLIED.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((k, p, ptr)) = last.as_ref()
+            && *k == key
+            && *ptr == style_ptr
+            && *p == prefs
+        {
+            return;
+        }
+    }
     apply_as(ctx, palette, density, scale);
+    let style_ptr = std::sync::Arc::as_ptr(&ctx.global_style()) as usize;
+    *LAST_APPLIED.lock().unwrap_or_else(|p| p.into_inner()) = Some((key, prefs, style_ptr));
 }
+
+/// What [`apply_current`] last applied: the appearance, the UI preferences
+/// and the style it set (by address).
+type Applied = ((u8, u8, u32), crate::ui_prefs::UiPrefs, usize);
+static LAST_APPLIED: std::sync::Mutex<Option<Applied>> = std::sync::Mutex::new(None);
 
 /// Where a floating window opens when it has no better place: below the menu
 /// and tab rows and a little in from the left. Without a position egui 0.37

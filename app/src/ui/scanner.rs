@@ -256,6 +256,83 @@ pub(crate) fn scanner(app: &mut App, ui: &mut Ui) {
 
 /// The issue view, limited to the issues in `only` when given (a Dashboard
 /// task shows its own findings).
+/// The issues the view lists (`only` and the issue filter applied) and the
+/// table's rows (the table's own filter and sort applied too). Rebuilt only
+/// when an issue, a filter or the sort changed: cloning every issue (with its
+/// advisory text) and sorting on every frame was a fixed cost per frame.
+fn issue_rows(
+    app: &mut App,
+    only: Option<&std::collections::HashSet<u64>>,
+) -> (
+    std::sync::Arc<Vec<scan::ScanIssue>>,
+    std::sync::Arc<Vec<scan::ScanIssue>>,
+) {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for i in app.shared.issues.lock().iter() {
+        (
+            i.id,
+            &i.sev,
+            &i.confidence,
+            i.false_positive,
+            &i.name,
+            &i.host,
+            &i.path,
+            i.detail.len(),
+            i.evidence.len(),
+        )
+            .hash(&mut h);
+    }
+    match only {
+        Some(ids) => {
+            let mut ids: Vec<u64> = ids.iter().copied().collect();
+            ids.sort_unstable();
+            ids.hash(&mut h);
+        }
+        None => u64::MAX.hash(&mut h),
+    }
+    format!("{:?}", app.detail.issue_filter).hash(&mut h);
+    (
+        &app.dash.scan_table.filter,
+        app.dash.scan_table.sort_col,
+        app.dash.scan_table.sort_asc,
+    )
+        .hash(&mut h);
+    let key = h.finish();
+    if let Some((k, issues, rows)) = &app.dash.scan_rows_cache
+        && *k == key
+    {
+        return (std::sync::Arc::clone(issues), std::sync::Arc::clone(rows));
+    }
+    let issues: Vec<scan::ScanIssue> = app
+        .shared
+        .issues
+        .lock()
+        .iter()
+        .filter(|i| only.is_none_or(|ids| ids.contains(&i.id)))
+        .filter(|i| app.detail.issue_filter.matches(i))
+        .cloned()
+        .collect();
+    let mut rows = table::filter_rows(&issues, &app.dash.scan_table, |i| {
+        format!("{} {} {} {}", i.sev, i.name, i.host, i.path)
+    });
+    table::sort_rows(&mut rows, &app.dash.scan_table, |i, col| match col {
+        0 => i.sev.clone(),
+        1 => i.confidence.clone(),
+        2 => i.name.clone(),
+        3 => i.host.clone(),
+        _ => i.path.clone(),
+    });
+    let issues = std::sync::Arc::new(issues);
+    let rows = std::sync::Arc::new(rows);
+    app.dash.scan_rows_cache = Some((
+        key,
+        std::sync::Arc::clone(&issues),
+        std::sync::Arc::clone(&rows),
+    ));
+    (issues, rows)
+}
+
 pub(crate) fn scanner_of(
     app: &mut App,
     ui: &mut Ui,
@@ -417,15 +494,7 @@ pub(crate) fn scanner_of(
     ui.add_space(4.0);
     app.detail.issue_filter.bar(ui);
     ui.add_space(4.0);
-    let issues: Vec<scan::ScanIssue> = app
-        .shared
-        .issues
-        .lock()
-        .iter()
-        .filter(|i| only.is_none_or(|ids| ids.contains(&i.id)))
-        .filter(|i| app.detail.issue_filter.matches(i))
-        .cloned()
-        .collect();
+    let (issues, rows) = issue_rows(app, only);
     // With an issue selected the table keeps the upper part and the advisory
     // and evidence tabs get the rest, as in Burp's issue activity view.
     let table_h = if app.dash.scan_sel.is_some() {
@@ -443,21 +512,6 @@ pub(crate) fn scanner_of(
     ];
     let mut selected = app.dash.scan_sel;
     let filter_default = app.detail.issue_filter.is_default();
-    let filtered = table::filter_rows(&issues, &app.dash.scan_table, |i| {
-        format!("{} {} {} {}", i.sev, i.name, i.host, i.path)
-    });
-    let mut sortable: Vec<(String, String, String, scan::ScanIssue)> = filtered
-        .iter()
-        .map(|i| (i.sev.clone(), i.name.clone(), i.host.clone(), i.clone()))
-        .collect();
-    table::sort_rows(&mut sortable, &app.dash.scan_table, |row, col| match col {
-        0 => row.0.clone(),
-        1 => row.3.confidence.clone(),
-        2 => row.1.clone(),
-        3 => row.2.clone(),
-        _ => row.3.path.clone(),
-    });
-    let rows: Vec<scan::ScanIssue> = sortable.into_iter().map(|r| r.3).collect();
     if report_all {
         report_ids = Some(rows.iter().map(|i| i.id).collect());
     }
@@ -497,6 +551,14 @@ pub(crate) fn scanner_of(
                 }
             });
     } else {
+        table::keyboard_select(
+            ui.ctx(),
+            &rows[..],
+            &mut selected,
+            &mut app.dash.scan_table,
+            10,
+            |i| i.id,
+        );
         egui::ScrollArea::vertical().max_height(table_h.max(140.0)).show(ui, |ui| {
         let row_h = theme::appearance().1.row_height();
         table::data_table(ui, "scan_issues", &columns, &rows, &mut app.dash.scan_table, row_h, |iss, ui| {

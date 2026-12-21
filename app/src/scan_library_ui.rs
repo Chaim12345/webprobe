@@ -74,16 +74,7 @@ impl LibraryState {
         }
         self.loaded = true;
         self.notes.clear();
-        match webprobe_core::paths::Lookup::process().burp_scan_configs() {
-            Ok(src) => match lib::load_builtin(&src) {
-                Ok(rep) => {
-                    self.builtins = rep.configs;
-                    self.notes.extend(rep.errors);
-                }
-                Err(e) => self.notes.push(e.to_string()),
-            },
-            Err(m) => self.notes.push(m.to_string()),
-        }
+        self.builtins = lib::builtins();
         let rep = lib::load_dir(&lib::user_dir());
         self.user = rep.configs;
         self.notes.extend(rep.errors);
@@ -222,7 +213,7 @@ fn current(app: &App) -> (webprobe_core::scan_config::ScanConfig, u8, u8) {
 /// Settings > Configuration library.
 pub fn library_page(app: &mut App, ui: &mut Ui) {
     app.dash.scan_lib.ensure_loaded();
-    ui.label(RichText::new("Scan configurations: Burp's built-in ones (read from your Burp install), your own (kept with WebProbe) and the project's (kept in the project file). Built-in entries are read-only; duplicate one to change it. Settings WebProbe has no engine for are kept and listed as not applied.").size(12.0).color(theme::ink_faint()));
+    ui.label(RichText::new("Scan configurations: WebProbe's built-in ones, your own (kept with WebProbe) and the project's (kept in the project file). Built-in entries are read-only; duplicate one to change it. Settings WebProbe has no engine for are kept and listed as not applied.").size(12.0).color(theme::ink_faint()));
     for n in &app.dash.scan_lib.notes {
         ui.label(RichText::new(n).size(11.5).color(crate::theme::warn()));
     }
@@ -653,9 +644,12 @@ pub fn launch_picker(app: &mut App, ui: &mut Ui) {
         } else {
             app.dash.scan_lib.launch_pick.clone()
         };
+        // Tall enough for the built-in configurations and the project's own
+        // below them without scrolling the list.
         egui::ComboBox::from_id_salt("launch_pick")
             .selected_text(shown)
             .width(320.0)
+            .height(480.0)
             .show_ui(ui, |ui| {
                 for nm in names {
                     ui.selectable_value(&mut app.dash.scan_lib.launch_pick, nm.clone(), nm);
@@ -788,6 +782,9 @@ mod tests {
         let ctx = egui::Context::default();
         // Load first (as the dialog does), then add the project's entries.
         app.dash.scan_lib.ensure_loaded();
+        // Without the built-ins the picker shows only this test's entries,
+        // all inside the dropdown's height.
+        app.dash.scan_lib.builtins.clear();
         app.dash.scan_lib.project = vec![
             LibraryConfig {
                 name: "Deep crawl, fast".into(),

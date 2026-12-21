@@ -1568,72 +1568,101 @@ fn audit_log_tab(app: &mut App, ui: &mut Ui) {
         .to_string()
     };
     let sev_on = app.dash.audit_sev;
-    // (row, Source, Severity as shown)
-    let all: Vec<(crate::scan::AuditLogEntry, String, String)> =
-        crate::scan::audit_log_rows(&app.shared)
-            .into_iter()
-            .filter(|e| match (app.dash.task, e.task) {
-                (crate::dash_view::DashCard::Audit, None) => true,
-                (crate::dash_view::DashCard::Direct, Some(0)) => true,
-                (crate::dash_view::DashCard::Task(card), Some(task)) => card == task,
-                _ => false,
-            })
-            .rev()
-            .map(|e| {
-                let source = match e.task {
-                    None => "Live audit".to_string(),
-                    Some(0) => "Active scan".to_string(),
-                    Some(t) => names
-                        .get(&t)
-                        .cloned()
-                        .unwrap_or_else(|| format!("Task {t}")),
-                };
-                let sev = sev_word(&e.sev);
-                (e, source, sev)
-            })
-            .collect();
-    let any = !all.is_empty();
-    let shown: Vec<_> = all
-        .into_iter()
-        .filter(|(e, _, _)| {
-            let k = match e.sev.as_str() {
-                "high" => 0,
-                "medium" => 1,
-                "low" => 2,
-                _ => 3,
-            };
-            sev_on[k]
-        })
-        .collect();
-    let mut rows = table::filter_rows(&shown, &app.dash.audit_table, |(e, src, sev)| {
-        format!(
-            "{} {src} {} {} {} {} {} {sev} {} {}",
-            e.n,
-            e.action.label(),
-            e.issue,
-            e.host,
-            e.path,
-            e.insertion_point,
-            e.confidence,
-            e.comment
+    // Built once per change of the log, the card, the filters or the sort:
+    // the log holds up to 10,000 rows, and copying, filtering and sorting
+    // them on every frame was a fixed cost per frame.
+    let audit_key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        crate::scan::audit_log_revision(&app.shared).hash(&mut h);
+        format!("{:?}", app.dash.task).hash(&mut h);
+        sev_on.hash(&mut h);
+        (
+            &app.dash.audit_table.filter,
+            app.dash.audit_table.sort_col,
+            app.dash.audit_table.sort_asc,
         )
-    });
-    table::sort_rows(
-        &mut rows,
-        &app.dash.audit_table,
-        |(e, src, sev), col| match col {
-            0 | 1 => format!("{:020}", e.n),
-            2 => src.clone(),
-            3 => e.action.label().to_string(),
-            4 => e.issue.clone(),
-            5 => e.host.clone(),
-            6 => e.path.clone(),
-            7 => e.insertion_point.clone(),
-            8 => sev.clone(),
-            9 => e.confidence.clone(),
-            _ => e.comment.clone(),
-        },
-    );
+            .hash(&mut h);
+        let mut named: Vec<(&u64, &String)> = names.iter().collect();
+        named.sort_unstable();
+        named.hash(&mut h);
+        h.finish()
+    };
+    let (any, rows) = match &app.dash.audit_rows_cache {
+        Some((k, any, rows)) if *k == audit_key => (*any, std::sync::Arc::clone(rows)),
+        _ => {
+            // (row, Source, Severity as shown)
+            let all: Vec<(crate::scan::AuditLogEntry, String, String)> =
+                crate::scan::audit_log_rows(&app.shared)
+                    .into_iter()
+                    .filter(|e| match (app.dash.task, e.task) {
+                        (crate::dash_view::DashCard::Audit, None) => true,
+                        (crate::dash_view::DashCard::Direct, Some(0)) => true,
+                        (crate::dash_view::DashCard::Task(card), Some(task)) => card == task,
+                        _ => false,
+                    })
+                    .rev()
+                    .map(|e| {
+                        let source = match e.task {
+                            None => "Live audit".to_string(),
+                            Some(0) => "Active scan".to_string(),
+                            Some(t) => names
+                                .get(&t)
+                                .cloned()
+                                .unwrap_or_else(|| format!("Task {t}")),
+                        };
+                        let sev = sev_word(&e.sev);
+                        (e, source, sev)
+                    })
+                    .collect();
+            let any = !all.is_empty();
+            let shown: Vec<_> = all
+                .into_iter()
+                .filter(|(e, _, _)| {
+                    let k = match e.sev.as_str() {
+                        "high" => 0,
+                        "medium" => 1,
+                        "low" => 2,
+                        _ => 3,
+                    };
+                    sev_on[k]
+                })
+                .collect();
+            let mut rows = table::filter_rows(&shown, &app.dash.audit_table, |(e, src, sev)| {
+                format!(
+                    "{} {src} {} {} {} {} {} {sev} {} {}",
+                    e.n,
+                    e.action.label(),
+                    e.issue,
+                    e.host,
+                    e.path,
+                    e.insertion_point,
+                    e.confidence,
+                    e.comment
+                )
+            });
+            table::sort_rows(
+                &mut rows,
+                &app.dash.audit_table,
+                |(e, src, sev), col| match col {
+                    0 | 1 => format!("{:020}", e.n),
+                    2 => src.clone(),
+                    3 => e.action.label().to_string(),
+                    4 => e.issue.clone(),
+                    5 => e.host.clone(),
+                    6 => e.path.clone(),
+                    7 => e.insertion_point.clone(),
+                    8 => sev.clone(),
+                    9 => e.confidence.clone(),
+                    _ => e.comment.clone(),
+                },
+            );
+
+            let rows = std::sync::Arc::new(rows);
+            app.dash.audit_rows_cache = Some((audit_key, any, std::sync::Arc::clone(&rows)));
+            (any, rows)
+        }
+    };
     ui.horizontal(|ui| {
         ui.label(
             RichText::new("Severity:")
@@ -2505,24 +2534,29 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                 // contents, recomputed only when the contents or the node
                 // change (cloning every entry each frame cost ~40 ms at 10k).
                 let (origin, prefix) = app.target.node.clone().unwrap_or_default();
-                let rows_key = format!("{}|{origin}|{prefix}", app.target.site_tree_key);
+                // The sort is part of the key: sorting builds a key string per
+                // row (the MIME column parses each response), which is far too
+                // much to redo on every frame.
+                let rows_key = format!(
+                    "{}|{origin}|{prefix}|{}|{}",
+                    app.target.site_tree_key, app.target.table.sort_col, app.target.table.sort_asc
+                );
                 if rows_key != app.target.site_rows_key {
-                    app.target.site_rows = std::sync::Arc::new(
-                        entries
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, e)| origin.is_empty() || (crate::site_map::node_holds(&e.path, &prefix) && history_host(e) == origin))
-                            .map(|(i, _)| i)
-                            .collect(),
-                    );
+                    let mut idx: Vec<usize> = entries
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, e)| origin.is_empty() || (crate::site_map::node_holds(&e.path, &prefix) && history_host(e) == origin))
+                        .map(|(i, _)| i)
+                        .collect();
+                    table::sort_rows(&mut idx, &app.target.table, |&i, col| site_sort_key(&entries[i], col));
+                    app.target.site_rows = std::sync::Arc::new(idx);
                     app.target.site_rows_key = rows_key;
                 }
                 let row_idx = app.target.site_rows.clone();
-                let mut rows: Vec<(bool, &net::HistEntry)> = row_idx
+                let rows: Vec<(bool, &net::HistEntry)> = row_idx
                     .iter()
                     .filter_map(|&i| entries.get(i).map(|e| (crawl_flags.get(i).copied().unwrap_or(false), e)))
                     .collect();
-                table::sort_rows(&mut rows, &app.target.table, |(_, e), col| site_sort_key(e, col));
                 let full_h = ui.available_height();
                 egui_extras::StripBuilder::new(ui)
                     .size(egui_extras::Size::relative(0.45))

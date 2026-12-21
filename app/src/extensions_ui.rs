@@ -229,35 +229,482 @@ fn api_doc_links(ui: &mut Ui) {
         });
 }
 
-/// Extensions > BApp Store: the installable catalogue
-/// (extensions/catalogue.json), with each entry's runtime dependencies and
-/// whether they are available, and Install (loads in the background and
-/// adds it to the saved extension list).
+/// What the BApp Store tab knows: the store's list, where it came from, and
+/// what is being fetched or installed. Shared with the background threads.
+#[derive(Default)]
+pub struct StoreState {
+    pub list: Vec<webprobe_core::bapp_store::Bapp>,
+    /// When the list was fetched (or written, for a list from the cache).
+    pub fetched: Option<std::time::SystemTime>,
+    /// The list is the one kept from an earlier fetch.
+    pub from_cache: bool,
+    pub fetching: bool,
+    /// The last fetch failed, and why.
+    pub error: Option<String>,
+    /// Uuids being downloaded or loaded.
+    pub installing: std::collections::HashSet<String>,
+    /// The tab has been opened this session (the first open fetches).
+    pub opened: bool,
+    /// Bumped when `list` changes, for the table's row cache.
+    pub version: u64,
+}
+
+/// Fetch the store's list in the background into `store`.
+fn fetch_store(app: &App) {
+    let store = std::sync::Arc::clone(&app.ext.store);
+    {
+        let mut s = store.lock().unwrap_or_else(|p| p.into_inner());
+        if s.fetching {
+            return;
+        }
+        s.fetching = true;
+        s.error = None;
+    }
+    let shared = std::sync::Arc::clone(&app.shared);
+    webprobe_core::util::spawn_contained("bapp_store_fetch", move || {
+        let result = webprobe_core::bapp_store::fetch(&shared);
+        let mut s = store.lock().unwrap_or_else(|p| p.into_inner());
+        s.fetching = false;
+        match result {
+            Ok(list) => {
+                s.list = list;
+                s.fetched = Some(std::time::SystemTime::now());
+                s.from_cache = false;
+                s.version += 1;
+            }
+            Err(e) => s.error = Some(e),
+        }
+        drop(s);
+        shared.wake();
+    });
+}
+
+/// "21 Dec 2026" for milliseconds since 1970.
+fn store_date(ms: u64) -> String {
+    const M: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    match time::OffsetDateTime::from_unix_timestamp((ms / 1000) as i64) {
+        Ok(t) if ms > 0 => format!("{} {} {}", t.day(), M[t.month() as usize - 1], t.year()),
+        _ => "-".into(),
+    }
+}
+
+/// Extensions > BApp Store: PortSwigger's store, as in Burp. The list is
+/// fetched when the tab is first opened (and on Refresh), searchable and
+/// sortable; the selected BApp's details and Install sit below. Install
+/// downloads the bundle and loads it, and it joins the saved extension list.
+/// Every step is in the event log. The extensions shipped with this
+/// installation follow, folded.
 fn bapp_store(app: &mut App, ui: &mut Ui) {
-    use webprobe_core::ext_store;
+    use crate::table;
+    use webprobe_core::bapp_store::{self, Bapp};
+    let (open_first, fetching, error, fetched, from_cache, version) = {
+        let mut s = app.ext.store.lock().unwrap_or_else(|p| p.into_inner());
+        let first = !s.opened;
+        if first {
+            s.opened = true;
+            if let Some((list, when)) = bapp_store::load_cached() {
+                s.list = list;
+                s.fetched = Some(when);
+                s.from_cache = true;
+                s.version += 1;
+            }
+        }
+        (
+            first,
+            s.fetching,
+            s.error.clone(),
+            s.fetched,
+            s.from_cache,
+            s.version,
+        )
+    };
+    if open_first {
+        fetch_store(app);
+    }
     ui.label(
-        RichText::new("Customize WebProbe with extensions")
+        RichText::new("BApp Store")
             .strong()
             .size(14.0)
             .color(theme::ink()),
     );
-    ui.label(RichText::new("Extensions in this installation's catalogue. Install starts one in the background and keeps it in your extension list. Burp .jar extensions (BApps) load through Installed > Add > Java.").size(12.5).color(theme::ink_dim()));
-    // #1005: no online catalogue; point to the public page for a manual
-    // download, then Installed > Add. WebProbe fetches nothing from it.
-    ui.horizontal_wrapped(|ui| {
-        ui.label(
-            RichText::new("More BApps:")
-                .size(12.5)
-                .color(theme::ink_dim()),
-        );
-        ui.hyperlink_to("download one from the BApp Store web page", BAPP_STORE_URL);
-        ui.label(
-            RichText::new("and add the file under Installed.")
-                .size(12.5)
-                .color(theme::ink_dim()),
+    ui.label(RichText::new("Extensions from PortSwigger's BApp Store. Install downloads the BApp, loads it, and keeps it in your extension list (Extensions > Installed).").size(12.5).color(theme::ink_dim()));
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(!fetching, egui::Button::new("Refresh"))
+            .on_hover_text("Fetch the store's list again")
+            .clicked()
+        {
+            fetch_store(app);
+        }
+        let when = fetched
+            .map(|t| {
+                let secs = t
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                crate::timefmt::history_time(secs)
+            })
+            .unwrap_or_default();
+        let (text, colour) = if fetching {
+            ("Fetching the store's list...".to_string(), theme::ink_dim())
+        } else if let Some(e) = &error {
+            let shown = if fetched.is_some() {
+                format!("Could not reach the store ({e}); showing the list from {when}")
+            } else {
+                format!("Could not reach the store: {e}")
+            };
+            (shown, egui::Color32::from_rgb(0xD6, 0x21, 0x3F))
+        } else if from_cache {
+            (format!("List from {when}"), theme::ink_faint())
+        } else if fetched.is_some() {
+            (format!("Updated {when}"), theme::ink_faint())
+        } else {
+            (String::new(), theme::ink_faint())
+        };
+        if fetching {
+            ui.spinner();
+        }
+        ui.label(RichText::new(text).size(12.0).color(colour));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.hyperlink_to("Store web page", BAPP_STORE_URL);
+        });
+    });
+    ui.add_space(4.0);
+
+    let installed: Vec<String> = webprobe_core::ext_host::with_host(&app.shared, |h| {
+        h.extensions
+            .iter()
+            .filter_map(|e| e.source.as_ref().map(|s| s.source.clone()))
+            .collect()
+    });
+    let is_installed = |b: &Bapp| installed.iter().any(|s| bapp_store::is_from(s, &b.uuid));
+
+    // Rows: filtered and sorted once per change of the list, the filter or
+    // the sort.
+    let key = format!(
+        "{version}|{}|{}|{}|{}",
+        app.ext.store_table.filter,
+        app.ext.store_table.sort_col,
+        app.ext.store_table.sort_asc,
+        installed.len()
+    );
+    if app.ext.store_rows.0 != key {
+        let s = app.ext.store.lock().unwrap_or_else(|p| p.into_inner());
+        let mut rows = table::filter_rows(&s.list, &app.ext.store_table, |b| {
+            format!("{} {} {}", b.name, b.author, b.kind.label())
+        });
+        drop(s);
+        table::sort_rows(&mut rows, &app.ext.store_table, |b, col| match col {
+            0 => b.name.to_lowercase(),
+            1 => {
+                if is_installed(b) {
+                    "1".into()
+                } else {
+                    "0".into()
+                }
+            }
+            2 => format!("{:05}", b.rating),
+            3 => format!("{:020}", b.popularity),
+            4 => format!("{:020}", b.last_updated_ms),
+            _ => b.kind.label().to_string(),
+        });
+        app.ext.store_rows = (key, std::sync::Arc::new(rows));
+    }
+    let rows = std::sync::Arc::clone(&app.ext.store_rows.1);
+    let max_pop = rows.iter().map(|b| b.popularity).max().unwrap_or(1).max(1);
+    let columns = [
+        table::Column::new("Name", 260.0),
+        table::Column::new("Installed", 70.0),
+        table::Column::new("Rating", 80.0),
+        table::Column::new("Popularity", 90.0),
+        table::Column::new("Last updated", 100.0),
+        table::Column::new("Type", 70.0),
+        table::Column::new("Author", 160.0),
+    ];
+    let row_h = 22.0;
+    let mut selected = app.ext.store_sel.clone();
+    table::keyboard_select(
+        ui.ctx(),
+        &rows[..],
+        &mut selected,
+        &mut app.ext.store_table,
+        10,
+        |b| b.uuid.clone(),
+    );
+    let installing = app
+        .ext
+        .store
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .installing
+        .clone();
+    let table_h = (ui.available_height() * 0.55).max(160.0);
+    // Column widths and visibility for the row helper (the table body holds
+    // the live state mutably while it draws the rows).
+    let table_state = table::TableState {
+        widths: app.ext.store_table.widths.clone(),
+        hidden: app.ext.store_table.hidden.clone(),
+        ..Default::default()
+    };
+    egui::Frame::NONE.show(ui, |ui| {
+        ui.set_max_height(table_h);
+        table::data_table(
+            ui,
+            "bapp_store",
+            &columns,
+            &rows,
+            &mut app.ext.store_table,
+            row_h,
+            |b, ui| {
+                if selected.as_deref() == Some(b.uuid.as_str()) {
+                    let rr = egui::Rect::from_min_size(
+                        ui.cursor().min,
+                        egui::vec2(ui.available_width(), row_h),
+                    );
+                    ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
+                }
+                let ink = if b.revoked {
+                    theme::ink_faint()
+                } else {
+                    theme::ink()
+                };
+                let state = if installing.contains(&b.uuid) {
+                    "Installing"
+                } else if is_installed(b) {
+                    "Yes"
+                } else {
+                    ""
+                };
+                let stars = ((b.stars() + 0.5) as usize).min(5);
+                let filled =
+                    (((b.popularity as f64 / max_pop as f64) * 8.0).ceil() as usize).min(8);
+                let row = ui
+                    .horizontal(|ui| {
+                        // The shared row helper keeps cells under their headers
+                        // (no spacing between cells, resized and hidden columns).
+                        table::cells(
+                            ui,
+                            &columns,
+                            &table_state,
+                            row_h,
+                            &[
+                                (0, b.name.clone(), Some(ink)),
+                                (1, state.to_string(), Some(theme::ink_dim())),
+                                (
+                                    2,
+                                    format!("{}{}", "★".repeat(stars), "☆".repeat(5 - stars)),
+                                    Some(egui::Color32::from_rgb(0xE8, 0x9B, 0x1E)),
+                                ),
+                                (
+                                    3,
+                                    format!("{}{}", "▮".repeat(filled), "▯".repeat(8 - filled)),
+                                    Some(theme::ink_dim()),
+                                ),
+                                (4, store_date(b.last_updated_ms), Some(theme::ink_dim())),
+                                (5, b.kind.label().to_string(), Some(theme::ink_dim())),
+                                (6, b.author.clone(), Some(theme::ink_faint())),
+                            ],
+                        );
+                    })
+                    .response
+                    .interact(egui::Sense::click());
+                if row.clicked() {
+                    selected = Some(b.uuid.clone());
+                }
+            },
         );
     });
-    ui.add_space(6.0);
+    app.ext.store_sel = selected.clone();
+    if rows.is_empty() && !fetching {
+        ui.label(
+            RichText::new(if app.ext.store_table.filter.trim().is_empty() {
+                "No BApps to show: the store's list has not been fetched yet. Press Refresh."
+            } else {
+                "No BApp matches the filter."
+            })
+            .size(12.5)
+            .color(theme::ink_dim()),
+        );
+    }
+
+    ui.separator();
+    let chosen = selected.and_then(|u| rows.iter().find(|b| b.uuid == u).cloned());
+    match chosen {
+        None => {
+            ui.label(
+                RichText::new("Select a BApp to see its details and install it.")
+                    .size(12.5)
+                    .color(theme::ink_faint()),
+            );
+        }
+        Some(b) => bapp_detail(app, ui, &b, is_installed(&b), installing.contains(&b.uuid)),
+    }
+
+    ui.add_space(8.0);
+    egui::CollapsingHeader::new("Extensions in this installation")
+        .id_salt("local_catalogue")
+        .show(ui, |ui| local_catalogue(app, ui));
+}
+
+/// The selected BApp: what it is, and Install.
+fn bapp_detail(
+    app: &mut App,
+    ui: &mut Ui,
+    b: &webprobe_core::bapp_store::Bapp,
+    installed: bool,
+    installing: bool,
+) {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(&b.name)
+                .strong()
+                .size(14.0)
+                .color(theme::ink()),
+        );
+        ui.label(
+            RichText::new(format!(
+                "{} · {} · by {}",
+                b.version,
+                b.kind.label(),
+                b.author
+            ))
+            .size(12.5)
+            .color(theme::ink_dim()),
+        );
+    });
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(format!(
+                "Rating {:.1} of 5 · Updated {}{}",
+                b.stars(),
+                store_date(b.last_updated_ms),
+                if b.pro_only { " · Burp Pro only" } else { "" }
+            ))
+            .size(12.0)
+            .color(theme::ink_faint()),
+        );
+        ui.hyperlink_to("Store page", b.page_url());
+        if !b.repo_url.is_empty() {
+            ui.hyperlink_to("Source", &b.repo_url);
+        }
+    });
+    let loadable = b.can_load();
+    // Checked when the selection changes, not every frame (a settings read).
+    let needs_jython = b.kind == webprobe_core::bapp_store::BappKind::Python
+        && !installed
+        && !ui.ctx().data_mut(|d| {
+            *d.get_temp_mut_or_insert_with(
+                egui::Id::unique(("bapp_jython_ready", b.uuid.as_str())),
+                webprobe_core::bapp_store::jython_ready,
+            )
+        });
+    ui.horizontal(|ui| {
+        if installed {
+            ui.label(RichText::new("Installed").size(12.5).color(theme::ink_dim()));
+        } else if installing {
+            ui.spinner();
+            ui.label(
+                RichText::new(if needs_jython { "Setting up Jython, then downloading and loading..." } else { "Downloading and loading..." })
+                    .size(12.5)
+                    .color(theme::ink_dim()),
+            );
+        } else {
+            let resp = ui.add_enabled(loadable.is_ok(), egui::Button::new("Install"));
+            let resp = match &loadable {
+                Err(why) => resp.on_disabled_hover_text(why.clone()),
+                Ok(()) if needs_jython => resp.on_hover_text(format!(
+                    "Download Jython {} (Maven Central) for Python BApps, then download this BApp and load it",
+                    webprobe_core::bapp_store::JYTHON_VERSION
+                )),
+                Ok(()) => resp.on_hover_text("Download this BApp from the store and load it"),
+            };
+            if resp.clicked() {
+                install_bapp(app, b.clone());
+            }
+        }
+        if let Err(why) = &loadable
+            && !installed
+        {
+            ui.label(RichText::new(why).size(12.0).color(theme::ink_faint()));
+        }
+        if needs_jython && !installing {
+            ui.label(
+                RichText::new(format!(
+                    "Python BApp: Install also downloads Jython {} from Maven Central, unless you set your own JAR under Extensions settings.",
+                    webprobe_core::bapp_store::JYTHON_VERSION
+                ))
+                .size(12.0)
+                .color(theme::ink_faint()),
+            );
+        }
+        if b.pro_only && !installed {
+            ui.label(
+                RichText::new("Written for Burp Professional; parts may not work in WebProbe.")
+                    .size(12.0)
+                    .color(theme::ink_faint()),
+            );
+        }
+    });
+    ui.add_space(4.0);
+    egui::ScrollArea::vertical()
+        .id_salt("bapp_desc")
+        .auto_shrink([false, true])
+        .max_height(ui.available_height().max(80.0) - 40.0)
+        .show(ui, |ui| {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(b.description())
+                        .size(12.5)
+                        .color(theme::ink_dim()),
+                )
+                .wrap(),
+            );
+        });
+}
+
+/// Start installing `b`: download, load, save the list; toasts and the
+/// event log report the outcome.
+fn install_bapp(app: &mut App, b: webprobe_core::bapp_store::Bapp) {
+    let store = std::sync::Arc::clone(&app.ext.store);
+    store
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .installing
+        .insert(b.uuid.clone());
+    crate::feedback::toast(
+        crate::feedback::Level::Info,
+        format!("Installing {} from the BApp Store", b.name),
+    );
+    let (uuid, name) = (b.uuid.clone(), b.name.clone());
+    let shared = std::sync::Arc::clone(&app.shared);
+    webprobe_core::bapp_store::install_in_background(&app.shared, b, move |res| {
+        store
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .installing
+            .remove(&uuid);
+        match res {
+            Ok(loaded) => crate::feedback::toast(
+                crate::feedback::Level::Success,
+                format!("Installed {name} ({loaded})"),
+            ),
+            Err(e) => crate::feedback::toast(
+                crate::feedback::Level::Error,
+                format!("Could not install {name}: {e}"),
+            ),
+        }
+        shared.wake();
+    });
+}
+
+/// The extensions shipped with this installation
+/// (extensions/catalogue.json), with each entry's runtime dependencies and
+/// whether they are available, and Install (loads in the background and
+/// adds it to the saved extension list).
+fn local_catalogue(app: &mut App, ui: &mut Ui) {
+    use webprobe_core::ext_store;
     let Some(dir) = ext_store::catalogue_dir() else {
         ui.label(RichText::new("The extension catalogue could not be written out to WebProbe's data directory (set WEBPROBE_EXTENSIONS_DIR or WEBPROBE_DATA_DIR).").size(12.5).color(theme::ink_dim()));
         return;

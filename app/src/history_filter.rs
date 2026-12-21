@@ -88,14 +88,33 @@ fn filter_settings_button(ui: &mut Ui, width: f32, label: &str, hover: &str, ope
         egui::Stroke::new(1.0, theme::line()),
         egui::StrokeKind::Outside,
     );
-    ui.painter().with_clip_rect(rect.shrink(2.0)).text(
-        egui::pos2(rect.left() + 8.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
+    // #1672: a summary wider than the strip ends with an ellipsis at a word
+    // boundary, and the hover text gives the whole of it.
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        label.to_owned(),
         egui::FontId::proportional(12.5),
         theme::ink_dim(),
     );
-    if response.on_hover_text(hover).clicked() {
+    job.wrap = egui::text::TextWrapping {
+        max_width: (rect.width() - 14.0).max(1.0),
+        max_rows: 1,
+        break_anywhere: false,
+        overflow_character: Some('…'),
+    };
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let elided = galley.elided;
+    ui.painter().with_clip_rect(rect.shrink(2.0)).galley(
+        egui::pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        theme::ink_dim(),
+    );
+    let response = if elided {
+        let whole = label.trim_start_matches(['\u{25BD}', ' ']).to_owned();
+        response.on_hover_text(format!("{whole}\n\n{hover}"))
+    } else {
+        response.on_hover_text(hover)
+    };
+    if response.clicked() {
         *open = !*open;
     }
 }

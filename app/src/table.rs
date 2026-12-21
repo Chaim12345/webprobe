@@ -58,6 +58,9 @@ pub struct TableState {
     /// Label for an action button under `empty_message` (for example
     /// "Show all items"); a click is reported through `table_body`'s return.
     pub empty_action: Option<String>,
+    /// A row (index into the rows shown) to scroll into view on the next
+    /// draw, set when the keyboard moves the selection; taken when used.
+    pub reveal_row: Option<usize>,
 }
 
 impl Default for TableState {
@@ -72,6 +75,7 @@ impl Default for TableState {
             chooser_open: false,
             empty_message: None,
             empty_action: None,
+            reveal_row: None,
         }
     }
 }
@@ -527,11 +531,9 @@ where
         .auto_shrink([false, false])
         // An empty table has nothing to scroll: an always-visible bar would
         // draw a full-height thumb (Burp shows none).
-        .scroll_bar_visibility(if rows.is_empty() {
-            egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
-        } else {
-            egui::scroll_area::ScrollBarVisibility::AlwaysVisible
-        })
+        // A bar only when the rows do not fit: one that always shows draws
+        // a full-height thumb over a short table (Burp shows none).
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
         .max_height(body_height.min(pane_height))
         .show_viewport(ui, |ui, viewport| {
             // Rows sit flush, like a Swing JTable.
@@ -573,6 +575,21 @@ where
             // row of slack at each end) are laid out. `viewport` is the visible
             // slice in content coordinates, so scrolling changes `first`/`last`
             // without changing the geometry of the content above the window.
+            // A selection moved by the keyboard stays in view: scroll just
+            // enough to show its row (Burp's JTable does the same).
+            if let Some(i) = state.reveal_row.take()
+                && i < rows.len()
+            {
+                let top = ui.max_rect().top() + stride * i as f32;
+                let left = ui.max_rect().left();
+                ui.scroll_to_rect(
+                    egui::Rect::from_min_max(
+                        egui::pos2(left, top),
+                        egui::pos2(left + 1.0, top + stride),
+                    ),
+                    None,
+                );
+            }
             let first = (viewport.top() / stride).floor().max(0.0) as usize;
             let last = (((viewport.bottom() / stride).ceil() as usize) + 1).min(rows.len());
             if first > 0 {
@@ -589,6 +606,9 @@ where
                         .layout(egui::Layout::left_to_right(egui::Align::Center)),
                 );
                 row_ui.set_clip_rect(rect.intersect(ui.clip_rect()));
+                // Cells sit flush, so each one starts under its header; with
+                // egui's item spacing every cell drifted further right.
+                row_ui.spacing_mut().item_spacing.x = 0.0;
                 render(row, &mut row_ui);
                 // Hover wash over the painted row (#699). Decided by pointer
                 // position, not by the row response's `hovered()`: the cells
@@ -599,10 +619,14 @@ where
                 // a selected row it is the same colour — hover never
                 // masquerades as selection. Painting only: hit testing
                 // (click, context menu, column resize) is unchanged.
-                let pointer_at_row = ui
-                    .ctx()
-                    .pointer_hover_pos()
-                    .is_some_and(|p| rect.contains(p));
+                // Half-open in y: a pointer on the line between two rows
+                // belongs to the lower one only, not to both.
+                let pointer_at_row = ui.ctx().pointer_hover_pos().is_some_and(|p| {
+                    p.x >= rect.left()
+                        && p.x <= rect.right()
+                        && p.y >= rect.top()
+                        && p.y < rect.bottom()
+                });
                 if pointer_at_row && look.hover_wash {
                     ui.painter()
                         .rect_filled(rect, egui::CornerRadius::ZERO, row_hover_bg());
@@ -621,8 +645,10 @@ where
 /// invisible; deepening it keeps the hover distinct from the zebra
 /// stripe, from a plain row, and from a full (opaque) selection.
 fn row_hover_bg() -> egui::Color32 {
+    // Painted over the cells, so it stays light enough that the row's text
+    // keeps its contrast.
     let c = theme::selection_bg().gamma_multiply(0.72);
-    egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 150)
+    egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 90)
 }
 
 /// The area that starts a column resize: the divider itself. It used to be
@@ -661,19 +687,19 @@ pub fn cell_w(
     color: Option<eframe::egui::Color32>,
     row_height: f32,
 ) {
-    let text = text.into();
-    let rich = RichText::new(text.clone())
+    let rich = RichText::new(text.into())
         .size(crate::ui_prefs::with(|p| p.tables.font_size))
         .color(color.unwrap_or_else(theme::ink_dim));
     // Not selectable: a selectable label senses clicks and drags itself, so a
     // click on a cell's text never reached the row (only clicks on the empty
     // part of a row selected it). Burp's table cells are not text-selectable.
-    // The manual tooltip below decides when the full value shows, so egui's
-    // built-in elided tooltip (on by default) must stay off or the value
-    // would paint in two tooltips at once.
+    // A truncated cell reveals its full value on hover (#699): egui attaches
+    // that tooltip only when the laid-out text was really cut, from the
+    // label's own layout. Measuring it a second time here doubled the text
+    // layout of every visible cell on every frame.
     let label = egui::Label::new(rich)
         .truncate()
-        .show_tooltip_when_elided(false)
+        .show_tooltip_when_elided(true)
         .selectable(false);
     let cell_rect = ui
         .allocate_exact_size(egui::vec2(width, row_height), egui::Sense::hover())
@@ -685,33 +711,7 @@ pub fn cell_w(
         egui::Layout::left_to_right(egui::Align::Center)
     };
     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
-    let resp = inner.add(label);
-    // A truncated cell reveals its full value on hover (#699). egui's
-    // hover text is delayed, and it is only attached when the text really
-    // does not fit, so fully visible values never grow a redundant tooltip.
-    if text_exceeds_width(ui.ctx(), &text, rect.width()) {
-        resp.on_hover_text(text);
-    }
-}
-
-/// Whether `text`, laid out at the cell font, is wider than the space the
-/// cell gives it — the condition under which the truncated label hides part
-/// of the value and a hover tooltip earns its place (#699).
-fn text_exceeds_width(ctx: &egui::Context, text: &str, avail: f32) -> bool {
-    if text.is_empty() || avail <= 0.0 {
-        return false;
-    }
-    let width = ctx.fonts_mut(|fonts| {
-        fonts
-            .layout_no_wrap(
-                text.to_string(),
-                egui::FontId::proportional(12.5),
-                egui::Color32::TRANSPARENT,
-            )
-            .size()
-            .x
-    });
-    width > avail
+    inner.add(label);
 }
 
 /// Draw one row of cells, skipping hidden columns. Callers keep their column
@@ -738,6 +738,92 @@ pub fn cells(
         );
         ui.add_space(DIVIDER);
     }
+}
+
+/// A key that moves a table's selection (Burp's JTable keys).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavKey {
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+}
+
+/// The row a navigation key selects in a table of `len` rows, given the
+/// selected row's position. With nothing selected, Down and Page Down start
+/// at the top and Up and Page Up at the bottom.
+pub fn nav_target(len: usize, pos: Option<usize>, key: NavKey, page: usize) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let last = len - 1;
+    Some(match (key, pos) {
+        (NavKey::Home, _) => 0,
+        (NavKey::End, _) => last,
+        (NavKey::Down | NavKey::PageDown, None) => 0,
+        (NavKey::Up | NavKey::PageUp, None) => last,
+        (NavKey::Down, Some(p)) => (p + 1).min(last),
+        (NavKey::Up, Some(p)) => p.saturating_sub(1),
+        (NavKey::PageDown, Some(p)) => (p + page.max(1)).min(last),
+        (NavKey::PageUp, Some(p)) => p.saturating_sub(page.max(1)),
+    })
+}
+
+/// The navigation key pressed this frame, when no text field has the
+/// keyboard (a filter box keeps its own Up/Down/Home/End).
+pub fn nav_key(ctx: &egui::Context) -> Option<NavKey> {
+    if ctx.egui_wants_keyboard_input() {
+        return None;
+    }
+    ctx.input(|i| {
+        let m = i.modifiers;
+        if m.ctrl || m.alt || m.command {
+            return None;
+        }
+        [
+            (egui::Key::ArrowUp, NavKey::Up),
+            (egui::Key::ArrowDown, NavKey::Down),
+            (egui::Key::PageUp, NavKey::PageUp),
+            (egui::Key::PageDown, NavKey::PageDown),
+            (egui::Key::Home, NavKey::Home),
+            (egui::Key::End, NavKey::End),
+        ]
+        .into_iter()
+        .find(|(k, _)| i.key_pressed(*k))
+        .map(|(_, n)| n)
+    })
+}
+
+/// Keyboard selection for a table: moves `sel` by the key pressed this frame
+/// and asks the table to scroll the new row into view. `id_of` gives each
+/// row's id; `page` is the rows a Page Up/Down moves. Returns true when the
+/// selection moved.
+pub fn keyboard_select<R, K: PartialEq + Clone>(
+    ctx: &egui::Context,
+    rows: &[R],
+    sel: &mut Option<K>,
+    state: &mut TableState,
+    page: usize,
+    id_of: impl Fn(&R) -> K,
+) -> bool {
+    let Some(key) = nav_key(ctx) else {
+        return false;
+    };
+    let pos = sel
+        .as_ref()
+        .and_then(|s| rows.iter().position(|r| id_of(r) == *s));
+    let Some(i) = nav_target(rows.len(), pos, key, page) else {
+        return false;
+    };
+    if pos == Some(i) {
+        return false;
+    }
+    *sel = Some(id_of(&rows[i]));
+    state.reveal_row = Some(i);
+    ctx.request_repaint();
+    true
 }
 
 /// Multi-row selection of a table, as in Burp's JTables: a click selects one
@@ -810,6 +896,26 @@ impl MultiSelect {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn navigation_keys_move_the_selection_and_stop_at_the_ends() {
+        use super::{NavKey::*, nav_target};
+        assert_eq!(nav_target(0, None, Down, 20), None);
+        assert_eq!(nav_target(5, None, Down, 20), Some(0));
+        assert_eq!(nav_target(5, None, Up, 20), Some(4));
+        assert_eq!(nav_target(5, Some(4), Down, 20), Some(4));
+        assert_eq!(nav_target(5, Some(0), Up, 20), Some(0));
+        assert_eq!(nav_target(50, Some(10), PageDown, 20), Some(30));
+        assert_eq!(nav_target(50, Some(40), PageDown, 20), Some(49));
+        assert_eq!(nav_target(50, Some(10), PageUp, 20), Some(0));
+        assert_eq!(nav_target(50, Some(10), Home, 20), Some(0));
+        assert_eq!(nav_target(50, None, End, 20), Some(49));
+        assert_eq!(
+            nav_target(50, Some(10), PageDown, 0),
+            Some(11),
+            "a page is at least one row"
+        );
+    }
+
     /// #517: the resize area stays inside the divider, so a header click
     /// next to it still sorts.
     #[test]
@@ -1464,34 +1570,5 @@ mod tests {
             filter_rows(&data, &state, |r| r.2.clone()).len(),
             data.len()
         );
-    }
-
-    #[test]
-    fn cell_tooltip_decision_uses_the_real_text_width() {
-        // #699: a tooltip is attached only when the value is actually
-        // truncated at the cell width. Warm the font atlas with a frame
-        // first, as a running app would have done long before a cell draws.
-        let ctx = egui::Context::default();
-        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
-        let out = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(screen),
-                ..Default::default()
-            },
-            |ui| {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    ui.label("warm the fonts");
-                });
-            },
-        );
-        out.drop_without_applying_deltas();
-        assert!(!text_exceeds_width(&ctx, "x", 50.0));
-        assert!(text_exceeds_width(
-            &ctx,
-            "http://example.com/a/very/long/path/that/will/not/fit",
-            50.0
-        ));
-        assert!(!text_exceeds_width(&ctx, "", 0.0));
-        assert!(!text_exceeds_width(&ctx, "fits fine", 500.0));
     }
 }

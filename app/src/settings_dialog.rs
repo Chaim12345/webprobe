@@ -526,18 +526,59 @@ pub(crate) fn state_id() -> egui::Id {
     egui::Id::unique("settings_dialog_state")
 }
 
+/// The search and page the Settings page last scrolled to.
+fn sought_id() -> egui::Id {
+    egui::Id::unique("settings_dialog_sought")
+}
+
+/// Where text containing `needle` (lower case) was painted on `layer`
+/// since paint entry `start`, top to bottom.
+fn text_hits(
+    ctx: &egui::Context,
+    layer: egui::LayerId,
+    start: usize,
+    needle: &str,
+) -> Vec<egui::Rect> {
+    fn walk(shape: &egui::Shape, needle: &str, out: &mut Vec<egui::Rect>) {
+        match shape {
+            egui::Shape::Text(t) => {
+                if t.galley.text().to_lowercase().contains(needle) {
+                    out.push(t.visual_bounding_rect());
+                }
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, needle, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    ctx.graphics(|g| {
+        if let Some(list) = g.get(layer) {
+            for c in list.all_entries().skip(start) {
+                walk(&c.shape, needle, &mut out);
+            }
+        }
+    });
+    out.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    out
+}
+
 pub fn window(app: &mut App, ctx: &egui::Context) {
     if !app.shell.settings_open {
         // However it was closed, the next opening starts fresh: an empty
         // search and the whole tree, as Burp's does (#386).
-        ctx.data_mut(|d| d.remove::<(String, u8)>(state_id()));
+        ctx.data_mut(|d| {
+            d.remove::<(String, u8)>(state_id());
+            d.remove::<String>(sought_id());
+        });
         return;
     }
     let mut open = app.shell.settings_open;
     let mut close = false;
     let state_id = state_id();
-    let (mut query, mut pill): (String, u8) =
-        ctx.data_mut(|d| d.get_temp(state_id)).unwrap_or_default();
+    let stored: Option<(String, u8)> = ctx.data_mut(|d| d.get_temp(state_id));
+    // A fresh opening starts each page at its top.
+    let fresh = stored.is_none();
+    let (mut query, mut pill) = stored.unwrap_or_default();
     egui::Window::new("Settings")
         .open(&mut open)
         .default_pos(ctx.content_rect().center() - egui::vec2(470.0, 300.0))
@@ -630,10 +671,59 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                         // Both axes scroll and the area keeps the dialog's size,
                         // so a wide page (Tasks) no longer stretches the window
                         // over the whole app and pushes the page list off screen.
-                        egui::ScrollArea::both()
-                            .id_salt("settings_page")
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| page(app, ui, pane));
+                        let page_no = PAGES.iter().position(|p| p.pane == pane).unwrap_or(0);
+                        let q = query.trim().to_lowercase();
+                        // Each page keeps its own scroll position, so a page
+                        // opened from the list starts at its top.
+                        let mut area = egui::ScrollArea::both()
+                            .id_salt(("settings_page", page_no))
+                            .auto_shrink([false, false]);
+                        if fresh {
+                            area = area.scroll_offset(egui::Vec2::ZERO);
+                        }
+                        area.show(ui, |ui| {
+                            // #1673: the search brings its first match on the
+                            // page into view and outlines every match.
+                            let key = format!("{q}\u{1}{page_no}");
+                            let seek = !q.is_empty()
+                                && ui.ctx().data(|d| d.get_temp::<String>(sought_id()))
+                                    != Some(key.clone());
+                            if seek {
+                                // Labels off screen paint nothing; this pass
+                                // is measured and then thrown away.
+                                ui.set_clip_rect(egui::Rect::EVERYTHING);
+                            }
+                            let layer = ui.layer_id();
+                            let start = ui
+                                .ctx()
+                                .graphics(|g| g.get(layer).map_or(0, |l| l.all_entries().len()));
+                            page(app, ui, pane);
+                            if q.is_empty() {
+                                ui.ctx().data_mut(|d| d.remove::<String>(sought_id()));
+                                return;
+                            }
+                            let hits = text_hits(ui.ctx(), layer, start, &q);
+                            if seek {
+                                if let Some(first) = hits.first() {
+                                    ui.scroll_to_rect(
+                                        first.expand(24.0),
+                                        Some(egui::Align::Center),
+                                    );
+                                }
+                                ui.ctx().data_mut(|d| d.insert_temp(sought_id(), key));
+                                ui.ctx()
+                                    .request_discard("settings search: scroll to the match");
+                            } else {
+                                for r in hits {
+                                    ui.painter().rect_stroke(
+                                        r.expand2(egui::vec2(3.0, 1.0)),
+                                        3.0,
+                                        egui::Stroke::new(1.5, theme::accent()),
+                                        egui::StrokeKind::Outside,
+                                    );
+                                }
+                            }
+                        });
                     }
                 });
             });

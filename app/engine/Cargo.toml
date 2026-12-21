@@ -62,7 +62,7 @@ thiserror = "2"
 yaml_serde = "0.10.7"
 quick-xml = "0.41"
 time.workspace = true
-tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+tokio.workspace = true
 tracing.workspace = true
 tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
 webpki-roots.workspace = true

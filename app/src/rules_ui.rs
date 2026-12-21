@@ -52,9 +52,13 @@ pub fn rules_editor(ui: &mut egui::Ui, rules: &mut Vec<MrRule>, request_side: bo
                 let mut edit: Option<RuleEdit> = None;
 
                 for (index, rule) in rules.iter_mut().enumerate() {
-                    // Include `request_side`: both sections render index 0, and
-                    // identical salts collide ("Second use of widget ID").
-                    grid_ui.push_id(("mr_rule", request_side, index), |row_ui| {
+                    // #1671: each widget is its own grid cell, so the header
+                    // labels sit over their columns (a push_id scope put the
+                    // whole row in the first cell and pushed the headers off
+                    // to the right). The text fields carry `request_side` and
+                    // the index in their ids: both sections render index 0.
+                    {
+                        let row_ui = &mut *grid_ui;
                         row_ui
                             .checkbox(&mut rule.enabled, "")
                             .on_hover_text("Enable or disable this rule");
@@ -77,16 +81,20 @@ pub fn rules_editor(ui: &mut egui::Ui, rules: &mut Vec<MrRule>, request_side: bo
                             row_ui.label(grey(format!("Script ({lines} line{})", if lines == 1 { "" } else { "s" }), 12.0));
                             row_ui.label("");
                             row_ui.label("");
-                            row_ui.add(
+                            row_ui.add_sized(
+                                [160.0, row_ui.spacing().interact_size.y],
                                 egui::TextEdit::singleline(&mut rule.comment)
+                                    .id_salt(("mr_comment", request_side, index))
                                     .desired_width(160.0)
                                     .hint_text("Comment")
                                     .font(egui::TextStyle::Monospace),
                             );
                             row_ui.label(grey("Edit to change", 11.0));
                         } else {
-                        row_ui.add(
+                        row_ui.add_sized(
+                            [200.0, row_ui.spacing().interact_size.y],
                             egui::TextEdit::singleline(&mut rule.match_)
+                                .id_salt(("mr_match", request_side, index))
                                 .desired_width(200.0)
                                 .hint_text("Regex / text to match")
                                 .font(egui::TextStyle::Monospace),
@@ -96,15 +104,19 @@ pub fn rules_editor(ui: &mut egui::Ui, rules: &mut Vec<MrRule>, request_side: bo
                             egui::RichText::new("→").color(theme::accent()),
                         );
 
-                        row_ui.add(
+                        row_ui.add_sized(
+                            [160.0, row_ui.spacing().interact_size.y],
                             egui::TextEdit::singleline(&mut rule.replacement)
+                                .id_salt(("mr_replace", request_side, index))
                                 .desired_width(160.0)
                                 .hint_text("Replacement (empty match on a header scope adds it as a header)")
                                 .font(egui::TextStyle::Monospace),
                         );
 
-                        row_ui.add(
+                        row_ui.add_sized(
+                            [160.0, row_ui.spacing().interact_size.y],
                             egui::TextEdit::singleline(&mut rule.comment)
+                                .id_salt(("mr_comment", request_side, index))
                                 .desired_width(160.0)
                                 .hint_text("Comment")
                                 .font(egui::TextStyle::Monospace),
@@ -164,7 +176,7 @@ pub fn rules_editor(ui: &mut egui::Ui, rules: &mut Vec<MrRule>, request_side: bo
                                 edit = Some(RuleEdit::Remove(index));
                             }
                         });
-                    });
+                    }
                     grid_ui.end_row();
                 }
 

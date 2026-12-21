@@ -1,0 +1,19 @@
+# cargo nextest: every test in its own process, all cores, slow and hung
+# tests named and stopped instead of holding the run.
+[profile.default]
+test-threads = "num-cpus"
+slow-timeout = { period = "20s", terminate-after = 6 }
+final-status-level = "slow"
+status-level = "fail"
+failure-output = "final"
+
+# Tests that start a JVM (the Montoya sidecar, Jython) are CPU and memory
+# heavy: a few at a time, with room for the long Burp-corpus regressions
+# (montoya_scanner_matches_burp waits up to 7 minutes by design).
+[test-groups]
+jvm = { max-threads = 3 }
+
+[[profile.default.overrides]]
+filter = 'test(/montoya|sidecar|jython|java|ext_host::|staged/) | binary(headless_extensions)'
+test-group = "jvm"
+slow-timeout = { period = "60s", terminate-after = 8 }

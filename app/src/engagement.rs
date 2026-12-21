@@ -748,7 +748,7 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
             crate::scan::audit_entries(app.shared.clone(), entries);
             crate::feedback::toast(
                 crate::feedback::Level::Info,
-                format!("Active scan of {n} item(s) started"),
+                format!("Active scan of {} started", crate::feedback::items(n)),
             );
         } else {
             for e in &entries {
@@ -759,7 +759,7 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
             }
             crate::feedback::toast(
                 crate::feedback::Level::Success,
-                format!("Passive scan of {n} item(s) done"),
+                format!("Passive scan of {} done", crate::feedback::items(n)),
             );
         }
         ui.close();
@@ -836,7 +836,7 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
         app.hist.cache_key.clear();
         crate::feedback::toast(
             crate::feedback::Level::Success,
-            format!("Deleted {removed} item(s)"),
+            format!("Deleted {}", crate::feedback::items(removed)),
         );
         ui.close();
     }

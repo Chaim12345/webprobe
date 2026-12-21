@@ -356,6 +356,7 @@ pub(crate) fn history_view(
     (rows, false)
 }
 
+#[cfg(test)]
 pub(crate) fn history_selection_after_arrow(
     rows: &[net::HistEntry],
     selected: Option<u64>,
@@ -366,12 +367,14 @@ pub(crate) fn history_selection_after_arrow(
         return selected;
     }
     let pos = selected.and_then(|id| rows.iter().position(|row| row.id == id));
-    let next = match (pos, down) {
-        (None, _) => 0,
-        (Some(index), true) => (index + 1).min(rows.len() - 1),
-        (Some(index), false) => index.saturating_sub(1),
+    let key = if down {
+        table::NavKey::Down
+    } else {
+        table::NavKey::Up
     };
-    Some(rows[next].id)
+    // The history starts at its first row whichever arrow is pressed.
+    let pos = pos.or(if down { None } else { Some(0) });
+    table::nav_target(rows.len(), pos, key, 1).map(|i| rows[i].id)
 }
 
 /// #1333: the rows a multi-row "Record an issue" / "Add to issue" acts on,
@@ -432,7 +435,7 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
             crate::scan::audit_entries(app.shared.clone(), entries.to_vec());
             feedback::toast(
                 feedback::Level::Info,
-                format!("Active scan of {n} item(s) started"),
+                format!("Active scan of {} started", crate::feedback::items(n)),
             );
         }
         "passive" => {
@@ -444,7 +447,7 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
             }
             feedback::toast(
                 feedback::Level::Success,
-                format!("Passive scan of {n} item(s) done"),
+                format!("Passive scan of {} done", crate::feedback::items(n)),
             );
         }
         "repeater" => {
@@ -478,7 +481,7 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
             }
             feedback::toast(
                 feedback::Level::Success,
-                format!("Sent {n} item(s) to Organizer"),
+                format!("Sent {} to Organizer", crate::feedback::items(n)),
             );
         }
         "cmp_req" | "cmp_resp" => {
@@ -497,7 +500,10 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
         "delete" => {
             app.shared.history.retain(|h| !ids.contains(&h.id));
             app.hist.cache_key.clear();
-            feedback::toast(feedback::Level::Success, format!("Deleted {n} item(s)"));
+            feedback::toast(
+                feedback::Level::Success,
+                format!("Deleted {}", crate::feedback::items(n)),
+            );
         }
         "save_item" => {
             let dir = std::env::current_dir()
@@ -517,7 +523,11 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
             }
             feedback::toast(
                 feedback::Level::Success,
-                format!("Saved {saved} item(s) to {}", dir.display()),
+                format!(
+                    "Saved {} to {}",
+                    crate::feedback::items(saved),
+                    dir.display()
+                ),
             );
         }
         hl if hl.starts_with("hl_") => {
@@ -745,16 +755,21 @@ fn proxy_history_with_browser_launcher(
         );
     }
 
-    // Burp: Up/Down move the selection when no text field has the keyboard.
-    if !ui.ctx().egui_wants_keyboard_input() && !rows.is_empty() {
-        let (up, down) = ui.input(|i| {
-            (
-                i.key_pressed(egui::Key::ArrowUp),
-                i.key_pressed(egui::Key::ArrowDown),
-            )
-        });
-        if up || down {
-            app.hist.sel = history_selection_after_arrow(&rows, app.hist.sel, up, down);
+    // Burp: Up/Down move the selection when no text field has the keyboard,
+    // Page Up/Down by a page, Home/End to either end; the table scrolls to
+    // keep the selected row in view.
+    if table::keyboard_select(
+        ui.ctx(),
+        &rows,
+        &mut app.hist.sel,
+        &mut app.hist.table,
+        20,
+        |r| r.id,
+    ) {
+        // A keyboard move is a plain click for the multi-row selection.
+        if let Some(id) = app.hist.sel {
+            let order: Vec<u64> = rows.iter().map(|r| r.id).collect();
+            app.hist.multi.click(&order, id, false, false);
         }
     }
 
@@ -933,6 +948,13 @@ fn proxy_history_with_browser_launcher(
                 selected = Some(e.id);
                 let m = ui.input(|i| i.modifiers);
                 click = Some((e.id, m.command, m.shift));
+            } else if row.secondary_clicked() && !(multi.ids.len() > 1 && multi.ids.contains(&e.id))
+            {
+                // A right-click selects the row first, as in Burp, so its
+                // messages show while the menu is open; inside a
+                // multi-row selection it keeps the selection.
+                selected = Some(e.id);
+                click = Some((e.id, false, false));
             }
             // History context menu, items and order grounded in the live 52685
             // reference (right-click on a populated history row, 2026-11-15):

@@ -237,8 +237,8 @@ pub fn build(java: &Path, api: &Path, source: &str, out: &Path) -> Result<(), Sc
 /// runs no code.
 pub fn compile_check(source: &str) -> Result<(), ScriptError> {
     let java = webprobe_support::paths::java().map_err(|e| ScriptError::Tools(e.to_string()))?;
-    let api =
-        webprobe_support::paths::montoya_jar().map_err(|e| ScriptError::Tools(e.to_string()))?;
+    let api = webprobe_support::paths::montoya_jar_fetching()
+        .map_err(|e| ScriptError::Tools(e.to_string()))?;
     let dir = std::env::temp_dir().join(format!(
         "webprobe-mr-script-check-{}-{}",
         std::process::id(),
@@ -270,8 +270,8 @@ fn extension_for(source: &str) -> Result<Arc<LoadedExtension>, ScriptError> {
         return Ok(ext.clone());
     }
     let java = webprobe_support::paths::java().map_err(|e| ScriptError::Tools(e.to_string()))?;
-    let api =
-        webprobe_support::paths::montoya_jar().map_err(|e| ScriptError::Tools(e.to_string()))?;
+    let api = webprobe_support::paths::montoya_jar_fetching()
+        .map_err(|e| ScriptError::Tools(e.to_string()))?;
     let dir = build_dir(source);
     if !dir
         .join("META-INF/services/burp.api.montoya.BurpExtension")

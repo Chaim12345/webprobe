@@ -98,7 +98,7 @@ pub fn burp_items_window(app: &mut App, ctx: &egui::Context) {
             {
                 Ok(items) => {
                     let n = webprobe_core::burp_items::import_into_history(&app.shared, items);
-                    feedback::toast(Level::Success, format!("{n} item(s) imported into Proxy history"));
+                    feedback::toast(Level::Success, format!("{} imported into Proxy history", crate::feedback::items(n)));
                     done = true;
                 }
                 Err(e) => feedback::toast(Level::Error, format!("{file}: {e}")),

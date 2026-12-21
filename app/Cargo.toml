@@ -19,11 +19,13 @@ webprobe-glenv = { path = "glenv" }
 webprobe-report = { path = "report" }
 webprobe-sdk = { path = "sdk" }
 webprobe-teamclient = { path = "teamclient" }
-eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "clipboard", "links", "accesskit"] }
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "wayland", "clipboard", "links", "accesskit"] }
 egui_glow = "0.38"
 # egui 0.38 only bundles its emoji fonts (NotoEmoji, emoji-icon-font) behind
 # this feature; 0.29 always did, and glyphs such as U+2699 come from them.
-egui = { version = "0.38", default-features = false, features = ["monochrome_emoji_fonts", "experimental"] }
+# "default" and "serde" match what the mcp feature turns on (egui-mcp-client,
+# egui_inspection), so plain, mcp and test builds share one egui build.
+egui = { version = "0.38", default-features = false, features = ["default", "serde", "monochrome_emoji_fonts", "experimental"] }
 flate2.workspace = true
 regex.workspace = true
 rand.workspace = true
@@ -43,7 +45,7 @@ sysinfo = { version = "0.32", default-features = false, features = ["system"] }
 # UI automation over MCP (egui-mcp-server): screenshots, clicks, typing.
 # Opt-in (QA/CI build with `--features mcp`); the default build leaves it out.
 egui-mcp-client = { version = "0.0.5", optional = true }
-tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"], optional = true }
+tokio = { workspace = true, optional = true }
 
 [[bin]]
 name = "webprobe-headless"
@@ -102,8 +104,8 @@ opt-level = 2
 [profile.dev]
 debug = "line-tables-only"
 
-[profile.test]
-debug = "line-tables-only"
+# [profile.test] is left to inherit [profile.dev]: a test profile that
+# differs (debug info) rebuilds every dependency for each cargo test.
 
 # The engine is its own crate (engine/), with no UI dependency; webprobe-core
 # is the tool and API layer above it, and the desktop app is this package.
@@ -168,7 +170,12 @@ todo = "warn"
 
 [workspace.dependencies]
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "ansi"] }
+# Default features on: the mcp tooling asks for them, and one feature set
+# means one build whichever packages a cargo command selects.
+tracing-subscriber = { version = "0.3", features = ["fmt", "ansi"] }
+# One tokio feature set for every crate and every cargo command (the mcp
+# feature needs "full"); a different set rebuilt tokio and all above it.
+tokio = { version = "1", features = ["full"] }
 signal-hook = "0.3"
 # The C zlib backend (system zlib through pkg-config, else the bundled
 # static build): the Sequencer compression test must deflate byte for byte

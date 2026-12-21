@@ -40,6 +40,7 @@ pub mod scan;
 mod scan_budget;
 pub mod scan_config;
 pub mod scan_library;
+pub mod scan_library_builtin;
 #[cfg(test)]
 mod scan_lifecycle;
 #[cfg(test)]

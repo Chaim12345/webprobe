@@ -14,6 +14,23 @@ crate::net::tool_slot!(
 );
 
 crate::net::tool_slot!(
+    /// Bumped by every change to the Audit log, so the Dashboard can keep
+    /// its filtered and sorted rows until the log changes.
+    AuditLogRev(std::sync::atomic::AtomicU64)
+);
+
+/// The Audit log's change counter (see [`AuditLogRev`]).
+pub fn audit_log_revision(shared: &Shared) -> u64 {
+    let rev: AuditLogRev = shared.tool_state.get_or_insert();
+    rev.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+fn bump(shared: &Shared) {
+    let rev: AuditLogRev = shared.tool_state.get_or_insert();
+    rev.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+crate::net::tool_slot!(
     /// The "#" of the next Audit log row (Burp numbers the items; eviction
     /// does not renumber).
     AuditLogSeq(std::sync::atomic::AtomicU64)
@@ -139,6 +156,7 @@ fn audit_log_note(
     let log: AuditLog = shared.tool_state.get_or_insert();
     let seq: AuditLogSeq = shared.tool_state.get_or_insert();
     let ts = webprobe_support::util::now_secs();
+    bump(shared);
     let mut log = log.lock();
     for &(i, owner) in issues {
         if super::is_manual_issue(i) {
@@ -178,6 +196,7 @@ pub fn audit_log_rows(shared: &Shared) -> Vec<AuditLogEntry> {
 pub fn audit_log_restore(shared: &Shared, rows: Vec<AuditLogEntry>) {
     let log: AuditLog = shared.tool_state.get_or_insert();
     let seq: AuditLogSeq = shared.tool_state.get_or_insert();
+    bump(shared);
     let mut log = log.lock();
     log.clear();
     let skip = rows.len().saturating_sub(AUDIT_LOG_MAX);
@@ -189,6 +208,7 @@ pub fn audit_log_restore(shared: &Shared, rows: Vec<AuditLogEntry>) {
 /// Set the "Comment" of row `n` (Burp's Add comment on an Audit log
 /// item). False when no row has that number (it was evicted).
 pub fn audit_log_set_comment(shared: &Shared, n: u64, comment: &str) -> bool {
+    bump(shared);
     let log: AuditLog = shared.tool_state.get_or_insert();
     let mut log = log.lock();
     match log.iter_mut().find(|e| e.n == n) {
@@ -202,6 +222,7 @@ pub fn audit_log_set_comment(shared: &Shared, n: u64, comment: &str) -> bool {
 
 /// Forget the record (the issue list was replaced by another project's).
 pub fn audit_log_clear(shared: &Shared) {
+    bump(shared);
     let log: AuditLog = shared.tool_state.get_or_insert();
     log.lock().clear();
 }
