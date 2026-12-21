@@ -66,8 +66,20 @@ The last admin of a project can be neither demoted nor removed. Each change
 is written to the project's audit log as made by `(operator)`, with the old
 and new role, and takes effect on the running server at once.
 
+The member commands are safe to run while the server is running, and two of
+them at once are safe too. Each project directory has a lock file,
+`project.lock`. The server and the member commands both take an exclusive
+lock on it for the moment they append to the audit log or rewrite the member
+list, so audit sequence numbers stay unique and no change overwrites
+another. A command that finds the lock taken waits for it, normally a few
+milliseconds. The audit record is written before the member list: if the
+member list cannot be written, the command fails, the role is unchanged, and
+the log holds the attempt followed by a `rejected` record that says so.
+The lock file is empty; leave it in place. Keep the data directory on a
+local filesystem: file locks are not reliable on every network filesystem.
+
 ## Data directory
 
 `--data-dir` holds `accounts.json` and one directory per project (its
-snapshot, op log, members and audit log). Back it up as a whole; stop the
+snapshot, op log, members, audit log and the `project.lock` lock file). Back it up as a whole; stop the
 server or take a filesystem snapshot so the files are consistent.
