@@ -30,6 +30,7 @@ use dash_view::DashView;
 mod help_guides;
 mod hist_view;
 mod macro_editor;
+mod schedule;
 use hist_view::HistView;
 mod target_view;
 use target_view::TargetView;
