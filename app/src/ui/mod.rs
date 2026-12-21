@@ -178,6 +178,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     settings_window(app, ctx);
     crate::ui::menus::project_window(app, ctx);
     crate::ui::menus::burp_items_window(app, ctx);
+    crate::help_guides::window(ctx);
     crate::intruder_ui::attack_config::window(app, ctx);
     crate::project_start::window(app, ctx);
     // Toasts are drawn once, by App::ui after this function returns, so

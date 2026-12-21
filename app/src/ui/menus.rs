@@ -410,7 +410,10 @@ pub fn repeater_menu(app: &mut App, ui: &mut Ui) {
 }
 
 pub fn help_menu(app: &mut App, ui: &mut Ui) {
-    off(ui, "WebProbe documentation");
+    if ui.button("WebProbe documentation").clicked() {
+        crate::help_guides::open(ui.ctx(), 0);
+        ui.close();
+    }
     if ui.button("Getting started").clicked() {
         app.shell.onboarding_hidden = false;
         app.tab = Tab::Dashboard;
