@@ -124,6 +124,25 @@ pub fn tls10_only_server(
     u16,
     std::sync::Arc<webprobe_support::sync::Mutex<Vec<String>>>,
 ) {
+    tls10_only_server_with(connections, |tls| {
+        let mut buf = [0u8; 2048];
+        let _ = tls.read(&mut buf);
+        let _ =
+            tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+    })
+}
+
+/// [`tls10_only_server`] with what each connection does after its
+/// handshake.
+#[cfg(feature = "legacy-tls")]
+#[doc(hidden)]
+pub fn tls10_only_server_with(
+    connections: usize,
+    serve: impl Fn(&mut openssl::ssl::SslStream<TcpStream>) + Send + 'static,
+) -> (
+    u16,
+    std::sync::Arc<webprobe_support::sync::Mutex<Vec<String>>>,
+) {
     use openssl::ssl::{SslAcceptor, SslMethod, SslVersion};
     let key = openssl::pkey::PKey::from_rsa(openssl::rsa::Rsa::generate(2048).unwrap()).unwrap();
     let mut name = openssl::x509::X509NameBuilder::new().unwrap();
@@ -162,10 +181,7 @@ pub fn tls10_only_server(
                 continue;
             };
             seen.lock().push(tls.ssl().version_str().to_string());
-            let mut buf = [0u8; 2048];
-            let _ = tls.read(&mut buf);
-            let _ = tls
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            serve(&mut tls);
             let _ = tls.shutdown();
         }
     });
@@ -202,6 +218,69 @@ mod tests {
         assert!(wanted(&shared, "plc7.plant.example"));
         assert!(!wanted(&shared, "plant.example"));
         assert!(!wanted(&shared, "new.test"));
+    }
+
+    /// A WebSocket through the proxy to a listed legacy host: the upgrade
+    /// and the server's frame reach the client.
+    #[cfg(feature = "legacy-tls")]
+    #[test]
+    fn a_websocket_to_a_listed_legacy_host_is_relayed() {
+        let (port, versions) = tls10_only_server_with(1, |tls| {
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                if tls.read(&mut byte).unwrap_or(0) == 0 {
+                    return;
+                }
+                head.push(byte[0]);
+            }
+            let _ = tls.write_all(
+                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: x\r\n\r\n\x81\x02hi\x88\x00",
+            );
+            let _ = tls.flush();
+            // Like a real server, stay until the other side goes: the
+            // relay has to end the upstream side once the client has left.
+            let _ = tls.read(&mut byte);
+        });
+        let shared = std::sync::Arc::new(Shared::in_memory());
+        set_tls_negotiation(
+            &shared,
+            webprobe_support::tls::TlsNegotiation {
+                legacy_tls_hosts: vec!["localhost".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut browser = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut client, _) = listener.accept().unwrap();
+        let proxy = shared.clone();
+        let relay = webprobe_support::util::try_spawn_named("legacy-ws-test-relay", move || {
+            let req = format!(
+                "GET /ws HTTP/1.1\r\nHost: localhost:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            );
+            handle_tls_websocket(&proxy, &mut client, req.into_bytes(), "localhost".into(), port);
+        })
+        .unwrap();
+        browser
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        let mut got = Vec::new();
+        let mut buf = [0u8; 512];
+        while !got.ends_with(b"\x81\x02hi\x88\x00") {
+            match browser.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => got.extend_from_slice(&buf[..n]),
+            }
+        }
+        let text = String::from_utf8_lossy(&got);
+        assert!(text.starts_with("HTTP/1.1 101"), "{text}");
+        assert!(got.ends_with(b"\x81\x02hi\x88\x00"), "{text}");
+        assert_eq!(versions.lock().as_slice(), ["TLSv1"]);
+        // The client leaves; the server is still there. The relay ends
+        // and lets go of the upstream connection.
+        drop(browser);
+        let _ = relay.join();
     }
 
     /// A server that accepts TLS 1.0 only: unreachable by default with an

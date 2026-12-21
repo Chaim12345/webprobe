@@ -1018,7 +1018,10 @@ pub fn relay_ws_tls<C: ProxyIo, U: ProxyIo>(
     drop(setup.watch);
     let mut chunk = [0u8; 16384];
     let mut backoff = IdleBackoff::standard();
-    while client_open || upstream_open {
+    // Until either side closes: a WebSocket has no half-open state worth
+    // relaying, and waiting for the other side as well kept this thread and
+    // the upstream connection for as long as an idle server stayed.
+    while client_open && upstream_open {
         let mut progressed = false;
         // Messages WebSocket Repeater sends over this connection.
         if let Some(rx) = &inject {
@@ -1210,17 +1213,6 @@ pub fn handle_tls_websocket<C: ProxyIo>(
         shared.log(&why);
         return;
     }
-    if super::legacy_tls::wanted(shared, &up_host) {
-        // #1709: the legacy connector carries HTTP requests only. Say so
-        // instead of failing a handshake the usual connector cannot make.
-        shared.log(&format!(
-            "TLS WebSocket to {up_host} not opened: it is a legacy TLS host, and WebSockets to legacy TLS hosts are not supported"
-        ));
-        let _ = client.write_all(
-            b"HTTP/1.1 502 Bad Gateway\r\nX-WebProbe-Error: legacy-tls-websocket\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-        );
-        return;
-    }
     let config = shared.upstream_for(&up_host);
     let upstream_tcp =
         match webprobe_upstream::upstream::connect_tls_target(&config, &up_host, up_port) {
@@ -1231,6 +1223,28 @@ pub fn handle_tls_websocket<C: ProxyIo>(
                 return;
             }
         };
+    let tunnel = TlsWsTunnel {
+        host: &host,
+        port,
+        parts: &parts,
+        req_out: &req_out,
+        mr_on,
+    };
+    if super::legacy_tls::wanted(shared, &up_host) {
+        // #1709: a host listed as speaking only old TLS.
+        match super::legacy_tls::connect(shared, upstream_tcp, &up_host, &up_host) {
+            Ok(mut upstream) => {
+                finish_tls_websocket(shared, client, &mut upstream, &tunnel, &mut ann);
+            }
+            Err(e) => {
+                shared.log(&format!("TLS WebSocket upstream connection failed: {e}"));
+                let _ = client.write_all(
+                    b"HTTP/1.1 502 Bad Gateway\r\nX-WebProbe-Error: connect\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        }
+        return;
+    }
     let server_name = match rustls::pki_types::ServerName::try_from(up_host.clone()) {
         Ok(name) => name,
         Err(e) => {
@@ -1247,39 +1261,74 @@ pub fn handle_tls_websocket<C: ProxyIo>(
         }
     };
     let mut upstream = rustls::StreamOwned::new(conn, upstream_tcp);
-    if let Err(e) = upstream.write_all(&util::origin_form(&req_out)) {
-        shared.log(&format!("TLS WebSocket upstream write failed: {e}"));
-        return;
+    if finish_tls_websocket(shared, client, &mut upstream, &tunnel, &mut ann) {
+        upstream.conn.send_close_notify();
+
+        let _ = client.flush();
+        let _ = upstream.flush();
     }
-    let response = match read_response_head(&mut upstream) {
+}
+
+/// What a TLS WebSocket handshake carries from the client's side of the
+/// proxy to its upstream side.
+struct TlsWsTunnel<'a> {
+    host: &'a str,
+    port: u16,
+    parts: &'a util::HttpParts,
+    req_out: &'a [u8],
+    mr_on: bool,
+}
+
+/// The upstream half of a TLS WebSocket, over whichever TLS connection
+/// `upstream` is: send the handshake, answer the client, and relay frames
+/// until one side closes. False when it ended before the relay.
+fn finish_tls_websocket<C: ProxyIo, U: ProxyIo>(
+    shared: &Shared,
+    client: &mut C,
+    upstream: &mut U,
+    tunnel: &TlsWsTunnel<'_>,
+    ann: &mut webprobe_support::ext::Annotations,
+) -> bool {
+    let TlsWsTunnel {
+        host,
+        port,
+        parts,
+        req_out,
+        mr_on,
+    } = *tunnel;
+    if let Err(e) = upstream.write_all(&util::origin_form(req_out)) {
+        shared.log(&format!("TLS WebSocket upstream write failed: {e}"));
+        return false;
+    }
+    let response = match read_response_head(upstream) {
         Ok(response) if !response.is_empty() => response,
         _ => {
             shared.log("TLS WebSocket upstream closed without an upgrade response");
-            return;
+            return false;
         }
     };
     let Some(delivered) = handshake_response(
         shared,
-        &webprobe_support::ext::HttpService::new(&host, port, true),
+        &webprobe_support::ext::HttpService::new(host, port, true),
         &parts.method,
-        &path_of(&parts),
-        &req_out,
+        &path_of(parts),
+        req_out,
         mr_on,
         &response,
-        &mut ann,
+        ann,
     ) else {
         shared.log("TLS WebSocket handshake response dropped by an extension hook");
-        return;
+        return false;
     };
     if client.write_all(&server_answer(&delivered)).is_err() {
-        return;
+        return false;
     }
     let socket = shared.ws.next_socket.fetch_add(1, Ordering::SeqCst);
-    push_ws_handshake(shared, socket, &host, "request", &req_out);
-    push_ws_handshake(shared, socket, &host, "response", &delivered);
+    push_ws_handshake(shared, socket, host, "request", req_out);
+    push_ws_handshake(shared, socket, host, "response", &delivered);
     record(
         shared,
-        &req_out,
+        req_out,
         Some(delivered.clone()),
         None,
         443,
@@ -1290,16 +1339,14 @@ pub fn handle_tls_websocket<C: ProxyIo>(
         handshake_originals(&response, &delivered),
     );
     if !both_upgraded(&response, &delivered) {
-        return;
+        return false;
     }
     shared.log(&format!(
         "TLS WebSocket upgraded for {host}:{port}; capturing frames"
     ));
-    let setup = ws_setup(shared, socket, &host, port, true, &req_out, &response);
-    relay_ws_tls(shared, client, &mut upstream, host, setup);
-    upstream.conn.send_close_notify();
-    let _ = client.flush();
-    let _ = upstream.flush();
+    let setup = ws_setup(shared, socket, host, port, true, req_out, &response);
+    relay_ws_tls(shared, client, upstream, host.to_string(), setup);
+    true
 }
 
 /// A WebSocket Repeater connection of its own (plain or TLS).
