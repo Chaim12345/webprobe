@@ -85,6 +85,7 @@ mod project_io;
 mod project_start;
 mod proxy_settings;
 mod recovery;
+mod repaint;
 mod repeater_groups;
 mod repeater_ops;
 mod report;
@@ -508,7 +509,12 @@ impl eframe::App for App {
             if let Some(imported) = slot.imported.lock().take() {
                 self.rops.apply_options(&imported);
             }
-            *slot.current.lock() = self.rops.options_snapshot();
+            let mirrored = self.rops.options_snapshot();
+            let mut current = slot.current.lock();
+            if *current != mirrored {
+                *current = mirrored;
+            }
+            drop(current);
             // The same for Sequencer's options.
             let slot = webprobe_core::burp_config::sequencer_state(&self.shared);
             if let Some(imported) = slot.imported.lock().take() {
@@ -567,28 +573,38 @@ impl eframe::App for App {
             notice::set_waker(Arc::new(move || c.request_repaint()));
             self.diag.waker_installed = true;
         }
-        // Live proxy traffic counts as busy: Shared::wake coalesces bursts,
-        // so the events at the tail of a burst rely on the periodic repaint;
-        // the busy cadence (200 ms) shows them promptly instead of the idle
-        // one (1 s).
+        // Shared::wake coalesces bursts of traffic, so the events at the tail
+        // of a burst rely on the periodic repaint (see repaint.rs).
         let messages = self.shared.conn.messages.load(Ordering::SeqCst);
         let fresh_traffic = messages != self.diag.last_messages;
         self.diag.last_messages = messages;
-        let busy = self.shared.scan.is_busy()
+        let working = self.shared.scan.is_busy()
             || self.shared.rep.is_busy()
             || crate::intruder_ui::is_running(self)
             || self.intr.parked_running()
             || self.dash.attacks.any_running()
-            || fresh_traffic
             || self
                 .sequencer
                 .live_stop
                 .as_ref()
                 .is_some_and(|s| !s.load(Ordering::SeqCst));
-        ctx.request_repaint_after(std::time::Duration::from_millis(if busy {
-            200
-        } else {
-            1000
+        // #1692: a hidden window, an idle one and one whose visible tab
+        // shows no traffic are redrawn less often.
+        let hidden = ctx.input(|i| {
+            let v = i.viewport();
+            v.minimized == Some(true) || v.occluded == Some(true)
+        });
+        let traffic_view = repaint::shows_traffic(self.tab);
+        self.shared
+            .wakeup
+            .traffic_unseen
+            .store(hidden || !traffic_view, Ordering::Relaxed);
+        ctx.request_repaint_after(repaint::after(repaint::Inputs {
+            hidden,
+            working,
+            fresh_traffic,
+            traffic_view,
+            notices: !self.shell.toasts.is_empty(),
         }));
 
         // Optional self test: route one request through our own proxy so the
@@ -648,6 +664,8 @@ impl eframe::App for App {
 
         if let Some(path) = self.diag.screenshot.clone() {
             self.diag.frames += 1;
+            // The screenshot is taken on a counted frame: keep them coming.
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
             if self.diag.frames == 100 && !self.diag.shot_added {
                 // paint callback runs while the frame's own framebuffer still holds the image
                 let rect = ctx.viewport_rect();

@@ -289,7 +289,11 @@ impl Shared {
         }
         self.history.push(e);
         self.conn.messages.fetch_add(1, Ordering::SeqCst);
-        self.wake();
+        // A front end that shows no traffic right now is not redrawn for
+        // every exchange (#1692).
+        if !self.wakeup.traffic_unseen.load(Ordering::Relaxed) {
+            self.wake();
+        }
     }
 
     /// Install the front end's wake-up call (see `waker`).
