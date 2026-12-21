@@ -12,7 +12,7 @@ use webprobe_support::dns::{
 };
 use webprobe_support::util;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum UpstreamKind {
     #[default]
     None,
@@ -20,7 +20,10 @@ pub enum UpstreamKind {
     Socks5,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+/// Equality and hash cover every field, as the `Debug` text does: the
+/// connection pools key on the configuration itself (#1695), so two
+/// configurations share a pool exactly when they would format the same.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct UpstreamConfig {
     pub kind: UpstreamKind,
     pub host: String,

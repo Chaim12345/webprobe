@@ -1527,10 +1527,11 @@ fn text_view(
             );
         }
     }
-    let gx = ui.min_rect().left() + gutter + 1.0;
+    // Beside the lines only (#1704): the pane's own rectangle also holds
+    // the "Preview only" notice above them, and the line ran through it.
     ui.painter().vline(
-        gx,
-        ui.min_rect().y_range(),
+        rect.left() + gutter + 1.0,
+        rect.y_range(),
         egui::Stroke::new(1.0, ec.gutter_border),
     );
     highlights
@@ -3188,6 +3189,58 @@ mod tests {
             .collect();
         out.drop_without_applying_deltas();
         texts
+    }
+
+    /// #1704: the gutter's line stays beside the numbered lines and does
+    /// not run through the "Preview only" notice above them.
+    #[test]
+    fn the_gutter_line_does_not_cross_the_preview_notice() {
+        let ctx = egui::Context::default();
+        let mut msg = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n".to_vec();
+        msg.extend(std::iter::repeat_n(*b"line of text\n", 120_000).flatten());
+        assert!(preview_of(&msg).1, "the message is clipped");
+        let mut st = PaneState::default();
+        let mut notice = None;
+        let mut lines: Vec<[egui::Pos2; 2]> = Vec::new();
+        for frame in 0..3 {
+            let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 600.0));
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    message_pane(ui, "i1704", "Response", Some(&msg), &mut st, true, 560.0);
+                });
+            });
+            if frame == 2 {
+                for cs in &out.shapes {
+                    match &cs.shape {
+                        egui::epaint::Shape::Text(t)
+                            if t.galley.text().starts_with("Preview only") =>
+                        {
+                            notice = Some(t.visual_bounding_rect());
+                        }
+                        egui::epaint::Shape::LineSegment { points, .. }
+                            if (points[0].x - points[1].x).abs() < 0.5 =>
+                        {
+                            lines.push(*points);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            out.drop_without_applying_deltas();
+        }
+        let notice = notice.expect("the notice is painted");
+        assert!(!lines.is_empty(), "the gutter line is painted");
+        for [a, b] in lines {
+            let crosses = a.x > notice.left()
+                && a.x < notice.right()
+                && a.y.min(b.y) < notice.bottom() - 1.0
+                && a.y.max(b.y) > notice.top() + 1.0;
+            assert!(!crosses, "a vertical line {a:?}-{b:?} crosses {notice:?}");
+        }
     }
 
     /// #1693: the first frame of a 1 MiB message builds its lines and row

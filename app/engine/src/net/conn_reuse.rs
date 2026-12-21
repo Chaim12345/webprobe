@@ -277,7 +277,7 @@ pub fn send_inner(
     } else {
         set_connection(&routed, "close")
     };
-    let key = (host.to_string(), port, format!("{config:?}"), 0);
+    let key = (host.to_string(), port, config.clone(), 0);
     let pooled = if keep_alive {
         shared.egress.pool.lock().take(&key)
     } else {
@@ -511,7 +511,7 @@ pub fn send_tls_raw_with(
 /// proxy with its settings), the TLS policy (shared upstream config
 /// identity, or the matching client-certificate rule), and the sender's
 /// protocol choice (ALPN override) all discriminate.
-pub type H2PoolKey = (String, u16, String, u64, Option<bool>);
+pub type H2PoolKey = (String, u16, UpstreamConfig, u64, Option<bool>);
 use webprobe_upstream::upstream::UpstreamConfig;
 
 /// Derive the pool key from one captured effective-policy snapshot: the
@@ -528,7 +528,7 @@ pub fn h2_pool_key(
     (
         host.to_string(),
         port,
-        format!("{config:?}"),
+        config.clone(),
         policy.key_identity(),
         want_h2,
     )
@@ -646,7 +646,7 @@ pub fn send_tls_inner(
     let key = (
         host.to_string(),
         port,
-        format!("{config:?}"),
+        config.clone(),
         policy.key_identity(),
     );
     // A pooled HTTP/2 connection answers on its next odd stream. Pooling is
