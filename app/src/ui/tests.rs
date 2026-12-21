@@ -4177,3 +4177,59 @@ mod dialog_key_tests {
         assert!(app.shell.settings_open);
     }
 }
+
+/// #1705: Intruder's tabs are drawn as Repeater's are, with a close cross.
+#[cfg(test)]
+mod intruder_tab_strip_tests {
+    use super::*;
+
+    #[test]
+    fn each_intruder_tab_has_a_close_cross_and_the_cross_closes_it() {
+        let mut app = App::new(net::Shared::in_memory());
+        app.intr.new_tab(None);
+        app.intr.new_tab(None);
+        let tabs = app.intr.tab_names().len();
+        assert!(tabs >= 3);
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 300.0));
+        let frame = |events: Vec<egui::Event>, app: &mut App| {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut crosses = Vec::new();
+            let out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    crate::ui::intruder_tab::intruder_tab_strip(app, ui)
+                });
+            });
+            for cs in &out.shapes {
+                if let egui::epaint::Shape::Text(t) = &cs.shape
+                    && t.galley.text() == crate::repeater_ops::CLOSE_CROSS
+                {
+                    crosses.push(t.visual_bounding_rect().center());
+                }
+            }
+            out.drop_without_applying_deltas();
+            crosses
+        };
+        frame(Vec::new(), &mut app);
+        let crosses = frame(Vec::new(), &mut app);
+        assert_eq!(crosses.len(), tabs, "one cross per tab");
+        let at = crosses[0];
+        frame(vec![egui::Event::PointerMoved(at)], &mut app);
+        for pressed in [true, false] {
+            frame(
+                vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                &mut app,
+            );
+        }
+        assert_eq!(app.intr.tab_names().len(), tabs - 1, "the first tab closed");
+    }
+}
