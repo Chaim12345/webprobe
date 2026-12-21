@@ -159,9 +159,9 @@ fn extension_settings(ui: &mut Ui) {
     let jars = s.library_jars().len();
     if !s.java_library_dir.trim().is_empty() {
         ui.label(
-            RichText::new(format!(
+            RichText::new(webprobe_core::util::plurals(format!(
                 "{jars} jar(s) in the folder go on every Java extension's class path."
-            ))
+            )))
             .size(12.0)
             .color(theme::ink_dim()),
         );
@@ -552,6 +552,12 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
             .collect();
         let mut st = app.ext.table.clone();
         let mut rows = rows;
+        // #1703: say why the list is empty.
+        st.empty_message = Some(if search.trim().is_empty() {
+            "No extensions installed. Add one with the Add button.".into()
+        } else {
+            "No extension matches the search.".into()
+        });
         crate::table::sort_rows(&mut rows, &st, |r, col| match col {
             0 => r.1.to_string(),
             1 => r.2.clone(),
@@ -1287,16 +1293,16 @@ fn ext_ui_section(
         );
     }
     if u.request_editors + u.response_editors > 0 {
-        also.push(format!(
+        also.push(webprobe_core::util::plurals(format!(
             "{} message editor(s) (Repeater request menu > Extension editors)",
             u.request_editors + u.response_editors
-        ));
+        )));
     }
     if u.active_checks + u.passive_checks > 0 {
-        also.push(format!(
+        also.push(webprobe_core::util::plurals(format!(
             "{} active and {} passive scan check(s) (run in every scan)",
             u.active_checks, u.passive_checks
-        ));
+        )));
     }
     if !u.generators.is_empty() {
         also.push(format!(

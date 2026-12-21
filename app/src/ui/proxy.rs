@@ -309,10 +309,10 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
                 item.edited = app.icpt.text.clone();
             }
             let n = net::intercept_release_all(&app.shared, drop);
-            app.shared.log(&format!(
+            app.shared.log(&webprobe_core::util::plurals(format!(
                 "{} {n} held message(s)",
                 if drop { "dropped" } else { "forwarded" }
-            ));
+            )));
         } else {
             net::intercept_release(
                 &app.shared,

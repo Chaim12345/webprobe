@@ -2481,7 +2481,10 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 let issues = crate::scan::passive_check_for(&app.shared, &e);
                 let n = issues.len();
                 crate::scan::add_passive_issues(&app.shared, issues);
-                toast(Level::Info, format!("Passive scan done: {n} issue(s)"));
+                toast(
+                    Level::Info,
+                    webprobe_core::util::plurals(format!("Passive scan done: {n} issue(s)")),
+                );
             }
         }
         RepAction::ToSequencer => {

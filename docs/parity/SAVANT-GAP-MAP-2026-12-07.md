@@ -399,7 +399,7 @@ Burp's Sequencer panels [SRC-51467 `Zrdy` "Start live capture", `sequencerCookie
 | Project file save/restore | `.burp` file [SRC-51467 `Zb4p.java:23`] | FULL (H) | `app/core/src/project.rs`, `project_files.rs`; `app/src/tools.rs:2857-3656` snapshot/apply/restore | Format is WebProbe's own (JSON?), not Burp's `.burp` container. Check `project_files.rs` |
 | Project options / user options JSON export-import | Yes | FULL (H) | `app/src/tools.rs:3685-3800`; `app/core/src/burp_config.rs` | Burp-format JSON; unknown keys preserved (`scan_library.rs` rule) |
 | Command palette | Yes [SRC-51467 `Zgw6` "Open command palette", Ctrl+K default] | FULL (H) | `app/src/ui/actions.rs:61`; `app/src/ui/mod.rs:131,373`; `app/src/main.rs:157` | Shortcut default Ctrl+K matches Burp docs |
-| Suite search | Yes [SRC-51467 `suiteSearchButton`] | PARTIAL (M) | Search tab `app/src/tools.rs:1434` + command palette | Burp's global search is a dialog over all tools |
+| Suite search | Yes [SRC-51467 `suiteSearchButton`] | PARTIAL (M) | Search tab and window `app/src/ui/search.rs` + command palette | Burp's global search is a dialog over all tools |
 | REST API | Yes [SRC-51467 `Zm1m` net.portswigger.api OpenAPI plugin] | PARTIAL (H) | `app/core/src/rest_api.rs` v0.1: issues + knowledge-base issue definitions | Burp's API has many more resources; auth differs |
 | CLI flags / headless | Yes | FULL (H) | `app/src/main.rs:1071-1139` (project-file, config-file, user-config-file, unpause-spider-and-scanner, disable-extensions, temporary-project, data-dir, diagnostics, screenshot); `app/src/bin/webprobe-headless.rs` | Burp has more flags; WebProbe covers the main ones |
 | MCP | Burp ships MCP/agentic tooling [SRC-51467 `out/ai_agentic` 818 classes] | PARTIAL/EXTRA (H) | WebProbe has egui-mcp UI automation (`app/src/mcp_hook.rs`, feature `mcp`, off by default) | Different purpose: Burp's MCP exposes Burp tools to AI; WebProbe's drives its UI |
@@ -410,7 +410,7 @@ Burp's Sequencer panels [SRC-51467 `Zrdy` "Start live capture", `sequencerCookie
 | Licensing / updates / login | Yes | N/A-justified | `burpSuite.version` reports WebProbe 1.0 / COMMUNITY_EDITION (`Bridge.java:119-127`) | Omitted per brief |
 | Session handling: rule editor actions table + macros | Yes [SRC-51467 `sessionHandlingRuleEditor*`] | FULL (H) | `app/core/src/net/session.rs:9-18` 8 actions; `app/src/tools.rs:1104` sessions view; `macros.rs` | Extension action receives an empty macro list (MONTOYA-COVERAGE:36) |
 | Cookie jar panel | Yes | FULL (H) | `app/src/tools.rs:914` `cookie_jar_panel`; `app/core/src/cookie_jar.rs` | Montoya `cookieJar` partial (cookies/setCookie) |
-| Search tool | Yes (dialog) | PARTIAL (H) | `app/src/tools.rs:1434` `search`; WebProbe also has a Search tab | Burp's search dialog searches all tools; scope differs |
+| Search tool | Yes (dialog) | PARTIAL (H) | Engine `app/engine/src/search.rs` (bytes, worker, cancel, progress); window and tab `app/src/ui/search.rs` `search_view`; agent/API/MCP `history_search` uses the same engine (#1706) | Options (regex, case sensitive, negative match, four locations, in-scope only, tool filter), a virtualized results table with the request/response panes and the send-to menu. Searches Proxy history, Repeater tabs (current message only), Scanner issues and WebSocket messages; Burp also searches Target, Intruder and Sequencer items and has "Dynamic update". Wording and layout not compared against a live Burp |
 
 ---
 

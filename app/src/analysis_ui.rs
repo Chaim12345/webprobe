@@ -224,7 +224,7 @@ pub fn show_bit_report(
                 .copy_text(String::from_utf8_lossy(&sb::tokens_text(samples)).into_owned());
             crate::feedback::toast(
                 crate::feedback::Level::Success,
-                format!("{} token(s) copied", samples.len()),
+                webprobe_core::util::plurals(format!("{} token(s) copied", samples.len())),
             );
         }
         if ui.button("Save tokens").clicked() {

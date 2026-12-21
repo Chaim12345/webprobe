@@ -3340,7 +3340,7 @@ mod confirm_and_undo_tests {
             out.drop_without_applying_deltas();
         }
         assert!(
-            texts.iter().any(|(t, _)| t == "Deleted 1 item(s)"),
+            texts.iter().any(|(t, _)| t == "Deleted 1 item"),
             "{texts:?}"
         );
         assert!(texts.iter().any(|(t, _)| t == "Undo"), "{texts:?}");
@@ -3393,5 +3393,285 @@ mod confirm_and_undo_tests {
         assert_eq!(history_ids(&app), [1, 2, 3]);
         assert!(run(&mut app, key(egui::Key::Enter), false).0);
         assert!(history_ids(&app).is_empty());
+    }
+}
+
+/// #1706: the Search tool's results table, message panes and worker.
+#[cfg(test)]
+mod search_tool_tests {
+    use crate::App;
+    use crate::net;
+    use eframe::egui;
+
+    fn seeded() -> App {
+        let app = App::new(net::Shared::in_memory());
+        for (id, host, body) in [
+            (1u64, "a.example", "nothing here"),
+            (2, "b.example", "needle-in-body"),
+        ] {
+            app.shared.history.push(net::HistEntry {
+                id,
+                method: "GET".into(),
+                host: host.into(),
+                port: 443,
+                https: true,
+                path: format!("/item{id}"),
+                status: "200".into(),
+                req_raw: format!(
+                    "GET /item{id} HTTP/1.1\r\nHost: {host}\r\nX-Pane-Proof: only-in-request-{id}\r\n\r\n"
+                )
+                .into_bytes()
+                .into(),
+                resp_raw: Some(format!("HTTP/1.1 200 OK\r\n\r\n{body}").into_bytes().into()),
+                ..Default::default()
+            });
+        }
+        app
+    }
+
+    /// Run the started search to its end and take its results, as frames
+    /// would; the join makes the test independent of timing.
+    fn finish(app: &mut App) {
+        app.search.job.as_mut().expect("a search is running").wait();
+        app.search.poll();
+        assert!(!app.search.is_running());
+    }
+
+    fn frame(
+        app: &mut App,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(1400.0, 900.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| super::search_view(app, ui));
+        });
+        let mut texts = Vec::new();
+        for cs in &out.shapes {
+            if let egui::epaint::Shape::Text(t) = &cs.shape {
+                texts.push((t.galley.text().to_string(), t.visual_bounding_rect()));
+            }
+        }
+        out.drop_without_applying_deltas();
+        texts
+    }
+
+    /// Real frames: the hit is a table row; a click selects it and the
+    /// panes below show its request and response.
+    #[test]
+    fn a_hit_row_can_be_selected_and_the_panes_show_its_message() {
+        let mut app = seeded();
+        app.search.query = "needle-in-body".into();
+        app.search.start(&app.shared);
+        finish(&mut app);
+        assert_eq!(app.search.results.len(), 1);
+
+        let ctx = egui::Context::default();
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            texts = frame(&mut app, &ctx, Vec::new());
+        }
+        let has = |texts: &[(String, egui::Rect)], what: &str| {
+            texts.iter().any(|(t, _)| t.contains(what))
+        };
+        for header in [
+            "Tool", "Host", "Method", "URL", "Status", "Length", "Excerpt",
+        ] {
+            assert!(texts.iter().any(|(t, _)| t == header), "column {header}");
+        }
+        assert!(has(&texts, "1 result in 3 items"), "{texts:?}");
+        assert!(!has(&texts, "only-in-request-2"), "no pane before a click");
+        let at = texts
+            .iter()
+            .find(|(t, _)| t == "https://b.example/item2")
+            .map(|(_, r)| r.center())
+            .expect("the hit's URL cell");
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+        frame(&mut app, &ctx, vec![button(true)]);
+        frame(&mut app, &ctx, vec![button(false)]);
+        assert_eq!(app.search.sel, Some(0), "the click selected the row");
+        for _ in 0..2 {
+            texts = frame(&mut app, &ctx, Vec::new());
+        }
+        assert!(has(&texts, "only-in-request-2"), "request pane: {texts:?}");
+        assert!(
+            texts
+                .iter()
+                .filter(|(t, _)| t.contains("needle-in-body"))
+                .count()
+                >= 2,
+            "the excerpt cell and the response pane: {texts:?}"
+        );
+    }
+
+    /// The row menu's commands run on the hit's message, through the
+    /// Logger's command code.
+    #[test]
+    fn a_hit_is_sent_to_the_other_tools() {
+        let mut app = seeded();
+        app.search.query = "needle-in-body".into();
+        app.search.start(&app.shared);
+        finish(&mut app);
+        let tabs = app.shared.repeaters.lock().len();
+        super::search_command(&mut app, 0, "repeater");
+        let reps = app.shared.repeaters.lock();
+        assert_eq!(reps.len(), tabs + 1);
+        assert!(reps.last().unwrap().request.starts_with("GET /item2 "));
+        assert_eq!(reps.last().unwrap().host, "b.example");
+        drop(reps);
+        assert!(app.tab == crate::ui::Tab::Repeater);
+        super::search_command(&mut app, 0, "organizer");
+        assert_eq!(app.shared.organizer().lock().len(), 1);
+        super::search_command(&mut app, 0, "cmp_resp");
+        assert!(
+            app.comparer
+                .items
+                .last()
+                .unwrap()
+                .ends_with("needle-in-body")
+        );
+    }
+
+    /// The search does not run on the UI thread: with the history locked
+    /// by this thread, starting returns, a frame's poll returns, and the
+    /// search has looked at nothing; Cancel then ends it. The lock orders
+    /// the threads, so there is nothing to wait for.
+    #[test]
+    fn a_search_over_a_large_history_runs_off_the_ui_thread_and_cancels() {
+        let mut app = App::new(net::Shared::in_memory());
+        app.shared
+            .history
+            .extend((1..=20_000u64).map(|i| net::HistEntry {
+                id: i,
+                host: "big.example".into(),
+                path: format!("/{i}"),
+                req_raw: b"GET / HTTP/1.1\r\n\r\n".to_vec().into(),
+                resp_raw: Some(b"HTTP/1.1 200 OK\r\n\r\nsame".to_vec().into()),
+                ..Default::default()
+            }));
+        app.search.query = "same".into();
+        let shared = app.shared.clone();
+        shared.history.with_rows(|rows| {
+            assert_eq!(rows.len(), 20_000);
+            app.search.start(&app.shared);
+            app.search.poll();
+            assert!(
+                app.search.is_running(),
+                "start returned; the search has not run"
+            );
+            assert!(app.search.results.is_empty());
+            assert_eq!(app.search.progress.0, 0);
+            assert!(super::search_status(&app).starts_with("Searching"));
+            app.search.cancel();
+        });
+        let ui_thread = std::thread::current().id();
+        let job = app.search.job.as_mut().unwrap();
+        job.wait();
+        assert!(job.thread().is_some_and(|t| t != ui_thread));
+        app.search.poll();
+        let summary = app.search.summary.expect("the search ended");
+        assert!(summary.cancelled && summary.searched <= 1, "{summary:?}");
+        assert!(super::search_status(&app).starts_with("Cancelled"));
+    }
+
+    /// A bad regular expression is reported and starts nothing; sorting a
+    /// finished search orders the rows without touching the results.
+    #[test]
+    fn errors_are_shown_and_a_column_sorts_the_rows() {
+        let mut app = seeded();
+        app.search.query = "(".into();
+        app.search.opts.regex = true;
+        app.search.start(&app.shared);
+        assert!(!app.search.is_running());
+        assert!(super::search_status(&app).starts_with("Invalid regular expression"));
+
+        app.search.query = "HTTP/1.1".into();
+        app.search.opts.regex = false;
+        app.search.opts.tools =
+            webprobe_core::search::SearchTools::only(webprobe_core::search::SearchSource::Proxy);
+        app.search.start(&app.shared);
+        finish(&mut app);
+        assert_eq!(app.search.results.len(), 2);
+        app.search.table.sort_col = 2;
+        app.search.table.sort_asc = false;
+        let ctx = egui::Context::default();
+        frame(&mut app, &ctx, Vec::new());
+        assert_eq!(app.search.order, [1, 0], "host descending");
+        assert_eq!(app.search.results[0].id, 1);
+    }
+}
+
+/// #1703: no user-facing message says "(s)".
+#[cfg(test)]
+mod plural_wording_tests {
+    /// Every "(s)" in the app's sources sits inside a `plurals(...)` call,
+    /// which turns it into the singular or the plural by its count.
+    #[test]
+    fn no_message_is_left_with_a_bracketed_s() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut stack = vec![root];
+        let mut bad = Vec::new();
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).expect("src is readable") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if !name.ends_with(".rs") || name.ends_with("tests.rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).expect("source");
+                let mut from = 0;
+                while let Some(at) = text[from..].find("(s)") {
+                    let at = from + at;
+                    from = at + 3;
+                    let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+                    let line = &text[line_start..];
+                    let line = &line[..line.find('\n').unwrap_or(line.len())];
+                    let code = line.trim_start();
+                    // Comments, pattern bindings such as `Some(s)`, and the
+                    // "http(s)" spelling are not messages.
+                    if code.starts_with("//")
+                        || !line.contains('"')
+                        || text[..at].ends_with("http")
+                        || text[..at].ends_with("Some")
+                        || text[..at].ends_with("Ok")
+                        || text[..at].ends_with("to_string")
+                    {
+                        continue;
+                    }
+                    // Code such as `summary_line(s))`, not a message.
+                    if text[at + 3..].starts_with(')') {
+                        continue;
+                    }
+                    // The call the marker is in must be plurals(): it opens
+                    // a few lines above at most.
+                    let mut window = at.saturating_sub(500);
+                    while !text.is_char_boundary(window) {
+                        window += 1;
+                    }
+                    if !text[window..at].contains("plurals(") {
+                        let line_no = text[..at].matches('\n').count() + 1;
+                        bad.push(format!("{}:{line_no}", path.display()));
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "\"(s)\" outside plurals(): {bad:#?}");
     }
 }

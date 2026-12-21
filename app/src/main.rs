@@ -633,10 +633,10 @@ impl eframe::App for App {
                             "GET {path} HTTP/1.1\r\nHost: {auth}\r\nUser-Agent: WebProbe/1.0\r\nConnection: close\r\n\r\n"
                         );
                         let out = crate::send_internal_probe(port, req.as_bytes());
-                        sh.log(&format!(
+                        sh.log(&webprobe_core::util::plurals(format!(
                             "Selftest probe got {} byte(s) via proxy :{port}",
                             out.len()
-                        ));
+                        )));
                         // verify a request rule was applied if one was preloaded
                         if !sh.mr.request.lock().is_empty() {
                             std::thread::sleep(std::time::Duration::from_millis(500));

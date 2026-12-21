@@ -830,7 +830,7 @@ fn clear_session_tools(app: &mut App) {
     // Applied Bambda filters and columns are verdicts on the old rows.
     app.bambdas.tables.reset_all();
     // Search results point into the old history.
-    app.search.results.clear();
+    app.search.clear_results();
     // A site map comparison is of the old site map: stopped, then gone.
     app.eng.compare.stop();
     app.eng.compare = Default::default();
@@ -919,9 +919,9 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
         .filter(|r| r.scope.is_empty())
         .count();
     if legacy_rules > 0 {
-        app.shared.log(&format!(
+        app.shared.log(&webprobe_core::util::plurals(format!(
             "{legacy_rules} match and replace rule(s) from an older project were restored as header rules; set their scope again"
-        ));
+        )));
     }
     *app.shared.intercept.rules.lock() = crate::intercept_rules::CompiledInterceptRules::new(
         data.intercept_rules

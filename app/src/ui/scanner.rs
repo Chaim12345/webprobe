@@ -323,7 +323,10 @@ pub(crate) fn scanner_of(
         let incomplete: Vec<_> = records.iter().filter(|r| !r.complete).collect();
         if !incomplete.is_empty() {
             ui.collapsing(
-                format!("DOM: {} incomplete operation(s)", incomplete.len()),
+                webprobe_core::util::plurals(format!(
+                    "DOM: {} incomplete operation(s)",
+                    incomplete.len()
+                )),
                 |ui| {
                     for r in incomplete {
                         ui.label(format!(
@@ -446,6 +449,14 @@ pub(crate) fn scanner_of(
     let filtered = table::filter_rows(&issues, &app.dash.scan_table, |i| {
         format!("{} {} {} {}", i.sev, i.name, i.host, i.path)
     });
+    // #1703: "no matching entries" only when a filter hides issues.
+    app.dash.scan_table.empty_message = Some(
+        if issues.is_empty() && filter_default && app.dash.scan_table.filter.is_empty() {
+            "No issues yet. Browse through the proxy or run a scan.".into()
+        } else {
+            "No issues match the filter.".into()
+        },
+    );
     let mut sortable: Vec<(String, String, String, scan::ScanIssue)> = filtered
         .iter()
         .map(|i| (i.sev.clone(), i.name.clone(), i.host.clone(), i.clone()))

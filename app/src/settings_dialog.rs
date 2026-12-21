@@ -203,7 +203,7 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
                             if n > 0 {
                                 crate::feedback::toast(
                                     crate::feedback::Level::Warn,
-                                    format!("Restore defaults kept {n} client certificate private key(s): they have no file to come back from."),
+                                    webprobe_core::util::plurals(format!("Restore defaults kept {n} client certificate private key(s): they have no file to come back from.")),
                                 );
                             }
                             crate::feedback::toast(
@@ -407,9 +407,12 @@ fn predefined_lists_panel(ui: &mut Ui, dir: &mut String) {
     let found = webprobe_core::paths::payload_list_names(std::path::Path::new(dir.trim()));
     if !dir.trim().is_empty() {
         ui.label(
-            RichText::new(format!("{} list(s) found", found.len()))
-                .size(12.5)
-                .color(theme::ink_dim()),
+            RichText::new(webprobe_core::util::plurals(format!(
+                "{} list(s) found",
+                found.len()
+            )))
+            .size(12.5)
+            .color(theme::ink_dim()),
         );
     }
 }
@@ -495,9 +498,9 @@ fn manage_menu(app: &mut App, ui: &mut Ui) {
                 if n > 0 {
                     toast(
                         Level::Warn,
-                        format!(
+                        webprobe_core::util::plurals(format!(
                             "Restore defaults kept {n} client certificate private key(s): they have no file to come back from."
-                        ),
+                        )),
                     );
                 }
                 toast(Level::Success, "Settings restored to their defaults")

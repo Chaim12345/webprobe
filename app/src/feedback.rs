@@ -315,7 +315,7 @@ mod tests {
         let mut t = Toasts::new();
         t.push_action(
             Level::Success,
-            "Deleted 2 item(s)",
+            "Deleted 2 items",
             "Undo",
             "undo_a",
             vec![1u64, 2],

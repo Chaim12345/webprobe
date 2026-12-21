@@ -79,6 +79,10 @@ fn int_prop(description: &str) -> serde_json::Value {
     json!({ "type": "integer", "description": description })
 }
 
+fn bool_prop(description: &str) -> serde_json::Value {
+    json!({ "type": "boolean", "description": description })
+}
+
 fn arr_prop(description: &str, item: &str) -> serde_json::Value {
     json!({ "type": "array", "items": { "type": item }, "description": description })
 }
@@ -382,8 +386,19 @@ pub fn proxy_specs() -> Vec<ToolSpec> {
             "Search request and response text across proxy history in task scope.",
             schema(
                 json!({
-                    "q": str_prop("case-insensitive substring"),
+                    "q": str_prop("text to find (case-insensitive substring unless the options below say otherwise)"),
                     "limit": int_prop("max rows, default 20"),
+                    "regex": bool_prop("q is a regular expression"),
+                    "case_sensitive": bool_prop("match case, default false"),
+                    "negative_match": bool_prop("return the items that do NOT match"),
+                    "in_request_headers": bool_prop("search request headers, default true"),
+                    "in_request_body": bool_prop("search request bodies, default true"),
+                    "in_response_headers": bool_prop("search response headers, default true"),
+                    "in_response_body": bool_prop("search response bodies, default true"),
+                    "tools": arr_prop(
+                        "tools to search: proxy, repeater, scanner, websockets; default [\"proxy\"]",
+                        "string",
+                    ),
                 }),
                 &["q"],
             ),
@@ -444,6 +459,76 @@ pub fn catalog_specs() -> Vec<ToolSpec> {
     specs.sort_by(|a, b| a.name.cmp(&b.name));
     specs.dedup_by(|a, b| a.name == b.name);
     specs
+}
+
+/// `history_search`: the Search engine (`crate::search`) over the task's
+/// scope. The old arguments (`q`, `limit`) mean what they did: a
+/// case-insensitive substring over Proxy history requests and responses.
+fn history_search(ctx: &ToolCtx<'_>, args: &serde_json::Value) -> ToolOutcome {
+    use crate::search::{SearchOptions, SearchProgress, SearchSource, SearchTools};
+    let flag = |name: &str, default: bool| {
+        args.get(name)
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(default)
+    };
+    let mut tools = SearchTools::only(SearchSource::Proxy);
+    if let Some(names) = args.get("tools").and_then(serde_json::Value::as_array) {
+        tools = SearchTools::none();
+        for name in names {
+            let Some(source) = name.as_str().and_then(SearchSource::parse) else {
+                return ToolOutcome::err(format!(
+                    "unknown tool {name}: use proxy, repeater, scanner or websockets"
+                ));
+            };
+            *tools.slot(source) = true;
+        }
+    }
+    let opts = SearchOptions {
+        text: as_str(args.get("q")).unwrap_or("").to_string(),
+        regex: flag("regex", false),
+        case_sensitive: flag("case_sensitive", false),
+        negative_match: flag("negative_match", false),
+        in_request_headers: flag("in_request_headers", true),
+        in_request_body: flag("in_request_body", true),
+        in_response_headers: flag("in_response_headers", true),
+        in_response_body: flag("in_response_body", true),
+        tools,
+        // The task's scope is a boundary, not an option of the call.
+        in_scope_only: ctx.scope.has_includes(),
+        max_hits: (as_u64(args.get("limit")).unwrap_or(20) as usize).max(1),
+    };
+    let progress = SearchProgress::default();
+    let mut hits = Vec::new();
+    let outcome = crate::search::search(ctx.shared, &opts, ctx.scope, &progress, &mut |hit| {
+        hits.push(json!({
+            "tool": hit.source.label(),
+            "id": hit.id,
+            "method": hit.method,
+            "host": hit.host,
+            "port": hit.port,
+            "path": hit.path,
+            "url": hit.url,
+            "status": hit.status,
+            "length": hit.length,
+            "item": hit.label,
+            "location": hit.location.map(crate::search::MatchLocation::label),
+            "excerpt": hit.excerpt,
+        }));
+        !ctx.cancel.load(std::sync::atomic::Ordering::SeqCst) && Instant::now() < ctx.deadline
+    });
+    match outcome {
+        Ok(summary) => ToolOutcome::ok(
+            json!({
+                "query": opts.text,
+                "hits": hits,
+                "searched": summary.searched,
+                "truncated": summary.truncated,
+                "cancelled": summary.cancelled,
+            })
+            .to_string(),
+        ),
+        Err(e) => ToolOutcome::err(e.to_string()),
+    }
 }
 
 fn as_u64(value: Option<&serde_json::Value>) -> Option<u64> {
@@ -733,42 +818,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
                 false,
             )
         }
-        "history_search" => {
-            let q = as_str(call.args.get("q"))
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let limit = as_u64(call.args.get("limit")).unwrap_or(20) as usize;
-            let mut hits = Vec::new();
-            for row in ctx.shared.history.snapshot() {
-                if ctx.scope.has_includes()
-                    && !ctx
-                        .scope
-                        .in_scope_exchange(row.https, &row.host, row.port, &row.path)
-                {
-                    continue;
-                }
-                let request = String::from_utf8_lossy(&row.req_raw[..]).to_ascii_lowercase();
-                let response = row
-                    .resp_raw
-                    .as_deref()
-                    .map(|b| String::from_utf8_lossy(b).to_ascii_lowercase())
-                    .unwrap_or_default();
-                if request.contains(&q) || response.contains(&q) {
-                    hits.push(json!({
-                        "id": row.id,
-                        "method": row.method,
-                        "host": row.host,
-                        "port": row.port,
-                        "path": row.path,
-                        "status": row.status,
-                    }));
-                    if hits.len() >= limit {
-                        break;
-                    }
-                }
-            }
-            ToolOutcome::ok(json!({ "query": q, "hits": hits }).to_string())
-        }
+        "history_search" => history_search(ctx, &call.args),
         "sitemap" => {
             let limit = as_u64(call.args.get("limit")).unwrap_or(200) as usize;
             let mut map: std::collections::BTreeMap<(String, u16, String), (u64, String)> =

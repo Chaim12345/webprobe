@@ -415,7 +415,7 @@ pub fn library_page(app: &mut App, ui: &mut Ui) {
                             let r = ui.label(if na.is_empty() {
                                 String::new()
                             } else {
-                                format!("{} setting(s)", na.len())
+                                webprobe_core::util::plurals(format!("{} setting(s)", na.len()))
                             });
                             if !na.is_empty() {
                                 r.on_hover_text(na.join("\n"));
@@ -531,10 +531,10 @@ fn edit_window(app: &mut App, ctx: &egui::Context) {
             };
             let na = lib::not_applied(&[&probe]);
             if !na.is_empty() {
-                egui::CollapsingHeader::new(format!(
+                egui::CollapsingHeader::new(webprobe_core::util::plurals(format!(
                     "{} setting(s) kept but not applied by WebProbe",
                     na.len()
-                ))
+                )))
                 .id_salt("na")
                 .show(ui, |ui| {
                     for l in &na {
@@ -681,13 +681,16 @@ pub fn launch_picker(app: &mut App, ui: &mut Ui) {
         .collect();
     let na = lib::not_applied(&chosen);
     if !na.is_empty() {
-        egui::CollapsingHeader::new(format!("{} setting(s) not applied by WebProbe", na.len()))
-            .id_salt("launch_na")
-            .show(ui, |ui| {
-                for l in &na {
-                    ui.label(RichText::new(l).size(11.5).color(theme::ink_faint()));
-                }
-            });
+        egui::CollapsingHeader::new(webprobe_core::util::plurals(format!(
+            "{} setting(s) not applied by WebProbe",
+            na.len()
+        )))
+        .id_salt("launch_na")
+        .show(ui, |ui| {
+            for l in &na {
+                ui.label(RichText::new(l).size(11.5).color(theme::ink_faint()));
+            }
+        });
     }
 }
 

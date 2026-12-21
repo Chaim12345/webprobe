@@ -57,6 +57,11 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                     let mut pick = None;
                     let mut rows: Vec<(usize, String)> =
                         items.iter().cloned().enumerate().collect();
+                    // #1703: an empty list says how to fill it.
+                    st.empty_message = Some(
+                        "No items yet. Paste or load one, or send it here from another tool (Send to Comparer)."
+                            .into(),
+                    );
                     table::sort_rows(&mut rows, &st, |r, col| match col {
                         0 => format!("{:020}", r.0),
                         1 => format!("{:020}", lens.get(r.0).copied().unwrap_or(0)),
@@ -1032,11 +1037,11 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                             crate::save_dir::remember(&app.eng.log_export_path);
                             feedback::toast(
                                 feedback::Level::Success,
-                                format!(
+                                webprobe_core::util::plurals(format!(
                                     "Exported {} row(s) to {}",
                                     rows.len(),
                                     crate::save_dir::full_path(&app.eng.log_export_path)
-                                ),
+                                )),
                             );
                         }
                         Err(e) => {
@@ -1666,7 +1671,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                 match std::fs::write(&path, csv) {
                                     Ok(()) => {
                                         crate::save_dir::remember(&path);
-                                        feedback::toast(feedback::Level::Success, format!("Exported {} item(s) to {}", shown.len(), crate::save_dir::full_path(&path)));
+                                        feedback::toast(feedback::Level::Success, webprobe_core::util::plurals(format!("Exported {} item(s) to {}", shown.len(), crate::save_dir::full_path(&path))));
                                     }
                                     Err(e) => feedback::toast(feedback::Level::Error, format!("Export failed: {e}")),
                                 }

@@ -677,7 +677,13 @@ fn api_definition_requests(
         match webprobe_core::api_workbench::load_definition(&text, base, ws) {
             Ok((ops, merged)) => {
                 let on = webprobe_core::api_workbench::enabled(&ops, &merged).count();
-                eprintln!("{path}: {on} of {} operation(s) to audit", ops.len());
+                eprintln!(
+                    "{}",
+                    webprobe_core::util::plurals(format!(
+                        "{path}: {on} of {} operation(s) to audit",
+                        ops.len()
+                    ))
+                );
                 for op in &ops {
                     for note in &op.notes {
                         eprintln!("{path}: {}: {note}", op.name);
@@ -828,11 +834,14 @@ fn apply_scope_lists(shared: &net::Shared, lists: &ScopeLists) {
         });
         let out = shared.scope.lock().import_url_list(&text, include);
         eprintln!(
-            "scope: {path}: added {} {} rule(s), {} already there, {} line(s) not URLs",
-            out.added,
-            if include { "include" } else { "exclude" },
-            out.present,
-            out.bad
+            "{}",
+            webprobe_core::util::plurals(format!(
+                "scope: {path}: added {} {} rule(s), {} already there, {} line(s) not URLs",
+                out.added,
+                if include { "include" } else { "exclude" },
+                out.present,
+                out.bad
+            ))
         );
     }
     if any {
@@ -947,9 +956,12 @@ fn open_project_with(
                 eprintln!("{warning}");
             }
             eprintln!(
-                "opened {path}: {} exchange(s), {} issue(s)",
-                data.history.len(),
-                data.issues.len()
+                "{}",
+                webprobe_core::util::plurals(format!(
+                    "opened {path}: {} exchange(s), {} issue(s)",
+                    data.history.len(),
+                    data.issues.len()
+                ))
             );
             Some(data)
         }
@@ -987,8 +999,11 @@ fn bambda_check(shared: &net::Shared, check: &(Program, String), rows: &[net::Hi
         Ok(report) => {
             if report.row_errors > 0 || report.skipped > 0 {
                 eprintln!(
-                    "bambda check {name}: {} exchange(s) threw or returned no AuditResult, {} too large to check",
-                    report.row_errors, report.skipped
+                    "{}",
+                    webprobe_core::util::plurals(format!(
+                        "bambda check {name}: {} exchange(s) threw or returned no AuditResult, {} too large to check",
+                        report.row_errors, report.skipped
+                    ))
                 );
             }
             scan::add_passive_issues(shared, report.issues);
@@ -1058,8 +1073,11 @@ impl BambdaPrint {
                     Ok(outcome) => {
                         if outcome.row_errors > 0 {
                             eprintln!(
-                                "bambda filter {name}: {} row(s) threw; those rows are printed",
-                                outcome.row_errors
+                                "{}",
+                                webprobe_core::util::plurals(format!(
+                                    "bambda filter {name}: {} row(s) threw; those rows are printed",
+                                    outcome.row_errors
+                                ))
                             );
                         }
                         keep = Some(
@@ -1081,7 +1099,13 @@ impl BambdaPrint {
                 match program.apply(Kind::Column, &exchanges, BAMBDA_BATCH) {
                     Ok(outcome) => {
                         if outcome.row_errors > 0 {
-                            eprintln!("bambda column {name}: {} row error(s)", outcome.row_errors);
+                            eprintln!(
+                                "{}",
+                                webprobe_core::util::plurals(format!(
+                                    "bambda column {name}: {} row error(s)",
+                                    outcome.row_errors
+                                ))
+                            );
                         }
                         cells = Some(
                             outcome
@@ -1397,8 +1421,11 @@ fn proxy(mut args: Vec<String>) {
     if let Some(path) = project_file {
         match save_project(&shared, &path, opened) {
             Ok(()) => eprintln!(
-                "saved {printed} exchange(s) and {} issue(s) to {path}",
-                issues.len()
+                "{}",
+                webprobe_core::util::plurals(format!(
+                    "saved {printed} exchange(s) and {} issue(s) to {path}",
+                    issues.len()
+                ))
             ),
             Err(e) => {
                 eprintln!("could not save {path}: {e}");
@@ -1777,7 +1804,10 @@ fn scan_urls(mut args: Vec<String>) {
                 eprintln!("{path}: {e}");
                 std::process::exit(1);
             });
-            eprintln!("{path}: {} item(s) to audit", items.len());
+            eprintln!(
+                "{}",
+                webprobe_core::util::plurals(format!("{path}: {} item(s) to audit", items.len()))
+            );
             items
         })
         .collect();
@@ -1921,7 +1951,12 @@ fn scan_urls(mut args: Vec<String>) {
     // are loaded before it starts.
     let active_checks = webprobe_core::bambda_active::load_enabled(&shared);
     if active_checks > 0 {
-        eprintln!("{active_checks} Bambda active scan check(s) loaded");
+        eprintln!(
+            "{}",
+            webprobe_core::util::plurals(format!(
+                "{active_checks} Bambda active scan check(s) loaded"
+            ))
+        );
     }
     let pump = pick_collaborator(collaborator, &collab_args, opened.as_ref())
         .map(|choice| start_collaborator(&shared, &choice, collab_timing(opened.as_ref())));
@@ -1995,9 +2030,12 @@ fn scan_urls(mut args: Vec<String>) {
         println!("{}", issue_json(i));
     }
     eprintln!(
-        "{} issue(s) in {:.1} s",
-        found.len(),
-        started.elapsed().as_secs_f32()
+        "{}",
+        webprobe_core::util::plurals(format!(
+            "{} issue(s) in {:.1} s",
+            found.len(),
+            started.elapsed().as_secs_f32()
+        ))
     );
     // Roadmap F-24: with --baseline, compare against that project's stored
     // issues by the engine's merge key (name, host, path, pervasive id).
@@ -2060,7 +2098,13 @@ fn scan_urls(mut args: Vec<String>) {
         let items = report::build_report_issues(&chosen, &known, &kb);
         let text = webprobe_report::render(&items, &options, webprobe_core::util::now_secs());
         match std::fs::write(&path, text) {
-            Ok(()) => eprintln!("report of {} issue(s) written to {path}", items.len()),
+            Ok(()) => eprintln!(
+                "{}",
+                webprobe_core::util::plurals(format!(
+                    "report of {} issue(s) written to {path}",
+                    items.len()
+                ))
+            ),
             Err(e) => {
                 eprintln!("could not write {path}: {e}");
                 std::process::exit(1);
@@ -2098,7 +2142,13 @@ fn scan_urls(mut args: Vec<String>) {
             &api_test_cases,
         );
         match std::fs::write(&path, text) {
-            Ok(()) => eprintln!("JUnit report of {} issue(s) written to {path}", items.len()),
+            Ok(()) => eprintln!(
+                "{}",
+                webprobe_core::util::plurals(format!(
+                    "JUnit report of {} issue(s) written to {path}",
+                    items.len()
+                ))
+            ),
             Err(e) => {
                 eprintln!("could not write {path}: {e}");
                 std::process::exit(1);
@@ -2108,7 +2158,12 @@ fn scan_urls(mut args: Vec<String>) {
     // The threshold gate runs last, after every artifact is written, so a
     // CI run keeps its reports on a breach.
     if api_fail_on_test && api_tests_failed > 0 {
-        eprintln!("--api-fail-on-test: {api_tests_failed} API test(s) failed");
+        eprintln!(
+            "{}",
+            webprobe_core::util::plurals(format!(
+                "--api-fail-on-test: {api_tests_failed} API test(s) failed"
+            ))
+        );
         std::process::exit(5);
     }
     if let Some(threshold) = fail_on {
@@ -2126,8 +2181,11 @@ fn scan_urls(mut args: Vec<String>) {
         };
         if breaches > 0 {
             eprintln!(
-                "--fail-on {}: {breaches} {scope}issue(s) at or above it",
-                report::SEVERITIES[threshold].to_ascii_lowercase()
+                "{}",
+                webprobe_core::util::plurals(format!(
+                    "--fail-on {}: {breaches} {scope}issue(s) at or above it",
+                    report::SEVERITIES[threshold].to_ascii_lowercase()
+                ))
             );
             std::process::exit(4);
         }
@@ -2310,14 +2368,17 @@ fn subdomains_cmd(mut args: Vec<String>) {
                 }
             }
             eprintln!(
-                "webprobe-headless: subdomains: {} name(s), {} resolving, {} serving HTTP, in {:.1}s",
-                done.found.len(),
-                done.found
-                    .iter()
-                    .filter(|s| !s.addresses.is_empty())
-                    .count(),
-                done.found.iter().filter(|s| s.url.is_some()).count(),
-                start.elapsed().as_secs_f64()
+                "{}",
+                webprobe_core::util::plurals(format!(
+                    "webprobe-headless: subdomains: {} name(s), {} resolving, {} serving HTTP, in {:.1}s",
+                    done.found.len(),
+                    done.found
+                        .iter()
+                        .filter(|s| !s.addresses.is_empty())
+                        .count(),
+                    done.found.iter().filter(|s| s.url.is_some()).count(),
+                    start.elapsed().as_secs_f64()
+                ))
             );
         }
         Err(e) => {
@@ -2406,15 +2467,18 @@ fn recon_cmd(mut args: Vec<String>) {
         }
     }
     eprintln!(
-        "webprobe-headless: recon: {} subdomain(s), {} live site(s) examined{}, in {:.1}s",
-        r.subdomains.len(),
-        r.hosts.len(),
-        if r.over_limit > 0 {
-            format!(" ({} more over --max-hosts)", r.over_limit)
-        } else {
-            String::new()
-        },
-        start.elapsed().as_secs_f64()
+        "{}",
+        webprobe_core::util::plurals(format!(
+            "webprobe-headless: recon: {} subdomain(s), {} live site(s) examined{}, in {:.1}s",
+            r.subdomains.len(),
+            r.hosts.len(),
+            if r.over_limit > 0 {
+                format!(" ({} more over --max-hosts)", r.over_limit)
+            } else {
+                String::new()
+            },
+            start.elapsed().as_secs_f64()
+        ))
     );
     if r.hosts.is_empty() {
         std::process::exit(1);
@@ -2458,10 +2522,13 @@ fn bypass_cmd(mut args: Vec<String>) {
                 }
             }
             eprintln!(
-                "webprobe-headless: bypass: {} bypass(es) of a {} from {} request(s)",
-                done.found.len(),
-                done.baseline_status,
-                done.sent
+                "{}",
+                webprobe_core::util::plurals(format!(
+                    "webprobe-headless: bypass: {} bypass(es) of a {} from {} request(s)",
+                    done.found.len(),
+                    done.baseline_status,
+                    done.sent
+                ))
             );
         }
         Err(e) => {
@@ -2586,11 +2653,14 @@ fn fuzz_cmd(mut args: Vec<String>) {
                 }
             }
             eprintln!(
-                "webprobe-headless: fuzz: {} result(s) from {} request(s) in {:.1}s{}",
-                done.hits.len(),
-                done.sent,
-                start.elapsed().as_secs_f64(),
-                done.stopped.map(|r| format!(" ({r})")).unwrap_or_default()
+                "{}",
+                webprobe_core::util::plurals(format!(
+                    "webprobe-headless: fuzz: {} result(s) from {} request(s) in {:.1}s{}",
+                    done.hits.len(),
+                    done.sent,
+                    start.elapsed().as_secs_f64(),
+                    done.stopped.map(|r| format!(" ({r})")).unwrap_or_default()
+                ))
             );
         }
         Err(e) => {
@@ -2651,10 +2721,13 @@ fn jsrecon_cmd(mut args: Vec<String>) {
         }
     }
     eprintln!(
-        "webprobe-headless: jsrecon: {} endpoint(s), {} secret(s) from {} response(s)",
-        r.endpoints.len(),
-        r.secrets.len(),
-        fetched
+        "{}",
+        webprobe_core::util::plurals(format!(
+            "webprobe-headless: jsrecon: {} endpoint(s), {} secret(s) from {} response(s)",
+            r.endpoints.len(),
+            r.secrets.len(),
+            fetched
+        ))
     );
 }
 
@@ -2704,10 +2777,13 @@ fn tech_cmd(mut args: Vec<String>) {
         }
     }
     eprintln!(
-        "webprobe-headless: tech: {} technolog{} on {} page(s)",
-        found.len(),
-        if found.len() == 1 { "y" } else { "ies" },
-        pages.len()
+        "{}",
+        webprobe_core::util::plurals(format!(
+            "webprobe-headless: tech: {} technolog{} on {} page(s)",
+            found.len(),
+            if found.len() == 1 { "y" } else { "ies" },
+            pages.len()
+        ))
     );
     if pages.is_empty() {
         std::process::exit(1);
@@ -2796,11 +2872,14 @@ fn vhosts_cmd(mut args: Vec<String>) {
                 }
             }
             eprintln!(
-                "webprobe-headless: vhosts: {} host(s) from {} request(s) in {:.1}s{}",
-                done.found.len(),
-                done.sent,
-                start.elapsed().as_secs_f64(),
-                done.stopped.map(|r| format!(" ({r})")).unwrap_or_default()
+                "{}",
+                webprobe_core::util::plurals(format!(
+                    "webprobe-headless: vhosts: {} host(s) from {} request(s) in {:.1}s{}",
+                    done.found.len(),
+                    done.sent,
+                    start.elapsed().as_secs_f64(),
+                    done.stopped.map(|r| format!(" ({r})")).unwrap_or_default()
+                ))
             );
         }
         Err(e) => {
@@ -2975,11 +3054,14 @@ fn params_cmd(mut args: Vec<String>) {
                 }
             }
             eprintln!(
-                "webprobe-headless: params: {} name(s) from {} request(s) in {:.1}s{}",
-                done.hits.len(),
-                done.sent,
-                start.elapsed().as_secs_f64(),
-                done.stopped.map(|r| format!(" ({r})")).unwrap_or_default()
+                "{}",
+                webprobe_core::util::plurals(format!(
+                    "webprobe-headless: params: {} name(s) from {} request(s) in {:.1}s{}",
+                    done.hits.len(),
+                    done.sent,
+                    start.elapsed().as_secs_f64(),
+                    done.stopped.map(|r| format!(" ({r})")).unwrap_or_default()
+                ))
             );
         }
         Err(e) => {
@@ -3138,11 +3220,14 @@ fn discover_cmd(mut args: Vec<String>) {
     match result {
         Ok(done) => {
             eprintln!(
-                "webprobe-headless: discover: {} result(s) from {} request(s) in {:.1}s{}",
-                done.found.len(),
-                done.sent,
-                start.elapsed().as_secs_f64(),
-                done.stopped.map(|r| format!(" ({r})")).unwrap_or_default()
+                "{}",
+                webprobe_core::util::plurals(format!(
+                    "webprobe-headless: discover: {} result(s) from {} request(s) in {:.1}s{}",
+                    done.found.len(),
+                    done.sent,
+                    start.elapsed().as_secs_f64(),
+                    done.stopped.map(|r| format!(" ({r})")).unwrap_or_default()
+                ))
             );
         }
         Err(e) => {

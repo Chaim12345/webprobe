@@ -316,6 +316,94 @@ fn catalog_lists_and_dispatches_tools() {
     );
 }
 
+/// #1706: `history_search` runs the Search engine. The old arguments keep
+/// their meaning, the new ones reach the engine, and the task scope stays a
+/// boundary.
+#[test]
+fn history_search_keeps_its_old_arguments_and_takes_the_search_options() {
+    let shared = Shared::in_memory();
+    for (id, host, body) in [
+        (1u64, "a.example", "Token=abc123"),
+        (2, "b.example", "plain"),
+    ] {
+        shared.history.push(crate::net::HistEntry {
+            id,
+            method: "GET".into(),
+            host: host.into(),
+            port: 443,
+            https: true,
+            path: format!("/p{id}"),
+            status: "200".into(),
+            req_raw: format!("GET /p{id} HTTP/1.1\r\nHost: {host}\r\n\r\n")
+                .into_bytes()
+                .into(),
+            resp_raw: Some(format!("HTTP/1.1 200 OK\r\n\r\n{body}").into_bytes().into()),
+            ..Default::default()
+        });
+    }
+    let call = |origins: &[String], args: serde_json::Value| {
+        let result =
+            super::catalog::call(&shared, 1, "test", "goal", origins, "history_search", args);
+        let content: serde_json::Value =
+            serde_json::from_str(result["content"].as_str().unwrap_or("null")).unwrap_or_default();
+        (result["ok"] == true, content)
+    };
+    let ids = |content: &serde_json::Value| -> Vec<u64> {
+        content["hits"]
+            .as_array()
+            .expect("hits")
+            .iter()
+            .map(|h| h["id"].as_u64().unwrap())
+            .collect()
+    };
+    // The old call: a case-insensitive substring, the old row fields.
+    let (ok, content) = call(&[], json!({ "q": "TOKEN=" }));
+    assert!(ok, "{content}");
+    assert_eq!(ids(&content), [1]);
+    let hit = &content["hits"][0];
+    assert_eq!(
+        (
+            &hit["method"],
+            &hit["host"],
+            &hit["port"],
+            &hit["path"],
+            &hit["status"]
+        ),
+        (
+            &json!("GET"),
+            &json!("a.example"),
+            &json!(443),
+            &json!("/p1"),
+            &json!("200")
+        )
+    );
+    assert_eq!(hit["location"], "Response body");
+    let (_, content) = call(&[], json!({ "q": "HTTP/1.1", "limit": 1 }));
+    assert_eq!(ids(&content), [1]);
+    assert_eq!(content["truncated"], true);
+    // The new options.
+    let (_, content) = call(&[], json!({ "q": "token=", "case_sensitive": true }));
+    assert!(ids(&content).is_empty());
+    let (_, content) = call(&[], json!({ "q": r"token=[a-c]+\d+", "regex": true }));
+    assert_eq!(ids(&content), [1]);
+    let (_, content) = call(&[], json!({ "q": "token=", "negative_match": true }));
+    assert_eq!(ids(&content), [2]);
+    let (_, content) = call(&[], json!({ "q": "token=", "in_response_body": false }));
+    assert!(ids(&content).is_empty());
+    let (_, content) = call(&[], json!({ "q": "token=", "tools": ["repeater"] }));
+    assert!(ids(&content).is_empty());
+    let (ok, _) = call(&[], json!({ "q": "(", "regex": true }));
+    assert!(!ok, "a bad pattern is an error");
+    let (ok, _) = call(&[], json!({ "q": "x", "tools": ["nope"] }));
+    assert!(!ok, "an unknown tool is an error");
+    // Task scope.
+    let (_, content) = call(
+        &["https://b.example".to_string()],
+        json!({ "q": "HTTP/1.1" }),
+    );
+    assert_eq!(ids(&content), [2]);
+}
+
 /// Run the native loop with a real OpenAI-compatible model. Ignored by
 /// default: set `WEBPROBE_AGENT_AI_ENDPOINT`, `WEBPROBE_AGENT_AI_MODEL` and
 /// `WEBPROBE_AGENT_AI_KEY`, then run
