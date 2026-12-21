@@ -421,7 +421,7 @@ pub(crate) fn delete_history_rows(app: &mut App, ids: &[u64]) -> usize {
     app.hist.cache_key.clear();
     app.shell.toasts.push_action(
         feedback::Level::Success,
-        format!("Deleted {n} item(s)"),
+        webprobe_core::util::plurals(format!("Deleted {n} item(s)")),
         "Undo",
         UNDO_HISTORY_DELETE,
         DeletedHistory(removed),
@@ -439,13 +439,15 @@ pub(crate) fn poll_history_undo(app: &mut App) {
         if restored == n {
             feedback::toast(
                 feedback::Level::Success,
-                format!("Restored {restored} item(s)"),
+                webprobe_core::util::plurals(format!("Restored {restored} item(s)")),
             );
         } else {
             // An id is taken again when traffic was recorded under it since.
             feedback::toast(
                 feedback::Level::Warn,
-                format!("Restored {restored} of {n} item(s): the other ids are in use again"),
+                webprobe_core::util::plurals(format!(
+                    "Restored {restored} of {n} item(s): the other ids are in use again"
+                )),
             );
         }
     }
@@ -506,14 +508,17 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
             }
             feedback::toast(
                 feedback::Level::Success,
-                format!("Added {} host(s) to target scope", added.len()),
+                webprobe_core::util::plurals(format!(
+                    "Added {} host(s) to target scope",
+                    added.len()
+                )),
             );
         }
         "scan" => {
             crate::scan::audit_entries(app.shared.clone(), entries.to_vec());
             feedback::toast(
                 feedback::Level::Info,
-                format!("Active scan of {n} item(s) started"),
+                webprobe_core::util::plurals(format!("Active scan of {n} item(s) started")),
             );
         }
         "passive" => {
@@ -525,7 +530,7 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
             }
             feedback::toast(
                 feedback::Level::Success,
-                format!("Passive scan of {n} item(s) done"),
+                webprobe_core::util::plurals(format!("Passive scan of {n} item(s) done")),
             );
         }
         "repeater" => {
@@ -559,7 +564,7 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
             }
             feedback::toast(
                 feedback::Level::Success,
-                format!("Sent {n} item(s) to Organizer"),
+                webprobe_core::util::plurals(format!("Sent {n} item(s) to Organizer")),
             );
         }
         "cmp_req" | "cmp_resp" => {
@@ -1334,6 +1339,7 @@ fn proxy_history_with_browser_launcher(
             "find_refs" => {
                 app.search.query = history_url(&e);
                 app.search.open = true;
+                app.search.start(&app.shared);
             }
             "csrf_poc" => app.hist.csrf_poc = Some(csrf_poc_html(&e)),
             "sequencer" => {

@@ -130,7 +130,8 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                 .map(|s| String::from_utf8_lossy(s).into_owned())
                 .collect();
             app.sequencer.report = Some(analysis::analyze_sequence(&tokens));
-            app.sequencer.status = format!("analyzed {after} sample(s)");
+            app.sequencer.status =
+                webprobe_core::util::plurals(format!("analyzed {after} sample(s)"));
         }
     }
     // Drain the capture thread's outcome (auto-stop reason / final
@@ -211,6 +212,11 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                 let mut rows: Vec<(usize, net::HistEntry)> =
                     app.sequencer.requests.iter().cloned().enumerate().collect();
                 let mut st = app.sequencer.table.clone();
+                // #1703: an empty list says how to fill it.
+                st.empty_message = Some(
+                    "No requests yet. Send one here from Proxy or Repeater (Send to Sequencer)."
+                        .into(),
+                );
                 crate::table::sort_rows(&mut rows, &st, |(i, e), col| match col {
                     0 => format!("{i:020}"),
                     1 => e.host.clone(),
@@ -328,8 +334,10 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                             .map(|s| String::from_utf8_lossy(s).into_owned())
                             .collect();
                         app.sequencer.report = Some(analysis::analyze_sequence(&tokens));
-                        app.sequencer.status =
-                            format!("analyzed {} sample(s)", app.sequencer.samples.len());
+                        app.sequencer.status = webprobe_core::util::plurals(format!(
+                            "analyzed {} sample(s)",
+                            app.sequencer.samples.len()
+                        ));
                     }
                     let clear_id = egui::Id::unique("confirm_clear_sequencer_tokens");
                     if ui.button("Clear tokens").clicked() {

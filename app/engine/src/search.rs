@@ -1,0 +1,1373 @@
+//! Search across the tools (Burp's Search window), without a user interface.
+//!
+//! One engine for every entry point: the desktop Search window runs it on a
+//! worker ([`start`]), the agent/API/MCP/CLI `history_search` tool calls it
+//! directly ([`search`]). It matches over bytes, never copies a history
+//! (rows are visited a small batch at a time and the history lock is not
+//! held while matching), reports progress and can be cancelled.
+
+use crate::net::{HistEntry, ScopeRules, Shared};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use webprobe_support::sync::Mutex;
+
+/// A tool whose items Search looks in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SearchSource {
+    Proxy,
+    Repeater,
+    Scanner,
+    WebSockets,
+}
+
+impl SearchSource {
+    pub const ALL: [SearchSource; 4] = [
+        SearchSource::Proxy,
+        SearchSource::Repeater,
+        SearchSource::Scanner,
+        SearchSource::WebSockets,
+    ];
+
+    /// The tool's name as the Search window shows it.
+    pub fn label(self) -> &'static str {
+        match self {
+            SearchSource::Proxy => "Proxy",
+            SearchSource::Repeater => "Repeater",
+            SearchSource::Scanner => "Scanner",
+            SearchSource::WebSockets => "WebSockets",
+        }
+    }
+
+    /// The tool named `name` (case-insensitive; "issues" and "websocket"
+    /// are accepted for callers that use those words).
+    pub fn parse(name: &str) -> Option<SearchSource> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "proxy" => Some(SearchSource::Proxy),
+            "repeater" => Some(SearchSource::Repeater),
+            "scanner" | "issues" => Some(SearchSource::Scanner),
+            "websockets" | "websocket" | "ws" => Some(SearchSource::WebSockets),
+            _ => None,
+        }
+    }
+}
+
+/// Which tools to search.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SearchTools {
+    pub proxy: bool,
+    pub repeater: bool,
+    pub scanner: bool,
+    pub websockets: bool,
+}
+
+impl Default for SearchTools {
+    fn default() -> Self {
+        SearchTools::all()
+    }
+}
+
+impl SearchTools {
+    pub fn all() -> Self {
+        SearchTools {
+            proxy: true,
+            repeater: true,
+            scanner: true,
+            websockets: true,
+        }
+    }
+
+    pub fn none() -> Self {
+        SearchTools {
+            proxy: false,
+            repeater: false,
+            scanner: false,
+            websockets: false,
+        }
+    }
+
+    pub fn only(source: SearchSource) -> Self {
+        let mut t = SearchTools::none();
+        *t.slot(source) = true;
+        t
+    }
+
+    pub fn has(&self, source: SearchSource) -> bool {
+        match source {
+            SearchSource::Proxy => self.proxy,
+            SearchSource::Repeater => self.repeater,
+            SearchSource::Scanner => self.scanner,
+            SearchSource::WebSockets => self.websockets,
+        }
+    }
+
+    pub fn slot(&mut self, source: SearchSource) -> &mut bool {
+        match source {
+            SearchSource::Proxy => &mut self.proxy,
+            SearchSource::Repeater => &mut self.repeater,
+            SearchSource::Scanner => &mut self.scanner,
+            SearchSource::WebSockets => &mut self.websockets,
+        }
+    }
+}
+
+/// What to search for and where.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchOptions {
+    /// The search term: literal text, or a regular expression with `regex`.
+    pub text: String,
+    pub regex: bool,
+    pub case_sensitive: bool,
+    /// Report the items that do NOT match (in any chosen location).
+    pub negative_match: bool,
+    pub in_request_headers: bool,
+    pub in_request_body: bool,
+    pub in_response_headers: bool,
+    pub in_response_body: bool,
+    pub tools: SearchTools,
+    /// Only items the scope rules include.
+    pub in_scope_only: bool,
+    /// Stop after this many hits (0: no limit).
+    pub max_hits: usize,
+}
+
+impl Default for SearchOptions {
+    fn default() -> Self {
+        SearchOptions {
+            text: String::new(),
+            regex: false,
+            case_sensitive: false,
+            negative_match: false,
+            in_request_headers: true,
+            in_request_body: true,
+            in_response_headers: true,
+            in_response_body: true,
+            tools: SearchTools::all(),
+            in_scope_only: false,
+            max_hits: 0,
+        }
+    }
+}
+
+impl SearchOptions {
+    pub fn text(text: impl Into<String>) -> Self {
+        SearchOptions {
+            text: text.into(),
+            ..Default::default()
+        }
+    }
+
+    fn any_location(&self) -> bool {
+        self.in_request_headers
+            || self.in_request_body
+            || self.in_response_headers
+            || self.in_response_body
+    }
+}
+
+/// Where in an item the term was found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MatchLocation {
+    RequestHeaders,
+    RequestBody,
+    ResponseHeaders,
+    ResponseBody,
+    /// An issue's name, location or detail text.
+    IssueText,
+}
+
+impl MatchLocation {
+    pub fn label(self) -> &'static str {
+        match self {
+            MatchLocation::RequestHeaders => "Request headers",
+            MatchLocation::RequestBody => "Request body",
+            MatchLocation::ResponseHeaders => "Response headers",
+            MatchLocation::ResponseBody => "Response body",
+            MatchLocation::IssueText => "Issue",
+        }
+    }
+}
+
+/// One item that matched.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchHit {
+    pub source: SearchSource,
+    /// The item's id in its tool (history row, Repeater tab, issue,
+    /// WebSocket message).
+    pub id: u64,
+    /// For an issue: which of its evidence exchanges matched.
+    pub evidence: usize,
+    /// What the item is beyond its URL: a Repeater tab's name, an issue's
+    /// name, a WebSocket message's direction.
+    pub label: String,
+    pub host: String,
+    pub port: u16,
+    pub https: bool,
+    pub method: String,
+    /// The request target as the item holds it (a history row's path).
+    pub path: String,
+    pub url: String,
+    pub status: String,
+    /// Response length in bytes (the payload length for a WebSocket
+    /// message).
+    pub length: usize,
+    /// Where the term was found; `None` for a negative match.
+    pub location: Option<MatchLocation>,
+    /// The match with a little of the text around it; empty for a negative
+    /// match.
+    pub excerpt: String,
+}
+
+/// A search's shared counters: how far it is, and the flag that stops it.
+#[derive(Default)]
+pub struct SearchProgress {
+    searched: AtomicUsize,
+    total: AtomicUsize,
+    cancel: AtomicBool,
+}
+
+impl SearchProgress {
+    /// Items looked at so far.
+    pub fn searched(&self) -> usize {
+        self.searched.load(Ordering::SeqCst)
+    }
+
+    /// Items the search will look at (counted when it starts).
+    pub fn total(&self) -> usize {
+        self.total.load(Ordering::SeqCst)
+    }
+
+    /// Ask the search to stop; it returns at the next item.
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
+}
+
+/// How a search ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SearchSummary {
+    pub searched: usize,
+    pub hits: usize,
+    pub cancelled: bool,
+    /// The search stopped at `SearchOptions::max_hits`.
+    pub truncated: bool,
+}
+
+/// Why a search did not run. The text is the user's to read.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SearchError {
+    #[error("Enter a search term")]
+    EmptyTerm,
+    #[error("Choose at least one location to search")]
+    NoLocation,
+    #[error("Invalid regular expression: {0}")]
+    BadRegex(String),
+}
+
+/// The compiled search term.
+pub struct Matcher {
+    re: regex::bytes::Regex,
+}
+
+impl Matcher {
+    /// Compile the term of `opts`. Errors are the user's to read: an empty
+    /// term, or a regular expression that does not parse.
+    pub fn new(opts: &SearchOptions) -> Result<Matcher, SearchError> {
+        if opts.text.is_empty() {
+            return Err(SearchError::EmptyTerm);
+        }
+        let pattern = if opts.regex {
+            opts.text.clone()
+        } else {
+            regex::escape(&opts.text)
+        };
+        regex::bytes::RegexBuilder::new(&pattern)
+            .case_insensitive(!opts.case_sensitive)
+            .build()
+            .map(|re| Matcher { re })
+            .map_err(|e| SearchError::BadRegex(e.to_string()))
+    }
+
+    /// The first match in `hay`, as a byte range.
+    pub fn find(&self, hay: &[u8]) -> Option<(usize, usize)> {
+        self.re.find(hay).map(|m| (m.start(), m.end()))
+    }
+}
+
+/// A message split where its head ends: (headers, body). A message with no
+/// blank line is all headers.
+pub fn split_message(raw: &[u8]) -> (&[u8], &[u8]) {
+    if let Some(i) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+        return (&raw[..i + 2], &raw[i + 4..]);
+    }
+    if let Some(i) = raw.windows(2).position(|w| w == b"\n\n") {
+        return (&raw[..i + 1], &raw[i + 2..]);
+    }
+    (raw, &[])
+}
+
+/// Bytes of context kept on each side of a match in the excerpt.
+const EXCERPT_CONTEXT: usize = 40;
+/// Longest stretch of the match itself kept in the excerpt.
+const EXCERPT_MATCH: usize = 120;
+
+fn excerpt(hay: &[u8], start: usize, end: usize) -> String {
+    let from = start.saturating_sub(EXCERPT_CONTEXT);
+    let shown_end = end.min(start + EXCERPT_MATCH);
+    let to = (shown_end + EXCERPT_CONTEXT).min(hay.len());
+    let mut out = String::new();
+    if from > 0 {
+        out.push('\u{2026}');
+    }
+    for ch in String::from_utf8_lossy(&hay[from..to]).chars() {
+        out.push(if ch.is_control() { ' ' } else { ch });
+    }
+    if to < hay.len() {
+        out.push('\u{2026}');
+    }
+    out
+}
+
+/// The first match of `m` in the chosen locations of one exchange.
+/// `None` when nothing matches; for a negative match the caller inverts.
+fn find_in_exchange(
+    m: &Matcher,
+    opts: &SearchOptions,
+    request: &[u8],
+    response: Option<&[u8]>,
+) -> Option<(MatchLocation, String)> {
+    let look = |on: bool, hay: &[u8], loc: MatchLocation| {
+        if !on || hay.is_empty() {
+            return None;
+        }
+        m.find(hay).map(|(s, e)| (loc, excerpt(hay, s, e)))
+    };
+    if opts.in_request_headers || opts.in_request_body {
+        let (head, body) = split_message(request);
+        if let Some(hit) = look(opts.in_request_headers, head, MatchLocation::RequestHeaders)
+            .or_else(|| look(opts.in_request_body, body, MatchLocation::RequestBody))
+        {
+            return Some(hit);
+        }
+    }
+    if let Some(response) = response
+        && (opts.in_response_headers || opts.in_response_body)
+    {
+        let (head, body) = split_message(response);
+        return look(
+            opts.in_response_headers,
+            head,
+            MatchLocation::ResponseHeaders,
+        )
+        .or_else(|| look(opts.in_response_body, body, MatchLocation::ResponseBody));
+    }
+    None
+}
+
+/// Positive or negative verdict for one item: `Some` when it is a hit.
+fn verdict(
+    opts: &SearchOptions,
+    found: Option<(MatchLocation, String)>,
+) -> Option<(Option<MatchLocation>, String)> {
+    match (found, opts.negative_match) {
+        (Some((loc, text)), false) => Some((Some(loc), text)),
+        (None, true) => Some((None, String::new())),
+        _ => None,
+    }
+}
+
+fn history_url(e: &HistEntry) -> String {
+    let scheme = if e.https { "https" } else { "http" };
+    let default = if e.https { 443 } else { 80 };
+    if e.port == default || e.port == 0 {
+        format!("{scheme}://{}{}", e.host, e.path)
+    } else {
+        format!("{scheme}://{}:{}{}", e.host, e.port, e.path)
+    }
+}
+
+/// Method and target of a raw request's first line.
+fn request_line(request: &[u8]) -> (String, String) {
+    let line = request.split(|b| *b == b'\n').next().unwrap_or_default();
+    let line = String::from_utf8_lossy(line);
+    let mut parts = line.split_whitespace();
+    (
+        parts.next().unwrap_or_default().to_string(),
+        parts.next().unwrap_or_default().to_string(),
+    )
+}
+
+/// The status code of a raw response's first line.
+fn status_of(response: &[u8]) -> String {
+    let line = response.split(|b| *b == b'\n').next().unwrap_or_default();
+    String::from_utf8_lossy(line)
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Rows copied out of the Proxy history per lock: bodies are shared
+/// handles, so a batch is small, and proxy threads never wait behind a
+/// match.
+const BATCH: usize = 64;
+
+/// What the search passes to its caller; return `false` to stop.
+type OnHit<'a> = &'a mut dyn FnMut(SearchHit) -> bool;
+
+struct Run<'a> {
+    opts: &'a SearchOptions,
+    matcher: &'a Matcher,
+    scope: &'a ScopeRules,
+    progress: &'a SearchProgress,
+    on_hit: OnHit<'a>,
+    summary: SearchSummary,
+}
+
+impl Run<'_> {
+    /// Whether the search goes on after counting one more searched item.
+    fn step(&mut self) -> bool {
+        self.summary.searched += 1;
+        self.progress.searched.fetch_add(1, Ordering::SeqCst);
+        !self.stopped()
+    }
+
+    fn stopped(&mut self) -> bool {
+        if self.progress.is_cancelled() {
+            self.summary.cancelled = true;
+        }
+        self.summary.cancelled || self.summary.truncated
+    }
+
+    fn emit(&mut self, hit: SearchHit) {
+        self.summary.hits += 1;
+        if !(self.on_hit)(hit) {
+            self.summary.cancelled = true;
+        }
+        if self.opts.max_hits != 0 && self.summary.hits >= self.opts.max_hits {
+            self.summary.truncated = true;
+        }
+    }
+
+    fn in_scope(&self, https: bool, host: &str, port: u16, path: &str) -> bool {
+        !self.opts.in_scope_only || self.scope.in_scope_exchange(https, host, port, path)
+    }
+
+    fn proxy(&mut self, shared: &Shared) {
+        // Position of the next row and the ids of the batch before it, so a
+        // deletion while the search runs does not skip or repeat rows: the
+        // search goes on after the newest row of that batch still there.
+        let mut pos = 0usize;
+        let mut seen: Vec<u64> = Vec::new();
+        loop {
+            let batch: Vec<HistEntry> = shared.history.with_rows(|rows| {
+                if let Some(&last) = seen.last()
+                    && rows.get(pos.wrapping_sub(1)).map(|e| e.id) != Some(last)
+                {
+                    pos = seen
+                        .iter()
+                        .rev()
+                        .find_map(|id| rows.iter().position(|e| e.id == *id))
+                        .map_or(0, |i| i + 1);
+                    if pos == 0 {
+                        // The whole batch is gone: ids grow as rows are
+                        // recorded, so go on at the first newer one.
+                        pos = rows.iter().position(|e| e.id > last).unwrap_or(rows.len());
+                    }
+                }
+                let end = (pos + BATCH).min(rows.len());
+                rows.get(pos..end).unwrap_or_default().to_vec()
+            });
+            if batch.is_empty() {
+                return;
+            }
+            pos += batch.len();
+            seen = batch.iter().map(|e| e.id).collect();
+            for e in &batch {
+                if self.in_scope(e.https, &e.host, e.port, &e.path) {
+                    let found = find_in_exchange(
+                        self.matcher,
+                        self.opts,
+                        &e.req_raw,
+                        e.resp_raw.as_deref(),
+                    );
+                    if let Some((location, excerpt)) = verdict(self.opts, found) {
+                        self.emit(SearchHit {
+                            source: SearchSource::Proxy,
+                            id: e.id,
+                            evidence: 0,
+                            label: String::new(),
+                            host: e.host.clone(),
+                            port: e.port,
+                            https: e.https,
+                            method: e.method.clone(),
+                            path: e.path.clone(),
+                            url: history_url(e),
+                            status: e.status.clone(),
+                            length: e.resp_raw.as_deref().map_or(0, <[u8]>::len),
+                            location,
+                            excerpt,
+                        });
+                    }
+                }
+                if !self.step() {
+                    return;
+                }
+            }
+        }
+    }
+
+    fn repeater(&mut self, shared: &Shared) {
+        let ids: Vec<u64> = shared.repeaters.lock().iter().map(|t| t.id).collect();
+        for id in ids {
+            // One tab at a time, so the lock is not held while matching.
+            let tab = shared
+                .repeaters
+                .lock()
+                .iter()
+                .find(|t| t.id == id)
+                .map(|t| {
+                    (
+                        t.name.clone(),
+                        t.host.clone(),
+                        t.port,
+                        t.https,
+                        t.request.clone(),
+                        t.response.clone(),
+                    )
+                });
+            if let Some((name, host, port, https, request, response)) = tab {
+                let (method, path) = request_line(request.as_bytes());
+                if self.in_scope(https, &host, port, &path) {
+                    let found = find_in_exchange(
+                        self.matcher,
+                        self.opts,
+                        request.as_bytes(),
+                        response.as_deref(),
+                    );
+                    if let Some((location, excerpt)) = verdict(self.opts, found) {
+                        let entry = HistEntry {
+                            host: host.clone(),
+                            port,
+                            https,
+                            path,
+                            ..Default::default()
+                        };
+                        self.emit(SearchHit {
+                            source: SearchSource::Repeater,
+                            id,
+                            evidence: 0,
+                            label: name,
+                            url: history_url(&entry),
+                            path: entry.path,
+                            host,
+                            port,
+                            https,
+                            method,
+                            status: response.as_deref().map(status_of).unwrap_or_default(),
+                            length: response.as_deref().map_or(0, <[u8]>::len),
+                            location,
+                            excerpt,
+                        });
+                    }
+                }
+            }
+            if !self.step() {
+                return;
+            }
+        }
+    }
+
+    fn scanner(&mut self, shared: &Shared) {
+        let ids: Vec<u64> = shared.issues.lock().iter().map(|i| i.id).collect();
+        for id in ids {
+            // Evidence bodies are shared handles: the clone is cheap.
+            let issue = shared.issues.lock().iter().find(|i| i.id == id).cloned();
+            if let Some(issue) = issue {
+                let https = issue
+                    .base_url
+                    .as_deref()
+                    .is_none_or(|u| !u.starts_with("http://"));
+                let in_scope = !self.opts.in_scope_only
+                    || self
+                        .scope
+                        .in_scope_exchange(true, &issue.host, 443, &issue.path)
+                    || self
+                        .scope
+                        .in_scope_exchange(false, &issue.host, 80, &issue.path);
+                if in_scope {
+                    // An issue's own words are searched whatever message
+                    // locations are chosen; its evidence follows them.
+                    let text = format!(
+                        "{}\n{} {}\n{}",
+                        issue.name, issue.host, issue.path, issue.detail
+                    );
+                    let mut evidence = 0;
+                    let mut found = self
+                        .matcher
+                        .find(text.as_bytes())
+                        .map(|(s, e)| (MatchLocation::IssueText, excerpt(text.as_bytes(), s, e)));
+                    if found.is_none() {
+                        for (i, ev) in issue.evidence.iter().enumerate() {
+                            found = find_in_exchange(
+                                self.matcher,
+                                self.opts,
+                                &ev.request,
+                                ev.response.as_deref(),
+                            );
+                            if found.is_some() {
+                                evidence = i;
+                                break;
+                            }
+                        }
+                    }
+                    if let Some((location, excerpt)) = verdict(self.opts, found) {
+                        let ev = issue.evidence.get(evidence);
+                        let scheme = if https { "https" } else { "http" };
+                        self.emit(SearchHit {
+                            source: SearchSource::Scanner,
+                            id,
+                            evidence,
+                            label: issue.name.clone(),
+                            path: issue.path.clone(),
+                            url: issue.base_url.clone().unwrap_or_else(|| {
+                                format!("{scheme}://{}{}", issue.host, issue.path)
+                            }),
+                            host: issue.host.clone(),
+                            port: 0,
+                            https,
+                            method: ev.map(|ev| request_line(&ev.request).0).unwrap_or_default(),
+                            status: ev
+                                .and_then(|ev| ev.response.as_deref())
+                                .map(status_of)
+                                .unwrap_or_default(),
+                            length: ev
+                                .and_then(|ev| ev.response.as_deref())
+                                .map_or(0, <[u8]>::len),
+                            location,
+                            excerpt,
+                        });
+                    }
+                }
+            }
+            if !self.step() {
+                return;
+            }
+        }
+    }
+
+    fn websockets(&mut self, shared: &Shared) {
+        let mut pos = 0usize;
+        loop {
+            let at: Vec<usize> = (pos..pos + BATCH).collect();
+            let batch = shared.ws.history.rows_at(&at);
+            if batch.is_empty() {
+                return;
+            }
+            pos += batch.len();
+            for w in &batch {
+                let in_scope = !self.opts.in_scope_only
+                    || self.scope.in_scope(&format!("http://{}/", w.host))
+                    || self.scope.in_scope(&format!("https://{}/", w.host));
+                if in_scope {
+                    // A message has no head: what the client sent is
+                    // searched as a request body, what the server sent as a
+                    // response body, and the handshake by its opcode.
+                    let from_server = w.direction == "server -> client" || w.opcode == "response";
+                    let handshake = w.direction == "handshake";
+                    let found = if handshake && from_server {
+                        find_in_exchange(self.matcher, self.opts, &[], Some(&w.payload))
+                    } else if handshake {
+                        find_in_exchange(self.matcher, self.opts, &w.payload, None)
+                    } else {
+                        let (on, loc) = if from_server {
+                            (self.opts.in_response_body, MatchLocation::ResponseBody)
+                        } else {
+                            (self.opts.in_request_body, MatchLocation::RequestBody)
+                        };
+                        (on && !w.payload.is_empty())
+                            .then(|| self.matcher.find(&w.payload))
+                            .flatten()
+                            .map(|(s, e)| (loc, excerpt(&w.payload, s, e)))
+                    };
+                    if let Some((location, excerpt)) = verdict(self.opts, found) {
+                        self.emit(SearchHit {
+                            source: SearchSource::WebSockets,
+                            id: w.id,
+                            evidence: 0,
+                            label: format!("{} ({})", w.direction, w.opcode),
+                            host: w.host.clone(),
+                            port: 0,
+                            https: false,
+                            method: String::new(),
+                            path: String::new(),
+                            url: w.host.clone(),
+                            status: String::new(),
+                            length: w.payload.len(),
+                            location,
+                            excerpt,
+                        });
+                    }
+                }
+                if !self.step() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// How many items a search with these tools will look at.
+pub fn item_count(shared: &Shared, tools: &SearchTools) -> usize {
+    let mut n = 0;
+    if tools.proxy {
+        n += shared.history.len();
+    }
+    if tools.repeater {
+        n += shared.repeaters.lock().len();
+    }
+    if tools.scanner {
+        n += shared.issues.lock().len();
+    }
+    if tools.websockets {
+        n += shared.ws.history.len();
+    }
+    n
+}
+
+/// Search the tools of `shared` on the calling thread, handing each hit to
+/// `on_hit` (return `false` from it to stop). `scope` decides "in scope"
+/// when `opts.in_scope_only` is set. Runs until done, until
+/// `progress.cancel()`, or until `opts.max_hits` hits.
+///
+/// Callers with a user interface use [`start`] instead: a search reads
+/// every body it looks at.
+pub fn search(
+    shared: &Shared,
+    opts: &SearchOptions,
+    scope: &ScopeRules,
+    progress: &SearchProgress,
+    on_hit: OnHit<'_>,
+) -> Result<SearchSummary, SearchError> {
+    let matcher = Matcher::new(opts)?;
+    if !opts.any_location() {
+        return Err(SearchError::NoLocation);
+    }
+    progress
+        .total
+        .store(item_count(shared, &opts.tools), Ordering::SeqCst);
+    let mut run = Run {
+        opts,
+        matcher: &matcher,
+        scope,
+        progress,
+        on_hit,
+        summary: SearchSummary::default(),
+    };
+    for source in SearchSource::ALL {
+        if !opts.tools.has(source) || run.stopped() {
+            continue;
+        }
+        match source {
+            SearchSource::Proxy => run.proxy(shared),
+            SearchSource::Repeater => run.repeater(shared),
+            SearchSource::Scanner => run.scanner(shared),
+            SearchSource::WebSockets => run.websockets(shared),
+        }
+    }
+    Ok(run.summary)
+}
+
+/// [`search`] with the project's own scope rules, collecting the hits.
+pub fn search_all(
+    shared: &Shared,
+    opts: &SearchOptions,
+) -> Result<(Vec<SearchHit>, SearchSummary), SearchError> {
+    let scope = shared.scope.lock().clone();
+    let mut hits = Vec::new();
+    let summary = search(shared, opts, &scope, &SearchProgress::default(), &mut |h| {
+        hits.push(h);
+        true
+    })?;
+    Ok((hits, summary))
+}
+
+/// The message behind a hit as a history entry (request and response
+/// bytes, service, method, path, status), so the message panes and the
+/// "Send to" commands of the other tools apply to it. `None` when the item
+/// is gone or carries no message (an issue without evidence).
+pub fn hit_entry(shared: &Shared, hit: &SearchHit) -> Option<HistEntry> {
+    match hit.source {
+        SearchSource::Proxy => shared.history.get(hit.id),
+        SearchSource::Repeater => {
+            let tabs = shared.repeaters.lock();
+            let t = tabs.iter().find(|t| t.id == hit.id)?;
+            let (method, path) = request_line(t.request.as_bytes());
+            Some(HistEntry {
+                id: t.id,
+                method,
+                host: t.host.clone(),
+                port: t.port,
+                https: t.https,
+                path,
+                status: t.response.as_deref().map(status_of).unwrap_or_default(),
+                resp_len: t.response.as_ref().map_or(0, Vec::len),
+                req_raw: t.request.as_bytes().to_vec().into(),
+                resp_raw: t.response.clone().map(Into::into),
+                ..Default::default()
+            })
+        }
+        SearchSource::Scanner => {
+            let issues = shared.issues.lock();
+            let issue = issues.iter().find(|i| i.id == hit.id)?;
+            let ev = issue.evidence.get(hit.evidence)?;
+            let (method, path) = request_line(&ev.request);
+            Some(HistEntry {
+                id: issue.id,
+                ts: issue.ts,
+                method,
+                host: issue.host.clone(),
+                port: if hit.https { 443 } else { 80 },
+                https: hit.https,
+                path,
+                status: ev.response.as_deref().map(status_of).unwrap_or_default(),
+                resp_len: ev.response.as_deref().map_or(0, <[u8]>::len),
+                req_raw: ev.request.to_vec().into(),
+                resp_raw: ev.response.as_deref().map(|r| r.to_vec().into()),
+                ..Default::default()
+            })
+        }
+        SearchSource::WebSockets => {
+            let w = shared.ws.history.get(hit.id)?;
+            let from_server = w.direction == "server -> client" || w.opcode == "response";
+            Some(HistEntry {
+                id: w.id,
+                ts: w.ts,
+                host: w.host.clone(),
+                resp_len: if from_server { w.payload.len() } else { 0 },
+                req_raw: if from_server {
+                    Default::default()
+                } else {
+                    w.payload.clone()
+                },
+                resp_raw: from_server.then(|| w.payload.clone()),
+                ..Default::default()
+            })
+        }
+    }
+}
+
+/// What a running search has found so far.
+#[derive(Default)]
+struct JobState {
+    /// Hits not yet taken by the owner.
+    fresh: Vec<SearchHit>,
+    /// Set when the worker has returned.
+    outcome: Option<Result<SearchSummary, SearchError>>,
+    /// The thread that ran the search.
+    thread: Option<std::thread::ThreadId>,
+}
+
+/// A search running on a worker thread. Dropping it cancels the search.
+pub struct SearchJob {
+    progress: Arc<SearchProgress>,
+    state: Arc<Mutex<JobState>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+/// Hits the worker gathers before it publishes them and wakes the front
+/// end, so a search with many hits does not ask for a repaint per hit.
+const PUBLISH_EVERY: usize = 256;
+
+/// Start a search on a worker thread and return at once. The term is
+/// compiled here, so a bad regular expression is reported to the caller
+/// and no thread starts. The front end is woken ([`Shared::wake`]) when
+/// hits arrive and when the search ends.
+pub fn start(shared: &Arc<Shared>, opts: SearchOptions) -> Result<SearchJob, SearchError> {
+    Matcher::new(&opts)?;
+    if !opts.any_location() {
+        return Err(SearchError::NoLocation);
+    }
+    let progress = Arc::new(SearchProgress::default());
+    let state = Arc::new(Mutex::new(JobState::default()));
+    let worker = {
+        let shared = shared.clone();
+        let progress = progress.clone();
+        let state = state.clone();
+        webprobe_support::util::spawn_contained("search", move || {
+            state.lock().thread = Some(std::thread::current().id());
+            let scope = shared.scope.lock().clone();
+            let mut pending: Vec<SearchHit> = Vec::new();
+            let outcome = search(&shared, &opts, &scope, &progress, &mut |hit| {
+                pending.push(hit);
+                if pending.len() >= PUBLISH_EVERY {
+                    state.lock().fresh.append(&mut pending);
+                    shared.wake();
+                }
+                true
+            });
+            {
+                let mut st = state.lock();
+                st.fresh.append(&mut pending);
+                st.outcome = Some(outcome);
+            }
+            shared.wake();
+        })
+    };
+    Ok(SearchJob {
+        progress,
+        state,
+        worker: Some(worker),
+    })
+}
+
+impl SearchJob {
+    pub fn progress(&self) -> &SearchProgress {
+        &self.progress
+    }
+
+    /// Ask the search to stop. It ends at the next item; hits found so far
+    /// stay.
+    pub fn cancel(&self) {
+        self.progress.cancel();
+    }
+
+    /// The hits found since the last call.
+    pub fn take_hits(&self) -> Vec<SearchHit> {
+        std::mem::take(&mut self.state.lock().fresh)
+    }
+
+    /// How the search ended, once it has.
+    pub fn outcome(&self) -> Option<Result<SearchSummary, SearchError>> {
+        self.state.lock().outcome.clone()
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.state.lock().outcome.is_some()
+    }
+
+    /// The thread the search ran on, once it has started.
+    pub fn thread(&self) -> Option<std::thread::ThreadId> {
+        self.state.lock().thread
+    }
+
+    /// Block until the worker has returned (tests and headless callers; a
+    /// user interface polls [`Self::outcome`] instead).
+    pub fn wait(&mut self) -> Option<Result<SearchSummary, SearchError>> {
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+        self.outcome()
+    }
+}
+
+impl Drop for SearchJob {
+    fn drop(&mut self) {
+        self.progress.cancel();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::WsEntry;
+    use webprobe_support::issues::{ScanEvidence, ScanIssue};
+
+    fn entry(id: u64, host: &str, path: &str, req_body: &str, resp_body: &str) -> HistEntry {
+        HistEntry {
+            id,
+            method: "POST".into(),
+            host: host.into(),
+            port: 443,
+            https: true,
+            path: path.into(),
+            status: "200".into(),
+            req_raw: format!(
+                "POST {path} HTTP/1.1\r\nHost: {host}\r\nX-Req-Marker: reqhead{id}\r\n\r\n{req_body}"
+            )
+            .into_bytes()
+            .into(),
+            resp_raw: Some(
+                format!("HTTP/1.1 200 OK\r\nX-Resp-Marker: resphead{id}\r\n\r\n{resp_body}")
+                    .into_bytes()
+                    .into(),
+            ),
+            ..Default::default()
+        }
+    }
+
+    fn seeded() -> Arc<Shared> {
+        let shared = Shared::in_memory();
+        shared
+            .history
+            .push(entry(1, "a.example", "/one", "alpha=1", "Welcome Home"));
+        shared
+            .history
+            .push(entry(2, "b.example", "/two", "beta=2", "token=abc123"));
+        shared
+            .history
+            .push(entry(3, "a.example", "/three", "gamma=3", "nothing"));
+        shared
+    }
+
+    fn proxy_ids(shared: &Shared, opts: &SearchOptions) -> Vec<u64> {
+        let mut opts = opts.clone();
+        opts.tools = SearchTools::only(SearchSource::Proxy);
+        search_all(shared, &opts)
+            .unwrap()
+            .0
+            .iter()
+            .map(|h| h.id)
+            .collect()
+    }
+
+    #[test]
+    fn literal_search_is_case_insensitive_unless_asked() {
+        let shared = seeded();
+        let mut opts = SearchOptions::text("welcome home");
+        assert_eq!(proxy_ids(&shared, &opts), [1]);
+        opts.case_sensitive = true;
+        assert!(proxy_ids(&shared, &opts).is_empty());
+        opts.text = "Welcome Home".into();
+        assert_eq!(proxy_ids(&shared, &opts), [1]);
+    }
+
+    #[test]
+    fn a_literal_term_is_not_read_as_a_regex() {
+        let shared = seeded();
+        shared
+            .history
+            .push(entry(4, "c.example", "/four", "", "price: $1.50 (net)"));
+        assert_eq!(proxy_ids(&shared, &SearchOptions::text("$1.50 (net)")), [4]);
+        // As a literal, "abc.23" has a dot the text does not.
+        assert!(proxy_ids(&shared, &SearchOptions::text("abc.23")).is_empty());
+    }
+
+    #[test]
+    fn regex_search_matches_and_reports_a_bad_pattern() {
+        let shared = seeded();
+        let mut opts = SearchOptions::text(r"token=[a-z]+\d{3}");
+        opts.regex = true;
+        assert_eq!(proxy_ids(&shared, &opts), [2]);
+        opts.text = "abc.23".into();
+        assert_eq!(proxy_ids(&shared, &opts), [2]);
+        opts.text = "(unclosed".into();
+        let err = search_all(&shared, &opts).unwrap_err();
+        assert!(matches!(err, SearchError::BadRegex(_)), "{err}");
+        assert!(err.to_string().starts_with("Invalid regular expression"));
+        assert!(start(&shared, opts).is_err());
+        assert!(search_all(&shared, &SearchOptions::default()).is_err());
+    }
+
+    #[test]
+    fn negative_match_returns_the_items_without_the_term() {
+        let shared = seeded();
+        let mut opts = SearchOptions::text("a.example");
+        assert_eq!(proxy_ids(&shared, &opts), [1, 3]);
+        opts.negative_match = true;
+        assert_eq!(proxy_ids(&shared, &opts), [2]);
+        let (hits, _) = search_all(&shared, &opts).unwrap();
+        assert!(hits[0].location.is_none() && hits[0].excerpt.is_empty());
+    }
+
+    #[test]
+    fn each_location_is_searched_only_when_chosen() {
+        let shared = seeded();
+        let none = SearchOptions {
+            in_request_headers: false,
+            in_request_body: false,
+            in_response_headers: false,
+            in_response_body: false,
+            ..Default::default()
+        };
+        type Enable = fn(&mut SearchOptions);
+        let cases: [(&str, MatchLocation, Enable); 4] = [
+            ("reqhead2", MatchLocation::RequestHeaders, |o| {
+                o.in_request_headers = true
+            }),
+            ("beta=2", MatchLocation::RequestBody, |o| {
+                o.in_request_body = true
+            }),
+            ("resphead2", MatchLocation::ResponseHeaders, |o| {
+                o.in_response_headers = true
+            }),
+            ("token=abc123", MatchLocation::ResponseBody, |o| {
+                o.in_response_body = true
+            }),
+        ];
+        for (i, (term, location, _)) in cases.iter().enumerate() {
+            for (j, (_, _, enable)) in cases.iter().enumerate() {
+                let mut opts = none.clone();
+                opts.text = (*term).into();
+                opts.tools = SearchTools::only(SearchSource::Proxy);
+                enable(&mut opts);
+                let (hits, _) = search_all(&shared, &opts).unwrap();
+                if i == j {
+                    assert_eq!(hits.len(), 1, "{term} in its own location");
+                    assert_eq!(hits[0].id, 2);
+                    assert_eq!(hits[0].location, Some(*location));
+                    assert!(hits[0].excerpt.contains(term), "{}", hits[0].excerpt);
+                } else {
+                    assert!(hits.is_empty(), "{term} found in location {j}");
+                }
+            }
+        }
+        let mut opts = none;
+        opts.text = "x".into();
+        assert!(search_all(&shared, &opts).is_err(), "no location chosen");
+    }
+
+    #[test]
+    fn in_scope_only_follows_the_scope_rules() {
+        let shared = seeded();
+        shared.scope.lock().add_origin(true, "b.example", 443);
+        let mut opts = SearchOptions::text("HTTP/1.1");
+        assert_eq!(proxy_ids(&shared, &opts), [1, 2, 3]);
+        opts.in_scope_only = true;
+        assert_eq!(proxy_ids(&shared, &opts), [2]);
+        // The caller's scope decides, not the project's.
+        let mut other = ScopeRules::default();
+        other.add_origin(true, "a.example", 443);
+        let mut ids = Vec::new();
+        search(
+            &shared,
+            &opts,
+            &other,
+            &SearchProgress::default(),
+            &mut |h| {
+                ids.push(h.id);
+                true
+            },
+        )
+        .unwrap();
+        assert_eq!(ids, [1, 3]);
+    }
+
+    #[test]
+    fn every_tool_is_searched_and_can_be_left_out() {
+        let shared = seeded();
+        {
+            // A new session has one empty Repeater tab.
+            let mut tabs = shared.repeaters.lock();
+            let tab = &mut tabs[0];
+            tab.id = 7;
+            tab.name = "login".into();
+            tab.host = "r.example".into();
+            tab.port = 8443;
+            tab.https = true;
+            tab.request = "GET /rep HTTP/1.1\r\nHost: r.example\r\n\r\n".into();
+            tab.response = Some(b"HTTP/1.1 302 Found\r\n\r\nneedle in repeater".to_vec());
+        }
+        shared.issues.lock().push(ScanIssue {
+            id: 9,
+            name: "Reflected needle".into(),
+            host: "i.example".into(),
+            path: "/issue".into(),
+            detail: "plain detail".into(),
+            evidence: vec![ScanEvidence {
+                request: b"GET /issue HTTP/1.1\r\n\r\n".as_slice().into(),
+                response: Some(b"HTTP/1.1 500 Oops\r\n\r\nevidence-only".as_slice().into()),
+                request_marks: Vec::new(),
+                response_marks: Vec::new(),
+            }],
+            ..Default::default()
+        });
+        shared.ws.history.push(WsEntry {
+            id: 0,
+            ts: 0,
+            host: "w.example".into(),
+            direction: "server -> client".into(),
+            opcode: "text".into(),
+            payload: b"{\"msg\":\"needle over ws\"}".as_slice().into(),
+            socket: 1,
+        });
+        shared
+            .history
+            .push(entry(4, "p.example", "/p", "", "needle in proxy"));
+
+        let (hits, summary) = search_all(&shared, &SearchOptions::text("NEEDLE")).unwrap();
+        let sources: Vec<SearchSource> = hits.iter().map(|h| h.source).collect();
+        assert_eq!(sources, SearchSource::ALL);
+        assert_eq!(summary.searched, 4 + 1 + 1 + 1);
+        assert_eq!(summary.hits, 4);
+        let rep = &hits[1];
+        assert_eq!(
+            (rep.label.as_str(), rep.method.as_str(), rep.status.as_str()),
+            ("login", "GET", "302")
+        );
+        assert_eq!(rep.url, "https://r.example:8443/rep");
+        assert_eq!(hits[2].location, Some(MatchLocation::IssueText));
+        assert_eq!(hits[3].location, Some(MatchLocation::ResponseBody));
+
+        // An issue is also found by its evidence, and the hit names it.
+        let (hits, _) = search_all(&shared, &SearchOptions::text("evidence-only")).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].status, "500");
+        let e = hit_entry(&shared, &hits[0]).unwrap();
+        assert!(e.resp_raw.unwrap().ends_with(b"evidence-only"));
+
+        // A server message is a response body: not searched as a request.
+        let mut opts = SearchOptions::text("needle");
+        opts.in_response_body = false;
+        let (hits, _) = search_all(&shared, &opts).unwrap();
+        assert_eq!(
+            hits.iter().map(|h| h.source).collect::<Vec<_>>(),
+            [SearchSource::Scanner]
+        );
+
+        for source in SearchSource::ALL {
+            let mut opts = SearchOptions::text("needle");
+            opts.tools = SearchTools::only(source);
+            let (hits, _) = search_all(&shared, &opts).unwrap();
+            assert_eq!(hits.len(), 1, "{source:?}");
+            assert_eq!(hits[0].source, source);
+            let e = hit_entry(&shared, &hits[0]).expect("the hit's message");
+            let both = [&e.req_raw[..], e.resp_raw.as_deref().unwrap_or_default()].concat();
+            assert!(!both.is_empty(), "{source:?}");
+        }
+    }
+
+    #[test]
+    fn binary_bodies_are_searched_as_bytes() {
+        let shared = Shared::in_memory();
+        let mut e = entry(1, "bin.example", "/b", "", "");
+        let mut resp = b"HTTP/1.1 200 OK\r\n\r\n".to_vec();
+        resp.extend_from_slice(&[0xff, 0xfe, 0x00, b'M', b'A', b'G', b'I', b'C', 0x80]);
+        e.resp_raw = Some(resp.into());
+        shared.history.push(e);
+        let (hits, _) = search_all(&shared, &SearchOptions::text("magic")).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].excerpt.contains("MAGIC"));
+        let mut opts = SearchOptions::text(r"(?-u)\xff\xfe\x00MAGIC");
+        opts.regex = true;
+        assert_eq!(search_all(&shared, &opts).unwrap().0.len(), 1);
+    }
+
+    #[test]
+    fn max_hits_stops_the_search_and_progress_counts_items() {
+        let shared = Shared::in_memory();
+        shared
+            .history
+            .extend((1..=500u64).map(|i| entry(i, "many.example", "/m", "", "same")));
+        let mut opts = SearchOptions::text("same");
+        opts.max_hits = 10;
+        let (hits, summary) = search_all(&shared, &opts).unwrap();
+        assert_eq!(hits.len(), 10);
+        assert!(summary.truncated && !summary.cancelled);
+
+        opts.max_hits = 0;
+        opts.tools = SearchTools::only(SearchSource::Proxy);
+        let progress = SearchProgress::default();
+        let scope = ScopeRules::default();
+        let mut n = 0;
+        let summary = search(&shared, &opts, &scope, &progress, &mut |_| {
+            n += 1;
+            true
+        })
+        .unwrap();
+        assert_eq!((n, summary.searched), (500, 500));
+        assert_eq!((progress.searched(), progress.total()), (500, 500));
+
+        // A cancel from the hit callback's side stops at that item.
+        let progress = SearchProgress::default();
+        let mut n = 0;
+        let summary = search(&shared, &opts, &scope, &progress, &mut |_| {
+            n += 1;
+            if n == 70 {
+                progress.cancel();
+            }
+            true
+        })
+        .unwrap();
+        assert!(summary.cancelled);
+        assert_eq!((n, progress.searched()), (70, 70));
+    }
+
+    #[test]
+    fn rows_deleted_during_a_search_are_neither_skipped_nor_repeated() {
+        let shared = Shared::in_memory();
+        shared
+            .history
+            .extend((1..=300u64).map(|i| entry(i, "d.example", "/d", "", "same")));
+        let mut ids = Vec::new();
+        let mut removed = false;
+        let opts = SearchOptions {
+            tools: SearchTools::only(SearchSource::Proxy),
+            ..SearchOptions::text("same")
+        };
+        search(
+            &shared,
+            &opts,
+            &ScopeRules::default(),
+            &SearchProgress::default(),
+            &mut |h| {
+                ids.push(h.id);
+                if h.id == 10 && !removed {
+                    removed = true;
+                    // Rows before, inside and after the batch in hand.
+                    shared
+                        .history
+                        .retain(|e| ![3, 40, 64, 65, 200].contains(&e.id));
+                }
+                true
+            },
+        )
+        .unwrap();
+        let want: Vec<u64> = (1..=300).filter(|i| ![65, 200].contains(i)).collect();
+        assert_eq!(ids, want);
+    }
+
+    /// The search runs on its own thread: `start` returns while the worker
+    /// cannot have looked at a single row (this thread holds the history
+    /// lock), and a cancel given then ends it with nothing searched. No
+    /// sleeps: the lock orders the two threads.
+    #[test]
+    fn start_returns_before_the_search_runs_and_cancel_stops_it() {
+        let shared = Shared::in_memory();
+        shared
+            .history
+            .extend((1..=20_000u64).map(|i| entry(i, "big.example", "/big", "", "same")));
+        let mut job = shared.history.with_rows(|rows| {
+            assert_eq!(rows.len(), 20_000);
+            let job = start(&shared, SearchOptions::text("same")).unwrap();
+            assert!(!job.is_finished(), "start returned before the search ran");
+            assert_eq!(job.progress().searched(), 0);
+            job.cancel();
+            job
+        });
+        let summary = job.wait().unwrap().unwrap();
+        assert!(summary.cancelled);
+        assert!(summary.searched <= 1, "{summary:?}");
+        assert!(job.take_hits().len() <= 1);
+        assert_ne!(job.thread(), Some(std::thread::current().id()));
+        assert!(job.thread().is_some());
+    }
+
+    #[test]
+    fn a_worker_search_delivers_every_hit_and_wakes_the_front_end() {
+        let shared = Shared::in_memory();
+        shared
+            .history
+            .extend((1..=1000u64).map(|i| entry(i, "w.example", "/w", "", "same")));
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let w = wakes.clone();
+        shared.set_waker(Arc::new(move || {
+            w.fetch_add(1, Ordering::SeqCst);
+        }));
+        let opts = SearchOptions {
+            tools: SearchTools::only(SearchSource::Proxy),
+            ..SearchOptions::text("same")
+        };
+        let mut job = start(&shared, opts).unwrap();
+        let summary = job.wait().unwrap().unwrap();
+        assert_eq!((summary.hits, summary.searched), (1000, 1000));
+        assert!(!summary.cancelled && !summary.truncated);
+        assert_eq!(job.take_hits().len(), 1000);
+        assert!(job.take_hits().is_empty());
+        assert!(wakes.load(Ordering::SeqCst) >= 1);
+        assert_eq!(job.progress().total(), 1000);
+    }
+}

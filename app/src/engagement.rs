@@ -748,7 +748,7 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
             crate::scan::audit_entries(app.shared.clone(), entries);
             crate::feedback::toast(
                 crate::feedback::Level::Info,
-                format!("Active scan of {n} item(s) started"),
+                webprobe_core::util::plurals(format!("Active scan of {n} item(s) started")),
             );
         } else {
             for e in &entries {
@@ -759,7 +759,7 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
             }
             crate::feedback::toast(
                 crate::feedback::Level::Success,
-                format!("Passive scan of {n} item(s) done"),
+                webprobe_core::util::plurals(format!("Passive scan of {n} item(s) done")),
             );
         }
         ui.close();
@@ -806,7 +806,7 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
             crate::scan::audit_log_note_deleted(&app.shared, &gone);
             crate::feedback::toast(
                 crate::feedback::Level::Success,
-                format!("Deleted {} issue(s)", ids.len()),
+                webprobe_core::util::plurals(format!("Deleted {} issue(s)", ids.len())),
             );
             ui.close();
         }
@@ -836,7 +836,7 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
         app.hist.cache_key.clear();
         crate::feedback::toast(
             crate::feedback::Level::Success,
-            format!("Deleted {removed} item(s)"),
+            webprobe_core::util::plurals(format!("Deleted {removed} item(s)")),
         );
         ui.close();
     }
@@ -849,7 +849,7 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
         ui.ctx().copy_text(urls.join("\n"));
         crate::feedback::toast(
             crate::feedback::Level::Success,
-            format!("Copied {n} URL(s)"),
+            webprobe_core::util::plurals(format!("Copied {n} URL(s)")),
         );
     };
     if ui.button("Copy URLs in this host").clicked() {

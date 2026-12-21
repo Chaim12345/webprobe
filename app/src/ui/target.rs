@@ -629,13 +629,13 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                     sel @ crate::dash_view::DashCard::Task(_) => {
                         task_title = card_task(sel)
                             .map(|t| {
-                                format!(
+                                webprobe_core::util::plurals(format!(
                                     "{}. {} \u{2014} {}, {} issue(s)",
                                     t.id + 2,
                                     t.name,
                                     t.state.label(),
                                     t.issues_found
-                                )
+                                ))
                             })
                             .unwrap_or_default();
                         task_title.as_str()
@@ -2006,7 +2006,7 @@ pub(crate) fn start_api_scan(
         crate::tasks::set_config_name(&shared, id, Some(label));
         toast(
             Level::Success,
-            format!("API scan of {file}: {n} operation(s) queued"),
+            webprobe_core::util::plurals(format!("API scan of {file}: {n} operation(s) queued")),
         );
     });
     true
@@ -2462,7 +2462,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                         let dot = |ui: &mut Ui| {
                             if let Some(rank) = worst {
                                 let sev = ["high", "medium", "low", "info"][rank.min(3)];
-                                ui.label(RichText::new("\u{25cf}").size(10.0).color(scan_sev_color(sev))).on_hover_text(format!("{} issue(s) here", crate::report::SEVERITIES[rank.min(3)]));
+                                ui.label(RichText::new("\u{25cf}").size(10.0).color(scan_sev_color(sev))).on_hover_text(webprobe_core::util::plurals(format!("{} issue(s) here", crate::report::SEVERITIES[rank.min(3)])));
                             }
                         };
                         if node.children.is_empty() {

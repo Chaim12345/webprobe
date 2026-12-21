@@ -7,7 +7,6 @@ use std::sync::atomic::Ordering;
 use eframe::egui::{self, RichText, Ui};
 
 use crate::App;
-use crate::analysis;
 use crate::net;
 use crate::theme;
 use crate::upstream::UpstreamKind;
@@ -77,10 +76,10 @@ fn out_of_scope_handling(app: &mut App, ui: &mut Ui) {
                 + s.custom.advanced_rules().iter().filter(|r| r.include).count();
             let excludes = s.custom.len() + s.custom.advanced_rules().len() - includes;
             ui.label(
-                RichText::new(format!(
+                RichText::new(webprobe_core::util::plurals(format!(
                     "{includes} include and {excludes} exclude rule(s), from a project options file \
                      (connections.out_of_scope_requests). With no include rule, every request is dropped."
-                ))
+                )))
                 .size(12.0)
                 .color(theme::ink_dim()),
             );
@@ -109,7 +108,10 @@ pub(crate) fn import_message(
     use crate::feedback::Level;
     let side = if include { "include" } else { "exclude" };
     let bad = if out.bad > 0 {
-        format!("; {} line(s) were not http:// or https:// URLs", out.bad)
+        webprobe_core::util::plurals(format!(
+            "; {} line(s) skipped (not an http:// or https:// URL)",
+            out.bad
+        ))
     } else {
         String::new()
     };
@@ -122,7 +124,9 @@ pub(crate) fn import_message(
         (0, 0) => (Level::Warn, format!("No URL in the {from}{bad}")),
         (0, n) => (
             Level::Info,
-            format!("All {n} URL(s) in the {from} are already in the table{bad}"),
+            webprobe_core::util::plurals(format!(
+                "All {n} URL(s) in the {from} are already in the table{bad}"
+            )),
         ),
         (n, _) => (
             if out.bad > 0 {
@@ -130,7 +134,9 @@ pub(crate) fn import_message(
             } else {
                 Level::Success
             },
-            format!("Added {n} {side} rule(s) from the {from}{present}{bad}"),
+            webprobe_core::util::plurals(format!(
+                "Added {n} {side} rule(s) from the {from}{present}{bad}"
+            )),
         ),
     }
 }
@@ -1386,106 +1392,6 @@ pub fn upstream_options(app: &mut App, ui: &mut Ui) {
 }
 
 // ================= WebSocket history =================
-
-// ================= Cross-tool search =================
-
-pub fn search(app: &mut App, ui: &mut Ui) {
-    ui.heading(RichText::new("Search").color(theme::ink()).size(15.0));
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.add(
-            egui::TextEdit::singleline(&mut app.search.query)
-                .desired_width(360.0)
-                .font(egui::TextStyle::Monospace),
-        );
-        ui.checkbox(&mut app.search.case, "case sensitive");
-        if ui.button("Search all tools").clicked() && !app.search.query.trim().is_empty() {
-            let mut records = Vec::new();
-            for e in app.shared.history.snapshot().iter() {
-                records.push(analysis::SearchRecord {
-                    id: e.id.to_string(),
-                    tool: "Proxy".into(),
-                    title: format!("{} {}:{}{}", e.method, e.host, e.port, e.path),
-                    body: format!(
-                        "{}\n{}",
-                        String::from_utf8_lossy(&e.req_raw),
-                        e.resp_raw
-                            .as_deref()
-                            .map(|r| String::from_utf8_lossy(r).into_owned())
-                            .unwrap_or_default()
-                    ),
-                });
-            }
-            for r in app.shared.repeaters.lock().iter() {
-                records.push(analysis::SearchRecord {
-                    id: format!("repeater-{}", r.name),
-                    tool: "Repeater".into(),
-                    title: r.name.clone(),
-                    body: format!(
-                        "{}\n{}",
-                        r.request,
-                        r.response
-                            .as_deref()
-                            .map(|x| String::from_utf8_lossy(x).into_owned())
-                            .unwrap_or_default()
-                    ),
-                });
-            }
-            for i in app.shared.issues.lock().iter() {
-                records.push(analysis::SearchRecord {
-                    id: i.id.to_string(),
-                    tool: "Scanner".into(),
-                    title: format!("{} {}", i.name, i.host),
-                    body: format!("{} {}\n{}", i.host, i.path, i.detail),
-                });
-            }
-            app.shared.ws.history.with_rows(|rows| {
-                for w in rows {
-                    records.push(analysis::SearchRecord {
-                        id: w.id.to_string(),
-                        tool: "WebSocket".into(),
-                        title: format!("{} {}", w.direction, w.opcode),
-                        body: w.text().into_owned(),
-                    });
-                }
-            });
-            app.search.results =
-                analysis::search_records(app.search.case, &app.search.query, &records);
-        }
-    });
-    ui.add_space(6.0);
-    egui::ScrollArea::vertical()
-        .id_salt("search_results_scroll")
-        .show(ui, |ui| {
-            for hit in &app.search.results {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(hit.tool.clone())
-                            .size(12.0)
-                            .color(theme::accent()),
-                    );
-                    ui.label(
-                        RichText::new(hit.title.clone())
-                            .size(12.5)
-                            .color(theme::ink_dim()),
-                    );
-                });
-                ui.monospace(
-                    RichText::new(hit.excerpt.clone())
-                        .size(12.0)
-                        .color(theme::ink_faint()),
-                );
-                ui.add_space(4.0);
-            }
-            if app.search.results.is_empty() {
-                ui.label(
-                    RichText::new("no results yet")
-                        .size(12.0)
-                        .color(theme::ink_faint()),
-                );
-            }
-        });
-}
 
 // ================= Appearance (M-05) =================
 

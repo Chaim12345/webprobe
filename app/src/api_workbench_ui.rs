@@ -100,7 +100,8 @@ impl ApiWorkbenchView {
                     .flat_map(|o| o.notes.iter().map(move |n| format!("{}: {n}", o.name)))
                     .collect();
                 self.ops = ops.into_iter().map(|o| o.name).collect();
-                self.status = format!("{} operation(s)", self.ops.len());
+                self.status =
+                    webprobe_core::util::plurals(format!("{} operation(s)", self.ops.len()));
                 for n in notes {
                     self.status.push('\n');
                     self.status.push_str(&n);
@@ -123,7 +124,8 @@ impl ApiWorkbenchView {
                     self.ws.variables.push(v);
                 }
                 self.vars_bulk = None;
-                self.status = format!("{n} variable(s) imported from {path}");
+                self.status =
+                    webprobe_core::util::plurals(format!("{n} variable(s) imported from {path}"));
             }
             Err(e) => self.status = format!("{path}: {e}"),
         }

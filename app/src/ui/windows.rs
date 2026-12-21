@@ -209,7 +209,7 @@ pub(crate) fn search_window(app: &mut App, ctx: &egui::Context) {
         .default_pos(crate::theme::window_pos(ctx))
         .open(&mut open)
         .default_size(egui::vec2(820.0, 520.0))
-        .show(ctx, |ui| crate::tools::search(app, ui));
+        .show(ctx, |ui| search_view(app, ui));
     if !open {
         app.search.open = false;
     }

@@ -960,7 +960,7 @@ pub fn generated_note(src: &PayloadSource) -> String {
         s if s.uses_position_base() => {
             "Payloads are generated from the base value of each payload position".into()
         }
-        s => format!("{} payload(s) will be generated", s.len()),
+        s => webprobe_core::util::plurals(format!("{} payload(s) will be generated", s.len())),
     }
 }
 

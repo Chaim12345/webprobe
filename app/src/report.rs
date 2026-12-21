@@ -94,7 +94,9 @@ pub fn report_window(app: &mut crate::App, ctx: &egui::Context) {
             egui::ScrollArea::vertical()
                 .max_height(560.0)
                 .show(ui, |ui| {
-                    ui.label(format!("{n} issue(s) selected for the report."));
+                    ui.label(webprobe_core::util::plurals(format!(
+                        "{n} issue(s) selected for the report."
+                    )));
                     ui.separator();
                     ui.strong("Choose the format:");
                     let before = o.format;
@@ -262,12 +264,12 @@ pub fn report_window(app: &mut crate::App, ctx: &egui::Context) {
                     ""
                 };
                 crate::save_dir::remember(&path);
-                app.eng.report.status = format!(
+                app.eng.report.status = webprobe_core::util::plurals(format!(
                     "Wrote {} issue(s), {} bytes, to {}{kb_note}",
                     ris.len(),
                     text.len(),
                     crate::save_dir::full_path(&path)
-                );
+                ));
                 crate::feedback::toast(
                     crate::feedback::Level::Success,
                     format!("Report saved to {path}"),

@@ -46,6 +46,17 @@ Two things to know:
   the guard rail the built-in agent runs under. `history_rows` and
   `history_read` are not bounded by it: they read what was captured and
   send nothing.
+- **`history_search` is the Search tool's engine.** `q` alone is a
+  case-insensitive substring over Proxy history requests and responses,
+  at most `limit` rows (default 20). Optional: `regex`, `case_sensitive`,
+  `negative_match` (rows that do not match), `in_request_headers`,
+  `in_request_body`, `in_response_headers`, `in_response_body` (all true
+  by default) and `tools`, a list from `proxy`, `repeater`, `scanner`,
+  `websockets` (default `["proxy"]`). Each hit carries `tool`, `id`,
+  `method`, `host`, `port`, `path`, `url`, `status`, `length`, `item`,
+  `location` and `excerpt`; the answer also says how many items were
+  `searched` and whether it was `truncated` at the limit. An invalid
+  regular expression or an unknown tool name is an error.
 - **A target on a port other than 80 or 443 needs `scope_add_urls`.** The
   sending tools reach such a port only through a scope rule that names it,
   and a plain-text rule from `scope_add` does not. The sending tools also

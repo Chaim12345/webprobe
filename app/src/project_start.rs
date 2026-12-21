@@ -336,7 +336,7 @@ pub fn new_project(app: &mut App, path: Option<&str>) -> Result<(), String> {
 type StartAction = Box<dyn FnOnce(&mut App) -> Result<(), String>>;
 
 fn summary_line(s: &project_files::Summary) -> String {
-    format!(
+    webprobe_core::util::plurals(format!(
         "{} request(s), {} issue(s), {} Repeater tab(s); saved {}; {} KB",
         s.history,
         s.issues,
@@ -347,7 +347,7 @@ fn summary_line(s: &project_files::Summary) -> String {
             "unknown".into()
         },
         s.bytes / 1024
-    )
+    ))
 }
 
 pub fn window(app: &mut App, ctx: &egui::Context) {

@@ -1675,3 +1675,79 @@ mod is_absolute_url_tests {
         assert!(!is_absolute_url("/a"));
     }
 }
+
+/// Turn each "(s)" in a finished message into "" or "s", by the count that
+/// stands before it: "1 issue(s)" is "1 issue", "3 issue(s)" is "3 issues".
+/// The count is the nearest whole number before the "(s)" (so "2 active and
+/// 1 passive scan check(s)" is singular); with no number before it, plural.
+pub fn plurals(text: impl Into<String>) -> String {
+    let text = text.into();
+    if !text.contains("(s)") {
+        return text;
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    while let Some(at) = rest.find("(s)") {
+        let before = &rest[..at];
+        out.push_str(before);
+        // The nearest run of digits in everything written so far.
+        let bytes = out.as_bytes();
+        let end = bytes.iter().rposition(u8::is_ascii_digit).map(|i| i + 1);
+        let one = end.is_some_and(|end| {
+            let start = bytes[..end]
+                .iter()
+                .rposition(|b| !b.is_ascii_digit())
+                .map_or(0, |i| i + 1);
+            // "1", but not the tail of "1.1", "2,001" or "0x1".
+            &out[start..end] == "1"
+                && !(start > 0
+                    && matches!(bytes[start - 1], b'.' | b',' | b'x')
+                    && start > 1
+                    && bytes[start - 2].is_ascii_alphanumeric())
+        });
+        if !one {
+            out.push('s');
+        }
+        rest = &rest[at + 3..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod plurals_tests {
+    use super::plurals;
+
+    #[test]
+    fn the_count_before_decides() {
+        assert_eq!(plurals("Deleted 1 item(s)"), "Deleted 1 item");
+        assert_eq!(plurals("Deleted 3 item(s)"), "Deleted 3 items");
+        assert_eq!(plurals("Deleted 0 item(s)"), "Deleted 0 items");
+        assert_eq!(plurals("Deleted 11 item(s)"), "Deleted 11 items");
+        assert_eq!(plurals("21 row(s)"), "21 rows");
+    }
+
+    #[test]
+    fn each_noun_takes_its_own_count() {
+        assert_eq!(
+            plurals("1 request(s), 2 issue(s), 1 Repeater tab(s); saved today; 4 KB"),
+            "1 request, 2 issues, 1 Repeater tab; saved today; 4 KB"
+        );
+        assert_eq!(
+            plurals("2 active and 1 passive scan check(s)"),
+            "2 active and 1 passive scan check"
+        );
+    }
+
+    #[test]
+    fn a_decimal_or_grouped_number_is_not_one() {
+        assert_eq!(plurals("2,001 row(s)"), "2,001 rows");
+        assert_eq!(plurals("took 0.1 second(s)"), "took 0.1 seconds");
+    }
+
+    #[test]
+    fn text_without_the_marker_or_a_count_is_left_readable() {
+        assert_eq!(plurals("nothing to do"), "nothing to do");
+        assert_eq!(plurals("item(s) removed"), "items removed");
+    }
+}

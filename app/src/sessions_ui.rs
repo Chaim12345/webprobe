@@ -74,9 +74,12 @@ fn cookie_jar_panel(app: &mut App, ui: &mut Ui) {
     let clear_id = egui::Id::unique("confirm_clear_cookie_jar");
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new(format!("{} cookie(s)", jar.cookies.len()))
-                .size(12.5)
-                .color(theme::ink_dim()),
+            RichText::new(webprobe_core::util::plurals(format!(
+                "{} cookie(s)",
+                jar.cookies.len()
+            )))
+            .size(12.5)
+            .color(theme::ink_dim()),
         );
         if ui
             .add_enabled(
@@ -461,12 +464,12 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                 if ui.button("run").clicked() {
                     let steps = net::run_macro_text(&app.shared, &m.request);
                     let ok = steps.last().is_some_and(|s| s.response.is_some());
-                    app.shared.log(&format!(
+                    app.shared.log(&webprobe_core::util::plurals(format!(
                         "Macro {} {} ({} step(s))",
                         m.name,
                         if ok { "completed" } else { "failed" },
                         steps.len()
-                    ));
+                    )));
                 }
                 if ui.button("load into editor").clicked() {
                     app.shell.macro_ed.name = m.name.clone();
