@@ -599,10 +599,13 @@ where
                 // a selected row it is the same colour — hover never
                 // masquerades as selection. Painting only: hit testing
                 // (click, context menu, column resize) is unchanged.
-                let pointer_at_row = ui
-                    .ctx()
-                    .pointer_hover_pos()
-                    .is_some_and(|p| rect.contains(p));
+                // Only when the table is what the pointer is over: a dialog
+                // or menu above it must not light the row behind (#1699).
+                let pointer_at_row = ui.ctx().pointer_hover_pos().is_some_and(|p| {
+                    rect.contains(p)
+                        && ui.clip_rect().contains(p)
+                        && ui.ctx().layer_id_at(p).is_none_or(|l| l == ui.layer_id())
+                });
                 if pointer_at_row && look.hover_wash {
                     ui.painter()
                         .rect_filled(rect, egui::CornerRadius::ZERO, row_hover_bg());

@@ -3063,3 +3063,53 @@ fn the_customize_list_paints_every_section() {
         assert!(texts.iter().any(|t| t == want), "{want} painted: {texts:?}");
     }
 }
+
+/// #1668: a raised toast is painted.
+#[cfg(test)]
+mod toast_paint_tests {
+    use super::*;
+    use eframe::egui;
+
+    fn painted_text(shapes: &[egui::epaint::ClippedShape]) -> String {
+        fn walk(s: &egui::Shape, out: &mut String) {
+            match s {
+                egui::Shape::Text(t) => {
+                    out.push_str(t.galley.text());
+                    out.push('\n');
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = String::new();
+        for s in shapes {
+            walk(&s.shape, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn a_raised_toast_is_painted_over_the_app() {
+        let mut app = App::new(net::Shared::in_memory());
+        let ctx = egui::Context::default();
+        crate::theme::apply_current(&ctx);
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1440.0, 900.0));
+        app.shell
+            .toasts
+            .push(crate::feedback::Level::Success, "Sent to Organizer");
+        let mut text = String::new();
+        for _ in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| {
+                show(&mut app, ui);
+                app.shell.toasts.show(ui.ctx());
+            });
+            text = painted_text(&out.shapes);
+            out.drop_without_applying_deltas();
+        }
+        assert!(text.contains("Sent to Organizer"), "toast not painted");
+    }
+}
