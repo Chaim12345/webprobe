@@ -77,6 +77,14 @@ impl Default for HistoryFilter {
 }
 
 fn filter_settings_button(ui: &mut Ui, width: f32, label: &str, hover: &str, open: &mut bool) {
+    if filter_strip(ui, width, label, hover).clicked() {
+        *open = !*open;
+    }
+}
+
+/// The "Filter settings: ..." strip every filtered table shows (#1705):
+/// the summary of what the filter hides, clickable to change it.
+pub(crate) fn filter_strip(ui: &mut Ui, width: f32, label: &str, hover: &str) -> egui::Response {
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(width.max(1.0), 20.0), egui::Sense::click());
     response.widget_info(|| {
@@ -96,9 +104,7 @@ fn filter_settings_button(ui: &mut Ui, width: f32, label: &str, hover: &str, ope
         egui::FontId::proportional(12.5),
         theme::ink_dim(),
     );
-    if response.on_hover_text(hover).clicked() {
-        *open = !*open;
-    }
+    response.on_hover_text(hover)
 }
 
 #[cfg(test)]
