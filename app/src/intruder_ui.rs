@@ -3,6 +3,7 @@
 //! Settings docks (C-05/C-06) and the attack results window (C-05..C-07).
 //! The logic lives in `intruder` and `intruder_run`; this file only draws.
 
+use crate::dialog::WindowExt as _;
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
@@ -1615,9 +1616,9 @@ pub fn attack_window(
         980.0f32.min(screen.width() - 40.0),
         640.0f32.min(screen.height() - 100.0),
     );
-    egui::Window::new(title)
+    // An attack's results stay open beside the work: a floating panel.
+    crate::dialog::panel(title)
         .id(id)
-        .open(&mut open)
         .default_size(size)
         // Open below the menu and tab rows and stay there: egui 0.37 otherwise
         // places the window over the tab bar, where it swallows tab clicks.
@@ -1627,7 +1628,7 @@ pub fn attack_window(
             egui::pos2(screen.left(), screen.top() + 66.0),
             screen.max,
         ))
-        .show(ctx, |ui| {
+        .show_panel(ctx, &mut open, |ui| {
             let running = state.is_running();
             let paused = state.paused.load(Ordering::SeqCst);
             let (done, total) = state.progress();
@@ -1890,25 +1891,16 @@ pub fn attack_window(
                 });
         });
     // Escape closes the window, as it closes the command palette, unless the
-    // key belongs to something on top of it (#393).
-    let on_top = app.shell.settings_open
-        || app.shell.palette.open
-        || app.search.open
-        || app.dash.attacks.pending.is_some();
-    if !on_top && escape_closes_window(ctx) {
-        open = false;
-    }
+    // key belongs to something on top of it (#393): `show_panel` sees to it.
     !open
 }
 
 /// Whether an Escape press should close a window: not while a text field
 /// has the keyboard (Escape belongs to it) or a menu or popup is open (Escape
 /// closes that first). Consumes the key when it answers true.
+#[cfg(test)]
 pub(crate) fn escape_closes_window(ctx: &egui::Context) -> bool {
-    if ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) {
-        return false;
-    }
-    ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    crate::dialog::escape_pressed(ctx)
 }
 
 /// Intruder > "Save attack config" / "Load attack config" (burp.Zcur): the
@@ -1926,6 +1918,7 @@ pub mod attack_config {
     use webprobe_core::project::ProjectIntruder;
 
     use crate::App;
+    use crate::dialog::WindowExt as _;
     use crate::feedback::{self, Level};
     use crate::theme;
 
@@ -2080,12 +2073,10 @@ pub mod attack_config {
         } else {
             "Load attack config"
         };
-        egui::Window::new(title)
+        crate::dialog::window(title)
             .default_pos(theme::window_pos(ctx))
-            .open(&mut open)
-            .collapsible(false)
             .resizable(false)
-            .show(ctx, |ui| {
+            .show_dialog(ctx, &mut open, |ui| {
                 ui.label(
                     RichText::new(if dialog.with_positions {
                         "With payload positions: the request template and target are included."

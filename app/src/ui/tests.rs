@@ -3679,3 +3679,501 @@ mod plural_wording_tests {
         assert!(bad.is_empty(), "\"(s)\" outside plurals(): {bad:#?}");
     }
 }
+
+/// #1698: every dialog closes on Escape, one window per key press, and
+/// none of them folds to a title bar.
+#[cfg(test)]
+mod dialog_key_tests {
+    use crate::App;
+    use crate::net;
+    use crate::ui::Tab;
+    use eframe::egui;
+
+    fn frame(ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>) {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(1400.0, 900.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| {
+            super::show(app, ui);
+            // Drawn by the frame loop in main.rs, after the tabs.
+            crate::intruder_history::show(app, ui.ctx());
+            crate::extensions_ui::show_ai_consent(app, ui.ctx());
+        });
+        out.drop_without_applying_deltas();
+    }
+
+    /// An app whose project is never written: closing Settings saves the
+    /// project, which a test must not do in the working directory.
+    fn new_app() -> App {
+        let mut app = App::new(net::Shared::in_memory());
+        app.proj.load_failed = true;
+        app
+    }
+
+    fn escape() -> Vec<egui::Event> {
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]
+    }
+
+    /// One dialog: the tab it is drawn in, how it is opened and how to
+    /// tell that it is open.
+    struct Case {
+        name: &'static str,
+        tab: Tab,
+        open: Open,
+        is_open: IsOpen,
+    }
+
+    type Open = Box<dyn Fn(&mut App, &egui::Context)>;
+    type IsOpen = Box<dyn Fn(&App, &egui::Context) -> bool>;
+
+    fn case(
+        name: &'static str,
+        tab: Tab,
+        open: impl Fn(&mut App, &egui::Context) + 'static,
+        is_open: impl Fn(&App, &egui::Context) -> bool + 'static,
+    ) -> Case {
+        Case {
+            name,
+            tab,
+            open: Box::new(open),
+            is_open: Box::new(is_open),
+        }
+    }
+
+    fn flag(ctx: &egui::Context, id: egui::Id) -> bool {
+        ctx.data_mut(|d| d.get_temp::<bool>(id)).unwrap_or(false)
+    }
+
+    fn repeater_tab(app: &mut App) {
+        if app.shared.repeaters.lock().is_empty() {
+            app.shared
+                .repeaters
+                .lock()
+                .push(crate::repeater_groups::new_tab(
+                    1,
+                    "h.test",
+                    80,
+                    false,
+                    "GET / HTTP/1.1\r\nHost: h.test\r\n\r\n".into(),
+                ));
+        }
+    }
+
+    /// A finished attack of one result.
+    fn finished_run() -> std::sync::Arc<crate::intruder_run::RunState> {
+        crate::intruder_run::RunState::restored(
+            crate::intruder::Template::parse("GET /?p=§1§ HTTP/1.1\r\nHost: h.test\r\n\r\n")
+                .unwrap(),
+            crate::intruder::AttackType::Sniper,
+            ("h.test".into(), 80, false),
+            Default::default(),
+            vec![crate::intruder_run::ResultRow {
+                number: 1,
+                payloads: vec![Some("p1".into())],
+                status: "200".into(),
+                length: 10,
+                request: b"GET /?p=p1 HTTP/1.1\r\n\r\n".to_vec(),
+                response: Some(b"HTTP/1.1 200 OK\r\n\r\nok".to_vec()),
+                ..Default::default()
+            }],
+        )
+    }
+
+    fn cases() -> Vec<Case> {
+        let mut v = vec![
+            case(
+                "Settings",
+                Tab::Dashboard,
+                |a, _| a.shell.settings_open = true,
+                |a, _| a.shell.settings_open,
+            ),
+            case(
+                "Project file",
+                Tab::Dashboard,
+                |_, c| {
+                    c.data_mut(|d| d.insert_temp(super::menus::project_window_id(), true));
+                },
+                |_, c| flag(c, super::menus::project_window_id()),
+            ),
+            case(
+                "Import Burp items",
+                Tab::Dashboard,
+                |_, c| {
+                    c.data_mut(|d| d.insert_temp(super::menus::burp_items_window_id(), true));
+                },
+                |_, c| flag(c, super::menus::burp_items_window_id()),
+            ),
+            case(
+                "Save attack config",
+                Tab::Dashboard,
+                |_, c| crate::intruder_ui::attack_config::open(c, true, false),
+                |_, c| {
+                    use crate::intruder_ui::attack_config::{Dialog, dialog_id};
+                    c.data_mut(|d| d.get_temp::<Option<Dialog>>(dialog_id()))
+                        .flatten()
+                        .is_some()
+                },
+            ),
+            case(
+                "Project (the start window)",
+                Tab::Dashboard,
+                |a, _| a.proj.chooser.open = true,
+                |a, _| a.proj.chooser.open,
+            ),
+            case(
+                "Event log",
+                Tab::Dashboard,
+                |a, _| a.shell.event_log_open = true,
+                |a, _| a.shell.event_log_open,
+            ),
+            case(
+                "Search",
+                Tab::Dashboard,
+                |a, _| a.search.open = true,
+                |a, _| a.search.open,
+            ),
+            case(
+                "Show in browser",
+                Tab::Dashboard,
+                |a, _| a.hist.browser_url = Some(("Show in browser".into(), "http://x/".into())),
+                |a, _| a.hist.browser_url.is_some(),
+            ),
+            case(
+                "CSRF PoC generator",
+                Tab::Dashboard,
+                |a, _| a.hist.csrf_poc = Some("<html></html>".into()),
+                |a, _| a.hist.csrf_poc.is_some(),
+            ),
+            case(
+                "HTTP history",
+                Tab::Dashboard,
+                |a, _| a.hist.window_open = true,
+                |a, _| a.hist.window_open,
+            ),
+            case(
+                "Report issues",
+                Tab::Dashboard,
+                |a, _| a.eng.report.open = true,
+                |a, _| a.eng.report.open,
+            ),
+            case(
+                "Find results",
+                Tab::Dashboard,
+                |a, _| {
+                    a.eng.find = Some(crate::engagement::FindResults {
+                        title: "Find comments".into(),
+                        column: "Comment",
+                        rows: vec![("http://h.test/".into(), "a comment".into())],
+                        sel: None,
+                    })
+                },
+                |a, _| a.eng.find.is_some(),
+            ),
+            case(
+                "Discover content",
+                Tab::Dashboard,
+                |a, _| a.eng.discovery.open = true,
+                |a, _| a.eng.discovery.open,
+            ),
+            case(
+                "Compare site maps",
+                Tab::Dashboard,
+                |a, _| a.eng.compare.open = true,
+                |a, _| a.eng.compare.open,
+            ),
+            case(
+                "Create an issue",
+                Tab::Dashboard,
+                |a, _| {
+                    assert!(a.eng.manual_issue.open_multi(
+                        crate::manual_issue_ui::Pick::Create,
+                        "x.test",
+                        443,
+                        true,
+                        &[(b"GET / HTTP/1.1\r\nHost: x.test\r\n\r\n".as_slice(), None)],
+                    ))
+                },
+                |a, _| a.eng.manual_issue.create.is_some(),
+            ),
+            case(
+                "Add to an issue",
+                Tab::Dashboard,
+                |a, _| {
+                    assert!(a.eng.manual_issue.open_multi(
+                        crate::manual_issue_ui::Pick::AddTo,
+                        "x.test",
+                        443,
+                        true,
+                        &[(b"GET / HTTP/1.1\r\nHost: x.test\r\n\r\n".as_slice(), None)],
+                    ))
+                },
+                |a, _| a.eng.manual_issue.add_is_open(),
+            ),
+            case(
+                "WebProbe AI",
+                Tab::Dashboard,
+                |a, _| {
+                    let (tx, _rx) = std::sync::mpsc::channel();
+                    a.ext
+                        .ai_consent
+                        .pending
+                        .lock()
+                        .unwrap()
+                        .push_back(("ext".into(), tx));
+                },
+                |a, _| !a.ext.ai_consent.pending.lock().unwrap().is_empty(),
+            ),
+            case(
+                "New live task",
+                Tab::Dashboard,
+                |a, _| a.dash.new_live_open = true,
+                |a, _| a.dash.new_live_open,
+            ),
+            case(
+                "New scan",
+                Tab::Dashboard,
+                |a, _| a.dash.new_scan_open = true,
+                |a, _| a.dash.new_scan_open,
+            ),
+            case(
+                "Add comment",
+                Tab::Dashboard,
+                |a, _| a.dash.audit_comment = Some((1, String::new())),
+                |a, _| a.dash.audit_comment.is_some(),
+            ),
+            case(
+                "Save attack? (closing an attack)",
+                Tab::Dashboard,
+                |a, _| {
+                    a.intr.x.run = Some(finished_run());
+                    a.dash.attacks.pending = Some(crate::intruder_history::PendingClose {
+                        target: crate::intruder_history::CloseTarget::Tab(a.intr.active_tab()),
+                        prompt: crate::intruder_history::Prompt::SaveAttack { can_save: false },
+                        dont_ask: false,
+                    })
+                },
+                |a, _| a.dash.attacks.pending.is_some(),
+            ),
+            case(
+                "Intruder attack results",
+                Tab::Intruder,
+                |a, _| {
+                    a.intr.req = "GET /?p=§1§ HTTP/1.1\r\nHost: h.test\r\n\r\n".into();
+                    a.intr.target = "http://h.test".into();
+                    a.intr.x.run = Some(finished_run());
+                    a.intr.win.open = true;
+                },
+                // Closing it asks "Save attack?" first: the close was asked
+                // for once that question is up.
+                |a, _| a.intr.win.open && a.dash.attacks.pending.is_none(),
+            ),
+            case(
+                "Create Repeater tab group",
+                Tab::Repeater,
+                |a, _| {
+                    repeater_tab(a);
+                    let tab = a.shared.repeaters.lock()[0].id;
+                    a.repeater.groups.dialog = Some(crate::repeater_groups::GroupDialog {
+                        group: None,
+                        tab,
+                        name: String::new(),
+                        colour: 0,
+                    });
+                },
+                |a, _| a.repeater.groups.dialog.is_some(),
+            ),
+            case(
+                "Configure target details",
+                Tab::Repeater,
+                |a, _| {
+                    repeater_tab(a);
+                    super::repeater::open_target_dialog(a, false);
+                },
+                |a, _| a.repeater.target_dialog.is_some(),
+            ),
+            case(
+                "New WebSocket tab",
+                Tab::Repeater,
+                |a, _| {
+                    repeater_tab(a);
+                    a.rops.new_ws_url = Some("wss://".into());
+                },
+                |a, _| a.rops.new_ws_url.is_some(),
+            ),
+            case(
+                "Rename collection",
+                Tab::Organizer,
+                |a, _| a.org.rename_modal = Some(a.org.coll),
+                |a, _| a.org.rename_modal.is_some(),
+            ),
+            case(
+                "Share collection",
+                Tab::Organizer,
+                |a, _| {
+                    let id = a.shared.organizer().lock().add_collection("to share");
+                    a.org.share_modal = Some(id);
+                },
+                |a, _| a.org.share_modal.is_some(),
+            ),
+            case(
+                "Load extension",
+                Tab::Extensions,
+                |a, _| a.ext.add_open = true,
+                |a, _| a.ext.add_open,
+            ),
+            case(
+                "Compare result",
+                Tab::Comparer,
+                |a, _| {
+                    a.comparer.result = Some(crate::compare::compare(
+                        b"one two",
+                        b"one three",
+                        crate::compare::Unit::Words,
+                    ));
+                    a.comparer.window = Some((0, 1, false));
+                },
+                |a, _| a.comparer.window.is_some(),
+            ),
+        ];
+        #[cfg(feature = "agent")]
+        v.push(case(
+            "New agent task",
+            Tab::Dashboard,
+            |a, _| a.dash.new_agent_open = true,
+            |a, _| a.dash.new_agent_open,
+        ));
+        v
+    }
+
+    #[test]
+    fn escape_closes_every_dialog() {
+        let mut failed = Vec::new();
+        for c in cases() {
+            let mut app = new_app();
+            let ctx = egui::Context::default();
+            crate::theme::apply_current(&ctx);
+            app.tab = c.tab;
+            frame(&ctx, &mut app, vec![]);
+            (c.open)(&mut app, &ctx);
+            for _ in 0..3 {
+                frame(&ctx, &mut app, vec![]);
+            }
+            if !(c.is_open)(&app, &ctx) {
+                failed.push(format!("{}: did not open", c.name));
+                continue;
+            }
+            frame(&ctx, &mut app, escape());
+            frame(&ctx, &mut app, vec![]);
+            if (c.is_open)(&app, &ctx) {
+                failed.push(format!("{}: still open after Escape", c.name));
+            }
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    /// "Edit target" is drawn under a held message only: on its own here.
+    #[test]
+    fn escape_closes_the_intercept_target_dialog() {
+        let mut app = new_app();
+        let ctx = egui::Context::default();
+        app.icpt.target_open = true;
+        crate::dialog::testing::frame(&ctx, vec![], |ui| {
+            super::proxy::edit_target_window(&mut app, ui)
+        });
+        assert!(app.icpt.target_open);
+        crate::dialog::testing::frames_then_escape(&ctx, |ui| {
+            super::proxy::edit_target_window(&mut app, ui)
+        });
+        assert!(!app.icpt.target_open);
+    }
+
+    /// Two dialogs open: the first Escape closes the one in front, the
+    /// second the one under it.
+    #[test]
+    fn one_escape_closes_one_dialog() {
+        let mut app = new_app();
+        let ctx = egui::Context::default();
+        app.shell.settings_open = true;
+        frame(&ctx, &mut app, vec![]);
+        frame(&ctx, &mut app, vec![]);
+        // Opened later: in front of Settings, though drawn before it.
+        app.shell.event_log_open = true;
+        frame(&ctx, &mut app, vec![]);
+        frame(&ctx, &mut app, vec![]);
+        frame(&ctx, &mut app, escape());
+        assert!(app.shell.settings_open && !app.shell.event_log_open);
+        frame(&ctx, &mut app, escape());
+        assert!(!app.shell.settings_open);
+    }
+
+    /// The command palette is drawn over the windows: Escape closes it and
+    /// leaves the dialog under it open.
+    #[test]
+    fn escape_closes_the_palette_before_a_dialog() {
+        let mut app = new_app();
+        let ctx = egui::Context::default();
+        app.shell.settings_open = true;
+        app.shell.palette.open = true;
+        frame(&ctx, &mut app, vec![]);
+        frame(&ctx, &mut app, vec![]);
+        frame(&ctx, &mut app, escape());
+        assert!(!app.shell.palette.open);
+        assert!(
+            app.shell.settings_open,
+            "Settings stays for the next Escape"
+        );
+        frame(&ctx, &mut app, vec![]);
+        frame(&ctx, &mut app, escape());
+        assert!(!app.shell.settings_open);
+    }
+
+    /// Settings has no collapse triangle: a double click on its title bar,
+    /// which folds a collapsible window, leaves it as it is.
+    #[test]
+    fn settings_is_not_collapsible() {
+        let mut app = new_app();
+        let ctx = egui::Context::default();
+        app.shell.settings_open = true;
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        // The only window open: the top one.
+        let layer = ctx.top_layer_id().expect("the Settings window is shown");
+        let rect = ctx
+            .memory(|m| m.area_rect(layer.id))
+            .expect("the Settings window is laid out");
+        // Where the triangle of a collapsible window is, and the title bar.
+        let triangle = rect.left_top() + egui::vec2(14.0, 14.0);
+        let bar = rect.center_top() + egui::vec2(0.0, 14.0);
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for pos in [triangle, bar, bar] {
+            frame(&ctx, &mut app, vec![egui::Event::PointerMoved(pos)]);
+            frame(&ctx, &mut app, vec![press(pos, true)]);
+            frame(&ctx, &mut app, vec![press(pos, false)]);
+        }
+        frame(&ctx, &mut app, vec![]);
+        let state =
+            egui::collapsing_header::CollapsingState::load(&ctx, layer.id.with("collapsing"));
+        assert!(
+            state.is_none_or(|s| s.is_open()),
+            "Settings folded to its title bar"
+        );
+        assert!(app.shell.settings_open);
+    }
+}

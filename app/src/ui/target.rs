@@ -2,6 +2,7 @@
 // promoted to pub(crate) where siblings across the split need access.
 
 use super::*;
+use crate::dialog::WindowExt as _;
 
 /// Discover: WebProbe's own learning page (Burp's Discover tab slot). It
 /// scrolls, so the checklist and its buttons stay reachable in a short
@@ -854,11 +855,9 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
     audit_comment_dialog(app, ui.ctx());
     if app.dash.new_scan_open {
         let mut open = true;
-        egui::Window::new("New scan").default_pos(crate::theme::window_pos(ui.ctx()))
-            .open(&mut open)
-            .collapsible(false)
+        crate::dialog::window("New scan").default_pos(crate::theme::window_pos(ui.ctx()))
             .default_width(560.0)
-            .show(ui.ctx(), |ui| {
+            .show_dialog(ui.ctx(), &mut open, |ui| {
                 ui.label(RichText::new("Scan details").strong().size(14.0));
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -973,12 +972,10 @@ fn new_agent_dialog(app: &mut App, ui: &mut Ui) {
     }
     let mut open = true;
     let mut started = false;
-    egui::Window::new("New agent task")
+    crate::dialog::window("New agent task")
         .default_pos(crate::theme::window_pos(ui.ctx()))
-        .open(&mut open)
-        .collapsible(false)
         .default_width(560.0)
-        .show(ui.ctx(), |ui| {
+        .show_dialog(ui.ctx(), &mut open, |ui| {
             ui.label(RichText::new("Goal").size(12.5).color(theme::ink()));
             ui.add(
                 egui::TextEdit::multiline(&mut app.dash.new_agent_goal)
@@ -1806,12 +1803,10 @@ fn audit_comment_dialog(app: &mut App, ctx: &egui::Context) {
     };
     let mut open = true;
     let mut done = None;
-    egui::Window::new("Add comment")
+    let (_, enter) = crate::dialog::window("Add comment")
         .default_pos(crate::theme::window_pos(ctx))
-        .open(&mut open)
-        .collapsible(false)
         .resizable(false)
-        .show(ctx, |ui| {
+        .show_dialog_enter(ctx, &mut open, |ui| {
             ui.label(
                 RichText::new(format!("Comment for Audit log item {n}"))
                     .size(12.5)
@@ -1830,6 +1825,10 @@ fn audit_comment_dialog(app: &mut App, ctx: &egui::Context) {
                 }
             });
         });
+    // Enter with the keyboard outside the field: OK, the default button.
+    if enter && open && done.is_none() {
+        done = Some(true);
+    }
     match done {
         Some(true) => {
             crate::scan::audit_log_set_comment(&app.shared, n, &text);

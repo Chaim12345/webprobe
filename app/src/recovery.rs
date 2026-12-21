@@ -20,6 +20,7 @@
 
 pub(crate) use crate::project_io::temporary_project_path;
 
+use crate::dialog::WindowExt as _;
 use eframe::egui;
 
 use std::path::{Path, PathBuf};
@@ -191,11 +192,12 @@ pub fn prompt_window(app: &mut crate::App, ctx: &egui::Context) {
         return;
     };
     let mut choice = 0;
-    egui::Window::new("Restore project")
-        .collapsible(false)
+    // One of the three answers is needed: there is no close button and
+    // Escape does nothing.
+    crate::dialog::window("Restore project")
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .show(ctx, |ui| {
+        .show_required(ctx, |ui| {
             ui.label(egui::RichText::new("WebProbe did not shut down cleanly last time.").strong());
             ui.add_space(4.0);
             ui.label(format!(

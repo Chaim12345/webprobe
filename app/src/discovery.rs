@@ -19,6 +19,7 @@
 //! directory is first probed with random file and directory names; responses
 //! that look like those baselines are not reported.
 
+use crate::dialog::WindowExt as _;
 use eframe::egui;
 
 use std::sync::Arc;
@@ -226,13 +227,12 @@ pub fn discovery_window(app: &mut crate::App, ctx: &egui::Context) {
         app.eng.discovery.origin, app.eng.discovery.cfg.start_dir
     );
     let out_of_scope = !crate::net::in_scope(&app.shared, &target_url);
-    egui::Window::new(title).default_pos(crate::theme::window_pos(ctx))
+    crate::dialog::window(title).default_pos(crate::theme::window_pos(ctx))
         .id(egui::Id::unique("discover_content"))
-        .open(&mut open)
         .resizable(true)
         .default_width(720.0)
         .default_height(560.0)
-        .show(ctx, |ui| {
+        .show_dialog(ctx, &mut open, |ui| {
             let d = &mut app.eng.discovery;
             let running = d.run.as_ref().map(|r| !r.done.load(Ordering::SeqCst)).unwrap_or(false);
             ui.add_enabled_ui(!running, |ui| {

@@ -2,6 +2,7 @@
 //! menu's New / Open / Recent items (Burp's startup wizard: temporary
 //! project, new project on disk, open existing, recent list).
 
+use crate::dialog::WindowExt as _;
 use eframe::egui::{self, RichText, Ui};
 use webprobe_core::project_files;
 
@@ -392,12 +393,10 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
     } else {
         "Project"
     };
-    egui::Window::new(title)
-        .open(&mut shown)
-        .collapsible(false)
+    crate::dialog::window(title)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .show(ctx, |ui: &mut Ui| {
+        .show_dialog(ctx, &mut shown, |ui: &mut Ui| {
             ui.set_width(560.0);
             if app.proj.chooser.at_start {
                 ui.label(RichText::new("Current project").strong());

@@ -2,6 +2,7 @@
 // promoted to pub(crate) where siblings across the split need access.
 
 use super::*;
+use crate::dialog::WindowExt as _;
 
 /// The two-sided editor and the exact line diff live in `analysis_ui`; this only
 /// supplies the selected history entry for its "selected request/response" buttons.
@@ -257,11 +258,12 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                 "differences"
             }
         );
-        egui::Window::new(title.clone())
+        // A comparison's result, kept open beside the work: a floating
+        // panel.
+        crate::dialog::panel(title.clone())
             .default_pos(crate::theme::window_pos(ui.ctx()))
-            .open(&mut open)
             .default_size(egui::vec2(1000.0, 620.0))
-            .show(ui.ctx(), |ui| {
+            .show_panel(ui.ctx(), &mut open, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Key:").size(12.5));
                     for (name, col) in [
@@ -2129,12 +2131,10 @@ fn organizer_modals(app: &mut App, ctx: &egui::Context) {
         let mut open = true;
         let mut cancel = false;
         let mut done = false;
-        egui::Window::new("Rename collection")
+        let (_, enter) = crate::dialog::window("Rename collection")
             .default_pos(crate::theme::window_pos(ctx))
-            .open(&mut open)
-            .collapsible(false)
             .resizable(false)
-            .show(ctx, |ui| {
+            .show_dialog_enter(ctx, &mut open, |ui| {
                 ui.label(
                     RichText::new("Enter the new collection name.")
                         .size(12.5)
@@ -2166,6 +2166,13 @@ fn organizer_modals(app: &mut App, ctx: &egui::Context) {
                     done = true;
                 }
             });
+        // Enter with the keyboard outside the name field: Rename, the
+        // default button.
+        if enter && open && !cancel && !done {
+            let buf = app.org.rename_buf.clone();
+            app.shared.organizer().lock().rename_collection(id, &buf);
+            done = true;
+        }
         if !open || cancel || done {
             app.org.rename_modal = None;
         }
@@ -2230,12 +2237,10 @@ fn organizer_modals(app: &mut App, ctx: &egui::Context) {
             return;
         };
         let mut open = true;
-        egui::Window::new("Share collection")
+        crate::dialog::window("Share collection")
             .default_pos(crate::theme::window_pos(ctx))
-            .open(&mut open)
-            .collapsible(false)
             .default_size(egui::vec2(420.0, 320.0))
-            .show(ctx, |ui| {
+            .show_dialog(ctx, &mut open, |ui| {
                 ui.label(
                     RichText::new(SHARE_COLLECTION_NOTE)
                         .size(12.5)

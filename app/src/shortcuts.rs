@@ -943,6 +943,8 @@ pub fn palette_ui(
     if !palette.open {
         return None;
     }
+    // The palette is drawn over every window: Escape closes it, not them.
+    crate::dialog::claim_keys(ctx);
     let rows = shortcuts.palette_rows(&palette.query);
     palette.sel = palette.sel.min(rows.len().saturating_sub(1));
     let mut chosen = None;

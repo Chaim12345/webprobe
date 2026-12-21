@@ -4,6 +4,7 @@
 
 use eframe::egui::{self, RichText};
 
+use crate::dialog::WindowExt;
 use crate::theme;
 
 /// A guide: its title in the list, a line about it, and its text.
@@ -81,12 +82,10 @@ pub fn window(ctx: &egui::Context) {
         .data_mut(|d| d.get_temp(picked_id()))
         .unwrap_or(0)
         .min(GUIDES.len() - 1);
-    egui::Window::new("WebProbe documentation")
+    crate::dialog::window("WebProbe documentation")
         .default_pos(theme::window_pos(ctx))
         .default_size(egui::vec2(900.0, 560.0))
-        .open(&mut open)
-        .collapsible(false)
-        .show(ctx, |ui| {
+        .show_dialog(ctx, &mut open, |ui| {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(250.0);
@@ -125,9 +124,6 @@ pub fn window(ctx: &egui::Context) {
                     });
             });
         });
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && ctx.memory(|m| m.focused().is_none()) {
-        open = false;
-    }
     ctx.data_mut(|d| {
         d.insert_temp(open_id(), open);
         d.insert_temp(picked_id(), picked);

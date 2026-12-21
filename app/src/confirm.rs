@@ -60,10 +60,12 @@ impl Confirm {
 pub fn dialog(ctx: &egui::Context, c: &Confirm) -> Option<bool> {
     let mut open = true;
     let mut answer = None;
-    egui::Window::new(c.title.as_str())
+    // A confirmation always takes Enter and Escape, so it draws its own
+    // window and tells `dialog` about it: the windows under it then leave
+    // the keys alone.
+    let shown = crate::dialog::window(c.title.as_str())
         .default_pos(theme::window_pos(ctx))
         .open(&mut open)
-        .collapsible(false)
         .resizable(false)
         .show(ctx, |ui| {
             ui.label(
@@ -102,11 +104,19 @@ pub fn dialog(ctx: &egui::Context, c: &Confirm) -> Option<bool> {
             i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
         )
     });
-    if escape || !open {
-        return Some(false);
-    }
-    if enter {
-        return Some(true);
+    let answer = if escape || !open {
+        Some(false)
+    } else if enter {
+        Some(true)
+    } else {
+        answer
+    };
+    if let Some(layer) = shown.map(|r| r.response.layer_id) {
+        if answer.is_some() {
+            crate::dialog::forget(ctx, layer);
+        } else {
+            crate::dialog::track(ctx, layer);
+        }
     }
     answer
 }

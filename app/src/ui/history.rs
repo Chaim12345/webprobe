@@ -2,6 +2,7 @@
 // promoted to pub(crate) where siblings across the split need access.
 
 use super::*;
+use crate::dialog::WindowExt as _;
 
 /// The history view cache key: the filter, sort and Bambda versions, plus the
 /// scope only while "in scope only" is on (#914). The scope snapshot is the
@@ -152,7 +153,7 @@ pub(crate) fn csrf_poc_html(e: &net::HistEntry) -> String {
 pub(crate) fn history_menu_windows(app: &mut App, ctx: &egui::Context) {
     if let Some((title, url)) = app.hist.browser_url.clone() {
         let mut open = true;
-        egui::Window::new(title).default_pos(crate::theme::window_pos(ctx)).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+        crate::dialog::window(title).default_pos(crate::theme::window_pos(ctx)).resizable(false).show_dialog(ctx, &mut open, |ui| {
             ui.label("To show this item in your browser, copy the URL below and paste it into a browser that is configured to use WebProbe as its proxy.");
             if webprobe_core::net::incoming_request_edits(&app.shared).disable_web_interface {
                 ui.colored_label(
@@ -178,11 +179,10 @@ pub(crate) fn history_menu_windows(app: &mut App, ctx: &egui::Context) {
     }
     if let Some(html) = app.hist.csrf_poc.clone() {
         let mut open = true;
-        egui::Window::new("CSRF PoC generator")
+        crate::dialog::window("CSRF PoC generator")
             .default_pos(crate::theme::window_pos(ctx))
-            .open(&mut open)
             .default_size(egui::vec2(640.0, 420.0))
-            .show(ctx, |ui| {
+            .show_dialog(ctx, &mut open, |ui| {
                 ui.label(RichText::new("CSRF HTML:").strong());
                 let mut h = html.clone();
                 ui.add(
@@ -206,7 +206,9 @@ pub(crate) fn history_menu_windows(app: &mut App, ctx: &egui::Context) {
     }
     if app.hist.window_open {
         let mut open = true;
-        egui::Window::new("HTTP history").default_pos(crate::theme::window_pos(ctx)).open(&mut open).default_size(egui::vec2(900.0, 420.0)).show(ctx, |ui| {
+        // The history in its own window, kept open beside the work: a
+        // floating panel.
+        crate::dialog::panel("HTTP history").default_pos(crate::theme::window_pos(ctx)).default_size(egui::vec2(900.0, 420.0)).show_panel(ctx, &mut open, |ui| {
             ui.add(egui::TextEdit::singleline(&mut app.hist.window_filter).hint_text("Search").desired_width(260.0));
             let q = app.hist.window_filter.to_ascii_lowercase();
             // Rebuilt only when the history or the filter changes: filtering
