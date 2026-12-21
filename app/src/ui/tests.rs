@@ -1173,11 +1173,15 @@ mod logger_menu_tests {
             "visible before scrolling: {:?}",
             button_y(&texts)
         );
-        // Wheel down over the page: the action comes into view.
-        for _ in 0..6 {
+        // Wheel down over the page until the action comes into view (it
+        // is not the last thing on the page, so stop when it shows).
+        for _ in 0..24 {
+            if button_y(&texts).is_some_and(|y| y < 400.0) {
+                break;
+            }
             let wheel = egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
-                delta: egui::vec2(0.0, -200.0),
+                delta: egui::vec2(0.0, -60.0),
                 modifiers: egui::Modifiers::NONE,
                 phase: egui::TouchPhase::Move,
                 source: egui::MouseWheelSource::Unknown,

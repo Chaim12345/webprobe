@@ -27,6 +27,7 @@ mod api_workbench_ui;
 mod dash_view;
 mod event_log_view;
 use dash_view::DashView;
+mod help_guides;
 mod hist_view;
 use hist_view::HistView;
 mod target_view;

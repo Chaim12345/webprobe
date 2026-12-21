@@ -49,7 +49,12 @@ fn discover_body(app: &mut App, ui: &mut Ui) {
                 (
                     theme::icon::BOOK_OPEN,
                     "Documentation",
-                    "Burp Suite desktop documentation (opens the browser)",
+                    "WebProbe's own guides: customizing, headless runs, team server",
+                ),
+                (
+                    theme::icon::BOOK_OPEN,
+                    "Burp Suite documentation",
+                    "For the tools WebProbe shares with Burp (opens the browser)",
                 ),
                 (
                     theme::icon::KEYBOARD,
@@ -79,14 +84,15 @@ fn discover_body(app: &mut App, ui: &mut Ui) {
         },
     );
     match picked {
-        Some(0) => ui.ctx().open_url(egui::OpenUrl::new_tab(
+        Some(0) => crate::help_guides::open(ui.ctx(), 0),
+        Some(1) => ui.ctx().open_url(egui::OpenUrl::new_tab(
             "https://portswigger.net/burp/documentation/desktop",
         )),
-        Some(1) => {
+        Some(2) => {
             app.shell.settings_help = crate::ui::SettingsPane::Hotkeys;
             app.shell.settings_open = true;
         }
-        Some(2) => {
+        Some(3) => {
             app.shell.palette.open = true;
             app.shell.palette.query.clear();
             app.shell.palette.sel = 0;
@@ -2478,7 +2484,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                             });
                         } else {
                             let id = ui.make_persistent_id(("site", origin, &full));
-                            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, depth == 0)
+                            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
                                 .show_header(ui, |ui| {
                                     let r = ui.selectable_label(sel, text);
                                     dot(ui);
