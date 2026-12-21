@@ -916,7 +916,9 @@ pub fn tls_negotiation(app: &mut App, ui: &mut Ui) {
     );
     hint(
         ui,
-        "How WebProbe negotiates TLS with destination servers. This build speaks TLS 1.3 and          1.2 with the ciphers listed; older protocols and other ciphers cannot be enabled.          Changes apply to new connections.",
+        "How WebProbe negotiates TLS with destination servers. This build speaks TLS 1.3 and 1.2 \
+         with the ciphers listed. Servers that speak only TLS 1.0 or 1.1, or only old cipher \
+         suites, go on the legacy list below. Changes apply to new connections.",
     );
     let before = webprobe_core::net::tls_negotiation(&app.shared);
     let mut now = before.clone();
@@ -995,6 +997,41 @@ pub fn tls_negotiation(app: &mut App, ui: &mut Ui) {
                 .color(theme::issue_colour("Medium")),
         );
     }
+    // #1709: hosts reached through the legacy connector.
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new("Legacy TLS hosts")
+            .size(12.5)
+            .color(theme::ink_dim()),
+    );
+    hint(
+        ui,
+        if webprobe_core::net::legacy_tls::AVAILABLE {
+            "One host per line (exact, or *.example.com). Requests to these hosts use TLS 1.0 to \
+             1.2 with old cipher suites allowed, over HTTP/1.1, and the server's certificate is \
+             not checked. WebSockets and HTTP/2 to these hosts are not covered."
+        } else {
+            "This build cannot speak TLS 1.0 or 1.1: it was built without the legacy-tls feature. \
+             Hosts listed here are kept with the project and refused until a build has it."
+        },
+    );
+    let hosts_id = egui::Id::unique("legacy_tls_hosts_text");
+    let listed = now.legacy_tls_hosts.join("\n");
+    // The text as typed is kept while it still means the same list, so a
+    // trailing new line is not eaten while the next host is typed.
+    let mut text: String = ui
+        .data_mut(|d| d.get_temp::<String>(hosts_id))
+        .filter(|t| legacy_host_lines(t) == now.legacy_tls_hosts)
+        .unwrap_or(listed);
+    ui.add(
+        egui::TextEdit::multiline(&mut text)
+            .desired_rows(3)
+            .desired_width(320.0)
+            .hint_text("old-appliance.example\n*.plant.example")
+            .font(egui::TextStyle::Monospace),
+    );
+    now.legacy_tls_hosts = legacy_host_lines(&text);
+    ui.data_mut(|d| d.insert_temp(hosts_id, text));
     if now != before
         && let Err(e) = webprobe_core::net::set_tls_negotiation(&app.shared, now)
     {
@@ -1003,6 +1040,15 @@ pub fn tls_negotiation(app: &mut App, ui: &mut Ui) {
             format!("TLS negotiation not changed: {e}"),
         );
     }
+}
+
+/// The hosts in the legacy TLS box: one per line, blanks dropped.
+pub fn legacy_host_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// Settings > Network > Connections > Platform authentication: the
@@ -4285,4 +4331,16 @@ pub(crate) fn move_rule_key_to_key_store(
     rule.key_keychain = reference;
     rule.key_path.clear();
     Ok(())
+}
+
+#[cfg(test)]
+mod legacy_tls_host_tests {
+    #[test]
+    fn the_box_is_one_host_per_line_without_blanks() {
+        assert_eq!(
+            super::legacy_host_lines(" old.test \n\n*.plant.example\n"),
+            ["old.test", "*.plant.example"]
+        );
+        assert!(super::legacy_host_lines("\n  \n").is_empty());
+    }
 }

@@ -705,6 +705,11 @@ pub struct TlsNegotiation {
     pub tls_negotiation_behavior: String,
     /// Verify the server's certificate chain, name and validity.
     pub enforce_upstream_trust: bool,
+    /// #1709: hosts (exact, or `*.example.com`) reached through the legacy
+    /// connector, which speaks TLS 1.0 to 1.2 with old cipher suites. Not
+    /// one of Burp's keys, so it is left out of the JSON while empty.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub legacy_tls_hosts: Vec<String>,
 }
 
 impl Default for TlsNegotiation {
@@ -716,6 +721,7 @@ impl Default for TlsNegotiation {
             enabled_protocols: Vec::new(),
             tls_negotiation_behavior: all_supported(),
             enforce_upstream_trust: false,
+            legacy_tls_hosts: Vec::new(),
         }
     }
 }
@@ -733,6 +739,24 @@ fn java_suite_name(suite: &rustls::SupportedCipherSuite) -> String {
 impl TlsNegotiation {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// `host` is on the legacy TLS list: the same name, or under a
+    /// `*.example.com` entry. Case does not matter.
+    pub fn legacy_host(&self, host: &str) -> bool {
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        self.legacy_tls_hosts.iter().any(|entry| {
+            let entry = entry.trim().trim_end_matches('.').to_ascii_lowercase();
+            match entry.strip_prefix("*.") {
+                Some(suffix) => {
+                    !suffix.is_empty()
+                        && host.len() > suffix.len() + 1
+                        && host.ends_with(suffix)
+                        && host.as_bytes()[host.len() - suffix.len() - 1] == b'.'
+                }
+                None => !entry.is_empty() && entry == host,
+            }
+        })
     }
 
     /// The custom protocol and cipher lists are in force.

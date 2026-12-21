@@ -848,6 +848,9 @@ fn startup_settings_pane(value: &str) -> ui::SettingsPane {
         "hotkeys" => ui::SettingsPane::Hotkeys,
         "library" => ui::SettingsPane::ConfigurationLibrary,
         "suite" => ui::SettingsPane::Suite,
+        "network" => ui::SettingsPane::Network,
+        "sessions" => ui::SettingsPane::Sessions,
+        "proxy" => ui::SettingsPane::Proxy,
         _ => ui::SettingsPane::Appearance,
     }
 }
