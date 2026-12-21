@@ -415,6 +415,7 @@ mod suite {
             listener_port: 0,
             ip: String::new(),
             diffs: 0,
+            source: Default::default(),
             timing: None,
         }
     }
@@ -567,7 +568,7 @@ mod suite {
     fn history_sorts_by_the_bambda_custom_column() {
         let history: Vec<_> = (1..=3).map(|id| entry(id, "example.test")).collect();
         let mut state = TableState::new();
-        state.sort_col = 18; // the custom column is appended after the 18 built-in ones
+        state.sort_col = 19; // the custom column is appended after the 19 built-in ones
         state.sort_asc = true;
         let custom = |e: &crate::net::HistEntry| match e.id {
             1 => "c".to_string(),
@@ -4293,4 +4294,23 @@ mod logger_filter_strip {
         };
         assert_eq!(logger_view_summary(&q), "Status 5xx");
     }
+}
+
+/// #1666: the Source column (18, after "Diff count") sorts by the source's
+/// name; the Bambda custom column keeps the last place after it.
+#[test]
+fn history_source_column_sorts_by_the_source_name() {
+    let row = |source: net::HistSource| net::HistEntry {
+        source,
+        ..Default::default()
+    };
+    let key = |source| history_sort_key(&row(source), 18, None);
+    assert_eq!(key(net::HistSource::Proxy), "Proxy");
+    assert_eq!(key(net::HistSource::Scanner), "Scanner");
+    assert_eq!(key(net::HistSource::Crawler), "Crawler");
+    let custom = |_: &net::HistEntry| "custom".to_string();
+    assert_eq!(
+        history_sort_key(&row(net::HistSource::Scanner), 19, Some(&custom)),
+        "custom"
+    );
 }

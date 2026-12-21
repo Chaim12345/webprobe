@@ -37,6 +37,13 @@
 //!         (blank lines and # comments skipped), as the Scope tab's Load
 //!         does (#953). Advanced scope control is then on for the run.
 //!
+//!         --scanner-history on|off (proxy and scan): whether the requests
+//!         the Scanner and its crawl send are also listed in HTTP history,
+//!         each with its source ("scanner" or "crawler"). Without the
+//!         option the opened project's setting applies; it is on in a new
+//!         project. The setting in force is saved with --project. In proxy
+//!         mode only proxied exchanges are printed either way.
+//!
 //!         --export-ca DIR (proxy and scan): write the CA certificate as
 //!         webprobe-ca.pem and webprobe-ca.der into DIR before the run, as
 //!         Discover and Proxy settings do (#1038).
@@ -128,7 +135,7 @@ use webprobe_core::decoder_ops;
 use webprobe_core::{burp_config, net, project, rest_api, scan, scan_config, scan_library};
 use webprobe_report::report;
 
-const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--keep-alive] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--stored-dom] [--reset-mailbox URL] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--keep-alive] scan [URL...] [--request FILE]... [--https] [--api-definition FILE]... [--api-base URL] [--api-workspace FILE] [--api-env FILE]... [--api-var NAME=VALUE]... [--api-var-env NAME=ENVVAR]... [--api-list] [--api-fail-on-test] [--burp-items FILE]... [--static-js] [--static-js-seconds N] [--stored-dom] [--reset-mailbox URL] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--extra-checks] [--disable-check ID[,ID...]]... [--list-checks] [--parallel-timing] [--discover-content] [--discover-params] [--extended-crawl] [--crawl-engine auto|chromium|obscura|lightpanda] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]... [--report FILE.html|FILE.xml|FILE.sarif] [--junit FILE] [--check-stats FILE.json] [--fail-on high|medium|low|info] [--baseline PROJECT] [--diff-report FILE.html] [--project FILE]\n  webprobe-headless [--config-file FILE]... discover URL [--wordlist FILE]... [--dir-wordlist FILE]... [--extensions LIST] [--threads N] [--depth N] [--no-recurse] [--files-only | --dirs-only] [--no-variants] [--max-requests N (0 = none, the default)] [--rate-limit N/s] [--time-limit SECONDS] [--head] [--no-extract-links] [--one-request-per-word] [--match-status LIST] [--hide-status LIST] [--hide-length LIST] [--json] [--client-cert ...]... [--export-ca DIR]\n  webprobe-headless [--config-file FILE]... params (URL | --request FILE [--https]) [--location query|body|json|header] [--wordlist FILE]... [--batch N] [--threads N] [--max-requests N] [--no-cache-buster] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... ports HOST|URL [--ports LIST|top|top100|all] [--concurrency N] [--timeout-ms N] [--no-identify] [--json | --urls] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... vhosts URL [--domain DOMAIN] [--wordlist FILE]... [--threads N] [--max-requests N] [--hide-status LIST] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... tech URL... [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... jsrecon URL... [--no-scripts] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... fuzz (-u URL | --request FILE [--https]) -w FILE... [-X METHOD] [-H 'Name: value']... [-d DATA] [-t N] [--rate N] [--max-requests N] [--mc LIST] [--fc LIST] [--fs LIST] [--fw LIST] [--fl LIST] [--mr REGEX] [--fr REGEX] [--ac] [--json]   (FUZZ marks the spots)\n  webprobe-headless [--config-file FILE]... bypass URL [-H 'Name: value']... [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... subdomains DOMAIN [--wordlist FILE]... [--threads N] [--no-probe] [--no-resolve] [--alive] [--json]   (sends DOMAIN to Cert Spotter and crt.sh)\n  webprobe-headless [--config-file FILE]... recon DOMAIN|URL [--no-subdomains] [--discover] [--max-hosts N] [--discover-max-requests N] [--threads N] [--json] [--client-cert ...]...   (a domain is sent to Cert Spotter and crt.sh)\n  webprobe-headless tools [--api URL [--key KEY | --key-env NAME]]\n  webprobe-headless tool NAME [JSON] [--origins URL]... [--project NAME] [--api URL [--key KEY | --key-env NAME]]\n  webprobe-headless api [--port N] [--key KEY | --key-env NAME] [--insecure] [--proxy-port N] [--project FILE] [--allow-extension-load]\n  webprobe-headless openapi [--server URL]\n  webprobe-headless mcp [--allow-extension-load]\n  webprobe-headless --version | --help";
+const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--keep-alive] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--stored-dom] [--reset-mailbox URL] [--scan-concurrency N] [--scanner-history on|off] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--keep-alive] scan [URL...] [--request FILE]... [--https] [--api-definition FILE]... [--api-base URL] [--api-workspace FILE] [--api-env FILE]... [--api-var NAME=VALUE]... [--api-var-env NAME=ENVVAR]... [--api-list] [--api-fail-on-test] [--burp-items FILE]... [--static-js] [--static-js-seconds N] [--stored-dom] [--reset-mailbox URL] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--extra-checks] [--disable-check ID[,ID...]]... [--list-checks] [--parallel-timing] [--discover-content] [--discover-params] [--extended-crawl] [--crawl-engine auto|chromium|obscura|lightpanda] [--scan-concurrency N] [--scanner-history on|off] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]... [--report FILE.html|FILE.xml|FILE.sarif] [--junit FILE] [--check-stats FILE.json] [--fail-on high|medium|low|info] [--baseline PROJECT] [--diff-report FILE.html] [--project FILE]\n  webprobe-headless [--config-file FILE]... discover URL [--wordlist FILE]... [--dir-wordlist FILE]... [--extensions LIST] [--threads N] [--depth N] [--no-recurse] [--files-only | --dirs-only] [--no-variants] [--max-requests N (0 = none, the default)] [--rate-limit N/s] [--time-limit SECONDS] [--head] [--no-extract-links] [--one-request-per-word] [--match-status LIST] [--hide-status LIST] [--hide-length LIST] [--json] [--client-cert ...]... [--export-ca DIR]\n  webprobe-headless [--config-file FILE]... params (URL | --request FILE [--https]) [--location query|body|json|header] [--wordlist FILE]... [--batch N] [--threads N] [--max-requests N] [--no-cache-buster] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... ports HOST|URL [--ports LIST|top|top100|all] [--concurrency N] [--timeout-ms N] [--no-identify] [--json | --urls] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... vhosts URL [--domain DOMAIN] [--wordlist FILE]... [--threads N] [--max-requests N] [--hide-status LIST] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... tech URL... [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... jsrecon URL... [--no-scripts] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... fuzz (-u URL | --request FILE [--https]) -w FILE... [-X METHOD] [-H 'Name: value']... [-d DATA] [-t N] [--rate N] [--max-requests N] [--mc LIST] [--fc LIST] [--fs LIST] [--fw LIST] [--fl LIST] [--mr REGEX] [--fr REGEX] [--ac] [--json]   (FUZZ marks the spots)\n  webprobe-headless [--config-file FILE]... bypass URL [-H 'Name: value']... [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... subdomains DOMAIN [--wordlist FILE]... [--threads N] [--no-probe] [--no-resolve] [--alive] [--json]   (sends DOMAIN to Cert Spotter and crt.sh)\n  webprobe-headless [--config-file FILE]... recon DOMAIN|URL [--no-subdomains] [--discover] [--max-hosts N] [--discover-max-requests N] [--threads N] [--json] [--client-cert ...]...   (a domain is sent to Cert Spotter and crt.sh)\n  webprobe-headless tools [--api URL [--key KEY | --key-env NAME]]\n  webprobe-headless tool NAME [JSON] [--origins URL]... [--project NAME] [--api URL [--key KEY | --key-env NAME]]\n  webprobe-headless api [--port N] [--key KEY | --key-env NAME] [--insecure] [--proxy-port N] [--project FILE] [--allow-extension-load]\n  webprobe-headless openapi [--server URL]\n  webprobe-headless mcp [--allow-extension-load]\n  webprobe-headless --version | --help";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");
@@ -447,6 +454,26 @@ fn take_scan_concurrency(args: &mut Vec<String>) -> Option<usize> {
     match value.parse::<usize>() {
         Ok(n) if (1..=net::MAX_SCAN_CONCURRENCY).contains(&n) => Some(n),
         _ => usage_because("--scan-concurrency takes a number from 1 to 999"),
+    }
+}
+
+/// `--scanner-history on|off` (#1666): whether the Scanner's and its crawl's
+/// requests are also listed in HTTP history for this run. Absent, the
+/// opened project's setting applies (on for a new one).
+fn take_scanner_history(args: &mut Vec<String>) -> Option<bool> {
+    match take_opt(args, "--scanner-history")?.as_str() {
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => usage_because("--scanner-history takes on or off"),
+    }
+}
+
+/// Put `--scanner-history` in force, over the project's setting.
+fn apply_scanner_history(shared: &net::Shared, choice: Option<bool>) {
+    if let Some(on) = choice {
+        let mut edits = net::incoming_request_edits(shared);
+        edits.tool_requests_in_history = on;
+        net::set_incoming_request_edits(shared, edits);
     }
 }
 
@@ -1205,6 +1232,7 @@ fn proxy(mut args: Vec<String>) {
     let bambda_column = take_opt(&mut args, "--bambda-column");
     let bambda_check_file = take_opt(&mut args, "--bambda-check");
     let scan_concurrency = take_scan_concurrency(&mut args);
+    let scanner_history = take_scanner_history(&mut args);
     let static_js = take_static_js(&mut args);
     let client_certs = take_client_certs(&mut args);
     let export_ca_dir = take_opt(&mut args, "--export-ca");
@@ -1268,6 +1296,7 @@ fn proxy(mut args: Vec<String>) {
     static_js.apply(&shared);
     webprobe_core::scan_config::apply_http_options(&shared, &http);
     apply_config_message_options(&shared, &flags);
+    apply_scanner_history(&shared, scanner_history);
     // A --config-file's target.scope replaces the project's scope.
     if let Some(scope) = config_scope.clone() {
         *shared.scope.lock() = scope;
@@ -1383,11 +1412,15 @@ fn proxy(mut args: Vec<String>) {
             // busy proxy slower the longer it ran. Rows removed meanwhile
             // (nothing in a headless run does that) are not printed twice.
             let (rows, total, last_id, resynced) = shared.history.rows_since(printed, printed_id);
-            let fresh: Vec<_> = if resynced {
+            let mut fresh: Vec<_> = if resynced {
                 rows.into_iter().skip(printed).collect()
             } else {
                 rows
             };
+            // #1666: the lines are the proxied exchanges, and the custom
+            // passive check runs on them; a Scanner or crawl request that
+            // is also listed in history is neither printed nor checked.
+            fresh.retain(|row| row.source.is_proxy());
             (printed, printed_id) = (total, last_id);
             for row in printer.render(&fresh) {
                 println!("{row}");
@@ -1688,6 +1721,7 @@ fn scan_urls(mut args: Vec<String>) {
         .unwrap_or(10);
     let bambda_check_file = take_opt(&mut args, "--bambda-check");
     let scan_concurrency = take_scan_concurrency(&mut args);
+    let scanner_history = take_scanner_history(&mut args);
     // AR-02: keep the scan as a project the desktop app can open.
     let project_file = take_opt(&mut args, "--project");
     // S-04: static JavaScript analysis (off unless asked for).
@@ -1898,6 +1932,7 @@ fn scan_urls(mut args: Vec<String>) {
     // too, not only in proxy mode.
     webprobe_core::scan_config::apply_http_options(&shared, &http);
     apply_config_message_options(&shared, &flags);
+    apply_scanner_history(&shared, scanner_history);
     // A --config-file's target.scope replaces the project's scope.
     if let Some(scope) = config_scope.clone() {
         *shared.scope.lock() = scope;
@@ -2016,7 +2051,9 @@ fn scan_urls(mut args: Vec<String>) {
     shared.scan.wait_idle(None);
     // S-03: the custom passive check sees every exchange the scan recorded.
     if let Some(check) = BambdaPrint::load(bambda_check_file.as_deref(), Kind::PassiveCheck) {
-        let mut seen = shared.history.snapshot();
+        // The proxied rows of an opened project and the scan's items; not
+        // the scan's own requests listed in history (#1666).
+        let mut seen = shared.history.proxied_snapshot();
         seen.extend(shared.crawl.items.snapshot());
         bambda_check(&shared, &check, &seen);
     }
@@ -2089,7 +2126,7 @@ fn scan_urls(mut args: Vec<String>) {
             ..Default::default()
         };
         let mut known: Vec<net::HistEntry> = shared.crawl.items.snapshot();
-        known.extend(shared.history.snapshot().iter().cloned());
+        known.extend(shared.history.proxied_snapshot());
         let chosen = report::select_issues(&issues, &options);
         let kb = report::KnowledgeBase::discover_checked().unwrap_or_else(|missing| {
             eprintln!("{missing}");
@@ -2129,7 +2166,7 @@ fn scan_urls(mut args: Vec<String>) {
         // A fresh selection with default options: JUnit has no per-format
         // choices, and --report's options stay its own.
         let mut known: Vec<net::HistEntry> = shared.crawl.items.snapshot();
-        known.extend(shared.history.snapshot().iter().cloned());
+        known.extend(shared.history.proxied_snapshot());
         let chosen = report::select_issues(&issues, &report::ReportOptions::default());
         let kb = report::KnowledgeBase::discover_checked().unwrap_or_else(|missing| {
             eprintln!("{missing}");

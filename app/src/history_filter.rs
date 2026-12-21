@@ -40,6 +40,10 @@ pub struct HistoryFilter {
     /// by_request_type
     pub hide_without_response: bool,
     pub only_parameterized: bool,
+    /// #1666: which sources' rows are shown, in the order of
+    /// [`net::HistSource::ALL`] (all of them by default). A row whose
+    /// source this build does not know is always shown.
+    pub show_sources: [bool; net::HistSource::ALL.len()],
     /// The settings popup is open.
     pub open: bool,
 }
@@ -71,6 +75,7 @@ impl Default for HistoryFilter {
             hide_items: DEFAULT_HIDE_EXT.to_string(),
             hide_without_response: false,
             only_parameterized: false,
+            show_sources: [true; net::HistSource::ALL.len()],
             open: false,
         }
     }
@@ -191,6 +196,15 @@ impl HistoryFilter {
         if self.only_parameterized {
             parts.push("showing only parameterized requests".to_string());
         }
+        let sources: Vec<&str> = net::HistSource::ALL
+            .iter()
+            .zip(self.show_sources.iter())
+            .filter(|(_, on)| !**on)
+            .map(|(s, _)| s.label())
+            .collect();
+        if !sources.is_empty() {
+            parts.push(format!("hiding {} requests", sources.join(", ")));
+        }
         if !self.text.trim().is_empty() {
             parts.push(format!("matching \"{}\"", self.text.trim()));
         }
@@ -254,13 +268,24 @@ impl HistoryFilter {
         if self.only_parameterized && !entry.params {
             return false;
         }
+        if !self.shows_source(entry.source) {
+            return false;
+        }
         true
+    }
+
+    /// Whether rows from `source` pass the "Filter by source" boxes.
+    pub fn shows_source(&self, source: net::HistSource) -> bool {
+        net::HistSource::ALL
+            .iter()
+            .position(|s| *s == source)
+            .is_none_or(|i| self.show_sources[i])
     }
 
     /// A stable key over every input, for the view cache.
     pub fn key(&self) -> String {
         format!(
-            "{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{:?}",
+            "{}|{}|{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}|{:?}|{:?}",
             self.text.trim(),
             self.regex,
             self.method.trim(),
@@ -283,6 +308,7 @@ impl HistoryFilter {
             self.hide_without_response,
             self.only_parameterized,
             self.show_status,
+            self.show_sources,
         )
     }
 
@@ -607,6 +633,11 @@ impl HistoryFilter {
                 {
                     ui.checkbox(&mut self.show_status[i], *l);
                 }
+                ui.add_space(8.0);
+                ui.label(RichText::new("Filter by source").strong());
+                for (i, source) in net::HistSource::ALL.iter().enumerate() {
+                    ui.checkbox(&mut self.show_sources[i], source.label());
+                }
             });
             ui.add_space(16.0);
             ui.vertical(|ui| {
@@ -786,6 +817,7 @@ mod tests {
             cookies: String::new(),
             ip: String::new(),
             diffs: 0,
+            source: Default::default(),
             listener_port: 0,
         }
     }
@@ -1020,6 +1052,59 @@ mod tests {
         assert!(!f.explains_empty(Some(&marker), 0, 0));
         // The filter is off: the scope is not an input.
         assert!(!HistoryFilter::default().explains_empty(Some(&marker), 0, 5));
+    }
+
+    /// #1666: every source is shown by default; a cleared source box
+    /// hides that tool's rows, "Show all" brings them back, and with the
+    /// filter switched off the boxes do nothing.
+    #[test]
+    fn the_source_boxes_filter_rows_by_the_tool_they_came_from() {
+        use crate::net::HistSource;
+        let sh = shared();
+        let row = |source: HistSource| {
+            let mut e = entry("GET", "a", "/", "200", Some("text/html"));
+            e.source = source;
+            e
+        };
+        let all = [HistSource::Proxy, HistSource::Scanner, HistSource::Crawler];
+        let shown = |f: &HistoryFilter| -> Vec<HistSource> {
+            all.iter()
+                .copied()
+                .filter(|s| f.matches(&row(*s), &sh))
+                .collect()
+        };
+        let mut f = HistoryFilter::default();
+        assert_eq!(f.show_sources, [true; 3]);
+        assert_eq!(shown(&f), all, "the default shows every source");
+        let default_key = f.key();
+        let default_summary = f.summary();
+
+        // Hide the Scanner's rows (the boxes follow HistSource::ALL).
+        f.show_sources[1] = false;
+        assert_eq!(shown(&f), [HistSource::Proxy, HistSource::Crawler]);
+        assert_ne!(f.key(), default_key, "the view cache sees the change");
+        assert!(
+            f.summary().ends_with("hiding Scanner requests"),
+            "{}",
+            f.summary()
+        );
+        // Only the Scanner's.
+        f.show_sources = [false, true, false];
+        assert_eq!(shown(&f), [HistSource::Scanner]);
+        // A source this build does not know has no box and stays shown.
+        assert!(f.matches(&row(HistSource::Other), &sh));
+        // The compiled filter the table uses agrees.
+        let compiled = f.compile(None);
+        assert!(compiled.matches(&row(HistSource::Scanner)));
+        assert!(!compiled.matches(&row(HistSource::Proxy)));
+        // Filter off: every row.
+        f.enabled = false;
+        assert_eq!(shown(&f), all);
+        f.enabled = true;
+        f.show_all();
+        assert_eq!(f.show_sources, [true; 3]);
+        assert_eq!(shown(&f), all);
+        assert_eq!(HistoryFilter::default().summary(), default_summary);
     }
 
     #[test]
@@ -1542,10 +1627,12 @@ mod tests {
             hide_items: "tmp".into(),
             hide_without_response: true,
             only_parameterized: true,
+            show_sources: [false, true, false],
             open: true,
         };
 
         filter.show_all();
+        assert_eq!(filter.show_sources, [true; 3]);
 
         assert_eq!(filter.summary(), "Showing all items");
         assert!(

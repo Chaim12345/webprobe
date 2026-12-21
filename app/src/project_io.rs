@@ -1695,6 +1695,12 @@ fn history_filter_to_project(
         hide_items: f.hide_items.clone(),
         hide_without_response: f.hide_without_response,
         only_parameterized: f.only_parameterized,
+        hidden_sources: net::HistSource::ALL
+            .iter()
+            .zip(f.show_sources.iter())
+            .filter(|(_, on)| !**on)
+            .map(|(s, _)| s.key().to_string())
+            .collect(),
     }
 }
 
@@ -1722,6 +1728,12 @@ fn apply_history_filter(
     f.hide_items = p.hide_items.clone();
     f.hide_without_response = p.hide_without_response;
     f.only_parameterized = p.only_parameterized;
+    for (i, source) in net::HistSource::ALL.iter().enumerate() {
+        f.show_sources[i] = !p
+            .hidden_sources
+            .iter()
+            .any(|name| net::HistSource::parse(name) == Some(*source));
+    }
 }
 
 /// The comparison window is derived: the saved choice is which items, which

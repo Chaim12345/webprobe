@@ -266,6 +266,9 @@ pub struct ProjectHistory {
     /// When the request was sent and how long the response took (Burp's
     /// `timingData()`); None for items saved before it was recorded.
     pub timing: Option<webprobe_support::hist::Timing>,
+    /// The tool the item came from (#1666). Written only when it is not
+    /// the proxy; a file without it loads as the proxy's.
+    pub source: webprobe_support::hist::HistSource,
 }
 
 /// The file form of [`ProjectHistory`] (unchanged since version 2):
@@ -312,6 +315,8 @@ struct HistoryOut<'a> {
     start_response_ns: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     end_response_ns: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<&'static str>,
 }
 
 #[derive(Deserialize)]
@@ -356,6 +361,8 @@ struct HistoryIn {
     start_response_ns: Option<u64>,
     #[serde(default)]
     end_response_ns: Option<u64>,
+    #[serde(default)]
+    source: Option<String>,
 }
 
 fn is_zero_port(p: &u16) -> bool {
@@ -427,6 +434,7 @@ impl Serialize for ProjectHistory {
             time_sent_ms: self.timing.map(|t| t.sent_ms),
             start_response_ns: self.timing.and_then(|t| t.start_nanos),
             end_response_ns: self.timing.and_then(|t| t.end_nanos),
+            source: (!self.source.is_proxy()).then(|| self.source.key()),
         }
         .serialize(s)
     }
@@ -475,6 +483,7 @@ impl<'de> Deserialize<'de> for ProjectHistory {
                     start_nanos: h.start_response_ns,
                     end_nanos: h.end_response_ns,
                 }),
+            source: webprobe_support::hist::HistSource::from_saved(h.source.as_deref()),
         })
     }
 }
@@ -2578,6 +2587,11 @@ pub struct ProjectHistoryFilter {
     pub hide_without_response: bool,
     #[serde(default)]
     pub only_parameterized: bool,
+    /// #1666: the sources whose rows the filter hides, by their names
+    /// ("proxy", "scanner", "crawler"); none by default, so a project
+    /// saved before sources existed shows every row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hidden_sources: Vec<String>,
 }
 
 impl Default for ProjectHistoryFilter {
@@ -2603,6 +2617,7 @@ impl Default for ProjectHistoryFilter {
             hide_items: default_hide_items(),
             hide_without_response: false,
             only_parameterized: false,
+            hidden_sources: Vec::new(),
         }
     }
 }
@@ -3114,6 +3129,7 @@ impl ProjectHistory {
             original_request: e.orig_req.clone(),
             original_response: e.orig_resp.clone(),
             timing: e.timing,
+            source: e.source,
         }
     }
 
@@ -3140,6 +3156,7 @@ impl ProjectHistory {
             orig_req: self.original_request.clone(),
             orig_resp: self.original_response.clone(),
             timing: self.timing,
+            source: self.source,
             ..Default::default()
         };
         let (params, extension, title, cookies) = crate::net::derive_history_fields(&e);
@@ -3745,6 +3762,11 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
     out.platform_authentication = (auth != Default::default()).then_some(auth);
     let negotiation = crate::net::tls_negotiation(shared);
     out.tls_negotiation = (!negotiation.is_default()).then_some(negotiation);
+    // #1666: whether the run listed its scanner and crawler requests in
+    // history (`--scanner-history` over the project's setting), so the
+    // file's switch agrees with the rows it holds.
+    out.proxy.incoming_request_edits.tool_requests_in_history =
+        crate::net::incoming_request_edits(shared).tool_requests_in_history;
     if !out.proxy.embed_client_keys {
         for c in &mut out.proxy.client_certificates {
             c.certificate_pem = strip_private_keys(&c.certificate_pem);
@@ -4821,6 +4843,7 @@ mod tests {
                 original_request: None,
                 original_response: None,
                 timing: None,
+                source: Default::default(),
             }],
             match_request: vec![ProjectRule {
                 enabled: true,
@@ -5087,6 +5110,7 @@ mod tests {
                 original_request: None,
                 original_response: None,
                 timing: None,
+                source: Default::default(),
             }],
             site_links: vec![("https://example.com".into(), "/unvisited".into())],
             scanner: ProjectScanner {
@@ -5163,6 +5187,7 @@ mod tests {
                     update_request_length: false,
                     update_response_length: false,
                     disable_web_interface: true,
+                    tool_requests_in_history: false,
                 },
                 response_modification: webprobe_analysis::response_mod::ResponseModification {
                     unhide_hidden_form_fields: true,
@@ -5240,6 +5265,7 @@ mod tests {
                 hide_items: "php".into(),
                 hide_without_response: true,
                 only_parameterized: true,
+                hidden_sources: vec!["scanner".into()],
             },
             logger_filter: ProjectLoggerFilter {
                 text: "api".into(),
@@ -5403,6 +5429,150 @@ mod tests {
         assert!(!json.contains("original_"), "{json}");
         let back: ProjectHistory = serde_json::from_str(&json).unwrap();
         assert!(back.original_request.is_none() && back.original_response.is_none());
+    }
+
+    fn sourced_rows() -> Vec<ProjectHistory> {
+        use webprobe_support::hist::HistSource;
+        [
+            (1, HistSource::Proxy),
+            (2, HistSource::Scanner),
+            (3, HistSource::Crawler),
+        ]
+        .into_iter()
+        .map(|(id, source)| {
+            ProjectHistory::from_entry(&crate::net::HistEntry {
+                id,
+                method: "GET".into(),
+                host: "lab.test".into(),
+                port: 80,
+                path: format!("/{id}"),
+                status: "200".into(),
+                req_raw: format!("GET /{id} HTTP/1.1\r\nHost: lab.test\r\n\r\n")
+                    .into_bytes()
+                    .into(),
+                resp_raw: Some(b"HTTP/1.1 200 OK\r\n\r\nok".to_vec().into()),
+                source,
+                ..Default::default()
+            })
+        })
+        .collect()
+    }
+
+    /// #1666: a history row's source survives the project file, in the
+    /// JSON form and in the database form, and comes back on the rows the
+    /// engine holds. A proxied row is written as it always was.
+    #[test]
+    fn history_source_survives_a_json_and_a_database_project() {
+        use webprobe_support::hist::HistSource;
+        let json_path = temporary_project("source-json");
+        let db_path = json_path.with_extension("wpdb");
+        let data = ProjectData {
+            history: sourced_rows(),
+            ..Default::default()
+        };
+        for path in [&json_path, &db_path] {
+            save(path, &data).unwrap();
+            let loaded = load(path).unwrap();
+            let sources: Vec<HistSource> = loaded.history.iter().map(|h| h.source).collect();
+            assert_eq!(
+                sources,
+                [HistSource::Proxy, HistSource::Scanner, HistSource::Crawler],
+                "{}",
+                path.display()
+            );
+            let shared = crate::net::Shared::in_memory();
+            apply_engine_content(&shared, &loaded);
+            let held: Vec<HistSource> =
+                shared.history.snapshot().iter().map(|e| e.source).collect();
+            assert_eq!(held, sources);
+            assert_eq!((shared.history.len(), shared.history.proxied_len()), (3, 1));
+            // And out again: what the engine holds saves the same sources.
+            let again = capture_engine(&shared);
+            assert_eq!(
+                again.history.iter().map(|h| h.source).collect::<Vec<_>>(),
+                sources
+            );
+        }
+        assert!(db::is_db_file(&db_path) && !db::is_db_file(&json_path));
+        // The row forms: a name for a tool's row, nothing for the proxy's.
+        let rows: Vec<String> = data
+            .history
+            .iter()
+            .map(|h| serde_json::to_string(h).unwrap())
+            .collect();
+        assert!(!rows[0].contains("source"), "{}", rows[0]);
+        assert!(rows[1].contains(r#""source":"scanner""#), "{}", rows[1]);
+        assert!(rows[2].contains(r#""source":"crawler""#), "{}", rows[2]);
+        let _ = std::fs::remove_file(&json_path);
+        let _ = std::fs::remove_file(&db_path);
+    }
+
+    /// #1666: a project from before sources and the setting existed has
+    /// neither key. Its rows load as the proxy's and the setting loads on.
+    /// A source name a newer build wrote is kept apart from proxy traffic.
+    #[test]
+    fn an_older_project_loads_proxy_rows_and_the_history_setting_on() {
+        use webprobe_support::hist::HistSource;
+        let path = temporary_project("source-older");
+        let mut data = ProjectData {
+            history: sourced_rows(),
+            ..Default::default()
+        };
+        data.history.truncate(1);
+        save(&path, &data).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        // The file a build without the feature would have written.
+        assert!(!text.contains("\"source\""), "{text}");
+        assert!(!text.contains("tool_requests_in_history"), "{text}");
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.history[0].source, HistSource::Proxy);
+        assert_eq!(loaded.history[0].to_entry().source, HistSource::Proxy);
+        assert!(loaded.proxy.incoming_request_edits.tool_requests_in_history);
+        let shared = crate::net::Shared::in_memory();
+        apply_engine_settings(&shared, &loaded);
+        assert!(crate::net::incoming_request_edits(&shared).tool_requests_in_history);
+        let _ = std::fs::remove_file(&path);
+
+        // A proxy section written before the switch, with other switches.
+        let proxy: ProjectProxy =
+            serde_json::from_str(r#"{"incoming_request_edits":{"disable_logging":true}}"#).unwrap();
+        assert!(proxy.incoming_request_edits.disable_logging);
+        assert!(proxy.incoming_request_edits.tool_requests_in_history);
+
+        let row = serde_json::to_string(&data.history[0]).unwrap();
+        let newer = row.replacen('{', r#"{"source":"intruder","#, 1);
+        let back: ProjectHistory = serde_json::from_str(&newer).unwrap();
+        assert_eq!(back.source, HistSource::Other);
+        assert!(!back.to_entry().source.is_proxy());
+    }
+
+    /// #1666: the setting is saved with the project when it is off, and a
+    /// headless run's save keeps the switch the run used over the one the
+    /// project was opened with.
+    #[test]
+    fn the_history_setting_is_saved_with_the_project() {
+        let path = temporary_project("source-setting");
+        let mut data = ProjectData::default();
+        data.proxy.incoming_request_edits.tool_requests_in_history = false;
+        save(&path, &data).unwrap();
+        let loaded = load(&path).unwrap();
+        assert!(!loaded.proxy.incoming_request_edits.tool_requests_in_history);
+        let _ = std::fs::remove_file(&path);
+
+        let shared = crate::net::Shared::in_memory();
+        apply_engine_settings(&shared, &loaded);
+        assert!(!crate::net::incoming_request_edits(&shared).tool_requests_in_history);
+        // The run turns it on (`--scanner-history on`).
+        let mut edits = crate::net::incoming_request_edits(&shared);
+        edits.tool_requests_in_history = true;
+        crate::net::set_incoming_request_edits(&shared, edits);
+        let saved = capture_engine_over(&shared, loaded);
+        assert!(saved.proxy.incoming_request_edits.tool_requests_in_history);
+        // The project's other switches are kept as loaded.
+        assert_eq!(
+            saved.proxy.incoming_request_edits,
+            crate::net::IncomingRequestEdits::default()
+        );
     }
 
     /// A history item keeps when its request was sent and how long the
@@ -6726,6 +6896,7 @@ mod tests {
                 original_request: None,
                 original_response: None,
                 timing: None,
+                source: Default::default(),
             })
             .collect();
 

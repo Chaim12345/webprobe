@@ -173,7 +173,10 @@ struct Origin {
 
 fn send(shared: &Shared, o: &Origin, raw: Vec<u8>) -> Option<Vec<u8>> {
     let raw = with_session(shared, raw, &o.host, o.https);
-    let up = crate::resource_pool::pooled_exchange(shared, o.https, &o.host, o.port, &raw);
+    // The crawl's login is part of the crawl in HTTP history.
+    let ctx =
+        crate::net::SendContext::capture().listed_as(webprobe_support::hist::HistSource::Crawler);
+    let up = crate::resource_pool::pooled_with(shared, &ctx, o.https, &o.host, o.port, &raw);
     let path = util::parse_http(&raw).path;
     if let Some(r) = &up.resp {
         remember(shared, &o.host, &path, r);

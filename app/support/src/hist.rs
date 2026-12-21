@@ -15,7 +15,84 @@ pub struct Timing {
     pub end_nanos: Option<u64>,
 }
 
-/// One request/response pair in Proxy history.
+/// Which tool an HTTP history row came from. One byte on the row: a scan
+/// adds far more rows than browsing does, so the source is never a string.
+///
+/// `Proxy` is the default and what every row recorded before sources
+/// existed is. To add a tool: add a variant, and its entry in
+/// [`HistSource::ALL`], [`HistSource::label`] and [`HistSource::key`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum HistSource {
+    /// Recorded by the proxy listener (and rows imported or added as
+    /// proxy traffic).
+    #[default]
+    Proxy = 0,
+    /// A request the Scanner sent while auditing.
+    Scanner = 1,
+    /// A request the Scanner's crawl sent.
+    Crawler = 2,
+    /// A source this build does not know (a project saved by a newer
+    /// one). Never treated as proxy traffic.
+    Other = 255,
+}
+
+impl HistSource {
+    /// Every source a row of this build can have, in display order.
+    pub const ALL: [HistSource; 3] = [HistSource::Proxy, HistSource::Scanner, HistSource::Crawler];
+
+    /// The name shown in the Source column.
+    pub fn label(self) -> &'static str {
+        match self {
+            HistSource::Proxy => "Proxy",
+            HistSource::Scanner => "Scanner",
+            HistSource::Crawler => "Crawler",
+            HistSource::Other => "Other",
+        }
+    }
+
+    /// The name in project files and in API arguments and results.
+    pub fn key(self) -> &'static str {
+        match self {
+            HistSource::Proxy => "proxy",
+            HistSource::Scanner => "scanner",
+            HistSource::Crawler => "crawler",
+            HistSource::Other => "other",
+        }
+    }
+
+    /// The source `name` names (its key or label, any case); `None` for a
+    /// name that is not a source.
+    pub fn parse(name: &str) -> Option<HistSource> {
+        let name = name.trim();
+        [
+            HistSource::Proxy,
+            HistSource::Scanner,
+            HistSource::Crawler,
+            HistSource::Other,
+        ]
+        .into_iter()
+        .find(|s| name.eq_ignore_ascii_case(s.key()))
+    }
+
+    /// The source a saved row names: an absent name is the proxy, a name
+    /// this build does not know is [`HistSource::Other`].
+    pub fn from_saved(name: Option<&str>) -> HistSource {
+        match name {
+            None => HistSource::Proxy,
+            Some(name) => HistSource::parse(name).unwrap_or(HistSource::Other),
+        }
+    }
+
+    /// Whether the row is proxy traffic. What reads history as "what the
+    /// browser did" (the live crawl and audit, the Logger mirror, the site
+    /// map, reports) takes only these rows.
+    pub fn is_proxy(self) -> bool {
+        self == HistSource::Proxy
+    }
+}
+
+/// One request/response pair in HTTP history.
 #[derive(Clone, Default)]
 pub struct HistEntry {
     pub id: u64,
@@ -73,6 +150,9 @@ pub struct HistEntry {
     /// `timingData()` on a history item); `None` for items from before
     /// it was recorded and for responses that never came from a server.
     pub timing: Option<Timing>,
+    /// The tool the row came from; the proxy unless a tool's send was
+    /// added to history (#1666).
+    pub source: HistSource,
 }
 
 impl HistEntry {
@@ -82,5 +162,37 @@ impl HistEntry {
         self.req_raw = crate::body::spill(&self.req_raw);
         self.resp_raw = self.resp_raw.as_ref().map(crate::body::spill);
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_is_proxy_traffic_unless_it_says_otherwise() {
+        assert_eq!(HistEntry::default().source, HistSource::Proxy);
+        assert!(HistSource::default().is_proxy());
+        assert!(!HistSource::Scanner.is_proxy());
+        assert!(!HistSource::Crawler.is_proxy());
+        assert!(!HistSource::Other.is_proxy());
+    }
+
+    #[test]
+    fn the_source_is_one_byte() {
+        assert_eq!(std::mem::size_of::<HistSource>(), 1);
+    }
+
+    #[test]
+    fn source_names_round_trip_and_unknown_ones_are_not_proxy() {
+        for s in HistSource::ALL {
+            assert_eq!(HistSource::parse(s.key()), Some(s));
+            assert_eq!(HistSource::parse(s.label()), Some(s));
+            assert_eq!(HistSource::from_saved(Some(s.key())), s);
+        }
+        assert_eq!(HistSource::parse(" SCANNER "), Some(HistSource::Scanner));
+        assert_eq!(HistSource::parse("intruder"), None);
+        assert_eq!(HistSource::from_saved(None), HistSource::Proxy);
+        assert_eq!(HistSource::from_saved(Some("intruder")), HistSource::Other);
     }
 }

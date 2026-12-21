@@ -338,6 +338,7 @@ pub(crate) fn history_sort_key(
         15 => format!("{:020}", e.ts),
         16 => format!("{:05}", e.listener_port),
         17 => format!("{:010}", e.diffs),
+        18 => e.source.label().to_string(),
         _ => custom.map_or_else(String::new, |text| text(e)),
     }
 }
@@ -791,6 +792,8 @@ fn proxy_history_with_browser_launcher(
         table::Column::new("Listener port", 84.0),
         // "Diff count", Proxy history (build 52685 burp.Zxwu.java:56); off by default.
         table::Column::new("Diff count", 64.0),
+        // #1666: the tool the row came from (Proxy, Scanner, Crawler).
+        table::Column::new("Source", 64.0),
     ];
     // The Bambda custom column is last, like a Burp "Add column" column, and
     // `history_view` sorts it by the text the script returned.
@@ -989,6 +992,7 @@ fn proxy_history_with_browser_launcher(
                         (15, crate::timefmt::display_time(e.ts), ink),
                         (16, e.listener_port.to_string(), ink),
                         (17, e.diffs.to_string(), ink),
+                        (18, e.source.label().to_string(), ink),
                     ];
                     if let Some(index) = bambda_column {
                         cells.push((

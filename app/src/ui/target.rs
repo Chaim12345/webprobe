@@ -1270,7 +1270,6 @@ fn task_side_cards(app: &mut App, ui: &mut Ui) {
                 });
         },
     );
-    let total = app.shared.history.len();
     // #1428: the selected task's own run (tasks run side by side); other
     // cards read the shared one.
     let run = match app.dash.task {
@@ -1284,12 +1283,17 @@ fn task_side_cards(app: &mut App, ui: &mut Ui) {
         app.shared.scan.is_busy(),
     );
     let msgs = app.shared.conn.messages.load(Ordering::SeqCst);
-    let (audited, net_errors) = {
+    // The live tasks' numbers are about proxied traffic: a Scanner or
+    // crawl request listed in history (#1666) is not one of their items.
+    let (total, audited, net_errors) = {
         app.shared.history.with_rows(|h| {
-            (
-                h.iter().filter(|e| e.audited).count(),
-                h.iter().filter(|e| e.resp_raw.is_none()).count(),
-            )
+            let mut counts = (0usize, 0usize, 0usize);
+            for e in h.iter().filter(|e| e.source.is_proxy()) {
+                counts.0 += 1;
+                counts.1 += usize::from(e.audited);
+                counts.2 += usize::from(e.resp_raw.is_none());
+            }
+            counts
         })
     };
     // #578: progress belongs to the selected card. A queued
@@ -1920,6 +1924,11 @@ fn audit_points_text(record: Option<&webprobe_core::scan::audit_record::AuditRec
 /// Whether history row `e` belongs on card `card`. A removed task (its card
 /// still selected) has no rows: it must not fall back to the live audit set.
 fn card_row_matches(card: crate::dash_view::DashCard, rows: &TaskRows, e: &net::HistEntry) -> bool {
+    // #1666: a task's items are proxied rows; the requests a scan sent,
+    // when they are listed in history too, are not items of any card.
+    if !e.source.is_proxy() {
+        return false;
+    }
     match (card, rows) {
         (crate::dash_view::DashCard::Crawl, _) => true,
         (crate::dash_view::DashCard::Audit | crate::dash_view::DashCard::Direct, _) => e.audited,
@@ -2249,7 +2258,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
             stamp,
             || {
                 webprobe_core::bambda_rows::site_map_snapshot(
-                    &shared.history.snapshot(),
+                    &shared.history.proxied_snapshot(),
                     &shared.crawl.items.snapshot(),
                     &shared.issues.lock(),
                     webprobe_core::bambda::MAX_TABLE_ROWS,
@@ -2261,7 +2270,12 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
 
     // The site contents are rebuilt only when the history, the crawl, the
     // scope or the filter changed, not on every frame.
-    let (hist_len, crawl_len) = (app.shared.history.len(), app.shared.crawl.items.len());
+    // Proxied rows: a scan's requests listed in history (#1666) are not
+    // site map contents, so they do not rebuild it either.
+    let (hist_len, crawl_len) = (
+        app.shared.history.proxied_len(),
+        app.shared.crawl.items.len(),
+    );
     // Edits in place (a note, #952 review) keep the length: count them too.
     let edits = (app.shared.history.edits(), app.shared.crawl.items.edits());
     let scope_key = app.shared.scope.lock().cache_key();
@@ -2277,7 +2291,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
         let mut all: Vec<(bool, net::HistEntry)> = app
             .shared
             .history
-            .snapshot()
+            .proxied_snapshot()
             .into_iter()
             .map(|e| (false, e))
             .collect();

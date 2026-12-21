@@ -128,6 +128,9 @@ pub struct SearchOptions {
     pub in_scope_only: bool,
     /// Stop after this many hits (0: no limit).
     pub max_hits: usize,
+    /// #1666: of HTTP history, search only the rows from this source
+    /// (`None`: every row, whatever sent it).
+    pub history_source: Option<webprobe_support::hist::HistSource>,
 }
 
 impl Default for SearchOptions {
@@ -144,6 +147,7 @@ impl Default for SearchOptions {
             tools: SearchTools::all(),
             in_scope_only: false,
             max_hits: 0,
+            history_source: None,
         }
     }
 }
@@ -215,6 +219,8 @@ pub struct SearchHit {
     /// The match with a little of the text around it; empty for a negative
     /// match.
     pub excerpt: String,
+    /// For an HTTP history row: the tool it came from (#1666).
+    pub history_source: Option<webprobe_support::hist::HistSource>,
 }
 
 /// A search's shared counters: how far it is, and the flag that stops it.
@@ -487,7 +493,12 @@ impl Run<'_> {
             pos += batch.len();
             seen = batch.iter().map(|e| e.id).collect();
             for e in &batch {
-                if self.in_scope(e.https, &e.host, e.port, &e.path) {
+                if self
+                    .opts
+                    .history_source
+                    .is_none_or(|source| source == e.source)
+                    && self.in_scope(e.https, &e.host, e.port, &e.path)
+                {
                     let found = find_in_exchange(
                         self.matcher,
                         self.opts,
@@ -510,6 +521,7 @@ impl Run<'_> {
                             length: e.resp_raw.as_deref().map_or(0, <[u8]>::len),
                             location,
                             excerpt,
+                            history_source: Some(e.source),
                         });
                     }
                 }
@@ -571,6 +583,7 @@ impl Run<'_> {
                             length: response.as_deref().map_or(0, <[u8]>::len),
                             location,
                             excerpt,
+                            history_source: None,
                         });
                     }
                 }
@@ -649,6 +662,7 @@ impl Run<'_> {
                                 .map_or(0, <[u8]>::len),
                             location,
                             excerpt,
+                            history_source: None,
                         });
                     }
                 }
@@ -709,6 +723,7 @@ impl Run<'_> {
                             length: w.payload.len(),
                             location,
                             excerpt,
+                            history_source: None,
                         });
                     }
                 }

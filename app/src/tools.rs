@@ -3843,6 +3843,8 @@ mod save_restore_tests {
         f.hide_without_response = true;
         f.only_parameterized = true;
         f.show_status = [false, true, false, true];
+        // #1666: the source boxes (Proxy, Scanner, Crawler).
+        f.show_sources = [true, false, true];
         f.open = true;
         app.log.filter.text = "api".into();
         app.log.filter.tool = Some("Repeater".into());
@@ -3889,6 +3891,7 @@ mod save_restore_tests {
         assert_eq!(g.hide_items, "php");
         assert!(g.hide_without_response && g.only_parameterized);
         assert_eq!(g.show_status, [false, true, false, true]);
+        assert_eq!(g.show_sources, [true, false, true]);
         assert!(!g.open, "the settings popup is not a saved view");
         assert_eq!(fresh.log.filter.text, "api");
         assert_eq!(fresh.log.filter.tool.as_deref(), Some("Repeater"));

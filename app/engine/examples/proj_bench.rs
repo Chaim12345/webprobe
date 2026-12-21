@@ -41,6 +41,7 @@ fn main() {
             original_request: None,
             original_response: None,
             timing: None,
+            source: Default::default(),
         });
     }
     for name in ["bench.wp", "bench.wpdb"] {

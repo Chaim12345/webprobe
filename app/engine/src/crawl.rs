@@ -88,7 +88,9 @@ fn fetch(
     );
     // #1154: the Application login's session, when the scan logged in.
     let raw = crate::crawl_login::with_session(shared, raw.into_bytes(), host, https);
-    fetch_raw(shared, https, host, port, "GET", path, raw, id)
+    // The crawl's own requests are listed in HTTP history as the Crawler's.
+    let ctx = net::SendContext::capture().listed_as(webprobe_support::hist::HistSource::Crawler);
+    fetch_raw(shared, &ctx, https, host, port, "GET", path, raw, id)
 }
 
 /// Why a request file cannot be sent.
@@ -134,7 +136,15 @@ pub fn fetch_request(
     let (method, path) = (method.to_string(), path.to_string());
     let id = shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst);
     Ok(fetch_raw(
-        shared, https, &host, port, &method, &path, raw, id,
+        shared,
+        &net::SendContext::capture(),
+        https,
+        &host,
+        port,
+        &method,
+        &path,
+        raw,
+        id,
     ))
 }
 
@@ -144,6 +154,7 @@ pub fn fetch_request(
 )]
 fn fetch_raw(
     shared: &Arc<Shared>,
+    ctx: &net::SendContext,
     https: bool,
     host: &str,
     port: u16,
@@ -152,7 +163,7 @@ fn fetch_raw(
     raw: Vec<u8>,
     id: u64,
 ) -> HistEntry {
-    let up = crate::resource_pool::pooled_exchange(shared, https, host, port, &raw);
+    let up = crate::resource_pool::pooled_with(shared, ctx, https, host, port, &raw);
     // #1154: a logged-in crawl keeps the cookies the site sets.
     if let Some(r) = &up.resp {
         crate::crawl_login::remember(shared, host, path, r);

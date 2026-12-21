@@ -47,6 +47,7 @@ pub use webprobe_support::dns::{CONNECT_TIMEOUT_MS, DNS_TIMEOUT_MS, READ_TIMEOUT
 pub use webprobe_support::io_traits::OPEN_ENDED_RESPONSE_TIMEOUT_MS;
 
 pub use webprobe_support::hist::HistEntry;
+pub use webprobe_support::hist::HistSource;
 
 /// Host -> resolved-IP cache backing the history "IP" column, so repeated
 /// requests to the same host do not re-resolve.

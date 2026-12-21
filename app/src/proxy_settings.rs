@@ -584,6 +584,13 @@ pub fn response_rules_and_pass_through(app: &mut App, ui: &mut Ui) {
             "Don't send items to Proxy history or live tasks, if out of scope",
         );
         ui.checkbox(
+            &mut m.tool_requests_in_history,
+            "Add scanner and crawler requests to HTTP history",
+        )
+        .on_hover_text(
+            "Each request the Scanner and its crawl send is also listed in Proxy > HTTP history, with Scanner or Crawler in the Source column. A scan sends many requests: the history and the project file grow with them. The Logger lists the requests either way.",
+        );
+        ui.checkbox(
             &mut m.http10_to_server,
             "Use HTTP/1.0 in requests to server",
         );
