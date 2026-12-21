@@ -46,6 +46,11 @@ pub const GUIDES: &[Guide] = &[
         text: include_str!("../../docs/COLLABORATOR-PRIVATE-SERVER.md"),
     },
     Guide {
+        title: "Legacy TLS hosts",
+        about: "Servers that speak only TLS 1.0/1.1 or old cipher suites",
+        text: include_str!("../../docs/LEGACY-TLS.md"),
+    },
+    Guide {
         title: "Security model",
         about: "What WebProbe trusts and what it keeps apart",
         text: include_str!("../../docs/SECURITY-MODEL.md"),

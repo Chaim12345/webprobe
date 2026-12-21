@@ -207,6 +207,7 @@ mod listen_state;
 pub use listen_state::ListenState;
 pub use ws_state::WsState;
 
+pub mod legacy_tls;
 mod tls_client;
 pub use tls_client::*;
 
