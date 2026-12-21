@@ -888,7 +888,7 @@ fn capture_filter_menu(ui: &mut Ui, f: &mut crate::logger::CaptureFilter) {
 pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
     // Burp's Logger (live 52685): a capture-filter bar with the "Logging on"
     // switch, then the log table and the message panes.
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let w = (ui.available_width() - 760.0).max(120.0);
         let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 20.0), egui::Sense::hover());
         ui.painter().rect(
@@ -1080,7 +1080,7 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
         5 => e.path.clone(),
         6 => e.status.clone(),
         7 => format!("{:020}", e.resp_len),
-        8 => e.mime.clone(),
+        8 => logger_mime_label(&e.mime),
         _ => e.note.clone(),
     });
     if rows.is_empty() {
@@ -1180,7 +1180,7 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                                     (5, e.path.clone(), ink),
                                     (6, e.status.clone(), ink),
                                     (7, e.resp_len.to_string(), ink),
-                                    (8, e.mime.clone(), ink),
+                                    (8, logger_mime_label(&e.mime), ink),
                                     (
                                         9,
                                         if team_rows.is_active() {
@@ -2497,4 +2497,20 @@ mod organizer_column_tests {
         };
         assert!(k(9) < k(10));
     }
+}
+
+/// The Logger's MIME type cell (#1704): the short label HTTP history shows
+/// (JSON, HTML, script) for a Content-Type it knows, else the media type
+/// without its parameters. The filter still matches the full header value.
+pub(crate) fn logger_mime_label(content_type: &str) -> String {
+    let label = webprobe_core::mime::burp_mime(content_type, b"");
+    if !label.is_empty() {
+        return label.to_string();
+    }
+    content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_string()
 }

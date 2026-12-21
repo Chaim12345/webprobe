@@ -701,20 +701,23 @@ fn proxy_history_with_browser_launcher(
     // Burp's HTTP history columns, in Burp's order (live 52685 window).
     let mut columns = vec![
         table::Column::new("#", 54.0),
-        table::Column::new("Host", 150.0),
+        // #1704: Host and Length fit their usual content (a full host name,
+        // an eight-digit length); the columns that are mostly empty give
+        // the room.
+        table::Column::new("Host", 200.0),
         table::Column::new("Method", 56.0),
         table::Column::new("URL", 190.0),
         table::Column::new("Params", 54.0),
-        table::Column::new("Edited", 54.0),
+        table::Column::new("Edited", 50.0),
         table::Column::new("Status code", 80.0),
-        table::Column::new("Length", 54.0),
+        table::Column::new("Length", 76.0),
         table::Column::new("MIME type", 66.0),
         table::Column::new("Extension", 66.0),
-        table::Column::new("Title", 110.0),
-        table::Column::new("Notes", 70.0),
+        table::Column::new("Title", 96.0),
+        table::Column::new("Notes", 60.0),
         table::Column::new("TLS", 38.0),
-        table::Column::new("IP", 96.0),
-        table::Column::new("Cookies", 90.0),
+        table::Column::new("IP", 90.0),
+        table::Column::new("Cookies", 64.0),
         table::Column::new("Time", 140.0),
         table::Column::new("Listener port", 84.0),
         // "Diff count", Proxy history (build 52685 burp.Zxwu.java:56); off by default.

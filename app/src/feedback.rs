@@ -147,6 +147,23 @@ pub fn drain(toasts: &mut Toasts) -> usize {
     n
 }
 
+/// A byte count for people: "512 bytes", "4.2 KB", "3.1 MB", "1.5 GB".
+pub fn byte_size(bytes: usize) -> String {
+    const KB: f64 = 1024.0;
+    let b = bytes as f64;
+    if bytes == 1 {
+        "1 byte".to_string()
+    } else if b < KB {
+        format!("{bytes} bytes")
+    } else if b < KB * KB {
+        format!("{:.1} KB", b / KB)
+    } else if b < KB * KB * KB {
+        format!("{:.1} MB", b / (KB * KB))
+    } else {
+        format!("{:.1} GB", b / (KB * KB * KB))
+    }
+}
+
 /// A progress row: bar, "done/total" label and an optional cancel button.
 /// Returns true when cancel was pressed.
 pub fn progress(ui: &mut Ui, done: usize, total: usize, cancel: bool) -> bool {

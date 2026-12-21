@@ -945,9 +945,9 @@ pub fn message_pane_ex(
                     if clipped {
                         ui.label(
                             RichText::new(format!(
-                                "Preview only: the first {} of {} bytes are shown. The stored capture is complete; Save item exports all of it.",
-                                bytes.len(),
-                                total_len
+                                "Preview only: the first {} of {} are shown. The stored capture is complete; Save item exports all of it.",
+                                crate::feedback::byte_size(bytes.len()),
+                                crate::feedback::byte_size(total_len)
                             ))
                             .size(12.0)
                             .color(c(theme::ORANGE_1)),
