@@ -65,6 +65,15 @@ impl ResponseRead for UpstreamConn {
     }
 }
 
+impl webprobe_support::io_traits::ProxyIo for UpstreamConn {
+    fn set_nonblocking_io(&self, nonblocking: bool) -> std::io::Result<()> {
+        self.tcp().set_nonblocking(nonblocking)
+    }
+    fn socket(&self) -> Option<&TcpStream> {
+        Some(self.tcp())
+    }
+}
+
 impl UpstreamConn {
     /// Give a connection taken from a pool the timeouts a fresh one would
     /// get for the sender: its task's normal timeout for both

@@ -48,10 +48,9 @@ project; it is left out of the settings JSON while it is empty.
   certificates" on, a request to a legacy host is refused.
 - Applies to HTTP requests from the proxy, Repeater (send-in-parallel
   groups included), Intruder and the scanner.
-- A WebSocket to a legacy host is not opened: the proxy answers 502 with
-  `X-WebProbe-Error: legacy-tls-websocket` and the event log says why.
-  Repeater's own WebSocket connections to a legacy host still use the
-  usual connector.
+- WebSockets through the proxy to a legacy host use the legacy connector
+  too. Repeater's own WebSocket connections to a legacy host still use
+  the usual connector.
 
 Hosts that are not listed are not affected: they use the usual connector
 with its usual checks.
