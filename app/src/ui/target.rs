@@ -2626,6 +2626,10 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                         col.cell(|ui| {
                             let e = app.target.entry.and_then(|key| find_site_entry(entries, crawl_flags, key).cloned());
                             let (req, resp) = site_messages(e.as_ref());
+                            // #1693: stored bodies are known by their place in
+                            // the store; the panes need not fingerprint them.
+                            app.target.site_req_pane.stable = e.as_ref().and_then(|e| e.req_raw.stored_identity());
+                            app.target.site_resp_pane.stable = resp.as_ref().and_then(|b| b.stored_identity());
                             let h = ui.available_height().max(full_h * 0.5);
                             // #956: Burp's Inspector sits beside Request and
                             // Response; the dock on the right collapses it,

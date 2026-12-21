@@ -40,8 +40,19 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
     let orig_resp = entry.as_ref().and_then(|e| e.orig_resp.clone());
     let (has_orig_req, has_orig_resp) = (orig_req.is_some(), orig_resp.is_some());
     app.detail.follow_original_selection(app.hist.sel);
+    // #1693: a stored body is known by its place in the store, so the panes
+    // need not fingerprint the message on every frame. The request pane
+    // shows the origin form of the body picked here, and of nothing else.
+    app.detail.req_pane.stable =
+        entry
+            .as_ref()
+            .and_then(|e| match (&e.orig_req, app.detail.req_original) {
+                (Some(o), true) => o.stored_identity(),
+                _ => e.req_raw.stored_identity(),
+            });
     let req = shown_message(req, orig_req, app.detail.req_original);
     let resp = shown_message(resp, orig_resp, app.detail.resp_original);
+    app.detail.resp_pane.stable = resp.as_ref().and_then(|b| b.stored_identity());
     // The editors' "Record an issue" submenu (burp.Zgmp), for a message with
     // a request and a response.
     let has_pair = req.is_some() && resp.is_some();
