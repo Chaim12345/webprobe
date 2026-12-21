@@ -312,7 +312,15 @@ pub struct HttpParts {
     pub head_len: usize,
 }
 
+/// Calls of [`parse_http`] in this process, counted in debug builds only
+/// (#1695): tests use it to show how often one exchange is parsed. Release
+/// builds have no counter.
+#[cfg(debug_assertions)]
+pub static PARSE_HTTP_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub fn parse_http(raw: &[u8]) -> HttpParts {
+    #[cfg(debug_assertions)]
+    PARSE_HTTP_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut p = HttpParts::default();
     let head_end = find_sub(raw, b"\r\n\r\n")
         .map(|i| i + 4)

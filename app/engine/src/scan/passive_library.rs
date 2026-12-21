@@ -396,15 +396,27 @@ fn content_type_essences(cts: &[&String]) -> std::collections::BTreeSet<String> 
 /// guess either way. Only when Burp's own rule did not report the type.
 pub fn mime_extra(resp: &[u8], id: &str) -> Option<&'static str> {
     let p = util::parse_http(resp);
-    let status = status_code(&p);
+    mime_extra_parsed(resp, &p, &mime_issues_parsed(resp, &p), id)
+}
+
+/// [`mime_extra`] for a response already parsed (`p` is
+/// `util::parse_http(resp)`) whose [`mime_issues`] are `issues` (#1695:
+/// the passive audit parses each message once).
+pub fn mime_extra_parsed(
+    resp: &[u8],
+    p: &util::HttpParts,
+    issues: &[CheckDef],
+    id: &str,
+) -> Option<&'static str> {
+    let status = status_code(p);
     if (300..400).contains(&status) || status == 204 {
         return None;
     }
-    if mime_issues(resp).iter().any(|c| c.id == id) {
+    if issues.iter().any(|c| c.id == id) {
         return None;
     }
     let body = &resp[p.head_len.min(resp.len())..];
-    let cts = content_types(&p);
+    let cts = content_types(p);
     if id == CH_CT_MISSING.id {
         (!cts.is_empty() && !body.is_empty() && cts.iter().all(|v| v.trim().is_empty())).then_some(
             "The response has a Content-Type header with no value, so the browser has to guess the content type.",
@@ -425,13 +437,18 @@ pub fn mime_extra(resp: &[u8], id: &str) -> Option<&'static str> {
 
 /// burp.Zf9p: content-type and charset statements of one response.
 pub fn mime_issues(resp: &[u8]) -> Vec<CheckDef> {
-    let p = util::parse_http(resp);
-    let status = status_code(&p);
+    mime_issues_parsed(resp, &util::parse_http(resp))
+}
+
+/// [`mime_issues`] for a response already parsed (`p` is
+/// `util::parse_http(resp)`).
+pub fn mime_issues_parsed(resp: &[u8], p: &util::HttpParts) -> Vec<CheckDef> {
+    let status = status_code(p);
     if (300..400).contains(&status) || status == 204 {
         return Vec::new();
     }
     let body = &resp[p.head_len.min(resp.len())..];
-    let cts = content_types(&p);
+    let cts = content_types(p);
     let mut out = Vec::new();
     if cts.is_empty() {
         if !body.is_empty() {
@@ -1009,11 +1026,16 @@ pub fn path_without_query(path: &str) -> &str {
 }
 
 pub fn misstated_type(resp: &[u8], path: &str) -> Option<Misstated> {
-    let p = util::parse_http(resp);
-    if (300..400).contains(&status_code(&p)) {
+    misstated_type_parsed(resp, &util::parse_http(resp), path)
+}
+
+/// [`misstated_type`] for a response already parsed (`p` is
+/// `util::parse_http(resp)`).
+pub fn misstated_type_parsed(resp: &[u8], p: &util::HttpParts, path: &str) -> Option<Misstated> {
+    if (300..400).contains(&status_code(p)) {
         return None;
     }
-    let cts = content_types(&p);
+    let cts = content_types(p);
     if content_type_essences(&cts).len() != 1 {
         return None;
     }

@@ -295,44 +295,97 @@ impl Body {
 /// `body` moved into the on-disk store (a clone when it is small, already
 /// stored, or the store is unavailable; the first failure is logged and
 /// later bodies stay inline).
+///
+/// The store lock is held only to reserve the byte range; the bytes are
+/// written after it is released (#1695), so connection threads recording
+/// history at once do not write their bodies one after the other. That is
+/// sound because nothing can read a reserved range before its `Body`
+/// exists:
+/// * a range is handed out once (`used` moves past it under the lock, and
+///   is never moved back, not even when the write fails), so no other
+///   writer touches it;
+/// * the only readers of a segment are `Body` values (`Deref`,
+///   `stored_identity`), each confined to its own range, and the `Body` of
+///   this range is created below, after the write returned;
+/// * the writer holds its own `Arc<Segment>`: a segment replaced as
+///   `current` meanwhile (full, or dropped after another writer's failure)
+///   stays open and mapped until this write and every `Body` in it are
+///   gone. Its path was unlinked when it was created, so no later
+///   `remove_file` or new segment (a fresh `next` number) can reach it.
 pub fn spill(body: &Body) -> Body {
+    spill_in(store(), body)
+}
+
+fn spill_in(store: &Mutex<Store>, body: &Body) -> Body {
     if body.is_stored() || body.len() < MIN_SPILL {
         return body.clone();
     }
-    let mut st = store().lock();
-    if st.retry_at.is_some_and(|t| std::time::Instant::now() < t) {
-        return body.clone();
-    }
-    match st
-        .segment(body.len())
-        .and_then(|(seg, off)| write_at(&seg, off, body).map(|()| (seg, off)))
-    {
-        Ok((seg, off)) => {
-            st.retry_at = None;
-            if let Some((_, used, _)) = &mut st.current {
-                *used = off + body.len();
+    let len = body.len();
+    let reserved = {
+        let mut st = store.lock();
+        // A failed store is left alone for a minute; the first attempt
+        // after that is a retry, which alone may clear the failure.
+        let retry = st.retry_at.is_some();
+        if st.retry_at.is_some_and(|t| std::time::Instant::now() < t) {
+            return body.clone();
+        }
+        match st.segment(len) {
+            Ok((seg, off)) => {
+                if let Some((_, used, _)) = &mut st.current {
+                    *used = off + len;
+                }
+                Ok((seg, off, retry))
             }
-            Body(Repr::Stored {
-                seg,
-                off,
-                len: body.len(),
-            })
+            Err(e) => {
+                st.failed(None);
+                Err(e)
+            }
+        }
+    };
+    let Ok((seg, off, retry)) = reserved else {
+        return body.clone();
+    };
+    #[cfg(not(test))]
+    let written = write_at(&seg, off, body);
+    #[cfg(test)]
+    let written = tests::while_writing(body).and_then(|()| write_at(&seg, off, body));
+    match written {
+        Ok(()) => {
+            if retry {
+                store.lock().retry_at = None;
+            }
+            Body(Repr::Stored { seg, off, len })
         }
         Err(_e) => {
-            if st.retry_at.is_none() {
-                tracing::warn!(target: "webprobe", event_code = "body.store.failed", "Body store failed; keeping history in memory temporarily");
-            }
-            // Start a fresh segment next time and back off for a minute.
-            st.current = None;
-            st.retry_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+            store.lock().failed(Some(&seg));
             body.clone()
         }
     }
 }
 
-/// Write `body` at `off` of the segment with `pwrite`: [off, off + len) is
-/// past every range handed out and inside the file; no reader can see it
-/// until the Body is returned.
+impl Store {
+    /// A segment could not be created, or a write into `seg` failed: log
+    /// the first failure, back off for a minute and start a fresh segment
+    /// next time. The segment in use is kept when the failed write went
+    /// into an older one.
+    fn failed(&mut self, seg: Option<&Arc<Segment>>) {
+        if self.retry_at.is_none() {
+            tracing::warn!(target: "webprobe", event_code = "body.store.failed", "Body store failed; keeping history in memory temporarily");
+        }
+        if seg.is_none_or(|seg| {
+            self.current
+                .as_ref()
+                .is_some_and(|(current, _, _)| Arc::ptr_eq(current, seg))
+        }) {
+            self.current = None;
+        }
+        self.retry_at = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+    }
+}
+
+/// Write `body` at `off` of the segment with `pwrite`: [off, off + len) was
+/// reserved for this write alone and is inside the file; no reader can see
+/// it until the Body is returned (see [`spill`]).
 #[cfg(unix)]
 fn write_at(seg: &Segment, off: usize, body: &[u8]) -> std::io::Result<()> {
     std::os::unix::fs::FileExt::write_all_at(&seg.file, body, off as u64)
@@ -383,6 +436,101 @@ mod tests {
         );
     }
 
+    /// Marks the body whose write [`while_writing`] interrupts.
+    const NESTED: &[u8] = b"#1695 spill while another write is in progress";
+    /// Marks the body whose write [`while_writing`] fails.
+    const FAILING: &[u8] = b"#1695 this write fails";
+    static NESTED_RESULT: Mutex<Option<Body>> = Mutex::new(None);
+
+    /// Called by `spill` between reserving a range and writing it. For
+    /// the [`NESTED`] body it spills another one, which needs the store
+    /// lock; for the [`FAILING`] body the write fails.
+    pub(super) fn while_writing(body: &[u8]) -> std::io::Result<()> {
+        if body.starts_with(NESTED) {
+            let inner = spill(&Body::from(vec![0xA5u8; 4096]));
+            *NESTED_RESULT.lock() = Some(inner);
+        }
+        if body.starts_with(FAILING) {
+            return Err(std::io::Error::other("test: the write failed"));
+        }
+        Ok(())
+    }
+
+    fn marked(mark: &[u8], len: usize) -> Vec<u8> {
+        let mut bytes = mark.to_vec();
+        bytes.resize(len, 0x5A);
+        bytes
+    }
+
+    /// #1695: the store lock is not held while a body is written. A second
+    /// spill started in the middle of the first one's write completes (with
+    /// the lock held across the write it would wait for ever), and the two
+    /// bodies get separate ranges.
+    #[test]
+    fn spill_writes_outside_the_store_lock() {
+        let outer_bytes = marked(NESTED, 2048);
+        let outer = spill(&Body::from(outer_bytes.clone()));
+        let inner = NESTED_RESULT
+            .lock()
+            .take()
+            .expect("the write hook ran and its spill returned");
+        assert_eq!(outer, outer_bytes);
+        assert_eq!(inner, vec![0xA5u8; 4096]);
+        if let (Some((a, a_len)), Some((b, b_len))) =
+            (outer.stored_identity(), inner.stored_identity())
+        {
+            assert!(a + a_len <= b || b + b_len <= a, "ranges overlap");
+        } else {
+            assert!(store_dir().is_none(), "both bodies are stored");
+        }
+    }
+
+    /// A write that fails after its range was reserved, on a store of its
+    /// own: the body stays inline, later bodies stay inline until the back
+    /// off ends, the retry then stores again in a fresh segment, and the
+    /// bodies stored before are unaffected.
+    #[test]
+    fn failed_write_backs_off_and_the_retry_recovers() {
+        if store_dir().is_none() {
+            return;
+        }
+        let store = Mutex::new(Store {
+            dir: store_dir(),
+            current: None,
+            next: 1 << 40,
+            retry_at: None,
+        });
+        let first = spill_in(&store, &Body::from(vec![1u8; 1000]));
+        assert!(first.is_stored());
+        let failing = marked(FAILING, 1000);
+        let failed = spill_in(&store, &Body::from(failing.clone()));
+        assert!(!failed.is_stored());
+        assert_eq!(failed, failing);
+        {
+            let st = store.lock();
+            assert!(st.retry_at.is_some() && st.current.is_none());
+        }
+        let during = spill_in(&store, &Body::from(vec![2u8; 1000]));
+        assert!(!during.is_stored(), "backing off");
+        assert_eq!(during, vec![2u8; 1000]);
+        // The back off is over: the next spill is the retry.
+        store.lock().retry_at = Some(std::time::Instant::now());
+        let retried = spill_in(&store, &Body::from(vec![3u8; 1000]));
+        assert!(retried.is_stored());
+        assert_eq!(retried, vec![3u8; 1000]);
+        assert!(store.lock().retry_at.is_none(), "the retry cleared it");
+        assert_eq!(first, vec![1u8; 1000]);
+        let (a, b) = (
+            first.stored_identity().unwrap(),
+            retried.stored_identity().unwrap(),
+        );
+        assert!(a.0 + a.1 <= b.0 || b.0 + b.1 <= a.0, "ranges overlap");
+        // A retry that fails keeps the store backed off.
+        store.lock().retry_at = Some(std::time::Instant::now());
+        assert!(!spill_in(&store, &Body::from(failing)).is_stored());
+        assert!(store.lock().retry_at.is_some());
+    }
+
     #[test]
     fn concurrent_spills_do_not_overlap() {
         let handles: Vec<_> = (0..8u8)
@@ -399,6 +547,42 @@ mod tests {
                 assert_eq!(b.len(), 300 + i);
                 assert!(b.iter().all(|&x| x == t ^ (i as u8)));
             }
+        }
+    }
+
+    /// #1695 timing, printed and not asserted: eight threads spilling 1 KB
+    /// and 64 KB bodies at once. `cargo test -p webprobe-support --lib
+    /// spill_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "timing loop, run by hand"]
+    fn spill_timing_eight_threads() {
+        for (size, count) in [(1024usize, 20_000usize), (64 * 1024, 500)] {
+            let mut best = std::time::Duration::MAX;
+            for _ in 0..5 {
+                let start = std::sync::Arc::new(std::sync::Barrier::new(9));
+                let handles: Vec<_> = (0..8u8)
+                    .map(|t| {
+                        let start = start.clone();
+                        std::thread::spawn(move || {
+                            let body = Body::from(vec![t; size]);
+                            start.wait();
+                            for _ in 0..count {
+                                std::hint::black_box(spill(&body));
+                            }
+                        })
+                    })
+                    .collect();
+                start.wait();
+                let t = std::time::Instant::now();
+                for h in handles {
+                    h.join().unwrap();
+                }
+                best = best.min(t.elapsed());
+            }
+            println!(
+                "spill, 8 threads x {count} bodies of {size} bytes: best of 5 rounds {best:?} ({:?} per body)",
+                best / (8 * count as u32)
+            );
         }
     }
 }

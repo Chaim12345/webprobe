@@ -75,14 +75,24 @@ pub fn script_units(response: &[u8]) -> Vec<Unit> {
 /// The text of `response` when it is a script (not an attachment), as the
 /// one unit [`script_units`] makes of it.
 pub fn script_text(response: &[u8]) -> Option<String> {
-    let parts = webprobe_support::util::parse_http(response);
+    script_text_parsed(response, &webprobe_support::util::parse_http(response))
+}
+
+/// [`script_text`] for a response already parsed (`parts` is
+/// `util::parse_http(response)`; #1695).
+pub fn script_text_parsed(
+    response: &[u8],
+    parts: &webprobe_support::util::HttpParts,
+) -> Option<String> {
     let body = &response[parts.head_len.min(response.len())..];
     let content_type =
         webprobe_support::util::get_header(&parts.headers, "Content-Type").unwrap_or_default();
     if webprobe_support::mime::burp_mime(&content_type, body) != "script" {
         return None;
     }
-    script_units(response).pop().map(|unit| unit.text)
+    script_units_parsed(response, parts, &mut |_| None)
+        .pop()
+        .map(|unit| unit.text)
 }
 
 /// `src` of a `<script>` on the page at `page_url`, as an absolute http(s)
@@ -104,7 +114,20 @@ pub fn script_units_with(
     response: &[u8],
     external: &mut dyn FnMut(&str) -> Option<(String, String)>,
 ) -> Vec<Unit> {
-    let parts = webprobe_support::util::parse_http(response);
+    script_units_parsed(
+        response,
+        &webprobe_support::util::parse_http(response),
+        external,
+    )
+}
+
+/// [`script_units_with`] for a response already parsed (`parts` is
+/// `util::parse_http(response)`; #1695).
+pub fn script_units_parsed(
+    response: &[u8],
+    parts: &webprobe_support::util::HttpParts,
+    external: &mut dyn FnMut(&str) -> Option<(String, String)>,
+) -> Vec<Unit> {
     let body_at = parts.head_len.min(response.len());
     let body = &response[body_at..];
     let header =
