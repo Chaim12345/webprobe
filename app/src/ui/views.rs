@@ -178,7 +178,14 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                     app.comparer.sel1 = None;
                     app.comparer.sel2 = None;
                 }
+                let clear_id = egui::Id::unique("confirm_clear_comparer");
                 if b(ui, "Clear") {
+                    crate::confirm::open(ui.ctx(), clear_id);
+                }
+                let n = app.comparer.items.len();
+                if crate::confirm::show(ui.ctx(), clear_id, || {
+                    crate::confirm::Confirm::remove("Clear Comparer", n, "item", "items")
+                }) {
                     app.comparer.clear();
                     app.comparer.sel1 = None;
                     app.comparer.sel2 = None;

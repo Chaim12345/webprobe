@@ -4233,3 +4233,34 @@ mod intruder_tab_strip_tests {
         assert_eq!(app.intr.tab_names().len(), tabs - 1, "the first tab closed");
     }
 }
+
+/// #1700: Comparer's Clear asks first.
+#[cfg(test)]
+mod comparer_clear_tests {
+    use super::*;
+    use crate::dialog::testing::{frame, key};
+
+    #[test]
+    fn clearing_the_comparer_needs_a_yes() {
+        let mut app = App::new(net::Shared::in_memory());
+        app.comparer.push_bytes(b"one");
+        app.comparer.push_bytes(b"two");
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("confirm_clear_comparer");
+        let draw = |events: Vec<egui::Event>, app: &mut App| {
+            frame(&ctx, events, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| crate::ui::views::comparer(app, ui));
+            });
+        };
+        draw(Vec::new(), &mut app);
+        crate::confirm::open(&ctx, id);
+        draw(Vec::new(), &mut app);
+        draw(key(egui::Key::Escape), &mut app);
+        draw(Vec::new(), &mut app);
+        assert_eq!(app.comparer.items.len(), 2, "Escape keeps the items");
+        crate::confirm::open(&ctx, id);
+        draw(Vec::new(), &mut app);
+        draw(key(egui::Key::Enter), &mut app);
+        assert!(app.comparer.items.is_empty(), "Enter clears them");
+    }
+}
