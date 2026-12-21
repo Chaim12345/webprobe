@@ -8,6 +8,30 @@ use std::path::PathBuf;
 
 use sha2::{Digest, Sha256};
 
+/// Why a download failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FetchError(pub String);
+
+impl std::fmt::Display for FetchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for FetchError {}
+
+impl From<String> for FetchError {
+    fn from(s: String) -> Self {
+        FetchError(s)
+    }
+}
+
+impl From<&str> for FetchError {
+    fn from(s: &str) -> Self {
+        FetchError(s.to_string())
+    }
+}
+
 /// One pinned jar on Maven Central.
 #[derive(Clone, Copy, Debug)]
 pub struct Artifact {
@@ -36,8 +60,21 @@ pub const LEGACY_EXTENDER_API: Artifact = Artifact {
     sha256: "0b9b16048e1a3d10bb8f36219bb7dfa637dad2d54e116199d3506b4174518e54",
 };
 
-/// Largest jar accepted (the Montoya API is about 1 MB).
-const MAX_BYTES: u64 = 32 << 20;
+/// Jython for Python extensions and BApps (owner decision 2026-12-21:
+/// downloaded when none is set). SHA-256 as Maven Central publishes it.
+pub const JYTHON_STANDALONE: Artifact = Artifact {
+    group: "org/python",
+    artifact: "jython-standalone",
+    version: "2.7.4",
+    sha256: "1fba1769effcc8b19f5e10436bc8274a158ce988559f257927c24c73bb137f3c",
+};
+
+/// Largest jar accepted (Jython standalone is about 50 MB).
+const MAX_BYTES: u64 = 128 << 20;
+
+/// One download at a time per process, so two features asking for the
+/// same jar at once fetch it once; the second finds it cached.
+static FETCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 impl Artifact {
     pub fn file_name(&self) -> String {
@@ -57,15 +94,18 @@ impl Artifact {
     /// Where the jar is kept once downloaded.
     pub fn cached_path(&self) -> PathBuf {
         crate::paths::Lookup::process()
-            .data_dir()
-            .join("maven")
+            .maven_dir()
             .join(self.file_name())
     }
 
     /// The cached jar, downloading and checking it first when it is not
     /// there yet.
-    pub fn ensure(&self) -> Result<PathBuf, String> {
+    pub fn ensure(&self) -> Result<PathBuf, FetchError> {
         let dest = self.cached_path();
+        if dest.is_file() {
+            return Ok(dest);
+        }
+        let _one = FETCH.lock().unwrap_or_else(|p| p.into_inner());
         if dest.is_file() {
             return Ok(dest);
         }
@@ -74,7 +114,8 @@ impl Artifact {
             return Err(format!(
                 "{} from Maven Central did not match its pinned SHA-256; not used",
                 self.file_name()
-            ));
+            )
+            .into());
         }
         let dir = dest.parent().ok_or("no data directory")?;
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -95,11 +136,20 @@ pub fn ensure_extension_apis() -> Option<String> {
     if std::env::var_os("WEBPROBE_BURP_JAR").is_some() {
         return None;
     }
-    let mut err = MONTOYA_API.ensure().err();
+    let mut err = MONTOYA_API.ensure().err().map(|e| e.0);
     if let Err(e) = LEGACY_EXTENDER_API.ensure() {
-        err.get_or_insert(e);
+        err.get_or_insert(e.0);
     }
     err
+}
+
+/// [`crate::paths::montoya_jar`] after downloading the pinned API from
+/// Maven Central when it is not cached yet ([`ensure_extension_apis`]).
+/// For features about to run Java code; a check that only asks whether the
+/// API is there uses `paths::montoya_jar`, which never touches the network.
+pub fn montoya_jar_fetching() -> Result<PathBuf, crate::paths::Missing> {
+    ensure_extension_apis();
+    crate::paths::montoya_jar()
 }
 
 fn sha256_matches(bytes: &[u8], want: &str) -> bool {
@@ -108,10 +158,18 @@ fn sha256_matches(bytes: &[u8], want: &str) -> bool {
     hex.eq_ignore_ascii_case(want)
 }
 
-fn curl_get(url: &str) -> Result<Vec<u8>, String> {
+fn curl_get(url: &str) -> Result<Vec<u8>, FetchError> {
     let out = std::process::Command::new("curl")
-        .args(["--silent", "--show-error", "--fail", "--location"])
-        .args(["--proto", "=https", "--max-time", "120"])
+        // --disable first: the user's ~/.curlrc (insecure, proxy) must not
+        // apply to downloads that become code.
+        .args([
+            "--disable",
+            "--silent",
+            "--show-error",
+            "--fail",
+            "--location",
+        ])
+        .args(["--proto", "=https", "--max-time", "600"])
         .args(["--max-filesize", &MAX_BYTES.to_string()])
         .arg("--")
         .arg(url)
@@ -123,7 +181,8 @@ fn curl_get(url: &str) -> Result<Vec<u8>, String> {
         return Err(format!(
             "download of {url} failed: {}",
             err.trim().trim_start_matches("curl: ")
-        ));
+        )
+        .into());
     }
     Ok(out.stdout)
 }

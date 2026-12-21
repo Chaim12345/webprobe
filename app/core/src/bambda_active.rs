@@ -187,7 +187,7 @@ fn build_dir(script: &Script) -> PathBuf {
 pub fn start(shared: &Arc<Shared>, script: &Script) -> Result<LoadedExtension, ActiveError> {
     let java = crate::paths::java().map_err(|e| ActiveError::Tools(e.to_string()))?;
     let api =
-        crate::paths::montoya_jar_fetching().map_err(|e| ActiveError::Tools(e.to_string()))?;
+        crate::maven::montoya_jar_fetching().map_err(|e| ActiveError::Tools(e.to_string()))?;
     let dir = build_dir(script);
     if !dir
         .join("META-INF/services/burp.api.montoya.BurpExtension")
@@ -254,7 +254,7 @@ pub fn test_run(
     use webprobe_support::ext::{ProxyHooks, ScanHelper};
     let java = crate::paths::java().map_err(|e| ActiveError::Tools(e.to_string()))?;
     let api =
-        crate::paths::montoya_jar_fetching().map_err(|e| ActiveError::Tools(e.to_string()))?;
+        crate::maven::montoya_jar_fetching().map_err(|e| ActiveError::Tools(e.to_string()))?;
     let dir = std::env::temp_dir().join(format!(
         "webprobe-bambda-test-{}-{}",
         std::process::id(),

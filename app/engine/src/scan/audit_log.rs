@@ -156,7 +156,6 @@ fn audit_log_note(
     let log: AuditLog = shared.tool_state.get_or_insert();
     let seq: AuditLogSeq = shared.tool_state.get_or_insert();
     let ts = webprobe_support::util::now_secs();
-    bump(shared);
     let mut log = log.lock();
     for &(i, owner) in issues {
         if super::is_manual_issue(i) {
@@ -181,6 +180,10 @@ fn audit_log_note(
             insertion_point: i.insertion_point.clone(),
         });
     }
+    // After the change and under the log's lock: a reader that sees the new
+    // revision then waits for the lock and reads the new rows (#1675).
+    bump(shared);
+    drop(log);
 }
 
 /// The rows, oldest first.
@@ -196,24 +199,24 @@ pub fn audit_log_rows(shared: &Shared) -> Vec<AuditLogEntry> {
 pub fn audit_log_restore(shared: &Shared, rows: Vec<AuditLogEntry>) {
     let log: AuditLog = shared.tool_state.get_or_insert();
     let seq: AuditLogSeq = shared.tool_state.get_or_insert();
-    bump(shared);
     let mut log = log.lock();
     log.clear();
     let skip = rows.len().saturating_sub(AUDIT_LOG_MAX);
     let next = rows.iter().map(|r| r.n).max().unwrap_or(0);
     log.extend(rows.into_iter().skip(skip));
     seq.store(next, std::sync::atomic::Ordering::SeqCst);
+    bump(shared);
 }
 
 /// Set the "Comment" of row `n` (Burp's Add comment on an Audit log
 /// item). False when no row has that number (it was evicted).
 pub fn audit_log_set_comment(shared: &Shared, n: u64, comment: &str) -> bool {
-    bump(shared);
     let log: AuditLog = shared.tool_state.get_or_insert();
     let mut log = log.lock();
     match log.iter_mut().find(|e| e.n == n) {
         Some(e) => {
             e.comment = comment.trim().to_string();
+            bump(shared);
             true
         }
         None => false,
@@ -222,9 +225,10 @@ pub fn audit_log_set_comment(shared: &Shared, n: u64, comment: &str) -> bool {
 
 /// Forget the record (the issue list was replaced by another project's).
 pub fn audit_log_clear(shared: &Shared) {
-    bump(shared);
     let log: AuditLog = shared.tool_state.get_or_insert();
-    log.lock().clear();
+    let mut log = log.lock();
+    log.clear();
+    bump(shared);
 }
 
 #[cfg(test)]

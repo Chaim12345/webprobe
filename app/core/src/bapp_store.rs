@@ -17,6 +17,36 @@ use std::sync::Arc;
 
 use crate::net::Shared;
 
+/// Why a store step failed, in words for the event log and the tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoreError(pub String);
+
+impl std::fmt::Display for StoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+impl From<String> for StoreError {
+    fn from(s: String) -> Self {
+        StoreError(s)
+    }
+}
+
+impl From<&str> for StoreError {
+    fn from(s: &str) -> Self {
+        StoreError(s.to_string())
+    }
+}
+
+impl From<webprobe_support::maven::FetchError> for StoreError {
+    fn from(e: webprobe_support::maven::FetchError) -> Self {
+        StoreError(e.to_string())
+    }
+}
+
 /// The store's list: a "Version: 0" line, then one base64 record per line.
 pub const LIST_URL: &str = "https://portswigger.net/bappstore/currentlist";
 /// The store's page for one BApp.
@@ -73,6 +103,9 @@ pub struct Bapp {
     /// The store's description, HTML.
     pub description_html: String,
     pub repo_url: String,
+    /// Parsed but not used on purpose: the bundle's address is built from
+    /// the uuid and serial on PortSwigger's own host, never taken from the
+    /// list (#1676).
     pub download_url: String,
 }
 
@@ -94,7 +127,7 @@ impl Bapp {
 
     /// Whether WebProbe can load it: Java always; Python with a Jython JAR
     /// (Extensions > Extension settings); Ruby not at all.
-    pub fn can_load(&self) -> Result<(), String> {
+    pub fn can_load(&self) -> Result<(), StoreError> {
         if self.revoked {
             return Err("PortSwigger has withdrawn this BApp.".into());
         }
@@ -102,7 +135,7 @@ impl Bapp {
             // With no Jython JAR set, Install fetches one first (ensure_jython).
             BappKind::Java | BappKind::Python => Ok(()),
             BappKind::Ruby => Err("Ruby (JRuby) BApps are not supported.".into()),
-            BappKind::Other(code) => Err(format!("Unknown BApp type {code}.")),
+            BappKind::Other(code) => Err(format!("Unknown BApp type {code}.").into()),
         }
     }
 }
@@ -321,16 +354,20 @@ pub fn load_cached() -> Option<(Vec<Bapp>, std::time::SystemTime)> {
 }
 
 /// Fetch the store's list (and keep it for next time). Logged.
-pub fn fetch(shared: &Shared) -> Result<Vec<Bapp>, String> {
+pub fn fetch(shared: &Shared) -> Result<Vec<Bapp>, StoreError> {
     shared.log(&format!("BApp Store: fetching the list from {LIST_URL}"));
     let result = curl_get(LIST_URL, 32 << 20, 60).and_then(|bytes| {
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let list = parse_list(&text);
         if list.is_empty() {
-            return Err("the store answered, but with no BApps in its list".to_string());
+            return Err("the store answered, but with no BApps in its list".into());
         }
         let _ = std::fs::create_dir_all(store_dir());
-        let _ = std::fs::write(list_cache(), text.as_bytes());
+        if let Err(e) = write_atomic(&list_cache(), text.as_bytes()) {
+            shared.log(&format!(
+                "BApp Store: could not keep the list for offline use: {e}"
+            ));
+        }
         Ok(list)
     });
     match &result {
@@ -342,9 +379,12 @@ pub fn fetch(shared: &Shared) -> Result<Vec<Bapp>, String> {
 
 /// GET `url` with curl: TLS verified, redirects followed, at most
 /// `max_bytes`, within `secs` seconds.
-fn curl_get(url: &str, max_bytes: u64, secs: u32) -> Result<Vec<u8>, String> {
+fn curl_get(url: &str, max_bytes: u64, secs: u32) -> Result<Vec<u8>, StoreError> {
     let out = std::process::Command::new("curl")
+        // --disable must come first: it keeps the user's ~/.curlrc (insecure,
+        // a proxy) away from downloads that are loaded as code (#1676).
         .args([
+            "--disable",
             "--silent",
             "--show-error",
             "--fail",
@@ -367,7 +407,7 @@ fn curl_get(url: &str, max_bytes: u64, secs: u32) -> Result<Vec<u8>, String> {
         })?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        return Err(err.trim().trim_start_matches("curl: ").to_string());
+        return Err(err.trim().trim_start_matches("curl: ").into());
     }
     Ok(out.stdout)
 }
@@ -375,6 +415,17 @@ fn curl_get(url: &str, max_bytes: u64, secs: u32) -> Result<Vec<u8>, String> {
 /// The directory a BApp's bundle goes in.
 fn bapp_dir(b: &Bapp) -> PathBuf {
     store_dir().join(&b.uuid).join(b.serial.to_string())
+}
+
+/// The BApp uuid an installed extension's source comes from: the folder
+/// after `bapps/` in its path.
+pub fn uuid_of(source: &str) -> Option<&str> {
+    let sep = std::path::MAIN_SEPARATOR;
+    let marker = format!("bapps{sep}");
+    let at = source.find(&marker)? + marker.len();
+    let rest = &source[at..];
+    let end = rest.find(sep)?;
+    (end > 0).then(|| &rest[..end])
 }
 
 /// Whether an installed extension's source is this BApp (any version).
@@ -390,7 +441,7 @@ pub fn is_from(source: &str, uuid: &str) -> bool {
 /// Download a BApp's bundle and work out what to load: the bundle itself
 /// for Java (the Montoya bridge unpacks its nested jars), the entry-point
 /// script unpacked from it for Python.
-pub fn download(shared: &Shared, b: &Bapp) -> Result<crate::ext_store::Installed, String> {
+pub fn download(shared: &Shared, b: &Bapp) -> Result<crate::ext_store::Installed, StoreError> {
     let url = format!(
         "https://portswigger.net/bappstore/bapps/download/{}/{}",
         b.uuid, b.serial
@@ -406,9 +457,26 @@ pub fn download(shared: &Shared, b: &Bapp) -> Result<crate::ext_store::Installed
     let dir = bapp_dir(b);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let bundle = dir.join(format!("{}.bapp", file_safe(&b.name)));
-    std::fs::write(&bundle, &bytes).map_err(|e| format!("{}: {e}", bundle.display()))?;
+    // Record what was installed (#1676): the bundle's SHA-256 goes in the
+    // event log and beside the bundle; a later download of the same uuid and
+    // serial that differs is reported.
+    let sha = sha256_hex(&bytes);
+    let sha_file = dir.join("bundle.sha256");
+    if let Ok(before) = std::fs::read_to_string(&sha_file)
+        && before.trim() != sha
+    {
+        shared.log(&format!(
+            "BApp Store: warning: {} {} (serial {}) differs from the copy downloaded before (SHA-256 {} then, {sha} now)",
+            b.name,
+            b.version,
+            b.serial,
+            before.trim()
+        ));
+    }
+    write_atomic(&bundle, &bytes)?;
+    write_atomic(&sha_file, sha.as_bytes())?;
     shared.log(&format!(
-        "BApp Store: downloaded {} ({} KB) to {}",
+        "BApp Store: downloaded {} ({} KB, SHA-256 {sha}) to {}",
         b.name,
         bytes.len() / 1024,
         bundle.display()
@@ -416,15 +484,14 @@ pub fn download(shared: &Shared, b: &Bapp) -> Result<crate::ext_store::Installed
     let source = match b.kind {
         BappKind::Python => {
             let files = unzip(&bytes, &dir.join("files"))?;
+            // The manifest's EntryPoint, else the one .py that defines
+            // BurpExtender; never a guess by zip order (#1679).
             let entry = entry_point(&bytes)
                 .and_then(|e| files.iter().find(|f| f.ends_with(&e)).cloned())
-                .or_else(|| {
-                    files
-                        .iter()
-                        .find(|f| f.extension().is_some_and(|x| x == "py"))
-                        .cloned()
-                })
-                .ok_or("the bundle has no Python entry point")?;
+                .or_else(|| python_entry(&files))
+                .ok_or(
+                    "the bundle names no Python entry point and no single .py file defines BurpExtender",
+                )?;
             entry.to_string_lossy().into_owned()
         }
         _ => bundle.to_string_lossy().into_owned(),
@@ -439,6 +506,21 @@ pub fn download(shared: &Shared, b: &Bapp) -> Result<crate::ext_store::Installed
 /// The Jython release a Python BApp runs on when none is set.
 pub const JYTHON_VERSION: &str = "2.7.4";
 
+/// [`jython_ready`], read again at most every two seconds: for the store's
+/// detail pane, which draws every frame.
+pub fn jython_ready_recent() -> bool {
+    static LAST: std::sync::Mutex<Option<(std::time::Instant, bool)>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
+    match *last {
+        Some((at, ready)) if at.elapsed() < std::time::Duration::from_secs(2) => ready,
+        _ => {
+            let ready = jython_ready();
+            *last = Some((std::time::Instant::now(), ready));
+            ready
+        }
+    }
+}
+
 /// Whether a Jython standalone JAR is set (or given by WEBPROBE_JYTHON_JAR)
 /// and present.
 pub fn jython_ready() -> bool {
@@ -449,55 +531,62 @@ pub fn jython_ready() -> bool {
 }
 
 /// The Jython standalone JAR Python BApps run on: the one set under
-/// Extension settings, else Jython from Maven Central, checked against the
-/// SHA-1 Maven publishes beside it, kept in the store folder and saved as
-/// the setting.
-pub fn ensure_jython(shared: &Shared) -> Result<PathBuf, String> {
-    let mut settings = crate::ext_store::load_ext_settings();
-    if let Some(jar) = settings.python_env().jython_jar.filter(|p| p.is_file()) {
+/// Extension settings, else Jython from Maven Central, pinned by SHA-256
+/// (`webprobe_support::maven::JYTHON_STANDALONE`), and saved as the setting.
+/// One caller at a time (#1677): a second install finds the jar set.
+pub fn ensure_jython(shared: &Shared) -> Result<PathBuf, StoreError> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(jar) = crate::ext_store::load_ext_settings()
+        .python_env()
+        .jython_jar
+        .filter(|p| p.is_file())
+    {
         return Ok(jar);
     }
-    let v = JYTHON_VERSION;
-    let jar = store_dir().join(format!("jython-standalone-{v}.jar"));
-    if !jar.is_file() {
-        let url = format!(
-            "https://repo1.maven.org/maven2/org/python/jython-standalone/{v}/jython-standalone-{v}.jar"
-        );
+    let art = webprobe_support::maven::JYTHON_STANDALONE;
+    if !art.cached_path().is_file() {
         shared.log(&format!(
-            "BApp Store: downloading Jython {v} for Python BApps from {url}"
-        ));
-        let bytes = curl_get(&url, 128 << 20, 600)?;
-        let want = curl_get(&format!("{url}.sha1"), 4096, 60)?;
-        let want = String::from_utf8_lossy(&want)
-            .split_whitespace()
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let got = sha1_hex(&bytes);
-        if want.len() != 40 || want != got || !bytes.starts_with(b"PK\x03\x04") {
-            return Err(format!(
-                "the Jython download did not match its checksum ({got})"
-            ));
-        }
-        std::fs::create_dir_all(store_dir()).map_err(|e| e.to_string())?;
-        let part = jar.with_extension("jar.part");
-        std::fs::write(&part, &bytes).map_err(|e| format!("{}: {e}", part.display()))?;
-        std::fs::rename(&part, &jar).map_err(|e| format!("{}: {e}", jar.display()))?;
-        shared.log(&format!(
-            "BApp Store: Jython {v} saved to {} ({} KB)",
-            jar.display(),
-            bytes.len() / 1024
+            "BApp Store: downloading Jython {} for Python BApps from {}",
+            art.version,
+            art.url()
         ));
     }
+    let jar = art.ensure()?;
+    shared.log(&format!(
+        "BApp Store: Jython {} at {} (SHA-256 {})",
+        art.version,
+        jar.display(),
+        art.sha256
+    ));
+    // Read the settings again just before writing, so a change saved in
+    // Extension settings meanwhile is kept.
+    let mut settings = crate::ext_store::load_ext_settings();
     settings.jython_jar = jar.to_string_lossy().into_owned();
     crate::ext_store::save_ext_settings(&settings)
         .map_err(|e| format!("could not save the Jython setting: {e}"))?;
     Ok(jar)
 }
 
-fn sha1_hex(bytes: &[u8]) -> String {
-    use sha1::Digest as _;
-    sha1::Sha1::digest(bytes)
+/// Write `bytes` to `path` through a temporary file and a rename, so a crash
+/// or a full disk never leaves a cut file under the final name (#1677).
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut part = path.as_os_str().to_owned();
+    part.push(format!(".{}-{n}.part", std::process::id()));
+    let part = PathBuf::from(part);
+    std::fs::write(&part, bytes).map_err(|e| format!("{}: {e}", part.display()))?;
+    std::fs::rename(&part, path).map_err(|e| {
+        let _ = std::fs::remove_file(&part);
+        StoreError(format!("{}: {e}", path.display()))
+    })
+}
+
+/// Lower-case hex SHA-256.
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest as _;
+    sha2::Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
@@ -508,7 +597,7 @@ fn sha1_hex(bytes: &[u8]) -> String {
 pub fn install_in_background(
     shared: &Arc<Shared>,
     b: Bapp,
-    done: impl FnOnce(Result<String, String>) + Send + 'static,
+    done: impl FnOnce(Result<String, StoreError>) + Send + 'static,
 ) {
     let shared = Arc::clone(shared);
     crate::util::spawn_contained("bapp_install", move || {
@@ -522,7 +611,8 @@ pub fn install_in_background(
             shared.wake();
             done(Err(format!(
                 "Jython is needed and could not be set up: {e}"
-            )));
+            )
+            .into()));
             return;
         }
         let item = match download(&shared, &b) {
@@ -550,7 +640,7 @@ pub fn install_in_background(
                     "BApp Store: {name} was downloaded but did not load: {e}"
                 )),
             }
-            done(res);
+            done(res.map_err(StoreError));
         });
     });
 }
@@ -600,8 +690,8 @@ fn u32_at(b: &[u8], i: usize) -> Option<u32> {
 }
 
 /// The entries of a zip file, from its central directory.
-fn zip_entries(zip: &[u8]) -> Result<Vec<ZipEntry>, String> {
-    let bad = || "the bundle is not a readable zip file".to_string();
+fn zip_entries(zip: &[u8]) -> Result<Vec<ZipEntry>, StoreError> {
+    let bad = || StoreError::from("the bundle is not a readable zip file".to_string());
     let start = zip.len().saturating_sub(22 + 65_535);
     let eocd = (start..zip.len().saturating_sub(21))
         .rev()
@@ -635,8 +725,33 @@ fn zip_entries(zip: &[u8]) -> Result<Vec<ZipEntry>, String> {
 }
 
 /// One entry's bytes (stored or deflated).
-fn read_entry(zip: &[u8], e: &ZipEntry) -> Result<Vec<u8>, String> {
-    let bad = || format!("{}: unreadable in the bundle", e.name);
+/// Largest file unpacked from a bundle.
+const ENTRY_MAX: usize = 64 << 20;
+
+fn too_big(e: &ZipEntry) -> StoreError {
+    StoreError(format!(
+        "{}: larger than {} MB; not unpacked",
+        e.name,
+        ENTRY_MAX >> 20
+    ))
+}
+
+/// The unpacked .py file that defines `class BurpExtender`, when exactly one
+/// does.
+fn python_entry(files: &[PathBuf]) -> Option<PathBuf> {
+    let mut hits = files.iter().filter(|f| {
+        f.extension().is_some_and(|x| x == "py")
+            && std::fs::read_to_string(f).is_ok_and(|s| {
+                s.lines()
+                    .any(|l| l.trim_start().starts_with("class BurpExtender"))
+            })
+    });
+    let first = hits.next()?.clone();
+    hits.next().is_none().then_some(first)
+}
+
+fn read_entry(zip: &[u8], e: &ZipEntry) -> Result<Vec<u8>, StoreError> {
+    let bad = || StoreError::from(format!("{}: unreadable in the bundle", e.name));
     let at = e.local_offset;
     if !zip.get(at..).is_some_and(|r| r.starts_with(b"PK\x03\x04")) {
         return Err(bad());
@@ -647,26 +762,35 @@ fn read_entry(zip: &[u8], e: &ZipEntry) -> Result<Vec<u8>, String> {
         + u16_at(zip, at + 28).ok_or_else(bad)? as usize;
     let data = zip.get(data_at..data_at + e.compressed).ok_or_else(bad)?;
     match e.method {
+        0 if data.len() > ENTRY_MAX => Err(too_big(e)),
         0 => Ok(data.to_vec()),
         8 => {
             use std::io::Read as _;
-            let mut out = Vec::with_capacity(e.size.min(64 << 20));
+            if e.size > ENTRY_MAX {
+                return Err(too_big(e));
+            }
+            let mut out = Vec::with_capacity(e.size);
             flate2::read::DeflateDecoder::new(data)
-                .take(64 << 20)
+                .take(ENTRY_MAX as u64 + 1)
                 .read_to_end(&mut out)
                 .map_err(|_| bad())?;
+            // A cut entry is an error, never a shorter file (#1679).
+            if out.len() > ENTRY_MAX {
+                return Err(too_big(e));
+            }
             Ok(out)
         }
         _ => Err(format!(
             "{}: compression method {} is not supported",
             e.name, e.method
-        )),
+        )
+        .into()),
     }
 }
 
 /// Unpack a zip into `dest`; returns the files written. Entries that would
 /// land outside `dest` are refused.
-fn unzip(zip: &[u8], dest: &Path) -> Result<Vec<PathBuf>, String> {
+fn unzip(zip: &[u8], dest: &Path) -> Result<Vec<PathBuf>, StoreError> {
     let mut files = Vec::new();
     let mut total = 0usize;
     for e in zip_entries(zip)? {
@@ -679,10 +803,7 @@ fn unzip(zip: &[u8], dest: &Path) -> Result<Vec<PathBuf>, String> {
                 .components()
                 .any(|c| !matches!(c, std::path::Component::Normal(_)))
         {
-            return Err(format!(
-                "{}: the bundle names a file outside its folder",
-                e.name
-            ));
+            return Err(format!("{}: the bundle names a file outside its folder", e.name).into());
         }
         let bytes = read_entry(zip, &e)?;
         total += bytes.len();
@@ -752,6 +873,8 @@ mod tests {
             "{sep}home{sep}u{sep}.local{sep}share{sep}webprobe{sep}bapps{sep}e2a1{sep}3{sep}X.bapp"
         );
         assert!(is_from(&src, "e2a1"));
+        assert_eq!(uuid_of(&src), Some("e2a1"));
+        assert_eq!(uuid_of("/elsewhere/ext.jar"), None);
         assert!(!is_from(&src, "e2a"));
     }
 
@@ -825,6 +948,83 @@ mod tests {
         );
         let evil = zip_of(&[("../escape.py", b"x", false)]);
         assert!(unzip(&evil, &dir).is_err(), "no file outside the folder");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn without_an_entry_point_only_the_file_defining_burp_extender_is_loaded() {
+        let dir = std::env::temp_dir().join(format!("wp-bapp-entry-{}", std::process::id()));
+        let zip = zip_of(&[
+            ("helpers.py", b"def f():\n    pass\n", false),
+            (
+                "ext.py",
+                b"from burp import IBurpExtender\nclass BurpExtender(IBurpExtender):\n    pass\n",
+                true,
+            ),
+        ]);
+        let files = unzip(&zip, &dir).unwrap();
+        assert_eq!(python_entry(&files), Some(dir.join("ext.py")));
+        // Two candidates, or none: no guess.
+        let two = zip_of(&[
+            ("a.py", b"class BurpExtender: pass\n", false),
+            ("b.py", b"class BurpExtender: pass\n", false),
+        ]);
+        let dir2 = dir.join("two");
+        assert_eq!(python_entry(&unzip(&two, &dir2).unwrap()), None);
+        let none = zip_of(&[("a.py", b"x = 1\n", false)]);
+        assert_eq!(
+            python_entry(&unzip(&none, &dir.join("none")).unwrap()),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_entry_larger_than_the_cap_is_an_error_not_a_cut_file() {
+        let e = ZipEntry {
+            name: "big.jar".into(),
+            method: 8,
+            compressed: 0,
+            size: ENTRY_MAX + 1,
+            local_offset: 0,
+        };
+        let zip = zip_of(&[("big.jar", b"", true)]);
+        let err = read_entry(&zip, &e).unwrap_err();
+        assert!(err.0.contains("larger than"), "{err}");
+    }
+
+    #[test]
+    fn malformed_bundles_are_refused() {
+        assert!(zip_entries(b"PK\x03\x04 not really a zip").is_err());
+        assert!(zip_entries(b"").is_err());
+        let ok = zip_of(&[("a.txt", b"hello", true)]);
+        // Cut in the middle of the data: the central directory is gone.
+        assert!(zip_entries(&ok[..ok.len() / 2]).is_err());
+    }
+
+    #[test]
+    fn atomic_writes_replace_the_file_whole() {
+        let dir = std::env::temp_dir().join(format!("wp-bapp-atomic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("currentlist.txt");
+        write_atomic(&p, b"first").unwrap();
+        write_atomic(&p, b"second").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"second");
+        let leftovers = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with(".part")
+            })
+            .count();
+        assert_eq!(leftovers, 0);
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

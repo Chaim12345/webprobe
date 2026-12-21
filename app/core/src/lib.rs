@@ -78,7 +78,7 @@ pub use webprobe_codec::codec;
 pub use webprobe_codec::decoder_ops;
 pub use webprobe_support::{
     body, charset, compare, diagnostics, dns, graphql_ws, grpc, hash_list, intercept_rules, jwt,
-    logger, mime, notice, organizer, paths, sandbox, seq_bits, streaming, sync, tls, util,
+    logger, maven, mime, notice, organizer, paths, sandbox, seq_bits, streaming, sync, tls, util,
 };
 // Phase 1 crate split: analysis logic (analysis, rules) and the Burp audit
 // checks live in the webprobe-analysis crate downstream of support.
@@ -110,6 +110,7 @@ pub use webprobe_engine::resource_pool;
 pub use webprobe_engine::scan;
 pub use webprobe_engine::scan_config;
 pub use webprobe_engine::scan_library;
+pub use webprobe_engine::scan_library_builtin;
 pub use webprobe_engine::scan_send;
 pub use webprobe_rt::rt;
 pub use webprobe_scan_state::scan_run;

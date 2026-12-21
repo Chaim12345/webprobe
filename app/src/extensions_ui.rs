@@ -251,6 +251,13 @@ pub struct StoreState {
 
 /// Fetch the store's list in the background into `store`.
 fn fetch_store(app: &App) {
+    fetch_store_with(app, false);
+}
+
+/// [`fetch_store`]; `cached_first` (the tab's first open) also shows the
+/// list kept on disk while the store is asked, read on the fetch thread,
+/// not in the frame (#1679).
+fn fetch_store_with(app: &App, cached_first: bool) {
     let store = std::sync::Arc::clone(&app.ext.store);
     {
         let mut s = store.lock().unwrap_or_else(|p| p.into_inner());
@@ -262,6 +269,17 @@ fn fetch_store(app: &App) {
     }
     let shared = std::sync::Arc::clone(&app.shared);
     webprobe_core::util::spawn_contained("bapp_store_fetch", move || {
+        if cached_first && let Some((list, when)) = webprobe_core::bapp_store::load_cached() {
+            let mut s = store.lock().unwrap_or_else(|p| p.into_inner());
+            if s.list.is_empty() {
+                s.list = list;
+                s.fetched = Some(when);
+                s.from_cache = true;
+                s.version += 1;
+            }
+            drop(s);
+            shared.wake();
+        }
         let result = webprobe_core::bapp_store::fetch(&shared);
         let mut s = store.lock().unwrap_or_else(|p| p.into_inner());
         s.fetching = false;
@@ -272,7 +290,7 @@ fn fetch_store(app: &App) {
                 s.from_cache = false;
                 s.version += 1;
             }
-            Err(e) => s.error = Some(e),
+            Err(e) => s.error = Some(e.0),
         }
         drop(s);
         shared.wake();
@@ -304,12 +322,6 @@ fn bapp_store(app: &mut App, ui: &mut Ui) {
         let first = !s.opened;
         if first {
             s.opened = true;
-            if let Some((list, when)) = bapp_store::load_cached() {
-                s.list = list;
-                s.fetched = Some(when);
-                s.from_cache = true;
-                s.version += 1;
-            }
         }
         (
             first,
@@ -321,7 +333,7 @@ fn bapp_store(app: &mut App, ui: &mut Ui) {
         )
     };
     if open_first {
-        fetch_store(app);
+        fetch_store_with(app, true);
     }
     ui.label(
         RichText::new("BApp Store")
@@ -379,7 +391,12 @@ fn bapp_store(app: &mut App, ui: &mut Ui) {
             .filter_map(|e| e.source.as_ref().map(|s| s.source.clone()))
             .collect()
     });
-    let is_installed = |b: &Bapp| installed.iter().any(|s| bapp_store::is_from(s, &b.uuid));
+    // The installed BApps' uuids, once per frame (not per row and extension).
+    let installed: std::collections::HashSet<&str> = installed
+        .iter()
+        .filter_map(|s| bapp_store::uuid_of(s))
+        .collect();
+    let is_installed = |b: &Bapp| installed.contains(b.uuid.as_str());
 
     // Rows: filtered and sorted once per change of the list, the filter or
     // the sort.
@@ -591,15 +608,11 @@ fn bapp_detail(
         }
     });
     let loadable = b.can_load();
-    // Checked when the selection changes, not every frame (a settings read).
+    // A settings read at most every two seconds, so the hint follows a
+    // Jython set up meanwhile (#1679).
     let needs_jython = b.kind == webprobe_core::bapp_store::BappKind::Python
         && !installed
-        && !ui.ctx().data_mut(|d| {
-            *d.get_temp_mut_or_insert_with(
-                egui::Id::unique(("bapp_jython_ready", b.uuid.as_str())),
-                webprobe_core::bapp_store::jython_ready,
-            )
-        });
+        && !webprobe_core::bapp_store::jython_ready_recent();
     ui.horizontal(|ui| {
         if installed {
             ui.label(RichText::new("Installed").size(12.5).color(theme::ink_dim()));
@@ -613,7 +626,7 @@ fn bapp_detail(
         } else {
             let resp = ui.add_enabled(loadable.is_ok(), egui::Button::new("Install"));
             let resp = match &loadable {
-                Err(why) => resp.on_disabled_hover_text(why.clone()),
+                Err(why) => resp.on_disabled_hover_text(why.0.clone()),
                 Ok(()) if needs_jython => resp.on_hover_text(format!(
                     "Download Jython {} (Maven Central) for Python BApps, then download this BApp and load it",
                     webprobe_core::bapp_store::JYTHON_VERSION
@@ -627,7 +640,7 @@ fn bapp_detail(
         if let Err(why) = &loadable
             && !installed
         {
-            ui.label(RichText::new(why).size(12.0).color(theme::ink_faint()));
+            ui.label(RichText::new(why.0.as_str()).size(12.0).color(theme::ink_faint()));
         }
         if needs_jython && !installing {
             ui.label(

@@ -62,7 +62,7 @@ impl Panel {
 /// Compile and run one action on one message.
 pub fn run(source: &str, exchange: Exchange, cancelled: Arc<AtomicBool>) -> Result<String, String> {
     let java = webprobe_core::paths::java().map_err(|e| e.to_string())?;
-    let api = webprobe_core::paths::montoya_jar_fetching().map_err(|e| e.to_string())?;
+    let api = webprobe_core::maven::montoya_jar_fetching().map_err(|e| e.to_string())?;
     let program = Program::compile_cancellable(
         &java,
         &api,

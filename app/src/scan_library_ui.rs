@@ -74,7 +74,7 @@ impl LibraryState {
         }
         self.loaded = true;
         self.notes.clear();
-        self.builtins = lib::builtins();
+        self.builtins = webprobe_core::scan_library_builtin::builtins();
         let rep = lib::load_dir(&lib::user_dir());
         self.user = rep.configs;
         self.notes.extend(rep.errors);

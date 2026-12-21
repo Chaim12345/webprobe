@@ -156,6 +156,11 @@ impl Lookup {
             .unwrap_or_else(|| std::env::temp_dir().join("webprobe"))
     }
 
+    /// Where jars fetched from Maven Central are kept (the maven module).
+    pub fn maven_dir(&self) -> PathBuf {
+        self.data_dir().join("maven")
+    }
+
     /// `$WEBPROBE_BURP_HOME`, then the usual Burp installation directories.
     fn burp_install_dirs(&self) -> Vec<PathBuf> {
         let mut v: Vec<PathBuf> = self.var("WEBPROBE_BURP_HOME").into_iter().collect();
@@ -310,12 +315,34 @@ impl Lookup {
             looked.push(c.join("montoya-api.jar"));
         }
         let explicit = looked.len();
-        // The pinned API WebProbe downloads on first use (crate::maven).
-        looked.push(
-            self.data_dir()
-                .join("maven")
-                .join(crate::maven::MONTOYA_API.file_name()),
-        );
+        // The pinned API WebProbe downloads on first use (the maven module),
+        // newest version first.
+        let mut fetched: Vec<PathBuf> = std::fs::read_dir(self.maven_dir())
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with("montoya-api-") && n.ends_with(".jar"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        fetched.sort_by_key(|p| {
+            std::cmp::Reverse(
+                p.file_stem()
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| s.strip_prefix("montoya-api-"))
+                    .map(|v| {
+                        v.split('.')
+                            .map(|x| x.parse::<u64>().unwrap_or(0))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default(),
+            )
+        });
+        looked.extend(fetched);
         if let Some(h) = self.home() {
             let repo = h.join(".m2/repository/net/portswigger/burp/extensions/montoya-api");
             let mut versions: Vec<PathBuf> = std::fs::read_dir(&repo)
@@ -653,15 +680,6 @@ pub fn retirejs_repository() -> Result<PathBuf, Missing> {
 /// [`Lookup::montoya_jar`] in the process environment.
 pub fn montoya_jar() -> Result<PathBuf, Missing> {
     Lookup::process().montoya_jar()
-}
-
-/// [`montoya_jar`] after downloading the pinned API from Maven Central
-/// when it is not cached yet ([`crate::maven::ensure_extension_apis`]).
-/// For features about to run Java code; a check that only asks whether the
-/// API is there uses [`montoya_jar`], which never touches the network.
-pub fn montoya_jar_fetching() -> Result<PathBuf, Missing> {
-    crate::maven::ensure_extension_apis();
-    montoya_jar()
 }
 
 /// [`Lookup::burp_browser_roots`] in the process environment.
@@ -1074,7 +1092,7 @@ mod tests {
         // The pinned jar WebProbe downloaded wins over a stale .m2 jar.
         let maven = data.join("maven");
         std::fs::create_dir_all(&maven).unwrap();
-        let fetched = maven.join(crate::maven::MONTOYA_API.file_name());
+        let fetched = maven.join("montoya-api-2026.7.jar");
         std::fs::write(&fetched, &capable).unwrap();
         assert_eq!(lk.montoya_jar().unwrap(), fetched);
         // An explicit env choice stands even when it is the stale jar.

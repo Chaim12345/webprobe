@@ -61,6 +61,11 @@ pub struct TableState {
     /// A row (index into the rows shown) to scroll into view on the next
     /// draw, set when the keyboard moves the selection; taken when used.
     pub reveal_row: Option<usize>,
+    /// The table has the keyboard: the last press landed on its body, in
+    /// its own layer (not a window above it). Navigation keys act only then.
+    pub has_keys: bool,
+    /// Rows that fit in the body as last drawn: what Page Up/Down moves.
+    pub page_rows: usize,
 }
 
 impl Default for TableState {
@@ -76,6 +81,8 @@ impl Default for TableState {
             empty_message: None,
             empty_action: None,
             reveal_row: None,
+            has_keys: false,
+            page_rows: 0,
         }
     }
 }
@@ -336,6 +343,21 @@ where
     F: FnMut(&R, &mut Ui),
     E: FnMut(&mut Ui),
 {
+    // Keyboard focus (#1683): a press on this body, in this layer, gives the
+    // table the navigation keys; a press anywhere else takes them away.
+    let body = egui::Rect::from_min_size(
+        ui.available_rect_before_wrap().min,
+        egui::vec2(ui.available_width(), body_height),
+    );
+    if let Some(p) = ui.input(|i| {
+        i.pointer
+            .any_pressed()
+            .then(|| i.pointer.interact_pos())
+            .flatten()
+    }) {
+        state.has_keys = body.contains(p) && ui.ctx().layer_id_at(p) == Some(ui.layer_id());
+    }
+    state.page_rows = ((body_height / row_height.max(1.0)).floor() as usize).saturating_sub(1);
     // Burp's tables scroll sideways when the columns are wider than the
     // view; the scroll area also stops a wide header from widening the parent.
     let view_w = ui.available_width();
@@ -772,9 +794,10 @@ pub fn nav_target(len: usize, pos: Option<usize>, key: NavKey, page: usize) -> O
 }
 
 /// The navigation key pressed this frame, when no text field has the
-/// keyboard (a filter box keeps its own Up/Down/Home/End).
+/// keyboard (a filter box keeps its own Up/Down/Home/End) and no menu or
+/// popup is open. Shift is allowed (it extends a multi-row selection).
 pub fn nav_key(ctx: &egui::Context) -> Option<NavKey> {
-    if ctx.egui_wants_keyboard_input() {
+    if ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) {
         return None;
     }
     ctx.input(|i| {
@@ -796,10 +819,11 @@ pub fn nav_key(ctx: &egui::Context) -> Option<NavKey> {
     })
 }
 
-/// Keyboard selection for a table: moves `sel` by the key pressed this frame
-/// and asks the table to scroll the new row into view. `id_of` gives each
-/// row's id; `page` is the rows a Page Up/Down moves. Returns true when the
-/// selection moved.
+/// Keyboard selection for a table that has the keyboard
+/// ([`TableState::has_keys`]): moves `sel` by the key pressed this frame and
+/// asks the table to scroll the new row into view. `id_of` gives each row's
+/// id; Page Up/Down move by the rows visible (`page` until the table has
+/// been drawn once). Returns true when the selection moved.
 pub fn keyboard_select<R, K: PartialEq + Clone>(
     ctx: &egui::Context,
     rows: &[R],
@@ -808,8 +832,16 @@ pub fn keyboard_select<R, K: PartialEq + Clone>(
     page: usize,
     id_of: impl Fn(&R) -> K,
 ) -> bool {
+    if !state.has_keys {
+        return false;
+    }
     let Some(key) = nav_key(ctx) else {
         return false;
+    };
+    let page = if state.page_rows > 0 {
+        state.page_rows
+    } else {
+        page
     };
     let pos = sel
         .as_ref()

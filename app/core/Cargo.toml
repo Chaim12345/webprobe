@@ -78,7 +78,6 @@ webpki-roots.workspace = true
 # interactsh client (Collaborator on a public OAST host): RSA-OAEP-SHA256
 # key unwrap + AES-CTR message decryption (verified live against oast.pro:
 # CFB decrypts only the first block, CTR all of it).
-sha1 = "0.10"
 sha2.workspace = true
 # JWT checks: RS256 signing with WebProbe's test key (already in Cargo.lock via rustls).
 ring.workspace = true

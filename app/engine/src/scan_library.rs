@@ -2,7 +2,7 @@
 //! Burp's own JSON tree (`crawler` / `scanner` / `description`), so every
 //! key, including ones WebProbe does not know, is stored and exported
 //! unchanged. The library's read-only built-in configurations are
-//! WebProbe's own ([`builtins`], in `scan_library_builtin`); nothing is read
+//! WebProbe's own (`scan_library_builtin::builtins`); nothing is read
 //! from a Burp install for them. [`load_builtin`] still reads Burp's own
 //! set from a directory or jar the user points at, for comparison tests.
 //!
@@ -24,8 +24,6 @@ use std::path::Path;
 use serde_json::{Map, Value};
 
 use webprobe_support::paths::BurpResources;
-
-pub use crate::scan_library_builtin::builtins;
 
 /// A configuration file larger than this is rejected (Burp's largest
 /// built-in, "Audit checks - critical issues only", is about 30 KB).

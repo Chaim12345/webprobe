@@ -186,7 +186,7 @@ impl State {
                 let result = (|| {
                     let java = webprobe_core::paths::java().map_err(|e| e.to_string())?;
                     let api =
-                        webprobe_core::paths::montoya_jar_fetching().map_err(|e| e.to_string())?;
+                        webprobe_core::maven::montoya_jar_fetching().map_err(|e| e.to_string())?;
                     if script.function.is_active() {
                         // An active check sends requests during a scan, so
                         // there is nothing to preview on history: this

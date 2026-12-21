@@ -541,10 +541,8 @@ fn text_hits(
 ) -> Vec<egui::Rect> {
     fn walk(shape: &egui::Shape, needle: &str, out: &mut Vec<egui::Rect>) {
         match shape {
-            egui::Shape::Text(t) => {
-                if t.galley.text().to_lowercase().contains(needle) {
-                    out.push(t.visual_bounding_rect());
-                }
+            egui::Shape::Text(t) if t.galley.text().to_lowercase().contains(needle) => {
+                out.push(t.visual_bounding_rect());
             }
             egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, needle, out)),
             _ => {}
