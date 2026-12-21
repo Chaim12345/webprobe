@@ -167,6 +167,54 @@ pub fn param_location(request: &[u8], name: &str) -> Option<(&'static str, Strin
     None
 }
 
+/// The parameters a macro step can set in `request`, in order and without
+/// repeats: the query string's, then a URL-encoded form body's or a JSON
+/// body's top-level members.
+pub fn param_names(request: &[u8]) -> Vec<String> {
+    let parts = webprobe_support::util::parse_http(request);
+    let head_len = parts.head_len.min(request.len());
+    let head = String::from_utf8_lossy(&request[..head_len]);
+    let mut names: Vec<String> = Vec::new();
+    let mut add = |n: &str| {
+        if !n.is_empty() && !names.iter().any(|x| x == n) {
+            names.push(n.to_string());
+        }
+    };
+    let mut pairs = |text: &str| {
+        for p in text.split('&') {
+            add(p.split_once('=').map_or(p, |(k, _)| k));
+        }
+    };
+    if let Some(target) = head.lines().next().and_then(|l| l.split(' ').nth(1))
+        && let Some((_, query)) = target.split_once('?')
+    {
+        pairs(query);
+    }
+    let ct = webprobe_support::util::get_header(&parts.headers, "Content-Type").unwrap_or_default();
+    let media = ct
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let body = String::from_utf8_lossy(&request[head_len..]);
+    if media == "application/x-www-form-urlencoded" {
+        pairs(body.trim());
+    } else if (media == "application/json" || media.ends_with("+json"))
+        && let Ok(serde_json::Value::Object(map)) = serde_json::from_str(&body)
+    {
+        for k in map.keys() {
+            add(k);
+        }
+    }
+    names
+}
+
+/// A macro's steps as its text form.
+pub fn to_text(steps: &[Step]) -> String {
+    steps.iter().map(step_block).collect()
+}
+
 /// A whole step in the text form: its step line and request.
 pub fn step_block(step: &Step) -> String {
     let mut mark = String::from(STEP_MARK);
@@ -465,6 +513,25 @@ mod tests {
 
     fn text(b: &[u8]) -> String {
         String::from_utf8_lossy(b).into_owned()
+    }
+
+    #[test]
+    fn param_names_lists_query_form_and_json_members_once() {
+        let form = b"POST /login?next=%2F&user=x HTTP/1.1\r\nHost: a\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\nuser=a&csrf=1&flag";
+        assert_eq!(param_names(form), ["next", "user", "csrf", "flag"]);
+        let json = b"POST /api HTTP/1.1\r\nHost: a\r\nContent-Type: application/json\r\n\r\n{\"token\":\"t\",\"n\":1}";
+        let mut got = param_names(json);
+        got.sort();
+        assert_eq!(got, ["n", "token"]);
+        assert!(param_names(b"GET / HTTP/1.1\r\nHost: a\r\n\r\n").is_empty());
+    }
+
+    #[test]
+    fn steps_written_as_text_parse_back_the_same() {
+        let src = "### https derive=csrf@1 preset=user:bob%20b nocookies\nPOST /login HTTP/1.1\nHost: a\n\nuser=a&csrf=1\n### noaccept\nGET /home HTTP/1.1\nHost: a\n";
+        let steps = parse(src);
+        assert_eq!(steps.len(), 2);
+        assert_eq!(parse(&to_text(&steps)), steps);
     }
 
     #[test]

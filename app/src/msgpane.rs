@@ -838,6 +838,9 @@ pub fn decode_image(body: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
     ))
 }
 
+/// The line over the Render tab's text (#1707).
+pub const RENDER_NOTE: &str = "Text view of the page: the visible text only. The page is not drawn, and no script or style runs.";
+
 pub fn render_text(body: &str) -> String {
     html2text::from_read(body.as_bytes(), 100)
 }
@@ -1039,6 +1042,13 @@ pub fn message_pane_ex(
                         let body = text.split_once("\r\n\r\n").map(|x| x.1).unwrap_or("");
                         let shown = render_text(body);
                         highlights = match_ranges_cs(&shown, &st.search, st.case_sensitive).len();
+                        // #1707: say what this is, since Burp's tab of the
+                        // same name draws the page.
+                        ui.label(
+                            RichText::new(RENDER_NOTE)
+                                .size(11.5)
+                                .color(theme::ink_faint()),
+                        );
                         ui.add(
                             egui::Label::new(
                                 RichText::new(shown).size(13.0).color(theme::ink_dim()),
