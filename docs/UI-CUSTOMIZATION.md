@@ -6,6 +6,12 @@ are user settings, saved to `ui.json` next to `hotkeys.json`
 `--use-defaults` (`WEBPROBE_USE_DEFAULTS`) ignores the file. Palette, density
 and font size stay project settings, as before.
 
+Font size (Settings > User interface > Appearance, 0.85x to 1.4x) is applied
+as the interface zoom, so it scales everything: all text, icons, table rows
+and spacing. It multiplies your own keyboard zoom (Ctrl+Plus, Ctrl+Minus);
+Ctrl+0 returns to the font size alone. The table, message editor and
+per-style sizes below scale on top of it.
+
 | Setting | What it does |
 | --- | --- |
 | Accent | Replaces Burp's orange on primary buttons, selected-tab underlines, links and active widgets. Severity colours are kept. |
