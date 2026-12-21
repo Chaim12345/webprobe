@@ -48,6 +48,7 @@ use webprobe_core::cookie_jar;
 use webprobe_core::crawl;
 mod collab_runtime;
 mod collaborator_ui;
+mod confirm;
 use webprobe_core::decoder_ops;
 mod discovery;
 mod engagement;
@@ -560,6 +561,8 @@ impl eframe::App for App {
         // #1702: the "Save as" chooser of Save item, and its write.
         save_as::show(ctx);
         self.shell.toasts.show(ctx);
+        // A toast's Undo, whichever tab is shown.
+        ui::poll_history_undo(self);
         // After the UI: frame-time stats cover the whole build, highlights
         // draw on top.
         self.diag.mcp.frame(ctx);

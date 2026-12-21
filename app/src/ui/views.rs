@@ -978,11 +978,18 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                 .size(12.5)
                 .color(theme::ink_dim()),
         );
+        let clear_log_id = egui::Id::unique("confirm_clear_log");
         if ui
             .add(egui::Button::new(RichText::new(theme::icon::TRASH).size(14.0)).frame(false))
             .on_hover_text("Clear log")
             .clicked()
         {
+            crate::confirm::open(ui.ctx(), clear_log_id);
+        }
+        let logged = app.log.logger.len();
+        if crate::confirm::show(ui.ctx(), clear_log_id, || {
+            crate::confirm::Confirm::remove("Clear log", logged, "log entry", "log entries")
+        }) {
             app.log.logger.clear();
             app.log.sel = None;
         }
@@ -2157,37 +2164,18 @@ fn organizer_modals(app: &mut App, ctx: &egui::Context) {
         }
     }
     if let Some(id) = app.org.delete_modal {
-        let mut open = true;
-        let mut cancel = false;
-        let mut done = false;
-        egui::Window::new("Delete collection")
-            .default_pos(crate::theme::window_pos(ctx))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.label(
-                    RichText::new("Are you sure you want to delete this collection?")
-                        .size(12.5)
-                        .color(theme::ink()),
-                );
-                ui.label(
-                    RichText::new("Its items move to the Inbox.")
-                        .size(12.5)
-                        .color(theme::ink_dim()),
-                );
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Delete").clicked() {
-                            done = true;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            cancel = true;
-                        }
-                    });
-                });
-            });
+        // The shared confirmation dialog (#1700): Enter deletes, Escape
+        // cancels.
+        let answer = crate::confirm::dialog(
+            ctx,
+            &crate::confirm::Confirm {
+                title: "Delete collection".into(),
+                question: "Are you sure you want to delete this collection?".into(),
+                detail: "Its items move to the Inbox.".into(),
+                action: "Delete".into(),
+            },
+        );
+        let done = answer == Some(true);
         if done {
             // The collection goes; its items move to the Inbox (D-CEO-02),
             // they are not deleted.
@@ -2197,7 +2185,7 @@ fn organizer_modals(app: &mut App, ctx: &egui::Context) {
                 app.org.sel = None;
             }
         }
-        if !open || cancel || done {
+        if answer.is_some() {
             app.org.delete_modal = None;
         }
     }

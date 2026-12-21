@@ -138,6 +138,64 @@ impl ProxyHistory {
         removed
     }
 
+    /// Remove the entries `pick` selects and hand them back with the index
+    /// each one had, oldest first, so [`Self::restore`] can undo the removal.
+    pub fn remove_where(
+        &self,
+        mut pick: impl FnMut(&HistEntry) -> bool,
+    ) -> Vec<(usize, HistEntry)> {
+        let mut rows = self.rows.lock();
+        let mut removed = Vec::new();
+        let mut kept = Vec::with_capacity(rows.len());
+        for (i, e) in std::mem::take(&mut *rows).into_iter().enumerate() {
+            if pick(&e) {
+                removed.push((i, e));
+            } else {
+                kept.push(e);
+            }
+        }
+        *rows = kept;
+        if !removed.is_empty() {
+            let max = rows.iter().map(|e| e.id).max().unwrap_or(0);
+            self.max_id.store(max, Ordering::SeqCst);
+            self.edits.fetch_add(1, Ordering::SeqCst);
+        }
+        removed
+    }
+
+    /// Put back what [`Self::remove_where`] returned: each entry returns to
+    /// the index it had, with its id, so the rows are in their old order;
+    /// rows recorded since stay after them. An entry whose id is in use
+    /// again (traffic recorded since took it) is left out. Returns how many
+    /// were put back.
+    pub fn restore(&self, removed: Vec<(usize, HistEntry)>) -> usize {
+        let mut rows = self.rows.lock();
+        let taken: std::collections::HashSet<u64> = rows.iter().map(|e| e.id).collect();
+        let mut removed = removed
+            .into_iter()
+            .filter(|(_, e)| !taken.contains(&e.id))
+            .peekable();
+        let mut current = std::mem::take(&mut *rows).into_iter().peekable();
+        let mut out = Vec::with_capacity(current.len() + removed.size_hint().0);
+        let mut restored = 0;
+        loop {
+            let due = removed.peek().is_some_and(|(i, _)| *i <= out.len());
+            if due || current.peek().is_none() {
+                let Some((_, e)) = removed.next() else { break };
+                self.max_id.fetch_max(e.id, Ordering::SeqCst);
+                out.push(e);
+                restored += 1;
+            } else if let Some(e) = current.next() {
+                out.push(e);
+            }
+        }
+        *rows = out;
+        if restored > 0 {
+            self.edits.fetch_add(1, Ordering::SeqCst);
+        }
+        restored
+    }
+
     /// Change the entry with `id` in place (notes, highlight); false when
     /// there is none. Bodies set by `f` are spilled.
     pub fn update(&self, id: u64, f: impl FnOnce(&mut HistEntry)) -> bool {
@@ -230,6 +288,37 @@ mod tests {
         assert_eq!((h.len(), h.last().map(|e| e.id)), (1, Some(7)));
         h.clear();
         assert!(h.is_empty());
+    }
+
+    #[test]
+    fn removed_rows_are_restored_in_place_with_their_ids() {
+        let h = ProxyHistory::default();
+        for id in 1..=6 {
+            h.push(HistEntry {
+                id,
+                ..Default::default()
+            });
+        }
+        let ids = |h: &ProxyHistory| h.with_rows(|r| r.iter().map(|e| e.id).collect::<Vec<_>>());
+        let removed = h.remove_where(|e| matches!(e.id, 2 | 3 | 6));
+        assert_eq!(ids(&h), [1, 4, 5]);
+        assert_eq!(h.max_id(), 5);
+        // Traffic recorded after the delete stays after the restored rows.
+        h.push(HistEntry {
+            id: 7,
+            ..Default::default()
+        });
+        assert_eq!(h.restore(removed), 3);
+        assert_eq!(ids(&h), [1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(h.max_id(), 7);
+        // An id taken again since the delete is not restored over.
+        let removed = h.remove_where(|e| e.id == 7);
+        h.push(HistEntry {
+            id: 7,
+            ..Default::default()
+        });
+        assert_eq!(h.restore(removed), 0);
+        assert_eq!(ids(&h), [1, 2, 3, 4, 5, 6, 7]);
     }
 
     #[test]

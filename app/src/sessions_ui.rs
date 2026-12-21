@@ -71,6 +71,7 @@ fn cookie_jar_panel(app: &mut App, ui: &mut Ui) {
         &mut jar.apply_to,
         false,
     );
+    let clear_id = egui::Id::unique("confirm_clear_cookie_jar");
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(format!("{} cookie(s)", jar.cookies.len()))
@@ -84,6 +85,12 @@ fn cookie_jar_panel(app: &mut App, ui: &mut Ui) {
             )
             .clicked()
         {
+            crate::confirm::open(ui.ctx(), clear_id);
+        }
+        let n = jar.cookies.len();
+        if crate::confirm::show(ui.ctx(), clear_id, || {
+            crate::confirm::Confirm::remove("Clear cookie jar", n, "cookie", "cookies")
+        }) {
             jar.cookies.clear();
         }
     });
