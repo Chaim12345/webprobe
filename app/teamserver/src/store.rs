@@ -27,6 +27,39 @@ pub(crate) const SNAPSHOT_FILE: &str = "snapshot.json";
 const META_FILE: &str = "meta.json";
 const MEMBERS_FILE: &str = "members.json";
 pub(crate) const AUDIT_FILE: &str = "audit.log";
+/// The cross-process lock file of a project directory (#1687). It holds no
+/// data: only the advisory lock on it matters.
+const LOCK_FILE: &str = "project.lock";
+
+/// An exclusive advisory lock on one project directory, held until dropped.
+///
+/// The server's registry mutex orders writers inside the server process,
+/// but `webprobe-server member` runs in its own process and writes the same
+/// files. Everything that appends an audit record or rewrites `members.json`
+/// takes this lock around its read-modify-write, so two processes never
+/// read the same next sequence or the same member list (#1687). Taking it
+/// blocks until the other writer is done; each holder keeps it only for a
+/// few small file writes. The operating system releases it when the holder
+/// exits, so a crashed writer leaves nothing to clean up.
+///
+/// Not re-entrant: a second `lock_project` on the same directory blocks,
+/// also in the same thread. The public write functions take it once and the
+/// private helpers (`append_event`) expect it held.
+struct ProjectLock {
+    _file: std::fs::File,
+}
+
+fn lock_project(pdir: &Path) -> Result<ProjectLock, StoreError> {
+    let path = pdir.join(LOCK_FILE);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(io("open", &path))?;
+    file.lock().map_err(io("lock", &path))?;
+    Ok(ProjectLock { _file: file })
+}
 
 /// Per-project role (design §8): viewer reads, annotator annotates
 /// (slice 3), admin also exports and manages membership.
@@ -265,6 +298,7 @@ pub fn record_audit(
     event: AuditEvent,
 ) -> Result<(), StoreError> {
     let pdir = projects_dir(data_dir).join(project_id);
+    let _lock = lock_project(&pdir)?;
     let mut meta = load_meta(&pdir)?;
     append_event(&pdir, &mut meta, &event)
 }
@@ -379,6 +413,10 @@ pub fn set_role(
         return Err(StoreError::NotFound(project_id.to_string()));
     }
     let pdir = projects_dir(data_dir).join(project_id);
+    if !pdir.is_dir() {
+        return Err(StoreError::NotFound(project_id.to_string()));
+    }
+    let _lock = lock_project(&pdir)?;
     let mut members = load_members(&pdir)?;
     members.insert(account.to_string(), role);
     write_json_atomic(
@@ -432,8 +470,11 @@ fn last_audit_seq(pdir: &Path) -> u64 {
 /// is flushed to the log BEFORE the counter is persisted, so a crash can
 /// leave the counter behind but never lose a record that acknowledged a
 /// mutation. The counter then reconciles against the log (the larger of
-/// the two), so that crash cannot mint a duplicate seq either. The server
-/// holds the project lock across this, so writers stay single-file.
+/// the two), so that crash cannot mint a duplicate seq either.
+///
+/// The caller holds the project's file lock (`lock_project`) from before it
+/// loaded `meta` until this returns, so no other writer, in this process or
+/// in the operator's `member` command, reads the same next sequence.
 fn append_event(pdir: &Path, meta: &mut ProjectMeta, event: &AuditEvent) -> Result<(), StoreError> {
     let seq = meta.next_audit_seq.max(last_audit_seq(pdir) + 1);
     let mut record = serde_json::json!({
@@ -519,6 +560,9 @@ pub fn create_project(
     let id = new_project_id();
     let pdir = dir.join(&id);
     std::fs::create_dir(&pdir).map_err(io("create", &pdir))?;
+    // Nobody else knows the new id yet, but the lock is the rule for every
+    // audit append, so the import takes it like any other writer.
+    let _lock = lock_project(&pdir)?;
     project::save_new(&pdir.join(SNAPSHOT_FILE), &data)?;
     let mut members = BTreeMap::new();
     members.insert(account.to_string(), Role::Admin);
@@ -582,6 +626,7 @@ pub fn export_project(
             io("read", &snapshot)(e)
         }
     })?;
+    let _lock = lock_project(&pdir)?;
     let mut meta = load_meta(&pdir)?;
     append_event(
         &pdir,
@@ -687,6 +732,12 @@ pub fn all_projects(data_dir: &Path) -> Result<Vec<(String, String, u64)>, Store
 /// grants, changes or (with `role` None) removes `account`'s role, and
 /// records who changed what in the project's audit log. A project always
 /// keeps an admin: the last one is neither demoted nor removed.
+///
+/// Safe while the server runs (#1687): the project's file lock is held from
+/// reading the member list to writing it, so a concurrent change or a
+/// server audit append waits its turn. The audit record is written first
+/// and `members.json` second, the log's rule: a failure in between leaves a
+/// record, never an unrecorded role change.
 pub fn change_member(
     data_dir: &Path,
     project_id: &str,
@@ -694,7 +745,30 @@ pub fn change_member(
     account: &str,
     role: Option<Role>,
 ) -> Result<(), MemberError> {
-    let current = members(data_dir, project_id)?;
+    change_member_with(data_dir, project_id, operator, account, role, |path, m| {
+        write_json_atomic(path, m)
+    })
+}
+
+/// `change_member` with the `members.json` write passed in, so a test can
+/// make that one step fail.
+fn change_member_with(
+    data_dir: &Path,
+    project_id: &str,
+    operator: &str,
+    account: &str,
+    role: Option<Role>,
+    write_members: impl FnOnce(&Path, &Members) -> Result<(), std::io::Error>,
+) -> Result<(), MemberError> {
+    if !valid_project_id(project_id) {
+        return Err(StoreError::NotFound(project_id.to_string()).into());
+    }
+    let pdir = projects_dir(data_dir).join(project_id);
+    if !pdir.is_dir() {
+        return Err(StoreError::NotFound(project_id.to_string()).into());
+    }
+    let _lock = lock_project(&pdir)?;
+    let current = load_members(&pdir)?;
     let old = current.get(account).copied();
     if role.is_none() && old.is_none() {
         return Err(MemberError::NotMember(account.to_string()));
@@ -703,7 +777,6 @@ pub fn change_member(
     if old == Some(Role::Admin) && role != Some(Role::Admin) && admins == 1 {
         return Err(MemberError::LastAdmin(account.to_string()));
     }
-    let pdir = projects_dir(data_dir).join(project_id);
     let mut next = current;
     match role {
         Some(role) => {
@@ -713,15 +786,8 @@ pub fn change_member(
             next.remove(account);
         }
     }
-    write_json_atomic(
-        &pdir.join(MEMBERS_FILE),
-        &Members {
-            version: META_VERSION,
-            members: next,
-        },
-    )
-    .map_err(io("write", &pdir.join(MEMBERS_FILE)))?;
     let label = |r: Option<Role>| r.map(|r| format!("{account}={}", r.as_str()));
+    let op_id = new_op_id();
     let mut meta = load_meta(&pdir)?;
     append_event(
         &pdir,
@@ -729,7 +795,7 @@ pub fn change_member(
         &AuditEvent {
             user: operator.to_string(),
             op: "member",
-            op_id: Some(new_op_id()),
+            op_id: Some(op_id.clone()),
             field: Some("role"),
             old: label(old),
             new: label(role),
@@ -737,6 +803,37 @@ pub fn change_member(
             ..Default::default()
         },
     )?;
+    let members_path = pdir.join(MEMBERS_FILE);
+    let written = write_members(
+        &members_path,
+        &Members {
+            version: META_VERSION,
+            members: next,
+        },
+    );
+    if let Err(source) = written {
+        // The record above says the change was made and it was not. Say so
+        // in the log too, under the same op_id; if this append fails as
+        // well, the error returned below is still the operator's answer.
+        let _ = append_event(
+            &pdir,
+            &mut meta,
+            &AuditEvent {
+                user: operator.to_string(),
+                op: "member",
+                op_id: Some(op_id),
+                field: Some("role"),
+                old: label(old),
+                new: label(role),
+                result: "rejected",
+                reason: Some(format!(
+                    "the member list could not be written, so the role did not change: {source}"
+                )),
+                ..Default::default()
+            },
+        );
+        return Err(io("write", &members_path)(source).into());
+    }
     Ok(())
 }
 
@@ -957,6 +1054,143 @@ mod tests {
             })
             .collect();
         assert_eq!(seqs, vec![1, 2], "the counter reconciles against the log");
+    }
+
+    fn audit_records(pdir: &Path) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(pdir.join(AUDIT_FILE))
+            .expect("audit")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("a whole record per line"))
+            .collect()
+    }
+
+    fn seqs(records: &[serde_json::Value]) -> Vec<u64> {
+        records
+            .iter()
+            .map(|r| r["seq"].as_u64().expect("seq"))
+            .collect()
+    }
+
+    /// #1687: each `member set` is its own process with its own file
+    /// handle on the lock; threads that each open the lock file stand in
+    /// for them (the lock is per open file, not per process).
+    #[test]
+    fn concurrent_member_changes_lose_no_change_and_no_seq() {
+        const WRITERS: usize = 8;
+        const ROUNDS: usize = 5;
+        let dir = crate::test_dir("store-member-race");
+        let (id, _) = create_project(&dir, "ana", ProjectData::new_project()).expect("create");
+        std::thread::scope(|scope| {
+            for w in 0..WRITERS {
+                let (dir, id) = (&dir, &id);
+                scope.spawn(move || {
+                    for r in 0..ROUNDS {
+                        let name = format!("user-{w}-{r}");
+                        change_member(dir, id, "(operator)", &name, Some(Role::Viewer))
+                            .expect("change");
+                    }
+                });
+            }
+        });
+        let members = members(&dir, &id).expect("members");
+        assert_eq!(members.len(), 1 + WRITERS * ROUNDS, "no change was lost");
+        let records = audit_records(&projects_dir(&dir).join(&id));
+        let expected: Vec<u64> = (1..=(1 + WRITERS * ROUNDS) as u64).collect();
+        assert_eq!(seqs(&records), expected, "unique, consecutive, in order");
+    }
+
+    /// #1687: the server appends audit records (here through the calls its
+    /// routes make) while the operator's command changes members.
+    #[test]
+    fn server_audit_appends_and_member_changes_share_one_sequence() {
+        const EACH: usize = 20;
+        let dir = crate::test_dir("store-audit-race");
+        let (id, _) = create_project(&dir, "ana", ProjectData::new_project()).expect("create");
+        std::thread::scope(|scope| {
+            let (dir, id) = (&dir, &id);
+            scope.spawn(move || {
+                for _ in 0..EACH {
+                    let event = AuditEvent::ok("ana", "set_note", Some(new_op_id()));
+                    record_audit(dir, id, event).expect("audit");
+                }
+            });
+            scope.spawn(move || {
+                for _ in 0..EACH {
+                    export_project(dir, id, "ana").expect("export");
+                }
+            });
+            scope.spawn(move || {
+                for n in 0..EACH {
+                    change_member(dir, id, "(operator)", &format!("m{n}"), Some(Role::Viewer))
+                        .expect("change");
+                }
+            });
+        });
+        let records = audit_records(&projects_dir(&dir).join(&id));
+        let expected: Vec<u64> = (1..=(1 + 3 * EACH) as u64).collect();
+        assert_eq!(seqs(&records), expected, "unique, consecutive, in order");
+        let count = |op: &str| records.iter().filter(|r| r["op"] == op).count();
+        assert_eq!(
+            (count("set_note"), count("export"), count("member")),
+            (EACH, EACH, EACH)
+        );
+        assert_eq!(members(&dir, &id).expect("members").len(), 1 + EACH);
+    }
+
+    #[test]
+    fn a_member_change_is_recorded_before_the_member_list_is_written() {
+        let dir = crate::test_dir("store-member-order");
+        let (id, _) = create_project(&dir, "ana", ProjectData::new_project()).expect("create");
+        let pdir = projects_dir(&dir).join(&id);
+
+        // The record is on disk by the time the member list is written.
+        let mut seen_at_write = Vec::new();
+        change_member_with(
+            &dir,
+            &id,
+            "(operator)",
+            "boaz",
+            Some(Role::Viewer),
+            |path, m| {
+                seen_at_write = audit_records(&pdir);
+                write_json_atomic(path, m)
+            },
+        )
+        .expect("change");
+        assert_eq!(seen_at_write.len(), 2);
+        assert_eq!(seen_at_write[1]["new"], "boaz=viewer");
+
+        // A failed member-list write leaves the record, not a silent change.
+        let failed = change_member_with(
+            &dir,
+            &id,
+            "(operator)",
+            "boaz",
+            Some(Role::Admin),
+            |_, _| Err(std::io::Error::other("disk full")),
+        );
+        assert!(matches!(
+            failed,
+            Err(MemberError::Store(StoreError::Io { .. }))
+        ));
+        assert_eq!(
+            role_of(&dir, &id, "boaz").expect("role"),
+            Some(Role::Viewer),
+            "the role did not change"
+        );
+        let records = audit_records(&pdir);
+        assert_eq!(seqs(&records), vec![1, 2, 3, 4]);
+        assert_eq!(records[2]["new"], "boaz=admin");
+        assert_eq!(records[2]["result"], "ok");
+        // The follow-up says the change above did not land.
+        assert_eq!(records[3]["result"], "rejected");
+        assert_eq!(records[3]["op_id"], records[2]["op_id"]);
+        assert!(
+            records[3]["reason"]
+                .as_str()
+                .expect("reason")
+                .contains("disk full")
+        );
     }
 
     #[test]

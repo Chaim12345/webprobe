@@ -459,6 +459,7 @@ fn api_operations(_ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
                 "url": op_url(o),
                 "enabled": !ws.disabled.contains(&o.name),
                 "has_scripts": !o.pre_request_script.trim().is_empty() || !o.post_response_script.trim().is_empty(),
+                "notes": o.notes,
             })
         })
         .collect();

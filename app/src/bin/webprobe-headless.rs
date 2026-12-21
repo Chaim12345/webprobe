@@ -678,6 +678,11 @@ fn api_definition_requests(
             Ok((ops, merged)) => {
                 let on = webprobe_core::api_workbench::enabled(&ops, &merged).count();
                 eprintln!("{path}: {on} of {} operation(s) to audit", ops.len());
+                for op in &ops {
+                    for note in &op.notes {
+                        eprintln!("{path}: {}: {note}", op.name);
+                    }
+                }
                 out.push((path.clone(), ops, merged));
             }
             Err(e) => {
