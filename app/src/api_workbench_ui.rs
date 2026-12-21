@@ -94,8 +94,17 @@ impl ApiWorkbenchView {
                 if self.ws.auth == ApiAuth::None {
                     self.ws.auth = merged.auth;
                 }
+                // What the import left out (a curl command's local files).
+                let notes: Vec<String> = ops
+                    .iter()
+                    .flat_map(|o| o.notes.iter().map(move |n| format!("{}: {n}", o.name)))
+                    .collect();
                 self.ops = ops.into_iter().map(|o| o.name).collect();
                 self.status = format!("{} operation(s)", self.ops.len());
+                for n in notes {
+                    self.status.push('\n');
+                    self.status.push_str(&n);
+                }
             }
             Err(e) => self.status = format!("{def_path}: {e}"),
         }
