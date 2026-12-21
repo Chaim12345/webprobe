@@ -664,7 +664,18 @@ impl InterceptItem {
 /// method + host:port + path without query; the first sighting diffs 0.
 #[derive(Default)]
 pub struct DiffTracker {
-    prev: std::collections::HashMap<String, Vec<(String, String)>>,
+    /// Per location, the last exchange's attributes as (name, value)
+    /// fingerprints. One entry stays for every location seen, so it holds
+    /// 16 bytes an attribute and not the strings (#1696: the strings were
+    /// about 600 bytes of heap for each new location).
+    prev: std::collections::HashMap<u64, Box<[(u64, u64)]>>,
+}
+
+fn fingerprint(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::hash::DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
 }
 
 impl DiffTracker {
@@ -672,7 +683,12 @@ impl DiffTracker {
     /// `key`: changed, added and removed attributes all count. The new set
     /// is stored either way.
     pub fn diff(&mut self, key: &str, attrs: Vec<(String, String)>) -> usize {
-        let count = match self.prev.get(key) {
+        let attrs: Box<[(u64, u64)]> = attrs
+            .iter()
+            .map(|(n, v)| (fingerprint(n), fingerprint(v)))
+            .collect();
+        let key = fingerprint(key);
+        let count = match self.prev.get(&key) {
             None => 0,
             Some(prev) => {
                 let changed = attrs
@@ -690,7 +706,7 @@ impl DiffTracker {
                 changed + added + removed
             }
         };
-        self.prev.insert(key.to_string(), attrs);
+        self.prev.insert(key, attrs);
         count
     }
 }

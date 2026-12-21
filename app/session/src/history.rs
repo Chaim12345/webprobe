@@ -30,6 +30,16 @@ fn tool_rows_in(rows: &[HistEntry]) -> usize {
     rows.iter().filter(|e| !e.source.is_proxy()).count()
 }
 
+/// Make room for the next row of a full, large table an eighth at a time.
+/// `Vec` doubles, which for a table of rows this size left on average half
+/// a row of unused capacity per row held (#1696).
+fn grow_gently(rows: &mut Vec<HistEntry>) {
+    const LARGE: usize = 4096;
+    if rows.len() == rows.capacity() && rows.len() >= LARGE {
+        rows.reserve_exact(rows.len() / 8);
+    }
+}
+
 impl ProxyHistory {
     /// Append one entry (bodies spilled).
     pub fn push(&self, e: HistEntry) {
@@ -38,7 +48,9 @@ impl ProxyHistory {
         if !e.source.is_proxy() {
             self.tool_rows.fetch_add(1, Ordering::SeqCst);
         }
-        self.rows.lock().push(e);
+        let mut rows = self.rows.lock();
+        grow_gently(&mut rows);
+        rows.push(e);
     }
 
     /// Append several entries (bodies spilled), in order.
@@ -503,5 +515,24 @@ mod tests {
         let incremental = t0.elapsed();
         copied += rows.len();
         eprintln!("100k rows: old two-pass scan {scan:?}, rows_since {incremental:?} ({copied})");
+    }
+
+    /// #1696: a large table grows an eighth at a time, not by doubling.
+    #[test]
+    fn a_large_table_does_not_double_its_capacity() {
+        let h = ProxyHistory::default();
+        for id in 1..=10_000u64 {
+            h.push(HistEntry {
+                id,
+                ..Default::default()
+            });
+        }
+        let (len, cap) = {
+            let rows = h.rows.lock();
+            (rows.len(), rows.capacity())
+        };
+        assert_eq!(len, 10_000);
+        assert!(cap < len + len / 7, "{cap} slots for {len} rows");
+        assert_eq!(h.get(10_000).map(|e| e.id), Some(10_000));
     }
 }
