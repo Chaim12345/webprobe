@@ -640,6 +640,26 @@ impl Palette {
     }
 }
 
+/// The light palette's scroll bars (#1669): grey thumbs in their own gutter.
+///
+/// egui draws a solid bar's thumb in the widget text colour, which is near
+/// black here, and applies the opacities only to floating bars. So the bars
+/// are floating ones that keep the full width and their own gutter (nothing
+/// overlays the content), which lets the opacity turn the thumb grey.
+fn light_scroll_bars(scroll: &mut egui::style::ScrollStyle) {
+    const WIDTH: f32 = 8.0;
+    scroll.floating = true;
+    scroll.bar_width = WIDTH;
+    scroll.floating_width = WIDTH;
+    scroll.floating_allocated_width = WIDTH + scroll.bar_inner_margin + scroll.bar_outer_margin;
+    scroll.dormant_handle_opacity = 0.3;
+    scroll.active_handle_opacity = 0.3;
+    scroll.interact_handle_opacity = 0.6;
+    scroll.dormant_background_opacity = 0.0;
+    scroll.active_background_opacity = 0.0;
+    scroll.interact_background_opacity = 0.0;
+}
+
 /// Apply the full appearance (M-01/M-05): palette, density and font scale.
 pub fn apply_as(ctx: &egui::Context, palette: Palette, density: Density, font_scale: f32) {
     let mut sty = (*ctx.global_style()).clone();
@@ -715,11 +735,7 @@ pub fn apply_as(ctx: &egui::Context, palette: Palette, density: Density, font_sc
             // ui.text.link = primary[1] (LightTheme.json).
             v.hyperlink_color = c(0xAD5B28);
             // Burp's light scroll bars are thin grey thumbs, not ink-black.
-            sty.spacing.scroll.bar_width = 8.0;
-            sty.spacing.scroll.dormant_handle_opacity = 0.3;
-            sty.spacing.scroll.active_handle_opacity = 0.45;
-            sty.spacing.scroll.interact_handle_opacity = 0.6;
-            sty.spacing.scroll.dormant_background_opacity = 0.0;
+            light_scroll_bars(&mut sty.spacing.scroll);
         }
         sty.text_styles = base_text_styles(font_scale);
     }
@@ -817,9 +833,19 @@ fn customize_feel(sty: &mut egui::Style, feel: &crate::ui_prefs::Feel) {
     }
     if let Some(w) = feel.scrollbar_width {
         sty.spacing.scroll.bar_width = w;
+        // The light palette's bars keep one width and their own gutter.
+        if sty.spacing.scroll.floating_allocated_width > 0.0 {
+            sty.spacing.scroll.floating_width = w;
+            sty.spacing.scroll.floating_allocated_width =
+                w + sty.spacing.scroll.bar_inner_margin + sty.spacing.scroll.bar_outer_margin;
+        }
     }
     if feel.floating_scrollbars {
+        // Over the content, thin until the pointer is near.
+        let stock = egui::style::ScrollStyle::floating();
         sty.spacing.scroll.floating = true;
+        sty.spacing.scroll.floating_width = stock.floating_width;
+        sty.spacing.scroll.floating_allocated_width = 0.0;
     }
     if !feel.animations {
         sty.animation_time = 0.0;
@@ -1107,6 +1133,22 @@ mod tests {
 
     /// Light text has to be dark ink on light surfaces, or the palette is a
     /// half-migration again.
+    /// #1669: the light palette's scroll thumbs are grey, not ink black, and
+    /// still have their own gutter.
+    #[test]
+    fn light_scroll_bars_are_grey_and_keep_their_gutter() {
+        let mut scroll = egui::style::ScrollStyle::solid();
+        light_scroll_bars(&mut scroll);
+        // Only a floating bar's thumb takes an opacity.
+        assert!(scroll.floating);
+        assert!(scroll.interact_handle_opacity < 1.0);
+        assert!(scroll.active_handle_opacity <= 0.5);
+        // The gutter holds the whole bar, so nothing overlays the content,
+        // and the bar does not change width under the pointer.
+        assert!(scroll.floating_allocated_width >= scroll.bar_width);
+        assert_eq!(scroll.floating_width, scroll.bar_width);
+    }
+
     #[test]
     fn light_text_is_dark_on_light_surfaces() {
         let t = Tokens::for_palette(Palette::Light);

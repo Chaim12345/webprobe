@@ -1542,6 +1542,13 @@ fn main() {
         webprobe_core::tasks::set_pause_on_open(&app.shared, true);
         webprobe_core::tasks::set_task_execution_paused(&app.shared, true);
     }
+    // WEBPROBE_TOAST=<text> raises a notification at start (scripted runs
+    // and screenshots, like WEBPROBE_TAB).
+    if let Ok(text) = std::env::var("WEBPROBE_TOAST")
+        && !text.is_empty()
+    {
+        feedback::toast(feedback::Level::Success, text);
+    }
     let restoring = autosave_enabled() && recovery::startup(&mut app);
     if !restoring {
         // #940: no project file to restore, so this is a new session: it
