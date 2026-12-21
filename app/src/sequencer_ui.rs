@@ -288,6 +288,23 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                         && let Some(f) = &app.sequencer.live_stop
                     {
                         f.store(true, std::sync::atomic::Ordering::SeqCst);
+                        // A paused capture is waiting: let it see the stop.
+                        if let Some(gate) = &app.sequencer.live_pause {
+                            gate.set(false);
+                        }
+                    }
+                    // Burp's Pause / Resume: the capture keeps its tokens
+                    // and sends nothing while paused.
+                    if let Some(gate) = app.sequencer.live_pause.clone() {
+                        let paused = gate.paused();
+                        if ui.button(if paused { "Resume" } else { "Pause" }).clicked() {
+                            gate.set(!paused);
+                            app.sequencer.status = if paused {
+                                "live capture running".into()
+                            } else {
+                                "live capture paused".into()
+                            };
+                        }
                     }
                 } else if ui
                     .add_enabled(
@@ -338,6 +355,25 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                             "analyzed {} sample(s)",
                             app.sequencer.samples.len()
                         ));
+                    }
+                    // Burp's "Copy tokens" and "Save tokens": one per line.
+                    if ui.button("Copy tokens").clicked() {
+                        let text = tokens_text(&app.sequencer.samples);
+                        ui.ctx()
+                            .copy_text(String::from_utf8_lossy(&text).into_owned());
+                        crate::feedback::toast(
+                            crate::feedback::Level::Success,
+                            webprobe_core::util::plurals(format!(
+                                "{} token(s) copied",
+                                app.sequencer.samples.len()
+                            )),
+                        );
+                    }
+                    if ui.button("Save tokens").clicked() {
+                        crate::save_as::ask(vec![(
+                            "tokens.txt".to_string(),
+                            tokens_text(&app.sequencer.samples),
+                        )]);
                     }
                     let clear_id = egui::Id::unique("confirm_clear_sequencer_tokens");
                     if ui.button("Clear tokens").clicked() {
@@ -763,6 +799,8 @@ fn start_live_capture(app: &mut App, e: net::HistEntry) {
     let outcome = std::sync::Arc::new(crate::sync::Mutex::new(None));
     app.sequencer.live_buf = Some(buf.clone());
     app.sequencer.live_stop = Some(stop.clone());
+    let pause = PauseGate::default();
+    app.sequencer.live_pause = Some(pause.clone());
     app.sequencer.live_counts = Some(counts.clone());
     app.sequencer.live_outcome = Some(outcome.clone());
     app.sequencer.samples.clear();
@@ -780,6 +818,10 @@ fn start_live_capture(app: &mut App, e: net::HistEntry) {
             }
             if n >= limit {
                 break format!("live capture stopped: token limit reached ({n} tokens)");
+            }
+            pause.wait_while_paused(&stop);
+            if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                break format!("live capture stopped ({n} tokens)");
             }
             let up = if https {
                 net::send_tls_raw(&shared, &h, p, &req)
@@ -812,9 +854,101 @@ fn start_live_capture(app: &mut App, e: net::HistEntry) {
     });
 }
 
+/// The tokens as a text file: one per line, bytes as captured.
+fn tokens_text(samples: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(samples.iter().map(|s| s.len() + 1).sum());
+    for s in samples {
+        out.extend_from_slice(s);
+        out.push(b'\n');
+    }
+    out
+}
+
+/// The live capture's pause switch, shared with the capture thread.
+#[derive(Clone, Default)]
+pub struct PauseGate(std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>);
+
+impl PauseGate {
+    pub fn paused(&self) -> bool {
+        *self
+            .0
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Pause or resume; a waiting capture thread is woken either way.
+    pub fn set(&self, paused: bool) {
+        *self
+            .0
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = paused;
+        self.0.1.notify_all();
+    }
+
+    /// Block while paused. Returns when resumed or when `stop` is set (the
+    /// stop is looked at again at least five times a second, so a stop that
+    /// did not notify is still seen).
+    pub fn wait_while_paused(&self, stop: &std::sync::atomic::AtomicBool) {
+        let mut paused = self
+            .0
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *paused && !stop.load(std::sync::atomic::Ordering::SeqCst) {
+            paused = self
+                .0
+                .1
+                .wait_timeout(paused, std::time::Duration::from_millis(200))
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
 #[cfg(test)]
 mod seq_tests {
     use super::*;
+
+    #[test]
+    fn tokens_are_saved_one_per_line() {
+        assert_eq!(
+            tokens_text(&[b"abc".to_vec(), b"de".to_vec()]),
+            b"abc\nde\n"
+        );
+        assert!(tokens_text(&[]).is_empty());
+    }
+
+    /// A paused capture waits, and both Resume and Stop let it go on.
+    #[test]
+    fn the_pause_gate_holds_until_resume_or_stop() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let gate = PauseGate::default();
+        // Not paused: returns at once.
+        gate.wait_while_paused(&stop);
+        for by_stop in [false, true] {
+            gate.set(true);
+            assert!(gate.paused());
+            let (g, s) = (gate.clone(), stop.clone());
+            let (tx, rx) = std::sync::mpsc::channel();
+            let waiter = std::thread::spawn(move || {
+                tx.send(()).ok();
+                g.wait_while_paused(&s);
+            });
+            rx.recv().expect("the waiter started");
+            assert!(!waiter.is_finished(), "paused: still waiting");
+            if by_stop {
+                stop.store(true, Ordering::SeqCst);
+                gate.set(true);
+            } else {
+                gate.set(false);
+            }
+            waiter.join().expect("the waiter returned");
+            stop.store(false, Ordering::SeqCst);
+        }
+    }
 
     /// #593: "requests" counts successful sends only; a send that fails at
     /// the transport level is an error, not another request.
