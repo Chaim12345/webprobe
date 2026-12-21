@@ -736,12 +736,18 @@ pub(crate) fn organizer_item_action(app: &mut App, ctx: &egui::Context, id: u64,
         "export_csv" => {
             let path: String = ctx
                 .data_mut(|d| d.get_temp(egui::Id::unique("organizer_item_export_path")))
-                .unwrap_or_else(|| "webprobe-organizer-item.csv".into());
+                .unwrap_or_else(|| crate::save_dir::default_path("webprobe-organizer-item.csv"));
             match export_organizer_item(&item, &path) {
-                Ok(()) => feedback::toast(
-                    feedback::Level::Success,
-                    format!("Exported the item to {}", path.trim()),
-                ),
+                Ok(()) => {
+                    crate::save_dir::remember(path.trim());
+                    feedback::toast(
+                        feedback::Level::Success,
+                        format!(
+                            "Exported the item to {}",
+                            crate::save_dir::full_path(path.trim())
+                        ),
+                    );
+                }
                 Err(e) => feedback::toast(feedback::Level::Error, format!("Export failed: {e}")),
             }
         }
@@ -987,9 +993,7 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
             ))
             .ui(ui, |ui| {
                 if app.eng.log_export_path.is_empty() {
-                    app.eng.log_export_path = std::env::current_dir()
-                        .map(|d| d.join("webprobe-logger.csv").display().to_string())
-                        .unwrap_or_else(|_| "webprobe-logger.csv".into());
+                    app.eng.log_export_path = crate::save_dir::default_path("webprobe-logger.csv");
                 }
                 ui.label("Save to");
                 crate::file_chooser::path_field(
@@ -1017,14 +1021,17 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                         .collect();
                     let csv = crate::logger::to_csv(&rows, history_time);
                     match std::fs::write(&app.eng.log_export_path, csv) {
-                        Ok(()) => feedback::toast(
-                            feedback::Level::Success,
-                            format!(
-                                "Exported {} row(s) to {}",
-                                rows.len(),
-                                app.eng.log_export_path
-                            ),
-                        ),
+                        Ok(()) => {
+                            crate::save_dir::remember(&app.eng.log_export_path);
+                            feedback::toast(
+                                feedback::Level::Success,
+                                format!(
+                                    "Exported {} row(s) to {}",
+                                    rows.len(),
+                                    crate::save_dir::full_path(&app.eng.log_export_path)
+                                ),
+                            );
+                        }
                         Err(e) => {
                             feedback::toast(feedback::Level::Error, format!("Export failed: {e}"))
                         }
@@ -1630,9 +1637,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                         egui::menu::MenuButton::new("Export").config(egui::menu::MenuConfig::new().close_behavior(crate::file_chooser::close_behavior(ui.ctx(), &["organizer_export"]))).ui(ui, |ui| {
                             let path_id = egui::Id::unique("org_export_path");
                             let mut path = ui.data_mut(|d| d.get_temp::<String>(path_id)).unwrap_or_else(|| {
-                                std::env::current_dir()
-                                    .map(|d| d.join("webprobe-organizer.csv").display().to_string())
-                                    .unwrap_or_else(|_| "webprobe-organizer.csv".into())
+                                crate::save_dir::default_path("webprobe-organizer.csv")
                             });
                             ui.label("Save to");
                             crate::file_chooser::path_field(ui, "organizer_export", &mut path, "webprobe-organizer.csv", 350.0, crate::file_chooser::Mode::Save);
@@ -1652,7 +1657,10 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                     .collect();
                                 let csv = crate::organizer::to_csv(&shown, history_time);
                                 match std::fs::write(&path, csv) {
-                                    Ok(()) => feedback::toast(feedback::Level::Success, format!("Exported {} item(s) to {path}", shown.len())),
+                                    Ok(()) => {
+                                        crate::save_dir::remember(&path);
+                                        feedback::toast(feedback::Level::Success, format!("Exported {} item(s) to {}", shown.len(), crate::save_dir::full_path(&path)));
+                                    }
                                     Err(e) => feedback::toast(feedback::Level::Error, format!("Export failed: {e}")),
                                 }
                                 ui.close();
@@ -1889,9 +1897,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                             .ui(ui, |ui| {
                                                 let pid = egui::Id::unique("organizer_item_export_path");
                                                 let mut path: String = ui.data_mut(|d| d.get_temp(pid)).unwrap_or_else(|| {
-                                                    std::env::current_dir()
-                                                        .map(|d| d.join("webprobe-organizer-item.csv").display().to_string())
-                                                        .unwrap_or_else(|_| "webprobe-organizer-item.csv".into())
+                                                    crate::save_dir::default_path("webprobe-organizer-item.csv")
                                                 });
                                                 ui.label("Save to");
                                                 crate::file_chooser::path_field(ui, "organizer_item_export", &mut path, "webprobe-organizer-item.csv", 320.0, crate::file_chooser::Mode::Save);

@@ -660,8 +660,55 @@ fn light_scroll_bars(scroll: &mut egui::style::ScrollStyle) {
     scroll.interact_background_opacity = 0.0;
 }
 
+/// The font scale the context's zoom factor currently carries (context data).
+#[derive(Clone, Copy)]
+struct ZoomScale(f32);
+
+/// Make the Font size setting scale everything (#1701): it is applied as
+/// egui's zoom factor, so text with a size in points, icons, rows and spacing
+/// all grow together.
+///
+/// The effective zoom is `font_scale` times the user's own keyboard zoom
+/// (Ctrl+Plus, Ctrl+Minus). Ctrl+0 returns to the font scale alone. The zoom
+/// is set only when the scale changes, and not while a pointer button is
+/// down, so dragging the setting does not move the widget under the pointer.
+fn apply_zoom(ctx: &egui::Context, font_scale: f32) {
+    let font_scale = font_scale.clamp(0.7, 2.0);
+    let id = egui::Id::unique("theme_zoom_font_scale");
+    let carried = ctx
+        .data(|d| d.get_temp::<ZoomScale>(id))
+        .map_or(1.0, |z| z.0);
+    // egui's own Ctrl+0 sets the zoom to exactly 1.0 for the next frame.
+    // Note that, so the font scale is put back on top of it.
+    let reset = ctx.options(|o| o.zoom_with_keyboard)
+        && ctx.input(|i| {
+            i.raw.events.iter().any(|e| {
+                matches!(e, egui::Event::Key { key: egui::Key::Num0, pressed: true, modifiers, .. }
+                    if modifiers.matches_logically(egui::Modifiers::COMMAND))
+            })
+        });
+    if reset {
+        ctx.data_mut(|d| d.insert_temp(id, ZoomScale(1.0)));
+        ctx.request_repaint();
+        return;
+    }
+    if carried == font_scale || ctx.input(|i| i.pointer.any_down()) {
+        return;
+    }
+    let zoom = ctx.zoom_factor() / carried * font_scale;
+    if zoom.is_finite() && zoom > 0.0 {
+        ctx.set_zoom_factor(zoom);
+        ctx.data_mut(|d| d.insert_temp(id, ZoomScale(font_scale)));
+        ctx.request_repaint();
+    }
+}
+
 /// Apply the full appearance (M-01/M-05): palette, density and font scale.
+///
+/// The font scale is the zoom factor, not a multiplier on the text styles:
+/// multiplying both would scale styled text twice.
 pub fn apply_as(ctx: &egui::Context, palette: Palette, density: Density, font_scale: f32) {
+    apply_zoom(ctx, font_scale);
     let mut sty = (*ctx.global_style()).clone();
     sty.spacing.item_spacing = egui::vec2(SPACE_S, SPACE_S);
     // A scroll bar you can actually see: egui's default floats over the content
@@ -697,7 +744,7 @@ pub fn apply_as(ctx: &egui::Context, palette: Palette, density: Density, font_sc
         v.widgets.active.bg_fill = c(ORANGE_1);
         v.widgets.active.fg_stroke = egui::Stroke::new(1.0, c(MONO7));
         v.hyperlink_color = c(ORANGE_5);
-        dark.text_styles = base_text_styles(font_scale);
+        dark.text_styles = base_text_styles();
         sty = dark;
     } else {
         let v = &mut sty.visuals;
@@ -737,7 +784,7 @@ pub fn apply_as(ctx: &egui::Context, palette: Palette, density: Density, font_sc
             // Burp's light scroll bars are thin grey thumbs, not ink-black.
             light_scroll_bars(&mut sty.spacing.scroll);
         }
-        sty.text_styles = base_text_styles(font_scale);
+        sty.text_styles = base_text_styles();
     }
     let prefs = crate::ui_prefs::get();
     customize_visuals(&mut sty.visuals, &prefs);
@@ -947,29 +994,26 @@ fn customize_visuals(v: &mut egui::Visuals, prefs: &crate::ui_prefs::UiPrefs) {
     }
 }
 
-fn base_text_styles(font_scale: f32) -> std::collections::BTreeMap<egui::TextStyle, egui::FontId> {
+fn base_text_styles() -> std::collections::BTreeMap<egui::TextStyle, egui::FontId> {
     // The user's per-style sizes (Settings > Appearance), 1x by default.
     let f = crate::ui_prefs::with(|p| p.fonts.clone());
     [
         (
             egui::TextStyle::Heading,
-            egui::FontId::proportional(FONT_H1 * font_scale * f.heading_scale),
+            egui::FontId::proportional(FONT_H1 * f.heading_scale),
         ),
-        (
-            egui::TextStyle::Body,
-            egui::FontId::proportional(FONT_BODY * font_scale),
-        ),
+        (egui::TextStyle::Body, egui::FontId::proportional(FONT_BODY)),
         (
             egui::TextStyle::Button,
-            egui::FontId::proportional(FONT_BODY * font_scale * f.button_scale),
+            egui::FontId::proportional(FONT_BODY * f.button_scale),
         ),
         (
             egui::TextStyle::Small,
-            egui::FontId::proportional(FONT_SMALL * font_scale * f.small_scale),
+            egui::FontId::proportional(FONT_SMALL * f.small_scale),
         ),
         (
             egui::TextStyle::Monospace,
-            egui::FontId::monospace(mono_size() * font_scale),
+            egui::FontId::monospace(mono_size()),
         ),
     ]
     .into()
@@ -1039,6 +1083,87 @@ pub fn window_pos(ctx: &egui::Context) -> egui::Pos2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Run `frames` frames that apply the appearance with this font scale.
+    fn frames_at(ctx: &egui::Context, font_scale: f32, frames: usize) {
+        for _ in 0..frames {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                apply_as(ui.ctx(), Palette::Light, Density::Compact, font_scale);
+            })
+            .drop_without_applying_deltas();
+        }
+    }
+
+    fn body_size(ctx: &egui::Context) -> f32 {
+        ctx.global_style().text_styles[&egui::TextStyle::Body].size
+    }
+
+    #[test]
+    fn the_default_font_scale_leaves_the_zoom_at_one() {
+        let ctx = egui::Context::default();
+        frames_at(&ctx, 1.0, 3);
+        assert_eq!(ctx.zoom_factor(), 1.0);
+        assert_eq!(ctx.pixels_per_point(), 1.0);
+    }
+
+    #[test]
+    fn a_larger_font_scale_sets_the_zoom_and_not_the_text_styles() {
+        let ctx = egui::Context::default();
+        frames_at(&ctx, 1.0, 2);
+        let body = body_size(&ctx);
+        let heading = ctx.global_style().text_styles[&egui::TextStyle::Heading].size;
+        frames_at(&ctx, 1.3, 3);
+        assert!((ctx.zoom_factor() - 1.3).abs() < 1e-6);
+        // Styled text is scaled by the zoom alone, not a second time.
+        assert_eq!(body_size(&ctx), body);
+        assert_eq!(
+            ctx.global_style().text_styles[&egui::TextStyle::Heading].size,
+            heading
+        );
+        // Back to the default: the zoom returns to exactly 1.
+        frames_at(&ctx, 1.0, 3);
+        assert!((ctx.zoom_factor() - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_font_scale_multiplies_the_users_own_zoom() {
+        let ctx = egui::Context::default();
+        frames_at(&ctx, 1.0, 2);
+        // The user zooms with the keyboard (egui sets the factor itself).
+        ctx.set_zoom_factor(1.5);
+        frames_at(&ctx, 1.0, 2);
+        assert!((ctx.zoom_factor() - 1.5).abs() < 1e-6);
+        frames_at(&ctx, 1.2, 3);
+        assert!((ctx.zoom_factor() - 1.8).abs() < 1e-5);
+        // An unchanged scale never touches the zoom again.
+        ctx.set_zoom_factor(2.0);
+        frames_at(&ctx, 1.2, 3);
+        assert!((ctx.zoom_factor() - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn ctrl_zero_returns_to_the_font_scale() {
+        let ctx = egui::Context::default();
+        frames_at(&ctx, 1.25, 3);
+        ctx.set_zoom_factor(1.6);
+        frames_at(&ctx, 1.25, 2);
+        let raw = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::Num0,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            }],
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| {
+            apply_as(ui.ctx(), Palette::Light, Density::Compact, 1.25);
+        })
+        .drop_without_applying_deltas();
+        frames_at(&ctx, 1.25, 3);
+        assert!((ctx.zoom_factor() - 1.25).abs() < 1e-6);
+    }
 
     /// Every non-ASCII character the UI prints. Add one here when you print a new one.
     const UI_GLYPHS: &[char] = &[

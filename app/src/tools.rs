@@ -1536,6 +1536,11 @@ pub fn appearance_options(ui: &mut Ui) {
                     .range(0.85..=1.4)
                     .suffix("×"),
             )
+            .on_hover_text(
+                "Scales the whole interface: all text, icons, rows and spacing. \
+                 It multiplies your own zoom (Ctrl+Plus, Ctrl+Minus); Ctrl+0 \
+                 returns to this size. Applied when you release the mouse.",
+            )
             .changed()
         {
             crate::theme::set_appearance(palette, density, font_scale);

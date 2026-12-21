@@ -403,6 +403,17 @@ pub(crate) fn issue_dialog_entries(
 }
 
 /// A history menu command applied to several selected rows at once.
+/// "Save item": the default file name and the bytes (request, blank line,
+/// response).
+fn saved_item(e: &net::HistEntry) -> (String, Vec<u8>) {
+    let mut bytes = e.req_raw.to_vec();
+    bytes.extend_from_slice(b"\r\n\r\n");
+    if let Some(r) = &e.resp_raw {
+        bytes.extend_from_slice(r);
+    }
+    (format!("item-{}.http", e.id), bytes)
+}
+
 pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cmd: &str) {
     let n = entries.len();
     let ids: Vec<u64> = entries.iter().map(|e| e.id).collect();
@@ -500,25 +511,8 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
             feedback::toast(feedback::Level::Success, format!("Deleted {n} item(s)"));
         }
         "save_item" => {
-            let dir = std::env::current_dir()
-                .map(|d| d.join("saved-items"))
-                .unwrap_or_else(|_| "saved-items".into());
-            let _ = std::fs::create_dir_all(&dir);
-            let mut saved = 0;
-            for e in entries {
-                let mut bytes = e.req_raw.to_vec();
-                bytes.extend_from_slice(b"\r\n\r\n");
-                if let Some(r) = &e.resp_raw {
-                    bytes.extend_from_slice(r);
-                }
-                if std::fs::write(dir.join(format!("item-{}.http", e.id)), bytes).is_ok() {
-                    saved += 1;
-                }
-            }
-            feedback::toast(
-                feedback::Level::Success,
-                format!("Saved {saved} item(s) to {}", dir.display()),
-            );
+            // #1702: ask where; nothing is written until a path is chosen.
+            crate::save_as::ask(entries.iter().map(saved_item).collect());
         }
         hl if hl.starts_with("hl_") => {
             let k = HIGHLIGHT_CMDS
@@ -1266,25 +1260,8 @@ fn proxy_history_with_browser_launcher(
             "hist_window" => app.hist.window_open = true,
             "docs" => app.tab = Tab::Discover,
             "save_item" => {
-                let dir = std::env::current_dir()
-                    .map(|d| d.join("saved-items"))
-                    .unwrap_or_else(|_| "saved-items".into());
-                let _ = std::fs::create_dir_all(&dir);
-                let path = dir.join(format!("item-{}.http", e.id));
-                let mut bytes = e.req_raw.to_vec();
-                bytes.extend_from_slice(b"\r\n\r\n");
-                if let Some(r) = &e.resp_raw {
-                    bytes.extend_from_slice(r);
-                }
-                match std::fs::write(&path, bytes) {
-                    Ok(()) => feedback::toast(
-                        feedback::Level::Success,
-                        format!("Saved to {}", path.display()),
-                    ),
-                    Err(err) => {
-                        feedback::toast(feedback::Level::Error, format!("Save failed: {err}"))
-                    }
-                }
+                // #1702: ask where; nothing is written until a path is chosen.
+                crate::save_as::ask(vec![saved_item(&e)]);
             }
             "find_refs" => {
                 app.search.query = history_url(&e);
