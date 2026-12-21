@@ -91,6 +91,16 @@ egui-mcp-client = { path = "../vendor/egui-mcp-client" }
 [profile.release]
 opt-level = 2
 
+# The build to ship (#1697): `cargo build --profile dist`. Slower to build
+# than release, so day-to-day and CI builds stay on release. Unwinding stays
+# on: spawn_contained catches panics.
+[profile.dist]
+inherits = "release"
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = "debuginfo"
+
 # Optimize dependencies, not this crate (measured 2026-11-15 with
 # cargo-nextest): nearly every test builds a net::Shared, which generates a
 # 2048-bit RSA CA key (tls.rs); unoptimized rsa/bigint cost seconds per test.
