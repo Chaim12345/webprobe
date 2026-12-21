@@ -10,6 +10,7 @@ use eframe::egui::{self, RichText, Ui};
 use webprobe_core::macros::{self, Step};
 
 use crate::App;
+use crate::dialog::WindowExt;
 use crate::net;
 use crate::theme;
 
@@ -167,12 +168,10 @@ fn recorder_window(app: &mut App, ctx: &egui::Context) {
     }
     let mut open = true;
     let mut add = false;
-    egui::Window::new("Macro recorder")
+    crate::dialog::window("Macro recorder")
         .default_pos(theme::window_pos(ctx))
         .default_size(egui::vec2(760.0, 460.0))
-        .collapsible(false)
-        .open(&mut open)
-        .show(ctx, |ui| {
+        .show_dialog(ctx, &mut open, |ui| {
             ui.label(
                 RichText::new(
                     "Tick the requests the macro should send. They are added in the order you tick them.",
@@ -252,9 +251,6 @@ fn recorder_window(app: &mut App, ctx: &egui::Context) {
             }
         }
         rec.picked.clear();
-        open = false;
-    }
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && ctx.memory(|m| m.focused().is_none()) {
         open = false;
     }
     rec.open = open;

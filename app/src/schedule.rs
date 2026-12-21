@@ -9,6 +9,7 @@
 
 use eframe::egui::{self, RichText};
 
+use crate::dialog::WindowExt;
 use crate::theme;
 
 /// What a scheduled task does.
@@ -306,12 +307,10 @@ pub fn window(app: &mut crate::App, ctx: &egui::Context) {
     let mut open = true;
     let now = webprobe_core::util::now_secs();
     let s = &mut app.eng.schedule;
-    egui::Window::new("Schedule task")
+    crate::dialog::window("Schedule task")
         .default_pos(theme::window_pos(ctx))
         .default_width(560.0)
-        .collapsible(false)
-        .open(&mut open)
-        .show(ctx, |ui| {
+        .show_dialog(ctx, &mut open, |ui| {
             ui.label(
                 RichText::new(format!(
                     "Runs while WebProbe is open; the schedule is not saved with the project. It is now {}.",
@@ -398,9 +397,6 @@ pub fn window(app: &mut crate::App, ctx: &egui::Context) {
                 s.tasks.retain(|t| t.id != id);
             }
         });
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && ctx.memory(|m| m.focused().is_none()) {
-        open = false;
-    }
     app.eng.schedule.open = open;
 }
 
