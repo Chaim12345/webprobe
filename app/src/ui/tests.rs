@@ -3113,3 +3113,29 @@ mod toast_paint_tests {
         assert!(text.contains("Sent to Organizer"), "toast not painted");
     }
 }
+
+/// #1704: display helpers.
+#[cfg(test)]
+mod display_defect_tests {
+    #[test]
+    fn the_logger_mime_cell_is_a_short_label() {
+        use crate::ui::views::logger_mime_label as label;
+        assert_eq!(label("application/json; charset=utf-8"), "JSON");
+        assert_eq!(label("text/html"), "HTML");
+        // As in HTTP history, any other application type reads "app".
+        assert_eq!(label("application/x-made-up; v=1"), "app");
+        // A type with no label loses only its parameters.
+        assert_eq!(label("weird/thing; v=1"), "weird/thing");
+        assert_eq!(label(""), "");
+    }
+
+    #[test]
+    fn byte_sizes_read_with_units() {
+        use crate::feedback::byte_size;
+        assert_eq!(byte_size(0), "0 bytes");
+        assert_eq!(byte_size(1), "1 byte");
+        assert_eq!(byte_size(1023), "1023 bytes");
+        assert_eq!(byte_size(1_048_576), "1.0 MB");
+        assert_eq!(byte_size(3_266_822), "3.1 MB");
+    }
+}
