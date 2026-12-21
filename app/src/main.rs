@@ -389,8 +389,14 @@ pub(crate) fn autosave_enabled() -> bool {
 /// writes.
 fn should_save_on_exit(autosave: bool, app: &App) -> bool {
     // Attached to a team server, the server holds the project: there is
-    // nothing local to save on exit.
-    autosave && !app.proj.chooser.open && !app.proj.load_failed && app.proj.team.is_none()
+    // nothing local to save on exit. While the restore at start is still
+    // reading the file, the session is not that project yet: leaving then
+    // leaves the file as it was.
+    autosave
+        && !app.proj.chooser.open
+        && !app.proj.load_failed
+        && !app.proj.restoring_at_start()
+        && app.proj.team.is_none()
 }
 
 /// Autosave once a minute when the project changed. While the project file
@@ -401,6 +407,9 @@ fn should_save_on_exit(autosave: bool, app: &App) -> bool {
 fn tick_minute_autosave(app: &mut App) {
     if autosave_enabled()
         && !app.proj.load_failed
+        // The restore at start is still reading the file: the timer and
+        // the latched signature wait for the project, as above.
+        && !app.proj.restoring_at_start()
         // Attached to a team server, the server holds the project.
         && app.proj.team.is_none()
         && app.proj.autosave_at.elapsed() >= std::time::Duration::from_secs(60)
@@ -499,6 +508,16 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         theme::apply_current(ctx);
+        // #1694: the restore at start reads the project behind the window.
+        // Until it is in, the window shows only that; the tools, the
+        // autosave and everything else below wait for the project.
+        if self.proj.restoring_at_start() && project_start::poll_opening(self) {
+            project_start::restoring_view(self, ui);
+            // A driver on the egui-mcp socket still gets its answers.
+            self.diag.mcp.frame(ctx);
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            return;
+        }
         // Montoya project(): the extension bridge learns which file is open.
         webprobe_core::ext_calls::set_open_project(&self.shared, &self.proj.path);
         // #1702: saves and exports default to the project's folder.
@@ -880,6 +899,33 @@ fn project_file_usable(path: &std::path::Path) -> Result<(), &'static str> {
 /// the run is scripted.
 fn start_paused(unpause_flag: bool, scripted: bool) -> bool {
     !unpause_flag && !scripted
+}
+
+/// Whether the restore at start has to finish before the window exists
+/// (#1694). It normally does not: the window comes up and the project is
+/// read behind it (`project_start::restore_at_start`). These runs keep the
+/// old order, because something in them counts on the project being in
+/// before the first frame:
+/// - `--screenshot` draws a counted number of frames and exits, and its
+///   self test (`WEBPROBE_SELFTEST`, `WEBPROBE_SELFTEST_SCAN`) sends through
+///   the proxy on the fifth of them;
+/// - `WEBPROBE_SEED_REP_GROUP` puts its Repeater tabs over the restored
+///   project's, right after the restore.
+///
+/// The other scripted hooks (`WEBPROBE_TAB`, `WEBPROBE_NO_START_SCREEN`,
+/// `WEBPROBE_SEED_HISTORY`, `WEBPROBE_SELECT_ID`, ...) set state before the
+/// restore in either order and nothing reads it until the project is in,
+/// so they need no exception. `WEBPROBE_TEMP_PROJECT` and
+/// `WEBPROBE_NO_AUTOSAVE` restore nothing.
+fn restore_before_window(screenshot: bool, env_set: impl Fn(&str) -> bool) -> bool {
+    screenshot
+        || [
+            "WEBPROBE_SELFTEST",
+            "WEBPROBE_SELFTEST_SCAN",
+            "WEBPROBE_SEED_REP_GROUP",
+        ]
+        .into_iter()
+        .any(env_set)
 }
 
 fn startup_chooser_allowed(autosave: bool, project_file: Option<&str>) -> bool {
@@ -1596,41 +1642,34 @@ fn main() {
         project_io::install_preset_rules(&app);
     }
     if restoring {
-        project_io::restore_project(&mut app, true);
         // The command line is the later, explicit source: it wins over the
-        // setting the project was saved with.
-        if http_explicit {
-            webprobe_core::scan_config::apply_http_options(&app.shared, &http);
-        }
-        if let Some(scope) = config_scope.clone() {
-            *app.shared.scope.lock() = scope;
-        }
-        if let Some(oos) = config_oos.clone() {
-            net::set_out_of_scope_requests(&app.shared, oos);
-        }
-        if let Some(t) = config_timeouts {
-            webprobe_core::dns::set_project_timeouts(t);
-        }
-        if let Some(rows) = config_hostnames.clone() {
-            webprobe_core::dns::set_hostname_overrides(rows);
-        }
-        if let Some(logging) = config_logging.clone() {
-            webprobe_core::traffic_log::set(&app.shared, logging);
-        }
-        if let Some(r) = config_redirections {
-            net::set_redirections(&app.shared, r);
-        }
-        if let Some(a) = config_platform_auth.clone() {
-            net::platform_auth::set(&app.shared, a);
-        }
-        if let Some(n) = config_tls_negotiation.clone()
-            && let Err(e) = net::set_tls_negotiation(&app.shared, n)
-        {
-            eprintln!("--config-file: ssl.negotiation: {e}");
+        // settings the project was saved with (StartupOverrides::apply).
+        let overrides = project_start::StartupOverrides {
+            http: http_explicit.then(|| http.clone()),
+            scope: config_scope.clone(),
+            out_of_scope: config_oos.clone(),
+            timeouts: config_timeouts,
+            hostnames: config_hostnames.clone(),
+            logging: config_logging.clone(),
+            redirections: config_redirections,
+            platform_auth: config_platform_auth.clone(),
+            tls_negotiation: config_tls_negotiation.clone(),
+        };
+        // #1694: the window comes up first and the project is read behind
+        // it, unless this run counts frames or seeds over the restored
+        // project (restore_before_window).
+        let restored = if restore_before_window(app.diag.screenshot.is_some(), |name| {
+            std::env::var_os(name).is_some()
+        }) {
+            project_io::restore_project(&mut app, true);
+            overrides.apply(&mut app)
+        } else {
+            project_start::restore_at_start(&mut app, overrides)
+        };
+        if let Err(line) = restored {
+            eprintln!("{line}");
             std::process::exit(1);
         }
-        project_io::apply_config_file_options(&mut app);
-        app.proj.autosave_sig = autosave_signature(&app);
     }
     // A successful restore already put `--config-file` certificates in front
     // of the project's. This covers a skipped, deferred or failed restore,
@@ -1783,6 +1822,32 @@ mod tests {
         assert!(!startup_chooser_allowed(true, Some("chosen.json")));
         assert!(startup_chooser_allowed(true, None));
         assert!(!startup_chooser_allowed(false, None));
+    }
+
+    /// #1694: the project is read behind the window unless the run counts
+    /// frames (`--screenshot` and its self test) or seeds over the restored
+    /// project. The usual scripted hooks do not hold the window back.
+    #[test]
+    fn the_restore_runs_behind_the_window_unless_a_hook_needs_it_first() {
+        let none = |_: &str| false;
+        assert!(!restore_before_window(false, none));
+        assert!(restore_before_window(true, none));
+        for hook in [
+            "WEBPROBE_SELFTEST",
+            "WEBPROBE_SELFTEST_SCAN",
+            "WEBPROBE_SEED_REP_GROUP",
+        ] {
+            assert!(restore_before_window(false, |name| name == hook), "{hook}");
+        }
+        for hook in [
+            "WEBPROBE_TAB",
+            "WEBPROBE_NO_START_SCREEN",
+            "WEBPROBE_SEED_HISTORY",
+            "WEBPROBE_SELECT_ID",
+            "WEBPROBE_PROXY_SUB",
+        ] {
+            assert!(!restore_before_window(false, |name| name == hook), "{hook}");
+        }
     }
 
     /// #1313: the desktop app starts paused, as Burp 2026.11.3, unless
