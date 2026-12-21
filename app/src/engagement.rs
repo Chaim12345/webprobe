@@ -30,6 +30,8 @@ pub struct State {
     /// "Guess parameters" or "Scan ports" running in the background.
     pub job: Option<ToolJob>,
     pub discovery: crate::discovery::DiscoveryUi,
+    /// Engagement tools > Schedule task: the window and the schedule.
+    pub schedule: crate::schedule::ScheduleUi,
     /// "Compare site maps" wizard and results.
     pub compare: crate::sitemap_compare_ui::CompareUi,
     pub recovery: Option<crate::recovery::Prompt>,
@@ -897,6 +899,15 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
             ui.close();
         }
         if ui
+            .button("Schedule task")
+            .on_hover_text("Scan this URL, pause or resume tasks, or save the project at a set time")
+            .clicked()
+        {
+            let path = if branch.is_empty() { "/" } else { branch };
+            app.eng.schedule.open_for(&format!("{origin}{path}"));
+            ui.close();
+        }
+        if ui
             .add_enabled(app.eng.job.is_none(), egui::Button::new("Guess parameters"))
             .on_hover_text("Find hidden query parameters (x8 / Param Miner style)")
             .clicked()
@@ -1122,6 +1133,8 @@ pub fn windows(app: &mut crate::App, ctx: &egui::Context) {
     find_window(app, ctx);
     tool_job_window(app, ctx);
     crate::discovery::discovery_window(app, ctx);
+    crate::schedule::poll(app);
+    crate::schedule::window(app, ctx);
     crate::sitemap_compare_ui::window(app, ctx);
     browser_recovery_window(app, ctx);
     crate::manual_issue_ui::windows(app, ctx);
