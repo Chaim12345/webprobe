@@ -7,6 +7,7 @@
 //! from the response's Content-Type, and "in scope" is the shared scope list the
 //! rest of the app already uses, so the filter cannot disagree with Target.
 
+use crate::dialog::WindowExt as _;
 use eframe::egui::{self, RichText, Ui};
 
 use crate::net::{self, HistEntry};
@@ -560,13 +561,11 @@ impl HistoryFilter {
         }
         if self.open {
             let mut open = self.open;
-            egui::Window::new("HTTP history filter")
+            crate::dialog::window("HTTP history filter")
                 .default_pos(crate::theme::window_pos(ui.ctx()))
-                .open(&mut open)
-                .collapsible(false)
                 .resizable(false)
                 .default_width(640.0)
-                .show(ui.ctx(), |ui| self.settings_ui(ui, shared));
+                .show_dialog(ui.ctx(), &mut open, |ui| self.settings_ui(ui, shared));
             self.open = open;
         }
         broken
@@ -1092,6 +1091,25 @@ mod tests {
         assert!(f.enabled && f.show_css && f.show_images);
         assert!(!f.hide_specific);
         assert!(f.open, "resetting from the popup must not close it");
+    }
+
+    /// #1698: Escape closes the filter window.
+    #[test]
+    fn escape_closes_the_filter_window() {
+        let ctx = egui::Context::default();
+        let shared = net::Shared::in_memory();
+        let mut filter = HistoryFilter {
+            open: true,
+            ..Default::default()
+        };
+        crate::dialog::testing::frame(&ctx, vec![], |ui| {
+            filter.ui(ui, &shared, 3, 17, false);
+        });
+        assert!(filter.open);
+        crate::dialog::testing::frames_then_escape(&ctx, |ui| {
+            filter.ui(ui, &shared, 3, 17, false);
+        });
+        assert!(!filter.open);
     }
 
     #[test]

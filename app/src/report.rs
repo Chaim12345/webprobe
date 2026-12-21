@@ -1,6 +1,7 @@
 //! The "Report issues" options window. The report generators are engine
 //! code (`webprobe_report::report`).
 
+use crate::dialog::WindowExt as _;
 use eframe::egui;
 
 pub use webprobe_report::render;
@@ -83,12 +84,11 @@ pub fn report_window(app: &mut crate::App, ctx: &egui::Context) {
     let mut open = true;
     let mut generate = false;
     let n = app.eng.report.issue_ids.len();
-    egui::Window::new("Report issues")
-        .open(&mut open)
+    crate::dialog::window("Report issues")
         .resizable(true)
         .default_width(560.0)
         .default_pos(ctx.content_rect().center() - egui::vec2(280.0, 300.0))
-        .show(ctx, |ui| {
+        .show_dialog(ctx, &mut open, |ui| {
             let d = &mut app.eng.report;
             let o = &mut d.options;
             egui::ScrollArea::vertical()

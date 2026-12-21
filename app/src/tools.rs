@@ -2,6 +2,7 @@
 // Comparer, session rules/macros, WebSocket history, cross-tool search,
 // local Collaborator, project persistence, and the extension blocker.
 
+use crate::dialog::WindowExt as _;
 use std::sync::atomic::Ordering;
 
 use eframe::egui::{self, RichText, Ui};
@@ -457,12 +458,10 @@ fn scope_rule_dialog(ctx: &egui::Context, shared: &net::Shared, st: &mut ScopeTa
     };
     let mut open = true;
     let mut done = None;
-    egui::Window::new("Edit scope rule")
+    crate::dialog::window("Edit scope rule")
         .id(egui::Id::unique("scope_adv_edit"))
-        .collapsible(false)
         .resizable(false)
-        .open(&mut open)
-        .show(ctx, |ui| {
+        .show_dialog(ctx, &mut open, |ui| {
             let rule = &mut edit.draft;
             egui::Grid::new("scope_adv_edit_grid")
                 .num_columns(2)
@@ -525,16 +524,14 @@ fn scope_load_window(ctx: &egui::Context, st: &mut ScopeTablesUi) {
     };
     let mut open = true;
     let mut close = false;
-    egui::Window::new(if include {
+    crate::dialog::window(if include {
         "Load include URLs"
     } else {
         "Load exclude URLs"
     })
     .id(egui::Id::unique("scope_adv_load"))
-    .collapsible(false)
     .resizable(false)
-    .open(&mut open)
-    .show(ctx, |ui| {
+    .show_dialog(ctx, &mut open, |ui| {
         ui.label("A text file with one URL per line; lines starting with # are skipped.");
         ui.add_enabled(
             st.loading.is_none(),
@@ -4074,6 +4071,32 @@ mod save_restore_tests {
 #[cfg(test)]
 mod scope_table_tests {
     use crate::net;
+
+    /// #1698: Escape closes "Edit scope rule" and the Load window.
+    #[test]
+    fn escape_closes_the_scope_dialogs() {
+        let shared = net::Shared::in_memory();
+        let ctx = eframe::egui::Context::default();
+        let mut st = super::ScopeTablesUi {
+            editing: Some(super::ScopeEdit {
+                index: 0,
+                original: Default::default(),
+                draft: Default::default(),
+            }),
+            ..Default::default()
+        };
+        crate::dialog::testing::frames_then_escape(&ctx, |ui| {
+            super::scope_rule_dialog(ui.ctx(), &shared, &mut st)
+        });
+        assert!(st.editing.is_none());
+
+        let ctx = eframe::egui::Context::default();
+        st.load_into = Some(true);
+        crate::dialog::testing::frames_then_escape(&ctx, |ui| {
+            super::scope_load_window(ui.ctx(), &mut st)
+        });
+        assert!(st.load_into.is_none());
+    }
 
     fn fresh_file(name: &str, body: &[u8]) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("wp-scope-{}-{name}", std::process::id()));

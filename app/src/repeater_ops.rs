@@ -1,4 +1,5 @@
 // Repeater and message-editor operations (E-02, E-03, E-04, E-06, P-06,
+use crate::dialog::WindowExt as _;
 pub(crate) use crate::repeater_groups::{CloseWhich, ClosedTab, close_tabs, new_tab};
 pub(crate) use crate::reqfmt::is_http2;
 #[cfg(test)]
@@ -2081,10 +2082,10 @@ fn new_ws_dialog(app: &mut crate::App, ctx: &egui::Context) {
     };
     let mut keep = true;
     let mut ok = false;
-    egui::Window::new("New WebSocket tab")
-        .collapsible(false)
+    let mut open = true;
+    let (_, enter) = crate::dialog::window("New WebSocket tab")
         .resizable(false)
-        .show(ctx, |ui| {
+        .show_dialog_enter(ctx, &mut open, |ui| {
             ui.label("WebSocket URL (ws:// or wss://)");
             let r = ui.add(egui::TextEdit::singleline(&mut url).desired_width(320.0));
             let valid = ws_target(&url).is_some();
@@ -2099,13 +2100,17 @@ fn new_ws_dialog(app: &mut crate::App, ctx: &egui::Context) {
                 }
             });
         });
+    // Enter with the keyboard outside the field: OK, the default button.
+    if enter && open && keep && ws_target(&url).is_some() {
+        ok = true;
+    }
     if ok {
         match open_ws_tab(&app.shared, &url) {
             Ok(i) => app.repeater.sel = i,
             Err(e) => crate::feedback::toast(crate::feedback::Level::Error, e),
         }
         app.shared.wake();
-    } else if keep {
+    } else if keep && open {
         app.rops.new_ws_url = Some(url);
     }
 }

@@ -7,6 +7,7 @@
 // as a user setting (kept with the installation) or a project setting (kept
 // in the project file), which is what the pills filter on.
 
+use crate::dialog::WindowExt as _;
 use eframe::egui::{self, RichText, Ui};
 
 use crate::App;
@@ -541,13 +542,12 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
     let state_id = state_id();
     let (mut query, mut pill): (String, u8) =
         ctx.data_mut(|d| d.get_temp(state_id)).unwrap_or_default();
-    egui::Window::new("Settings")
-        .open(&mut open)
+    crate::dialog::window("Settings")
         .default_pos(ctx.content_rect().center() - egui::vec2(470.0, 300.0))
         .resizable(true)
         .default_width(940.0)
         .default_height(600.0)
-        .show(ctx, |ui| {
+        .show_dialog(ctx, &mut open, |ui| {
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut query)

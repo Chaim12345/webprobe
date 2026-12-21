@@ -1,0 +1,510 @@
+//! The one way to open a window (#1698): every dialog and floating panel is
+//! built here, so they all answer the keyboard the same way.
+//!
+//! - A dialog ([`window`] + [`WindowExt::show_dialog`]) has no collapse
+//!   triangle, closes on Escape and can run a default action on Enter
+//!   ([`WindowExt::show_dialog_enter`]).
+//! - A window that must be answered ([`WindowExt::show_required`]) has no
+//!   close button and ignores Escape.
+//! - A floating panel ([`panel`] + [`WindowExt::show_panel`]) is a tool
+//!   window the user keeps beside the work (Event log, Search, an attack's
+//!   results): it keeps the triangle, and closes on Escape like a dialog.
+//!
+//! The keys follow three rules:
+//!
+//! - Only the topmost open window reacts, so one Escape closes one window.
+//! - Escape is left alone while something else wants it: a focused text
+//!   field, an open combo box, menu or popup, the command palette, the
+//!   hotkey-capture field (which takes the key before the window sees it).
+//! - Enter runs the default action only while no widget has the keyboard:
+//!   a multi-line text edit keeps its new line and a focused button its
+//!   click. A single-line field gives the focus up on Enter, so Enter typed
+//!   there still reaches the default action.
+//!
+//! ```ignore
+//! let mut open = true;
+//! let (_, enter) = dialog::window("Rename")
+//!     .resizable(false)
+//!     .show_dialog_enter(ctx, &mut open, |ui| { /* fields, buttons */ });
+//! if enter { /* the default button's action */ }
+//! if !open { /* closed: Escape or the close button */ }
+//! ```
+//!
+//! Which windows are open is kept in egui's memory, so a caller holds no
+//! state for this.
+
+use eframe::egui;
+
+/// A dialog: a window without the collapse triangle. Finish it with
+/// [`WindowExt::show_dialog`], which adds the close button and the keys.
+pub fn window<'a>(title: impl Into<egui::WidgetText>) -> egui::Window<'a> {
+    egui::Window::new(title).collapsible(false)
+}
+
+/// A floating panel: a tool window that stays open beside the work, so it
+/// keeps egui's collapse triangle. Finish it with [`WindowExt::show_panel`].
+pub fn panel<'a>(title: impl Into<egui::WidgetText>) -> egui::Window<'a> {
+    egui::Window::new(title)
+}
+
+/// What a window's body returned, as `egui::Window::show` gives it.
+pub type Shown<R> = Option<egui::InnerResponse<Option<R>>>;
+
+/// How every window of the app is shown.
+pub trait WindowExt {
+    /// Show a dialog while `open` is true. Escape and the close button set
+    /// `open` to false; the caller reads it after the call.
+    fn show_dialog<R>(
+        self,
+        ctx: &egui::Context,
+        open: &mut bool,
+        body: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> Shown<R>;
+
+    /// [`WindowExt::show_dialog`], and true when Enter asks for the default
+    /// action in this frame.
+    fn show_dialog_enter<R>(
+        self,
+        ctx: &egui::Context,
+        open: &mut bool,
+        body: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> (Shown<R>, bool);
+
+    /// Show a floating panel while `open` is true: the same keys as a
+    /// dialog, with the collapse triangle left as the builder set it.
+    fn show_panel<R>(
+        self,
+        ctx: &egui::Context,
+        open: &mut bool,
+        body: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> Shown<R>;
+
+    /// Show a window the user must answer with one of its buttons (a
+    /// running job, a recovery choice): no collapse triangle, no close
+    /// button, and Escape does nothing, because no answer is the harmless
+    /// one. The windows under it leave the keys alone while it is shown.
+    fn show_required<R>(
+        self,
+        ctx: &egui::Context,
+        body: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> Shown<R>;
+}
+
+impl WindowExt for egui::Window<'_> {
+    fn show_dialog<R>(
+        self,
+        ctx: &egui::Context,
+        open: &mut bool,
+        body: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> Shown<R> {
+        show(self.collapsible(false), ctx, open, false, body).0
+    }
+
+    fn show_dialog_enter<R>(
+        self,
+        ctx: &egui::Context,
+        open: &mut bool,
+        body: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> (Shown<R>, bool) {
+        show(self.collapsible(false), ctx, open, true, body)
+    }
+
+    fn show_panel<R>(
+        self,
+        ctx: &egui::Context,
+        open: &mut bool,
+        body: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> Shown<R> {
+        show(self, ctx, open, false, body).0
+    }
+
+    fn show_required<R>(
+        self,
+        ctx: &egui::Context,
+        body: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> Shown<R> {
+        let out = self.collapsible(false).show(ctx, body);
+        if let Some(r) = &out {
+            track(ctx, r.response.layer_id);
+        }
+        out
+    }
+}
+
+fn show<R>(
+    window: egui::Window<'_>,
+    ctx: &egui::Context,
+    open: &mut bool,
+    want_enter: bool,
+    body: impl FnOnce(&mut egui::Ui) -> R,
+) -> (Shown<R>, bool) {
+    if !*open {
+        return (None, false);
+    }
+    // Asked before the body runs: a combo box inside the window closes on
+    // the same Escape, and must not take the window with it.
+    let popup_before = popup_open(ctx);
+    let mut shown = true;
+    let out = window.open(&mut shown).show(ctx, body);
+    let Some(layer) = out.as_ref().map(|r| r.response.layer_id) else {
+        *open = false;
+        return (out, false);
+    };
+    if !shown {
+        // The close button.
+        *open = false;
+        forget(ctx, layer);
+        return (out, false);
+    }
+    track(ctx, layer);
+    let mut enter = false;
+    if is_top(ctx, layer) && !overlay_open(ctx) && !popup_before {
+        if escape_pressed(ctx) {
+            *open = false;
+            forget(ctx, layer);
+        } else if want_enter && !popup_open(ctx) && ctx.memory(|m| m.focused()).is_none() {
+            enter = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        }
+    }
+    (out, enter)
+}
+
+/// Whether an Escape press should close a window: not while a text field
+/// has the keyboard (Escape belongs to it) or a menu or popup is open
+/// (Escape closes that first). Consumes the key when it answers true.
+pub fn escape_pressed(ctx: &egui::Context) -> bool {
+    if ctx.egui_wants_keyboard_input() || popup_open(ctx) {
+        return false;
+    }
+    ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+}
+
+fn popup_open(ctx: &egui::Context) -> bool {
+    egui::Popup::is_any_open(ctx) || ctx.any_popup_open()
+}
+
+/// Something drawn over every window (the command palette) owns the keys
+/// in this frame: call it each frame the overlay is open.
+pub fn claim_keys(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(overlay_id(), Overlay(pass)));
+}
+
+fn overlay_open(ctx: &egui::Context) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<Overlay>(overlay_id()))
+        .is_some_and(|Overlay(seen)| seen + 1 >= pass)
+}
+
+/// Note that the window of `layer` is open in this frame. [`show`] does it
+/// for every window; a window drawn another way (the confirmation of
+/// `confirm.rs`, which always takes the keys) calls it so the windows
+/// under it leave Escape alone.
+pub fn track(ctx: &egui::Context, layer: egui::LayerId) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        let open = d.get_temp_mut_or_default::<Open>(open_id());
+        open.0.retain(|(l, seen)| *l != layer && seen + 1 >= pass);
+        open.0.push((layer, pass));
+    });
+}
+
+/// The window of `layer` closed: the one under it is the topmost again.
+pub fn forget(ctx: &egui::Context, layer: egui::LayerId) {
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Open>(open_id())
+            .0
+            .retain(|(l, _)| *l != layer);
+    });
+}
+
+/// Whether `layer` is the topmost of the windows shown in this frame or
+/// the one before (a window drawn later in the frame is known from the
+/// last one).
+fn is_top(ctx: &egui::Context, layer: egui::LayerId) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    let open: Vec<egui::LayerId> = ctx.data(|d| {
+        d.get_temp::<Open>(open_id())
+            .map(|o| {
+                o.0.iter()
+                    .filter(|(_, seen)| seen + 1 >= pass)
+                    .map(|(l, _)| *l)
+                    .collect()
+            })
+            .unwrap_or_default()
+    });
+    // Back to front: the last of ours in egui's order is the topmost.
+    let top = ctx.memory(|m| m.layer_ids().filter(|l| open.contains(l)).last());
+    top.is_none_or(|top| top == layer)
+}
+
+fn open_id() -> egui::Id {
+    egui::Id::unique("dialog_open_windows")
+}
+
+fn overlay_id() -> egui::Id {
+    egui::Id::unique("dialog_overlay")
+}
+
+/// The open windows: each layer with the pass it was last shown in.
+#[derive(Clone, Default)]
+struct Open(Vec<(egui::LayerId, u64)>);
+
+/// The pass in which an overlay last claimed the keys.
+#[derive(Clone, Copy)]
+struct Overlay(u64);
+
+/// What the tests of a dialog need: frames in the headless harness and
+/// key presses.
+#[cfg(test)]
+pub mod testing {
+    use eframe::egui;
+
+    /// One frame that draws `f`, with `events` as its input.
+    pub fn frame(ctx: &egui::Context, events: Vec<egui::Event>, mut f: impl FnMut(&mut egui::Ui)) {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(1200.0, 800.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| f(ui));
+        out.drop_without_applying_deltas();
+    }
+
+    /// A press of `key`.
+    pub fn key(key: egui::Key) -> Vec<egui::Event> {
+        vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]
+    }
+
+    /// Draw a dialog for a few frames, press Escape, and draw it once more
+    /// (#1698: every dialog closes on Escape).
+    pub fn frames_then_escape(ctx: &egui::Context, mut f: impl FnMut(&mut egui::Ui)) {
+        for _ in 0..3 {
+            frame(ctx, vec![], &mut f);
+        }
+        frame(ctx, key(egui::Key::Escape), &mut f);
+        frame(ctx, vec![], &mut f);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame<T>(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        mut f: impl FnMut(&egui::Context) -> T,
+    ) {
+        testing::frame(ctx, events, |ui| {
+            f(ui.ctx());
+        });
+    }
+
+    use testing::key;
+
+    /// Two dialogs, "a" under "b" (the later one opens on top). The layer
+    /// of "a".
+    fn two(ctx: &egui::Context, a: &mut bool, b: &mut bool) -> Option<egui::LayerId> {
+        let shown = window("a").show_dialog(ctx, a, |ui| ui.label("a"));
+        window("b").show_dialog(ctx, b, |ui| ui.label("b"));
+        shown.map(|r| r.response.layer_id)
+    }
+
+    #[test]
+    fn escape_closes_a_dialog() {
+        let ctx = egui::Context::default();
+        let mut open = true;
+        let draw = |ctx: &egui::Context, open: &mut bool| {
+            window("d").show_dialog(ctx, open, |ui| ui.label("x"));
+        };
+        frame(&ctx, vec![], |ctx| draw(ctx, &mut open));
+        assert!(open);
+        frame(&ctx, key(egui::Key::Enter), |ctx| draw(ctx, &mut open));
+        assert!(open, "only Escape closes");
+        frame(&ctx, key(egui::Key::Escape), |ctx| draw(ctx, &mut open));
+        assert!(!open);
+    }
+
+    #[test]
+    fn one_escape_closes_only_the_topmost_dialog() {
+        let ctx = egui::Context::default();
+        let (mut a, mut b) = (true, true);
+        frame(&ctx, vec![], |ctx| two(ctx, &mut a, &mut b));
+        frame(&ctx, vec![], |ctx| two(ctx, &mut a, &mut b));
+        frame(&ctx, key(egui::Key::Escape), |ctx| two(ctx, &mut a, &mut b));
+        assert!(a && !b, "the first Escape closes the top one only");
+        frame(&ctx, key(egui::Key::Escape), |ctx| two(ctx, &mut a, &mut b));
+        assert!(!a && !b, "the second Escape closes the one under it");
+    }
+
+    #[test]
+    fn the_topmost_is_the_one_in_front_not_the_last_drawn() {
+        let ctx = egui::Context::default();
+        let (mut a, mut b) = (true, true);
+        let mut layer = None;
+        frame(&ctx, vec![], |ctx| layer = two(ctx, &mut a, &mut b));
+        frame(&ctx, vec![], |ctx| two(ctx, &mut a, &mut b));
+        // The user brings "a" to the front.
+        ctx.move_to_top(layer.expect("a is shown"));
+        frame(&ctx, vec![], |ctx| two(ctx, &mut a, &mut b));
+        frame(&ctx, key(egui::Key::Escape), |ctx| two(ctx, &mut a, &mut b));
+        assert!(!a && b);
+    }
+
+    /// A window that must be answered stays on Escape, and so does the
+    /// dialog under it.
+    #[test]
+    fn a_required_window_ignores_escape_and_shields_the_ones_under_it() {
+        let ctx = egui::Context::default();
+        let mut under = true;
+        let draw = |ctx: &egui::Context, under: &mut bool| {
+            window("under").show_dialog(ctx, under, |ui| ui.label("x"));
+            window("required")
+                .show_required(ctx, |ui| ui.label("choose"))
+                .is_some()
+        };
+        frame(&ctx, vec![], |ctx| draw(ctx, &mut under));
+        frame(&ctx, vec![], |ctx| draw(ctx, &mut under));
+        let mut shown = false;
+        frame(&ctx, key(egui::Key::Escape), |ctx| {
+            shown = draw(ctx, &mut under)
+        });
+        assert!(shown && under);
+    }
+
+    #[test]
+    fn escape_is_left_to_a_focused_text_field() {
+        let ctx = egui::Context::default();
+        let field = egui::Id::unique("dialog_test_field");
+        let mut text = String::new();
+        let mut open = true;
+        let mut draw = |ctx: &egui::Context, open: &mut bool| {
+            window("d").show_dialog(ctx, open, |ui| {
+                ui.add(egui::TextEdit::singleline(&mut text).id(field));
+                // The field keeps the keyboard (as one consuming Escape for
+                // its own purpose does).
+                ui.memory_mut(|m| m.request_focus(field));
+            });
+        };
+        frame(&ctx, vec![], |ctx| draw(ctx, &mut open));
+        frame(&ctx, vec![], |ctx| draw(ctx, &mut open));
+        frame(&ctx, key(egui::Key::Escape), |ctx| draw(ctx, &mut open));
+        assert!(open);
+    }
+
+    #[test]
+    fn escape_is_left_to_an_overlay() {
+        let ctx = egui::Context::default();
+        let mut open = true;
+        let draw = |ctx: &egui::Context, open: &mut bool, overlay: bool| {
+            window("d").show_dialog(ctx, open, |ui| ui.label("x"));
+            if overlay {
+                claim_keys(ctx);
+            }
+        };
+        frame(&ctx, vec![], |ctx| draw(ctx, &mut open, true));
+        frame(&ctx, key(egui::Key::Escape), |ctx| {
+            draw(ctx, &mut open, true)
+        });
+        assert!(open, "the overlay owns Escape");
+        frame(&ctx, vec![], |ctx| draw(ctx, &mut open, false));
+        frame(&ctx, vec![], |ctx| draw(ctx, &mut open, false));
+        frame(&ctx, key(egui::Key::Escape), |ctx| {
+            draw(ctx, &mut open, false)
+        });
+        assert!(!open);
+    }
+
+    #[test]
+    fn a_dialog_has_no_collapse_triangle_and_a_panel_keeps_it() {
+        // egui folds a window on a double click of its title bar only when
+        // it is collapsible; the fold is the state its memory keeps.
+        let folded = |dialog: bool| {
+            let ctx = egui::Context::default();
+            let mut open = true;
+            let mut bar = egui::pos2(0.0, 0.0);
+            let mut id = egui::Id::NULL;
+            let mut draw = |ctx: &egui::Context, open: &mut bool, bar: &mut egui::Pos2| {
+                let w = if dialog { window("w") } else { panel("w") };
+                let w = w.default_pos(egui::pos2(100.0, 100.0)).default_width(300.0);
+                let r = if dialog {
+                    w.show_dialog(ctx, open, |ui| ui.label("body"))
+                } else {
+                    w.show_panel(ctx, open, |ui| ui.label("body"))
+                };
+                if let Some(r) = r {
+                    *bar = r.response.rect.center_top() + egui::vec2(0.0, 12.0);
+                    id = r.response.layer_id.id;
+                }
+            };
+            for _ in 0..3 {
+                frame(&ctx, vec![], |ctx| draw(ctx, &mut open, &mut bar));
+            }
+            let press = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(&ctx, vec![egui::Event::PointerMoved(bar)], |ctx| {
+                draw(ctx, &mut open, &mut bar)
+            });
+            for _ in 0..2 {
+                frame(&ctx, vec![press(bar, true)], |ctx| {
+                    draw(ctx, &mut open, &mut bar)
+                });
+                frame(&ctx, vec![press(bar, false)], |ctx| {
+                    draw(ctx, &mut open, &mut bar)
+                });
+            }
+            frame(&ctx, vec![], |ctx| draw(ctx, &mut open, &mut bar));
+            let id = id.with("collapsing");
+            egui::collapsing_header::CollapsingState::load(&ctx, id).is_some_and(|s| !s.is_open())
+        };
+        assert!(folded(false), "a panel folds on a title double click");
+        assert!(!folded(true), "a dialog does not");
+    }
+
+    #[test]
+    fn enter_runs_the_default_action_unless_a_widget_has_the_keyboard() {
+        let ctx = egui::Context::default();
+        let field = egui::Id::unique("dialog_test_multiline");
+        let mut text = String::new();
+        let mut open = true;
+        let mut draw = |ctx: &egui::Context, open: &mut bool, focus: bool| -> bool {
+            window("d")
+                .show_dialog_enter(ctx, open, |ui| {
+                    ui.add(egui::TextEdit::multiline(&mut text).id(field));
+                    if focus {
+                        ui.memory_mut(|m| m.request_focus(field));
+                    }
+                })
+                .1
+        };
+        let mut fired = false;
+        frame(&ctx, vec![], |ctx| fired |= draw(ctx, &mut open, false));
+        frame(&ctx, key(egui::Key::Enter), |ctx| {
+            fired |= draw(ctx, &mut open, false)
+        });
+        assert!(fired, "Enter runs the default action");
+        assert!(open, "Enter alone does not close the dialog");
+        // A multi-line edit has the keyboard: Enter is its new line.
+        let mut fired = false;
+        frame(&ctx, vec![], |ctx| fired |= draw(ctx, &mut open, true));
+        frame(&ctx, vec![], |ctx| fired |= draw(ctx, &mut open, true));
+        frame(&ctx, key(egui::Key::Enter), |ctx| {
+            fired |= draw(ctx, &mut open, true)
+        });
+        assert!(!fired, "Enter in a multi-line edit fires nothing");
+    }
+}

@@ -8,6 +8,7 @@
 // one Burp JSON file each) and the project's entries (saved in the project
 // file).
 
+use crate::dialog::WindowExt as _;
 use std::sync::atomic::Ordering;
 
 use eframe::egui::{self, RichText, Ui};
@@ -491,12 +492,10 @@ fn edit_window(app: &mut App, ctx: &egui::Context) {
     };
     let mut open = true;
     let mut done: Option<bool> = None;
-    egui::Window::new("Scan configuration")
+    crate::dialog::window("Scan configuration")
         .default_pos(theme::window_pos(ctx))
         .default_width(640.0)
-        .open(&mut open)
-        .collapsible(false)
-        .show(ctx, |ui| {
+        .show_dialog(ctx, &mut open, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Name");
                 ui.add(egui::TextEdit::singleline(&mut ed.name).desired_width(320.0));
@@ -730,6 +729,26 @@ pub fn launch_settings(app: &App) -> (webprobe_core::tasks::TaskScanSettings, Ve
 mod tests {
     use super::*;
     use webprobe_core::net;
+
+    /// #1698: Escape closes the configuration editor and saves nothing.
+    #[test]
+    fn escape_closes_the_configuration_editor() {
+        let mut app = App::new(net::Shared::in_memory());
+        let ctx = egui::Context::default();
+        let (config, speed, accuracy) = current(&app);
+        app.dash.scan_lib.editing = Some(Editing {
+            source: Source::User,
+            original: None,
+            name: "escape test".into(),
+            tree: serde_json::json!({}),
+            start: webprobe_core::scan_config::config_to_tree(&config, speed, accuracy),
+            config,
+            speed,
+            accuracy,
+        });
+        crate::dialog::testing::frames_then_escape(&ctx, |ui| edit_window(&mut app, ui.ctx()));
+        assert!(app.dash.scan_lib.editing.is_none());
+    }
 
     /// One frame of the New scan dialog's library picker with `events`;
     /// every text shape drawn and where.

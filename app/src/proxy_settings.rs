@@ -2,6 +2,7 @@
 // the listeners table, the CA certificate buttons and the request
 // interception rules table.
 
+use crate::dialog::WindowExt as _;
 use eframe::egui::{self, RichText, Ui};
 
 use crate::App;
@@ -1042,12 +1043,10 @@ pub(crate) fn ws_rule_dialog(
 ) -> WsEdit {
     let mut out = None;
     let mut open = true;
-    egui::Window::new("Edit WebSocket match/replace rule")
+    crate::dialog::window("Edit WebSocket match/replace rule")
         .id(egui::Id::unique("ws_mr_edit_window"))
-        .collapsible(false)
         .resizable(false)
-        .open(&mut open)
-        .show(ctx, |ui| {
+        .show_dialog(ctx, &mut open, |ui| {
             egui::Grid::new("ws_mr_edit_grid")
                 .num_columns(2)
                 .spacing([8.0, 6.0])
@@ -1133,6 +1132,20 @@ mod ws_rule_column_tests {
         })
         .drop_without_applying_deltas();
         assert!(matches!(seen, Some(super::WsEdit::Open(r)) if r == rule));
+    }
+
+    /// #1698: Escape is Cancel.
+    #[test]
+    fn escape_cancels_the_edit_dialog() {
+        let ctx = egui::Context::default();
+        let rule = webprobe_core::ws_rules::WsRule::new(true, "a", "b");
+        let mut last = None;
+        crate::dialog::testing::frames_then_escape(&ctx, |ui| {
+            if !matches!(last, Some(super::WsEdit::Cancel)) {
+                last = Some(super::ws_rule_dialog(ui.ctx(), rule.clone()));
+            }
+        });
+        assert!(matches!(last, Some(super::WsEdit::Cancel)));
     }
 }
 

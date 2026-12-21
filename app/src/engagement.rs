@@ -14,6 +14,7 @@
 
 pub(crate) use crate::site_index::{origin_of, site_entries, url_of};
 
+use crate::dialog::WindowExt as _;
 use eframe::egui;
 
 use std::collections::BTreeSet;
@@ -373,11 +374,13 @@ fn tool_job_window(app: &mut crate::App, ctx: &egui::Context) {
         return;
     }
     let mut stop = false;
-    egui::Window::new("Site map tool")
+    // A running job: it goes away when the job ends or Stop is clicked,
+    // not on Escape.
+    crate::dialog::window("Site map tool")
         .default_pos(crate::theme::window_pos(ctx))
         .id(egui::Id::unique("engagement_tool_job"))
         .resizable(false)
-        .show(ctx, |ui| {
+        .show_required(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(&job.running);
@@ -1059,14 +1062,14 @@ fn find_window(app: &mut crate::App, ctx: &egui::Context) {
         return;
     };
     let mut open = true;
-    egui::Window::new(f.title.clone())
+    // A results list kept open beside the site map: a floating panel.
+    crate::dialog::panel(f.title.clone())
         .default_pos(crate::theme::window_pos(ctx))
         .id(egui::Id::unique("engagement_find"))
-        .open(&mut open)
         .resizable(true)
         .default_width(760.0)
         .default_height(460.0)
-        .show(ctx, |ui| {
+        .show_panel(ctx, &mut open, |ui| {
             ui.horizontal(|ui| {
                 ui.label(format!("{} results", f.rows.len()));
                 if ui.button("Copy all").clicked() {
@@ -1147,12 +1150,12 @@ fn browser_recovery_window(app: &mut crate::App, ctx: &egui::Context) {
     let Some(p) = app.shared.session.browser_recovery.pending() else {
         return;
     };
-    egui::Window::new("Session recovery")
+    let mut open = true;
+    crate::dialog::window("Session recovery")
         .id(egui::Id::unique(("browser_recovery", p.id)))
         .default_pos(crate::theme::window_pos(ctx))
-        .collapsible(false)
         .resizable(false)
-        .show(ctx, |ui| {
+        .show_dialog(ctx, &mut open, |ui| {
             ui.label(format!("Session handling rule \"{}\" found that the session with {} is no longer valid.", p.rule, p.host));
             ui.label("Log in again in the browser (its traffic goes through the proxy and refreshes the cookie jar), then click Done. The waiting request is then sent with the new session.");
             ui.add_space(8.0);
@@ -1168,6 +1171,10 @@ fn browser_recovery_window(app: &mut crate::App, ctx: &egui::Context) {
                 }
             });
         });
+    // Escape or the close button is Cancel.
+    if !open {
+        app.shared.session.browser_recovery.answer(false);
+    }
     ctx.request_repaint_after(std::time::Duration::from_millis(500));
 }
 

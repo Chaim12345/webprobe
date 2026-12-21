@@ -5,6 +5,7 @@
 //! written here. The folder is listed off the UI thread and the listing is
 //! bounded, so a large folder or a slow mount does not hold the window.
 
+use crate::dialog::WindowExt as _;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -260,16 +261,14 @@ fn window(
     let mut window_open = true;
     let mut picked: Option<PathBuf> = None;
     let mut cancel = false;
-    egui::Window::new(match mode {
+    crate::dialog::window(match mode {
         Mode::Save => "Save as",
         Mode::Open | Mode::Any => "Select file",
     })
     .id(state_id.with("window"))
-    .open(&mut window_open)
-    .collapsible(false)
     .default_width(520.0)
     .default_height(420.0)
-    .show(ctx, |ui| {
+    .show_dialog(ctx, &mut window_open, |ui| {
         ui.horizontal(|ui| {
             if ui.button("Up").clicked()
                 && let Some(parent) = st.dir.parent().map(Path::to_path_buf)
@@ -475,6 +474,21 @@ pub fn path_field(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1698: Escape cancels the chooser.
+    #[test]
+    fn escape_cancels_the_chooser() {
+        let ctx = egui::Context::default();
+        let id = "chooser_escape_test";
+        open_save(&ctx, id, std::env::temp_dir(), "out.txt");
+        let mut last = SaveChoice::Pending;
+        crate::dialog::testing::frames_then_escape(&ctx, |ui| {
+            if last == SaveChoice::Pending {
+                last = show_save(ui.ctx(), id);
+            }
+        });
+        assert_eq!(last, SaveChoice::Cancelled);
+    }
 
     fn fresh_dir() -> PathBuf {
         for n in 0.. {

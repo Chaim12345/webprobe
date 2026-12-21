@@ -2,6 +2,7 @@
 // promoted to pub(crate) where siblings across the split need access.
 
 use super::*;
+use crate::dialog::WindowExt as _;
 
 pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
     // Burp's Repeater: a strip of numbered tabs (close cross, "+"), a toolbar
@@ -623,11 +624,9 @@ fn target_dialog(app: &mut App, ctx: &egui::Context) {
     let mut ok = false;
     let mut cancel = false;
     let problem = draft.target().err();
-    egui::Window::new("Configure target details")
-        .open(&mut open)
-        .collapsible(false)
+    crate::dialog::window("Configure target details")
         .resizable(false)
-        .show(ctx, |ui| {
+        .show_dialog(ctx, &mut open, |ui| {
             ui.label(
                 RichText::new(
                     "Specify the details of the server to which the request will be sent.",

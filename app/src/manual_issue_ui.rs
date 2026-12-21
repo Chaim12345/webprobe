@@ -20,6 +20,7 @@
 //! The engine side (issue construction, validation, appending evidence) is
 //! in webprobe-core's scan::issue_types.
 
+use crate::dialog::WindowExt as _;
 use eframe::egui::{self, RichText, Ui};
 
 use crate::scan::{self, ManualIssueForm};
@@ -108,6 +109,12 @@ pub fn record_menu(ui: &mut Ui, has_request: bool, has_response: bool) -> Option
 }
 
 impl State {
+    /// Whether "Add to an issue" is open.
+    #[cfg(test)]
+    pub(crate) fn add_is_open(&self) -> bool {
+        self.add.is_some()
+    }
+
     /// Open the dialog `pick` for a message (burp.Zudh.Zu, cases 133392 and
     /// 133397). Returns false, and opens nothing, when the request line has
     /// no target (Burp's Zudh.Zc returns null and the action does nothing).
@@ -289,16 +296,14 @@ fn create_window(app: &mut crate::App, ctx: &egui::Context) {
     let mut open = true;
     let mut close = false;
     let mut create = false;
-    egui::Window::new("Create an issue")
+    crate::dialog::window("Create an issue")
         .id(egui::Id::unique("manual_issue_create"))
         .default_pos(theme::window_pos(ctx))
-        .open(&mut open)
-        .collapsible(false)
         .resizable(true)
         .min_width(400.0)
         .min_height(400.0)
         .default_width(520.0)
-        .show(ctx, |ui| {
+        .show_dialog(ctx, &mut open, |ui| {
             // Docs: "If you selected multiple requests or responses, the
             // dialog also shows how many it will attach."
             let n_messages = d.messages.len();
@@ -487,16 +492,14 @@ fn add_window(app: &mut crate::App, ctx: &egui::Context) {
     let mut open = true;
     let mut close = false;
     let mut add = false;
-    egui::Window::new("Add to an issue")
+    crate::dialog::window("Add to an issue")
         .id(egui::Id::unique("manual_issue_add"))
         .default_pos(theme::window_pos(ctx))
-        .open(&mut open)
-        .collapsible(false)
         .resizable(true)
         .min_width(400.0)
         .min_height(400.0)
         .default_width(640.0)
-        .show(ctx, |ui| {
+        .show_dialog(ctx, &mut open, |ui| {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.label(
