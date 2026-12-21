@@ -402,6 +402,76 @@ pub(crate) fn issue_dialog_entries(
     (entries, messages)
 }
 
+/// Names the toast action that undoes a history delete.
+const UNDO_HISTORY_DELETE: &str = "undo_history_delete";
+
+/// The rows a history delete removed, each with the index it had. The
+/// delete's toast holds them while it offers Undo (#1700).
+struct DeletedHistory(Vec<(usize, net::HistEntry)>);
+
+/// Delete the history rows with these ids and offer Undo in the toast.
+/// Returns how many rows went.
+pub(crate) fn delete_history_rows(app: &mut App, ids: &[u64]) -> usize {
+    let ids: std::collections::HashSet<u64> = ids.iter().copied().collect();
+    let removed = app.shared.history.remove_where(|h| ids.contains(&h.id));
+    let n = removed.len();
+    if n == 0 {
+        return 0;
+    }
+    app.hist.cache_key.clear();
+    app.shell.toasts.push_action(
+        feedback::Level::Success,
+        format!("Deleted {n} item(s)"),
+        "Undo",
+        UNDO_HISTORY_DELETE,
+        DeletedHistory(removed),
+    );
+    n
+}
+
+/// Put back the rows of a history delete whose toast's Undo was pressed:
+/// same ids, same places. Called every frame, whichever tab is shown.
+pub(crate) fn poll_history_undo(app: &mut App) {
+    while let Some(DeletedHistory(removed)) = app.shell.toasts.take_action(UNDO_HISTORY_DELETE) {
+        let n = removed.len();
+        let restored = app.shared.history.restore(removed);
+        app.hist.cache_key.clear();
+        if restored == n {
+            feedback::toast(
+                feedback::Level::Success,
+                format!("Restored {restored} item(s)"),
+            );
+        } else {
+            // An id is taken again when traffic was recorded under it since.
+            feedback::toast(
+                feedback::Level::Warn,
+                format!("Restored {restored} of {n} item(s): the other ids are in use again"),
+            );
+        }
+    }
+}
+
+fn clear_history_id() -> egui::Id {
+    egui::Id::unique("confirm_clear_history")
+}
+
+/// The Clear history confirmation (#1700): draws the dialog while it is
+/// open and clears on confirm. True when the history was cleared.
+pub(crate) fn confirm_clear_history(app: &mut App, ctx: &egui::Context) -> bool {
+    let n = app.shared.history.len();
+    let confirmed = crate::confirm::show(ctx, clear_history_id(), || {
+        crate::confirm::Confirm::remove("Clear history", n, "history item", "history items")
+    });
+    if confirmed {
+        app.shared.history.clear();
+        // #1329 r3: the crawl's record holds history ids; a cleared
+        // history reuses them.
+        app.shared.crawl.clear_captured();
+        app.hist.cache_key.clear();
+    }
+    confirmed
+}
+
 /// A history menu command applied to several selected rows at once.
 /// "Save item": the default file name and the bytes (request, blank line,
 /// response).
@@ -506,9 +576,7 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
             app.tab = Tab::Comparer;
         }
         "delete" => {
-            app.shared.history.retain(|h| !ids.contains(&h.id));
-            app.hist.cache_key.clear();
-            feedback::toast(feedback::Level::Success, format!("Deleted {n} item(s)"));
+            delete_history_rows(app, &ids);
         }
         "save_item" => {
             // #1702: ask where; nothing is written until a path is chosen.
@@ -1293,19 +1361,17 @@ fn proxy_history_with_browser_launcher(
                 }
             }
             "delete" => {
-                app.shared.history.retain(|h| h.id != e.id);
+                delete_history_rows(app, &[e.id]);
                 selected = None;
                 app.shared.log(&format!("Deleted history item {}", e.id));
             }
-            "clear" => {
-                app.shared.history.clear();
-                // #1329 r3: the crawl's record holds history ids; a cleared
-                // history reuses them.
-                app.shared.crawl.clear_captured();
-                selected = None;
-            }
+            // Clear history asks first (#1700).
+            "clear" => crate::confirm::open(ui.ctx(), clear_history_id()),
             _ => {}
         }
+    }
+    if confirm_clear_history(app, ui.ctx()) {
+        selected = None;
     }
     app.hist.sel = selected;
     // Extension hotkeys of the proxy history table: on the selected row,

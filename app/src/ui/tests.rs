@@ -3139,3 +3139,259 @@ mod display_defect_tests {
         assert_eq!(byte_size(3_266_822), "3.1 MB");
     }
 }
+
+/// #1700: clear-all buttons ask first, and a history delete can be undone.
+#[cfg(test)]
+mod confirm_and_undo_tests {
+    use super::*;
+    use eframe::egui;
+
+    /// Where each painted text starts.
+    fn painted(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Pos2)> {
+        fn walk(s: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+            match s {
+                egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.pos)),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for s in shapes {
+            walk(&s.shape, &mut out);
+        }
+        out
+    }
+
+    /// One frame of the Clear issues button; returns what was painted.
+    fn frame(
+        ctx: &egui::Context,
+        app: &mut App,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Pos2)> {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(1000.0, 700.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| super::scanner::clear_issues_button(app, ui));
+        let texts = painted(&out.shapes);
+        out.drop_without_applying_deltas();
+        texts
+    }
+
+    fn click_at(pos: egui::Pos2) -> [Vec<egui::Event>; 2] {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        [
+            vec![egui::Event::PointerMoved(pos), button(true)],
+            vec![button(false)],
+        ]
+    }
+
+    fn key(key: egui::Key) -> Vec<egui::Event> {
+        vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]
+    }
+
+    /// Click the Clear issues button and draw the frames that open the
+    /// dialog; returns the last frame's texts.
+    fn click_clear_issues(ctx: &egui::Context, app: &mut App) -> Vec<(String, egui::Pos2)> {
+        let texts = frame(ctx, app, vec![]);
+        let pos = texts
+            .iter()
+            .find(|(t, _)| t == "Clear issues")
+            .map(|(_, p)| *p + egui::vec2(4.0, 4.0))
+            .expect("the Clear issues button is painted");
+        for events in click_at(pos) {
+            frame(ctx, app, events);
+        }
+        // A window is laid out in its first frame and painted from the next.
+        frame(ctx, app, vec![]);
+        frame(ctx, app, vec![])
+    }
+
+    #[test]
+    fn clear_issues_does_nothing_until_confirmed() {
+        let mut app = App::new(net::Shared::in_memory());
+        let ctx = egui::Context::default();
+        crate::theme::apply_current(&ctx);
+        let issue = |id: u64| crate::scan::ScanIssue {
+            id,
+            name: format!("issue {id}"),
+            ..Default::default()
+        };
+        *app.shared.issues.lock() = vec![issue(1), issue(2)];
+        let count = |app: &App| app.shared.issues.lock().len();
+
+        // The click opens the question and removes nothing.
+        let texts = click_clear_issues(&ctx, &mut app);
+        assert_eq!(count(&app), 2, "the click alone clears nothing");
+        assert!(
+            texts.iter().any(|(t, _)| t == "Remove 2 issues?"),
+            "the question names the count: {texts:?}"
+        );
+        // More frames without an answer: still nothing.
+        frame(&ctx, &mut app, vec![]);
+        assert_eq!(count(&app), 2);
+
+        // Escape cancels: the issues stay and the dialog is gone.
+        frame(&ctx, &mut app, key(egui::Key::Escape));
+        let texts = frame(&ctx, &mut app, vec![]);
+        assert_eq!(count(&app), 2, "Escape keeps the issues");
+        assert!(!texts.iter().any(|(t, _)| t.starts_with("Remove ")));
+        // Enter with no dialog open does nothing.
+        frame(&ctx, &mut app, key(egui::Key::Enter));
+        assert_eq!(count(&app), 2);
+
+        // Asked again with one issue left, the question is singular.
+        app.shared.issues.lock().truncate(1);
+        let texts = click_clear_issues(&ctx, &mut app);
+        assert!(
+            texts.iter().any(|(t, _)| t == "Remove 1 issue?"),
+            "{texts:?}"
+        );
+        assert_eq!(count(&app), 1);
+        // Enter confirms.
+        frame(&ctx, &mut app, key(egui::Key::Enter));
+        assert_eq!(count(&app), 0, "Enter clears the issues");
+    }
+
+    fn history_ids(app: &App) -> Vec<u64> {
+        app.shared
+            .history
+            .with_rows(|rows| rows.iter().map(|e| e.id).collect())
+    }
+
+    fn app_with_history(n: u64) -> App {
+        let app = App::new(net::Shared::in_memory());
+        for id in 1..=n {
+            app.shared.history.push(net::HistEntry {
+                id,
+                host: format!("h{id}.test"),
+                note: Some(format!("note {id}")),
+                ..Default::default()
+            });
+        }
+        app
+    }
+
+    #[test]
+    fn undo_restores_deleted_history_rows_in_place() {
+        let mut app = app_with_history(6);
+        let entries: Vec<net::HistEntry> = [2u64, 3, 5]
+            .iter()
+            .filter_map(|id| app.shared.history.get(*id))
+            .collect();
+        super::history::bulk_history_command(&mut app, &entries, "delete");
+        assert_eq!(history_ids(&app), [1, 4, 6]);
+        assert_eq!(app.shell.toasts.len(), 1, "the delete raises one toast");
+        // Nothing comes back until Undo is pressed.
+        super::history::poll_history_undo(&mut app);
+        assert_eq!(history_ids(&app), [1, 4, 6]);
+        // Traffic recorded meanwhile stays after the restored rows.
+        app.shared.history.push(net::HistEntry {
+            id: 7,
+            ..Default::default()
+        });
+
+        assert!(app.shell.toasts.press_action("undo_history_delete"));
+        super::history::poll_history_undo(&mut app);
+        assert_eq!(history_ids(&app), [1, 2, 3, 4, 5, 6, 7]);
+        let back = app.shared.history.get(3).expect("row 3 is back");
+        assert_eq!(back.host, "h3.test");
+        assert_eq!(back.note.as_deref(), Some("note 3"));
+        // The Undo is spent: its toast is gone and a second poll adds nothing.
+        assert!(!app.shell.toasts.press_action("undo_history_delete"));
+        super::history::poll_history_undo(&mut app);
+        assert_eq!(history_ids(&app), [1, 2, 3, 4, 5, 6, 7]);
+    }
+
+    #[test]
+    fn the_delete_toast_offers_undo_and_an_expired_one_restores_nothing() {
+        let mut app = app_with_history(3);
+        assert_eq!(super::history::delete_history_rows(&mut app, &[2]), 1);
+
+        // The toast is painted with its Undo button.
+        let ctx = egui::Context::default();
+        crate::theme::apply_current(&ctx);
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(1000.0, 700.0),
+                )),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| app.shell.toasts.show(ui.ctx()));
+            texts = painted(&out.shapes);
+            out.drop_without_applying_deltas();
+        }
+        assert!(
+            texts.iter().any(|(t, _)| t == "Deleted 1 item(s)"),
+            "{texts:?}"
+        );
+        assert!(texts.iter().any(|(t, _)| t == "Undo"), "{texts:?}");
+
+        // Once the toast has expired there is nothing to undo.
+        app.shell.toasts.tick(
+            std::time::Instant::now()
+                + crate::feedback::ACTION_TTL
+                + std::time::Duration::from_secs(3600),
+        );
+        assert!(!app.shell.toasts.press_action("undo_history_delete"));
+        super::history::poll_history_undo(&mut app);
+        assert_eq!(history_ids(&app), [1, 3]);
+    }
+
+    #[test]
+    fn clear_history_asks_first() {
+        let mut app = app_with_history(3);
+        let ctx = egui::Context::default();
+        crate::theme::apply_current(&ctx);
+        let run = |app: &mut App, events: Vec<egui::Event>, ask: bool| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(1000.0, 700.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut cleared = false;
+            let out = ctx.run_ui(raw, |ui| {
+                if ask {
+                    crate::confirm::open(ui.ctx(), egui::Id::unique("confirm_clear_history"));
+                }
+                cleared = super::history::confirm_clear_history(app, ui.ctx());
+            });
+            let texts = painted(&out.shapes);
+            out.drop_without_applying_deltas();
+            (cleared, texts)
+        };
+        assert!(!run(&mut app, vec![], true).0);
+        // A window is laid out in its first frame and painted from the next.
+        assert!(!run(&mut app, vec![], false).0);
+        let (cleared, texts) = run(&mut app, vec![], false);
+        assert!(!cleared);
+        assert!(
+            texts.iter().any(|(t, _)| t == "Remove 3 history items?"),
+            "{texts:?}"
+        );
+        assert_eq!(history_ids(&app), [1, 2, 3]);
+        assert!(run(&mut app, key(egui::Key::Enter), false).0);
+        assert!(history_ids(&app).is_empty());
+    }
+}

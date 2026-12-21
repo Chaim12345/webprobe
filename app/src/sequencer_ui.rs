@@ -331,7 +331,14 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                         app.sequencer.status =
                             format!("analyzed {} sample(s)", app.sequencer.samples.len());
                     }
+                    let clear_id = egui::Id::unique("confirm_clear_sequencer_tokens");
                     if ui.button("Clear tokens").clicked() {
+                        crate::confirm::open(ui.ctx(), clear_id);
+                    }
+                    let n = app.sequencer.samples.len();
+                    if crate::confirm::show(ui.ctx(), clear_id, || {
+                        crate::confirm::Confirm::remove("Clear tokens", n, "token", "tokens")
+                    }) {
                         app.sequencer.samples.clear();
                         app.sequencer.stats = None;
                         app.sequencer.report = None;

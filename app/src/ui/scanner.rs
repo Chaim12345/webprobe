@@ -393,8 +393,8 @@ pub(crate) fn scanner_of(
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // A task's view shows part of the list; clearing is for the
             // whole list, in the Scanner view.
-            if only.is_none() && ui.button("Clear issues").clicked() {
-                app.shared.issues.lock().clear();
+            if only.is_none() {
+                clear_issues_button(app, ui);
             }
             if ui
                 .button("Report issues")
@@ -566,6 +566,24 @@ pub(crate) fn scanner_of(
         {
             it.false_positive = !it.false_positive;
         }
+    }
+}
+
+/// The Scanner's **Clear issues** button: it asks first (#1700), and the
+/// issues go only when the user confirms.
+pub(crate) fn clear_issues_button(app: &mut App, ui: &mut Ui) {
+    let id = egui::Id::unique("confirm_clear_issues");
+    let n = app.shared.issues.lock().len();
+    if ui
+        .add_enabled(n > 0, egui::Button::new("Clear issues"))
+        .clicked()
+    {
+        crate::confirm::open(ui.ctx(), id);
+    }
+    if crate::confirm::show(ui.ctx(), id, || {
+        crate::confirm::Confirm::remove("Clear issues", n, "issue", "issues")
+    }) {
+        app.shared.issues.lock().clear();
     }
 }
 
