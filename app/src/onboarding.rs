@@ -177,13 +177,13 @@ pub fn panel(app: &mut App, ui: &mut Ui) -> bool {
     for check in &checks {
         ui.horizontal(|ui| {
             let (mark, colour) = if check.done {
-                ("OK", crate::theme::good())
+                (theme::icon::CHECK_CIRCLE, crate::theme::good())
             } else {
-                ("--", theme::ink_faint())
+                (theme::icon::CIRCLE, theme::ink_faint())
             };
             ui.add_sized(
                 [26.0, 18.0],
-                egui::Label::new(RichText::new(mark).monospace().size(12.0).color(colour)),
+                egui::Label::new(RichText::new(mark).size(15.0).color(colour)),
             );
             ui.vertical(|ui| {
                 ui.label(
