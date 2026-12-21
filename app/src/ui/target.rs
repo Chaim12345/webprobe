@@ -2154,15 +2154,21 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
             &mut app.target.site_filter.hide_unrequested,
             "Hide unrequested items",
         );
-        let hidden =
-            app.target.site_filter.rules != webprobe_core::project::SiteFilterRules::show_all();
-        ui.menu_button(
-            if hidden {
-                "Filter settings (hiding some items)"
-            } else {
-                "Filter settings"
-            },
-            |ui| {
+        // The same strip as HTTP history's (#1705), with what is hidden
+        // spelled out; it opens the settings below it.
+        let label = format!(
+            "\u{25BD}  Filter settings: {}",
+            site_filter_summary(&app.target.site_filter.rules)
+        );
+        let strip = crate::history_filter::filter_strip(
+            ui,
+            ui.available_width(),
+            &label,
+            "Change what the site map shows",
+        );
+        egui::Popup::menu(&strip)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
                 let r = &mut app.target.site_filter.rules;
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
@@ -2219,8 +2225,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                         }
                     });
                 });
-            },
-        );
+            });
     });
     // The filter's script mode: a saved site map Bambda (`node`, a
     // `SiteMapNode`), applied to the proxy and crawl items.
@@ -3239,6 +3244,102 @@ mod new_scan_tests {
         assert_eq!(
             d.new_scan_pool_concurrency,
             webprobe_core::net::DEFAULT_SCAN_CONCURRENCY
+        );
+    }
+}
+
+/// What the site map's filter hides, in the words of Burp's filter strip:
+/// "Showing all items", or the parts joined with "; ".
+pub(crate) fn site_filter_summary(r: &webprobe_core::project::SiteFilterRules) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if r.only_parameterized {
+        parts.push("showing only parameterized requests".into());
+    }
+    if r.hide_not_found {
+        parts.push("hiding not found items".into());
+    }
+    let mime: Vec<&str> = [
+        (r.show_html, "HTML"),
+        (r.show_script, "script"),
+        (r.show_xml, "XML"),
+        (r.show_css, "CSS"),
+        (r.show_other_text, "other text"),
+        (r.show_images, "image"),
+        (r.show_flash, "Flash"),
+        (r.show_other_binary, "general binary"),
+    ]
+    .iter()
+    .filter(|(shown, _)| !shown)
+    .map(|(_, name)| *name)
+    .collect();
+    if !mime.is_empty() {
+        parts.push(format!("hiding {} content", join_and(&mime)));
+    }
+    let status: Vec<&str> = ["2xx", "3xx", "4xx", "5xx"]
+        .iter()
+        .zip(r.show_status)
+        .filter(|(_, shown)| !shown)
+        .map(|(name, _)| *name)
+        .collect();
+    if !status.is_empty() {
+        parts.push(format!("hiding {} responses", join_and(&status)));
+    }
+    if r.hide_specific && !r.hide_items.trim().is_empty() {
+        parts.push("hiding specific extensions".into());
+    }
+    if r.only_commented {
+        parts.push("showing only commented items".into());
+    }
+    if r.only_highlighted {
+        parts.push("showing only highlighted items".into());
+    }
+    if r.hide_empty_folders {
+        parts.push("hiding empty folders".into());
+    }
+    if parts.is_empty() {
+        return "Showing all items".to_string();
+    }
+    let mut text = parts.join("; ");
+    if let Some(first) = text.get_mut(0..1) {
+        first.make_ascii_uppercase();
+    }
+    text
+}
+
+/// "a", "a and b", "a, b and c".
+fn join_and(items: &[&str]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+#[cfg(test)]
+mod site_filter_summary_tests {
+    use super::site_filter_summary;
+    use webprobe_core::project::SiteFilterRules;
+
+    #[test]
+    fn the_strip_says_what_the_site_map_filter_hides() {
+        let mut all = SiteFilterRules::show_all();
+        all.hide_empty_folders = false;
+        assert_eq!(site_filter_summary(&all), "Showing all items");
+        let mut r = all.clone();
+        r.hide_not_found = true;
+        r.show_css = false;
+        r.show_images = false;
+        r.show_other_binary = false;
+        r.show_status[2] = false;
+        r.hide_empty_folders = true;
+        assert_eq!(
+            site_filter_summary(&r),
+            "Hiding not found items; hiding CSS, image and general binary content; hiding 4xx responses; hiding empty folders"
+        );
+        // The defaults hide something, and the strip says so.
+        assert_ne!(
+            site_filter_summary(&SiteFilterRules::default()),
+            "Showing all items"
         );
     }
 }
