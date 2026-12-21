@@ -1641,7 +1641,7 @@ fn main() {
         // starts with the preset rules (a later restore replaces them).
         project_io::install_preset_rules(&app);
     }
-    if restoring {
+    if restoring || app.eng.recovery.is_some() {
         // The command line is the later, explicit source: it wins over the
         // settings the project was saved with (StartupOverrides::apply).
         let overrides = project_start::StartupOverrides {
@@ -1658,7 +1658,12 @@ fn main() {
         // #1694: the window comes up first and the project is read behind
         // it, unless this run counts frames or seeds over the restored
         // project (restore_before_window).
-        let restored = if restore_before_window(app.diag.screenshot.is_some(), |name| {
+        let restored = if !restoring {
+            // The recovery prompt is up: nothing is restored until the
+            // user asks, and then these go over the project.
+            app.eng.recovery_overrides = Some(overrides);
+            Ok(())
+        } else if restore_before_window(app.diag.screenshot.is_some(), |name| {
             std::env::var_os(name).is_some()
         }) {
             project_io::restore_project(&mut app, true);

@@ -161,6 +161,9 @@ pub struct Opening {
     /// The restore at start ([`restore_at_start`]): the command line's
     /// settings to put in force once the project is in. None for Open.
     at_start: Option<StartupOverrides>,
+    /// Say "Project restored" when the project is in: the restore the user
+    /// asked for from the recovery prompt, not the one every start does.
+    announce: bool,
     started: std::time::Instant,
 }
 
@@ -273,6 +276,7 @@ pub fn open_in_background(app: &mut App, path: &str) -> Result<(), String> {
         path: path.to_string(),
         result,
         at_start: None,
+        announce: false,
         started: std::time::Instant::now(),
     });
     Ok(())
@@ -295,9 +299,38 @@ pub fn open_in_background(app: &mut App, path: &str) -> Result<(), String> {
 /// With no thread to read on, the restore runs here and now; an error is
 /// [`StartupOverrides::apply`]'s.
 pub fn restore_at_start(app: &mut App, overrides: StartupOverrides) -> Result<(), String> {
+    restore_behind_window(app, overrides, false)
+}
+
+/// [`restore_at_start`] for "Restore the autosaved project" in the
+/// crash-recovery prompt: the same read behind the window, and a message
+/// when the project is in, since the user asked for this one.
+pub fn restore_after_recovery(app: &mut App, overrides: StartupOverrides) -> Result<(), String> {
+    restore_behind_window(app, overrides, true)
+}
+
+/// The crash-recovery prompt, and what its "Restore the autosaved
+/// project" does: the read behind the window, as a normal start (#1694),
+/// with the command line's settings over the project.
+pub fn recovery_prompt(app: &mut App, ctx: &egui::Context) {
+    if !crate::recovery::prompt_window(app, ctx) {
+        return;
+    }
+    let overrides = app.eng.recovery_overrides.take().unwrap_or_default();
+    if let Err(line) = restore_after_recovery(app, overrides) {
+        app.proj.status = line.clone();
+        feedback::toast(Level::Error, line);
+    }
+}
+
+fn restore_behind_window(
+    app: &mut App,
+    overrides: StartupOverrides,
+    announce: bool,
+) -> Result<(), String> {
     let file = std::path::PathBuf::from(&app.proj.path);
     let Ok(result) = read_in_background(move || read_for_restore(&file)) else {
-        crate::project_io::restore_project(app, true);
+        crate::project_io::restore_project(app, !announce);
         return overrides.apply(app);
     };
     app.proj.status = format!("Opening {}...", app.proj.path);
@@ -305,6 +338,7 @@ pub fn restore_at_start(app: &mut App, overrides: StartupOverrides) -> Result<()
         path: app.proj.path.clone(),
         result,
         at_start: Some(overrides),
+        announce,
         started: std::time::Instant::now(),
     });
     Ok(())
@@ -334,7 +368,8 @@ pub fn poll_opening(app: &mut App) -> bool {
     };
     let path = opening.path;
     if let Some(overrides) = opening.at_start {
-        if let Err(line) = finish_restore_at_start(app, &path, loaded, &overrides) {
+        let quiet = !opening.announce;
+        if let Err(line) = finish_restore_at_start(app, &path, loaded, &overrides, quiet) {
             leave_after_failed_start(app, &line);
         }
         return false;
@@ -361,6 +396,7 @@ fn finish_restore_at_start(
     path: &str,
     loaded: Loaded,
     overrides: &StartupOverrides,
+    quiet: bool,
 ) -> Result<(), String> {
     // Nothing can change the project path while the restore is shown, but
     // a project read from one path is never put into a session at another.
@@ -372,7 +408,7 @@ fn finish_restore_at_start(
         Ok((data, history)) => (Ok(data), history),
         Err(e) => (Err(e), None),
     };
-    crate::project_io::finish_restore(app, data.as_ref().map_err(String::as_str), history, true);
+    crate::project_io::finish_restore(app, data.as_ref().map_err(String::as_str), history, quiet);
     overrides.apply(app)
 }
 
@@ -1156,6 +1192,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// #1694: "Restore the autosaved project" in the crash-recovery prompt
+    /// reads behind the window too, and the command line's settings kept
+    /// for it go over the project.
+    #[test]
+    fn the_recovery_prompts_restore_reads_behind_the_window_with_the_command_line_over_it() {
+        let (path, dir) = sample_project("start-recovery");
+        let mut app = starting_app(&path);
+        app.eng.recovery = Some(crate::recovery::Prompt {
+            previous: crate::recovery::Marker { pid: 1, started: 0 },
+            project: path.clone(),
+        });
+        app.eng.suppress_autosave = true;
+        app.eng.recovery_overrides = Some(command_line_scope());
+        assert!(app.proj.opening.is_none(), "nothing is read until asked");
+        // What the Restore button does.
+        let overrides = app.eng.recovery_overrides.take().unwrap_or_default();
+        app.eng.recovery = None;
+        restore_after_recovery(&mut app, overrides).unwrap();
+        assert!(app.proj.restoring_at_start());
+        finish_opening(&mut app);
+        assert_eq!(app.shared.history.len(), 1, "the project is in");
+        assert_eq!(scope_patterns(&app), ["command-line.example"]);
+        assert_eq!(app.proj.status, format!("restored {path}"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// #1694: what the command line says wins over what the project was
     /// saved with, also when the project arrives after the window.
     #[test]
@@ -1232,6 +1294,7 @@ mod tests {
             path: path.clone(),
             result: result.clone(),
             at_start: Some(StartupOverrides::default()),
+            announce: false,
             started: std::time::Instant::now(),
         });
         assert!(app.proj.restoring_at_start());
@@ -1286,7 +1349,7 @@ mod tests {
         let (mut app, other_dir) = session_with_traffic("start-moved-session");
         let data = read_for_restore(std::path::Path::new(&path));
         let here = app.proj.path.clone();
-        finish_restore_at_start(&mut app, &path, data, &StartupOverrides::default()).unwrap();
+        finish_restore_at_start(&mut app, &path, data, &StartupOverrides::default(), true).unwrap();
         assert_eq!(app.proj.path, here);
         assert!(
             app.shared

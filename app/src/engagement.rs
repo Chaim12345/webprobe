@@ -36,6 +36,10 @@ pub struct State {
     /// "Compare site maps" wizard and results.
     pub compare: crate::sitemap_compare_ui::CompareUi,
     pub recovery: Option<crate::recovery::Prompt>,
+    /// The command line's settings, kept while the recovery prompt is up
+    /// so "Restore the autosaved project" puts them over the project as a
+    /// normal start does.
+    pub recovery_overrides: Option<crate::project_start::StartupOverrides>,
     /// Quiet (auto)saves are held back while the recovery prompt is open, so
     /// the crashed project is not overwritten before the user decides.
     pub suppress_autosave: bool,
@@ -1131,7 +1135,7 @@ fn find_window(app: &mut crate::App, ctx: &egui::Context) {
 /// Draw every window this area owns. Called once per frame from
 /// `ui::settings_window`, which runs on every tab.
 pub fn windows(app: &mut crate::App, ctx: &egui::Context) {
-    crate::recovery::prompt_window(app, ctx);
+    crate::project_start::recovery_prompt(app, ctx);
     crate::report::report_window(app, ctx);
     find_window(app, ctx);
     tool_job_window(app, ctx);

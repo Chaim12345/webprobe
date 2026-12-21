@@ -186,10 +186,12 @@ pub fn shutdown(app: &mut crate::App) {
     }
 }
 
-/// The recovery prompt window.
-pub fn prompt_window(app: &mut crate::App, ctx: &egui::Context) {
+/// The recovery prompt window. True when the user chose "Restore the
+/// autosaved project": the caller starts that restore
+/// (`project_start::recovery_prompt`).
+pub fn prompt_window(app: &mut crate::App, ctx: &egui::Context) -> bool {
     let Some(p) = app.eng.recovery.clone() else {
-        return;
+        return false;
     };
     let mut choice = 0;
     // One of the three answers is needed: there is no close button and
@@ -226,7 +228,7 @@ pub fn prompt_window(app: &mut crate::App, ctx: &egui::Context) {
         1 => {
             app.eng.recovery = None;
             app.eng.suppress_autosave = false;
-            crate::project_io::restore_project(app, false);
+            return true;
         }
         2 => {
             app.eng.recovery = None;
@@ -264,6 +266,7 @@ pub fn prompt_window(app: &mut crate::App, ctx: &egui::Context) {
         }
         _ => {}
     }
+    false
 }
 
 #[cfg(test)]
