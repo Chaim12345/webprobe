@@ -35,16 +35,9 @@ impl ReportDialog {
     }
 }
 
-/// `<cwd>/webprobe-report.html|xml`.
+/// `webprobe-report.html|xml` in the default folder for saves (#1702).
 pub fn default_report_path(fmt: ReportFormat) -> String {
-    let ext = fmt.extension();
-    std::env::current_dir()
-        .map(|d| {
-            d.join(format!("webprobe-report.{ext}"))
-                .display()
-                .to_string()
-        })
-        .unwrap_or_else(|_| format!("webprobe-report.{ext}"))
+    crate::save_dir::default_path(&format!("webprobe-report.{}", fmt.extension()))
 }
 
 fn swap_extension(path: &str, fmt: ReportFormat) -> String {
@@ -268,10 +261,12 @@ pub fn report_window(app: &mut crate::App, ctx: &egui::Context) {
                 } else {
                     ""
                 };
+                crate::save_dir::remember(&path);
                 app.eng.report.status = format!(
-                    "Wrote {} issue(s), {} bytes, to {path}{kb_note}",
+                    "Wrote {} issue(s), {} bytes, to {}{kb_note}",
                     ris.len(),
-                    text.len()
+                    text.len(),
+                    crate::save_dir::full_path(&path)
                 );
                 crate::feedback::toast(
                     crate::feedback::Level::Success,

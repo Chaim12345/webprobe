@@ -278,14 +278,13 @@ pub(crate) fn ca_export_dir_id() -> egui::Id {
 }
 
 /// #1038: the folder CA exports go to, one value shared by Proxy settings
-/// and Discover; the working directory until the user types another.
+/// and Discover; the default folder for saves (#1702) until the user types
+/// another.
 pub(crate) fn ca_folder_field(ui: &mut Ui) -> String {
     let dir_id = ca_export_dir_id();
-    let mut dir: String = ui.data_mut(|d| d.get_temp(dir_id)).unwrap_or_else(|| {
-        std::env::current_dir()
-            .map(|d| d.display().to_string())
-            .unwrap_or_else(|_| ".".into())
-    });
+    let mut dir: String = ui
+        .data_mut(|d| d.get_temp(dir_id))
+        .unwrap_or_else(|| crate::save_dir::default_dir().display().to_string());
     ui.label(RichText::new("Folder").size(12.0).color(theme::ink_faint()));
     ui.add(
         egui::TextEdit::singleline(&mut dir)
@@ -304,11 +303,10 @@ pub(crate) fn export_ca(app: &App, dir: &str, name: &'static str, bytes: Vec<u8>
     webprobe_core::util::spawn_contained("ca-export", move || {
         match webprobe_core::ca_export::write_ca(&dir, name, &bytes) {
             Ok(path) => {
-                shared.log(&format!("CA certificate exported to {}", path.display()));
-                feedback::toast(
-                    Level::Success,
-                    format!("CA certificate written to {}", path.display()),
-                );
+                crate::save_dir::remember(&path);
+                let path = crate::save_dir::full_path(&path.display().to_string());
+                shared.log(&format!("CA certificate exported to {path}"));
+                feedback::toast(Level::Success, format!("CA certificate written to {path}"));
             }
             Err(e) => feedback::toast(Level::Error, e.to_string()),
         }

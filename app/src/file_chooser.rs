@@ -169,7 +169,8 @@ pub(crate) fn listing(dir: &Path, hidden: bool) -> std::io::Result<Listed> {
 
 /// Where the chooser opens for a typed path: that folder, or the folder of
 /// that file with its name filled in (a bare name is in the working
-/// directory), else the working directory.
+/// directory, where a relative path is written), else the default folder
+/// for saves ([`crate::save_dir::default_dir`]).
 pub(crate) fn start_at(path: &str) -> (PathBuf, String) {
     let cwd = || std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let typed = path.trim();
@@ -191,7 +192,7 @@ pub(crate) fn start_at(path: &str) -> (PathBuf, String) {
             return (parent, name);
         }
     }
-    (cwd(), String::new())
+    (crate::save_dir::default_dir(), String::new())
 }
 
 /// The path the chooser hands back, or None when it cannot: (opening) no
@@ -247,6 +248,172 @@ pub fn names_a_file(ui: &Ui, id: &str, path: &str) -> bool {
     ok
 }
 
+/// Draw an open chooser's window. Returns the path picked this frame, and
+/// whether the window was cancelled or closed.
+fn window(
+    ctx: &egui::Context,
+    state_id: egui::Id,
+    st: &mut State,
+    mode: Mode,
+) -> (Option<PathBuf>, bool) {
+    st.poll();
+    let mut window_open = true;
+    let mut picked: Option<PathBuf> = None;
+    let mut cancel = false;
+    egui::Window::new(match mode {
+        Mode::Save => "Save as",
+        Mode::Open | Mode::Any => "Select file",
+    })
+    .id(state_id.with("window"))
+    .open(&mut window_open)
+    .collapsible(false)
+    .default_width(520.0)
+    .default_height(420.0)
+    .show(ctx, |ui| {
+        ui.horizontal(|ui| {
+            if ui.button("Up").clicked()
+                && let Some(parent) = st.dir.parent().map(Path::to_path_buf)
+            {
+                st.enter(ctx, parent);
+            }
+            ui.label(
+                RichText::new(st.dir.display().to_string())
+                    .monospace()
+                    .size(12.0)
+                    .color(theme::ink_dim()),
+            );
+        });
+        if ui.checkbox(&mut st.hidden, "Show hidden files").changed() {
+            let dir = st.dir.clone();
+            st.enter(ctx, dir);
+        }
+        if st.loading.is_some() {
+            ui.label(
+                RichText::new("Listing...")
+                    .size(12.0)
+                    .color(theme::ink_dim()),
+            );
+        }
+        if let Some(e) = &st.error {
+            ui.label(RichText::new(e).size(12.0).color(theme::ink_dim()));
+        }
+        if st.listed.more > 0 {
+            ui.label(
+                RichText::new(format!(
+                    "{} more entries not shown; type the name",
+                    st.listed.more
+                ))
+                .size(12.0)
+                .color(theme::ink_dim()),
+            );
+        }
+        let mut go: Option<PathBuf> = None;
+        let mut pick_name: Option<String> = None;
+        let mut pick_now = false;
+        egui::ScrollArea::vertical()
+            .max_height(280.0)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for e in &st.listed.entries {
+                    let label = if e.dir {
+                        format!("{} {}/", theme::icon::FOLDER, e.name)
+                    } else {
+                        format!("{} {}", theme::icon::FILE, e.name)
+                    };
+                    let r = ui.selectable_label(!e.dir && st.name == e.name, label);
+                    if e.dir && r.clicked() {
+                        go = Some(st.dir.join(&e.os));
+                    } else if !e.dir && r.clicked() {
+                        pick_name = Some(e.name.clone());
+                    }
+                    if !e.dir && r.double_clicked() {
+                        pick_name = Some(e.name.clone());
+                        pick_now = true;
+                    }
+                }
+            });
+        if let Some(n) = pick_name {
+            st.name = n;
+        }
+        if let Some(dir) = go {
+            st.enter(ctx, dir);
+        }
+        ui.horizontal(|ui| {
+            ui.label("File name:");
+            ui.add(egui::TextEdit::singleline(&mut st.name).desired_width(320.0));
+        });
+        ui.horizontal(|ui| {
+            let label = match mode {
+                Mode::Open => "Open",
+                Mode::Save => "Save",
+                Mode::Any => "Select",
+            };
+            if ui
+                .add_enabled(!st.name.trim().is_empty(), egui::Button::new(label))
+                .clicked()
+            {
+                pick_now = true;
+            }
+            if ui.button("Cancel").clicked() {
+                cancel = true;
+            }
+        });
+        if pick_now {
+            picked = chosen(st.target(), mode);
+            if picked.is_none() {
+                st.error = Some(match mode {
+                    Mode::Open => format!("No such file: {}", st.name.trim()),
+                    _ => format!("{} is a folder", st.name.trim()),
+                });
+            }
+        }
+    });
+    (picked, cancel || !window_open)
+}
+
+/// Open a stand-alone "Save as" chooser (no path field) in `dir` with `name`
+/// filled in. Draw it with [`show_save`] every frame.
+pub fn open_save(ctx: &egui::Context, id: &str, dir: PathBuf, name: &str) {
+    let state_id = state_id(id);
+    let mut st: State = ctx.data_mut(|d| d.get_temp(state_id)).unwrap_or_default();
+    st.name = name.to_string();
+    st.open = true;
+    st.enter(ctx, dir);
+    ctx.data_mut(|d| d.insert_temp(state_id, st));
+}
+
+/// What a stand-alone chooser did this frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SaveChoice {
+    /// Not open, or open and still undecided.
+    Pending,
+    Picked(PathBuf),
+    Cancelled,
+}
+
+/// Draw the chooser [`open_save`] opened, if it is open.
+pub fn show_save(ctx: &egui::Context, id: &str) -> SaveChoice {
+    let state_id = state_id(id);
+    let Some(mut st) = ctx.data_mut(|d| d.get_temp::<State>(state_id)) else {
+        return SaveChoice::Pending;
+    };
+    if !st.open {
+        return SaveChoice::Pending;
+    }
+    let (picked, closed) = window(ctx, state_id, &mut st, Mode::Save);
+    let out = match picked {
+        Some(p) => SaveChoice::Picked(p),
+        None if closed => SaveChoice::Cancelled,
+        None => SaveChoice::Pending,
+    };
+    if out != SaveChoice::Pending {
+        st.open = false;
+        st.loading = None;
+    }
+    ctx.data_mut(|d| d.insert_temp(state_id, st));
+    out
+}
+
 /// A path field: the typed path plus "Select file...". `width` is the whole
 /// row's. Returns the text field's response (typed edits); a chosen file
 /// replaces `path` and marks the response changed. A disabled field closes
@@ -288,125 +455,13 @@ pub fn path_field(
         })
         .inner;
     if st.open {
-        st.poll();
-        let mut window_open = true;
-        let mut picked: Option<PathBuf> = None;
-        let mut cancel = false;
-        let ctx = ui.ctx().clone();
-        egui::Window::new(match mode {
-            Mode::Save => "Save as",
-            Mode::Open | Mode::Any => "Select file",
-        })
-        .id(state_id.with("window"))
-        .open(&mut window_open)
-        .collapsible(false)
-        .default_width(520.0)
-        .default_height(420.0)
-        .show(&ctx, |ui| {
-            ui.horizontal(|ui| {
-                if ui.button("Up").clicked()
-                    && let Some(parent) = st.dir.parent().map(Path::to_path_buf)
-                {
-                    st.enter(&ctx, parent);
-                }
-                ui.label(
-                    RichText::new(st.dir.display().to_string())
-                        .monospace()
-                        .size(12.0)
-                        .color(theme::ink_dim()),
-                );
-            });
-            if ui.checkbox(&mut st.hidden, "Show hidden files").changed() {
-                let dir = st.dir.clone();
-                st.enter(&ctx, dir);
-            }
-            if st.loading.is_some() {
-                ui.label(
-                    RichText::new("Listing...")
-                        .size(12.0)
-                        .color(theme::ink_dim()),
-                );
-            }
-            if let Some(e) = &st.error {
-                ui.label(RichText::new(e).size(12.0).color(theme::ink_dim()));
-            }
-            if st.listed.more > 0 {
-                ui.label(
-                    RichText::new(format!(
-                        "{} more entries not shown; type the name",
-                        st.listed.more
-                    ))
-                    .size(12.0)
-                    .color(theme::ink_dim()),
-                );
-            }
-            let mut go: Option<PathBuf> = None;
-            let mut pick_name: Option<String> = None;
-            let mut pick_now = false;
-            egui::ScrollArea::vertical()
-                .max_height(280.0)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    for e in &st.listed.entries {
-                        let label = if e.dir {
-                            format!("{} {}/", theme::icon::FOLDER, e.name)
-                        } else {
-                            format!("{} {}", theme::icon::FILE, e.name)
-                        };
-                        let r = ui.selectable_label(!e.dir && st.name == e.name, label);
-                        if e.dir && r.clicked() {
-                            go = Some(st.dir.join(&e.os));
-                        } else if !e.dir && r.clicked() {
-                            pick_name = Some(e.name.clone());
-                        }
-                        if !e.dir && r.double_clicked() {
-                            pick_name = Some(e.name.clone());
-                            pick_now = true;
-                        }
-                    }
-                });
-            if let Some(n) = pick_name {
-                st.name = n;
-            }
-            if let Some(dir) = go {
-                st.enter(&ctx, dir);
-            }
-            ui.horizontal(|ui| {
-                ui.label("File name:");
-                ui.add(egui::TextEdit::singleline(&mut st.name).desired_width(320.0));
-            });
-            ui.horizontal(|ui| {
-                let label = match mode {
-                    Mode::Open => "Open",
-                    Mode::Save => "Save",
-                    Mode::Any => "Select",
-                };
-                if ui
-                    .add_enabled(!st.name.trim().is_empty(), egui::Button::new(label))
-                    .clicked()
-                {
-                    pick_now = true;
-                }
-                if ui.button("Cancel").clicked() {
-                    cancel = true;
-                }
-            });
-            if pick_now {
-                picked = chosen(st.target(), mode);
-                if picked.is_none() {
-                    st.error = Some(match mode {
-                        Mode::Open => format!("No such file: {}", st.name.trim()),
-                        _ => format!("{} is a folder", st.name.trim()),
-                    });
-                }
-            }
-        });
+        let (picked, closed) = window(ui.ctx(), state_id, &mut st, mode);
         if let Some(p) = picked {
             *path = p.display().to_string();
             resp.mark_changed();
             st.open = false;
         }
-        if cancel || !window_open {
+        if closed {
             st.open = false;
         }
     }
@@ -455,7 +510,7 @@ mod tests {
             start_at(&dir.display().to_string()),
             (dir.clone(), String::new())
         );
-        assert_eq!(start_at("").0, std::env::current_dir().unwrap());
+        assert_eq!(start_at("").0, crate::save_dir::default_dir());
         // #991 review: a bare name keeps its name, in the working directory.
         assert_eq!(
             start_at("new-project.json"),

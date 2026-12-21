@@ -6,6 +6,11 @@ are user settings, saved to `ui.json` next to `hotkeys.json`
 `--use-defaults` (`WEBPROBE_USE_DEFAULTS`) ignores the file. Palette, density
 and font size stay project settings, as before.
 
+`ui.json` also remembers the folder a save or export last went to
+(`last_save_dir`), where the next one starts. Without one, saves start in the
+open project file's folder, else Documents, else Downloads, else the home
+folder. "Reset all customizations" keeps it.
+
 Font size (Settings > User interface > Appearance, 0.85x to 1.4x) is applied
 as the interface zoom, so it scales everything: all text, icons, table rows
 and spacing. It multiplies your own keyboard zoom (Ctrl+Plus, Ctrl+Minus);

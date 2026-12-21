@@ -643,9 +643,14 @@ pub fn settings_ui(ui: &mut egui::Ui, tab_names: &[&str]) {
     ui.data_mut(|d| d.insert_temp(path_id, path));
 
     ui.add_space(8.0);
+    // The folder used last is not a customization: a reset keeps it.
+    let defaults = UiPrefs {
+        last_save_dir: p.last_save_dir.clone(),
+        ..UiPrefs::default()
+    };
     if ui
         .add_enabled(
-            p != UiPrefs::default(),
+            p != defaults,
             egui::Button::new("Reset all customizations"),
         )
         .on_hover_text(
@@ -653,10 +658,15 @@ pub fn settings_ui(ui: &mut egui::Ui, tab_names: &[&str]) {
         )
         .clicked()
     {
-        p = UiPrefs::default();
+        p = defaults;
     }
 
     if p != before {
-        update(|saved| *saved = p);
+        // Only the settings on this page: the folder used last may have
+        // changed since the frame began (an export finishing on a worker).
+        update(|saved| {
+            let last_save_dir = saved.last_save_dir.take();
+            *saved = UiPrefs { last_save_dir, ..p };
+        });
     }
 }

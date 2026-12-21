@@ -2607,10 +2607,6 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
             }
         }
         RepAction::SaveItem => {
-            let dir = std::env::current_dir()
-                .map(|d| d.join("saved-items"))
-                .unwrap_or_else(|_| "saved-items".into());
-            let _ = std::fs::create_dir_all(&dir);
             let id = app
                 .shared
                 .repeaters
@@ -2618,14 +2614,12 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 .get(app.repeater.sel)
                 .map(|t| t.id)
                 .unwrap_or(0);
-            let path = dir.join(format!("repeater-{id}-{}.http", util::now_secs()));
+            let name = format!("repeater-{id}-{}.http", util::now_secs());
             let mut bytes = req.into_bytes();
             bytes.extend_from_slice(b"\r\n\r\n");
             bytes.extend_from_slice(resp_text.as_bytes());
-            match std::fs::write(&path, bytes) {
-                Ok(()) => toast(Level::Success, format!("Saved to {}", path.display())),
-                Err(err) => toast(Level::Error, format!("Save failed: {err}")),
-            }
+            // #1702: ask where; nothing is written until a path is chosen.
+            crate::save_as::ask(vec![(name, bytes)]);
         }
         RepAction::ActiveScan | RepAction::ToIntruder | RepAction::ToRepeater => return false,
     }

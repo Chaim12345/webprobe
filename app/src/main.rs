@@ -93,6 +93,8 @@ mod sequencer_ui;
 mod sessions_ui;
 use webprobe_core::rules;
 mod rules_ui;
+mod save_as;
+mod save_dir;
 use webprobe_core::scan;
 use webprobe_core::scan_config;
 use webprobe_core::seq_bits;
@@ -495,6 +497,8 @@ impl eframe::App for App {
         theme::apply_current(ctx);
         // Montoya project(): the extension bridge learns which file is open.
         webprobe_core::ext_calls::set_open_project(&self.shared, &self.proj.path);
+        // #1702: saves and exports default to the project's folder.
+        save_dir::set_project(&self.proj.path);
         // Autosave once a minute when the project changed.
         tick_minute_autosave(self);
         // A project being read for Open: switch over when it is ready, and
@@ -553,6 +557,8 @@ impl eframe::App for App {
         intruder_history::show(self, ctx);
         // F-21: an unanswered AI consent question, over whichever tab is shown.
         extensions_ui::show_ai_consent(self, ctx);
+        // #1702: the "Save as" chooser of Save item, and its write.
+        save_as::show(ctx);
         self.shell.toasts.show(ctx);
         // After the UI: frame-time stats cover the whole build, highlights
         // draw on top.
