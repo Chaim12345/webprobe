@@ -729,6 +729,15 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
     if background && app.proj.load_failed {
         return Ok(());
     }
+    // The restore at start is still reading the file at the project path:
+    // the session is not that project yet, so nothing is written over it.
+    if app.proj.restoring_at_start() {
+        return if background {
+            Ok(())
+        } else {
+            Err(format!("{} is still being opened", app.proj.path))
+        };
+    }
     // J-02: while the crash-recovery prompt is open, autosave (and the save
     // on exit) must not overwrite the project the user may want back; the
     // new session goes to a per-process temporary file instead.
@@ -864,6 +873,25 @@ pub fn install_preset_rules(app: &App) {
 }
 
 pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) {
+    apply_project_with(app, data, content, None);
+}
+
+/// The history items of a project as the session holds them, with the
+/// derived columns worked out: the slow part of putting a large project
+/// in, and one that needs nothing of the running session, so the restore
+/// at start does it on the thread that read the file.
+pub(crate) fn history_entries(data: &project::ProjectData) -> Vec<net::HistEntry> {
+    data.history.iter().map(|h| h.to_entry()).collect()
+}
+
+/// [`apply_project`], with `data`'s history items already converted
+/// ([`history_entries`]) when the caller did that off the UI thread.
+pub(crate) fn apply_project_with(
+    app: &mut App,
+    data: &project::ProjectData,
+    content: bool,
+    history: Option<Vec<net::HistEntry>>,
+) {
     // Another project's messages must not stay held for this one, and what
     // it was running must not keep sending into this one.
     if content {
@@ -873,7 +901,7 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
     if content {
         app.shared
             .history
-            .replace_all(data.history.iter().map(|h| h.to_entry()));
+            .replace_all(history.unwrap_or_else(|| history_entries(data)));
         // #1329 r3, #1479: the crawl's record, queue, counters and log are
         // the replaced project's; the opened project starts its own.
         app.shared.crawl.reset_for_project();
@@ -1235,9 +1263,23 @@ pub(crate) fn install_config_client_certs(app: &App) {
 }
 
 pub fn restore_project(app: &mut App, quiet: bool) {
-    match project::load(std::path::Path::new(&app.proj.path)) {
+    let loaded = project::load(std::path::Path::new(&app.proj.path)).map_err(|e| e.to_string());
+    finish_restore(app, loaded.as_ref().map_err(String::as_str), None, quiet);
+}
+
+/// The second half of [`restore_project`], for a caller that read the file
+/// at `app.proj.path` itself (the restore at start reads it on a worker
+/// thread, `project_start::restore_at_start`), and perhaps converted its
+/// history items there too (`history`, see [`history_entries`]).
+pub(crate) fn finish_restore(
+    app: &mut App,
+    loaded: Result<&project::ProjectData, &str>,
+    history: Option<Vec<net::HistEntry>>,
+    quiet: bool,
+) {
+    match loaded {
         Ok(data) => {
-            apply_project(app, &data, true);
+            apply_project_with(app, data, true, history);
             app.proj.load_failed = false;
             app.proj.status = format!("restored {}", app.proj.path);
             if !quiet {
