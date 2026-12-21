@@ -334,6 +334,9 @@ pub(crate) fn search_view(app: &mut App, ui: &mut Ui) {
                 };
                 let h = ui.available_height().max(full * 0.4);
                 let req = (!e.req_raw.is_empty()).then_some(&e.req_raw[..]);
+                // #1693: stored bodies are known by their place in the store.
+                app.search.req_pane.stable = e.req_raw.stored_identity();
+                app.search.resp_pane.stable = e.resp_raw.as_ref().and_then(|b| b.stored_identity());
                 egui_extras::StripBuilder::new(ui)
                     .size(egui_extras::Size::remainder())
                     .size(egui_extras::Size::remainder())

@@ -1361,6 +1361,8 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                     None => (None, None, None),
                 };
                 let resp = logger_response(&hist_resp, &tool_resp);
+                // #1693: a stored history body is known without reading it.
+                app.log.resp_pane.stable = hist_resp.as_ref().and_then(|b| b.stored_identity());
                 if row.as_ref().is_some_and(|r| r.truncated) {
                     // #1206: the stored message was cut at the capture cap.
                     ui.label(

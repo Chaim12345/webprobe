@@ -17,9 +17,6 @@ use eframe::egui::{self, Color32, FontId, RichText, TextFormat, Ui, text::Layout
 use crate::theme::{self, c};
 use crate::util;
 
-/// Most lines a pane lays out per frame; the rest is summarised.
-const MAX_LINES: usize = 4000;
-
 /// Most bytes of one message the panes and the Inspector look at. Selecting a
 /// huge stored entry must not copy, hash, pretty-print or parse the whole
 /// body: the view works on this prefix and says so. The stored capture is
@@ -36,9 +33,6 @@ pub fn preview_of(bytes: &[u8]) -> (&[u8], bool) {
         (bytes, false)
     }
 }
-
-/// (fingerprint, view, rendered lines) of the message pane cache.
-pub(crate) type LinesCache = (u64, bool, std::sync::Arc<Vec<(LineKind, String)>>);
 
 #[derive(Clone, Debug)]
 pub struct PaneState {
@@ -69,9 +63,17 @@ pub struct PaneState {
     /// The text of an editable pane had the keyboard focus on the last
     /// frame (extension hotkeys of the message editor fire only then).
     pub focused: bool,
-    /// The lines last shown, keyed by message fingerprint and view: a large
-    /// JSON/XML body used to be pretty-printed again on every frame.
-    pub(crate) lines_cache: Option<LinesCache>,
+    /// What a read-only pane derived from the message it shows (lines, row
+    /// positions, search matches): built when the message, view, width or
+    /// search changes and dropped with the selection (#1693).
+    pub(crate) cache: Option<ViewCache>,
+    /// The identity of the bytes the next `message_pane` call shows, when
+    /// the caller has one that needs no reading (`Body::stored_identity`:
+    /// equal identity, equal bytes). Set before each call; the call takes
+    /// it. Without it the pane fingerprints the bytes on every frame.
+    pub stable: Option<(usize, usize)>,
+    /// What the last frame of a read-only pane cost (#1693).
+    pub(crate) work: FrameWork,
 }
 
 impl Default for PaneState {
@@ -91,7 +93,9 @@ impl Default for PaneState {
             live_url_encode: false,
             crlf_paste: true,
             focused: false,
-            lines_cache: None,
+            cache: None,
+            stable: None,
+            work: FrameWork::default(),
         }
     }
 }
@@ -492,22 +496,611 @@ fn fingerprint(bytes: &[u8]) -> u64 {
     h.finish()
 }
 
-/// `message_lines`, cached in the pane state until the message or view changes.
-fn cached_lines(
-    st: &mut PaneState,
-    bytes: &[u8],
-    pretty: bool,
-) -> std::sync::Arc<Vec<(LineKind, String)>> {
-    let key = fingerprint(bytes);
-    if let Some((k, p, lines)) = &st.lines_cache
-        && *k == key
-        && *p == pretty
-    {
-        return lines.clone();
+/// What the "\n" toggle shows at the end of every line.
+const NP_SUFFIX: &str = "\\r\\n";
+
+/// Most characters of an unwrapped line laid out as one galley. A longer
+/// line (a megabyte of JSON on one line) is laid out in pieces of this
+/// size, and only the pieces in view are laid out at all.
+const PIECE_CHARS: usize = 512;
+
+/// A line up to this long is searched whole when it is painted; a longer
+/// one is searched around the piece in view only.
+const WHOLE_LINE_SEARCH: usize = 4096;
+
+/// Which message a pane's caches belong to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MsgKey {
+    /// The address and length of bytes that never change while the process
+    /// runs (`Body::stored_identity`): known without reading them.
+    Stable(usize, usize),
+    /// The fingerprint and length of the bytes shown.
+    Content(u64, usize),
+}
+
+/// The work one frame of a read-only pane did (#1693), in message bytes
+/// and layout jobs. The first four grow with the message and are spent
+/// only when the message, the view, the width or the search changes; the
+/// jobs are built for the rows in view on every frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FrameWork {
+    /// Bytes fingerprinted to tell whether the message changed.
+    pub hashed: usize,
+    /// Message bytes turned into lines or rendered text.
+    pub built: usize,
+    /// Line bytes measured to place the rows.
+    pub measured: usize,
+    /// Bytes scanned for search matches or highlight ranges.
+    pub searched: usize,
+    /// Layout jobs built.
+    pub jobs: usize,
+    /// Text bytes in those jobs.
+    pub job_bytes: usize,
+}
+
+impl FrameWork {
+    /// The bytes walked this frame that grow with the size of the message.
+    #[cfg(test)]
+    pub(crate) fn per_message(&self) -> usize {
+        self.hashed + self.built + self.measured + self.searched
     }
-    let lines = std::sync::Arc::new(message_lines(bytes, pretty));
-    st.lines_cache = Some((key, pretty, lines.clone()));
+}
+
+type Lines = std::sync::Arc<Vec<(LineKind, String)>>;
+type LineRanges = std::sync::Arc<Vec<Vec<(usize, usize)>>>;
+/// #1398 highlight ranges and where they fall in the lines (`None`: nowhere).
+type MarksCache = (Vec<(usize, usize)>, Option<LineRanges>);
+
+/// What decides where the rows of the text views fall.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct RowParams {
+    /// The width lines wrap at; `None` when they do not wrap.
+    wrap_w: Option<f32>,
+    show_np: bool,
+    /// The width of one monospace cell as egui lays it out.
+    advance: f32,
+    /// Laid-out width over nominal glyph width (pixel snapping).
+    scale: f32,
+}
+
+/// Where each line of a text view is drawn. A line is one or more
+/// segments: its rows when lines wrap, else its pieces side by side on one
+/// row. Rows all have one height, so the rows in view follow from the
+/// scroll offset without laying anything out.
+#[derive(Debug)]
+struct RowIndex {
+    params: RowParams,
+    /// First segment of each line, and the segment count at the end.
+    line_seg: Vec<u32>,
+    /// Byte offset of each segment in its shown line.
+    seg_byte: Vec<u32>,
+    /// Left edge of each segment; empty when lines wrap (always 0).
+    seg_x: Vec<f32>,
+    /// Width of the widest row.
+    width: f32,
+}
+
+impl RowIndex {
+    fn rows(&self) -> usize {
+        if self.params.wrap_w.is_some() {
+            self.seg_byte.len()
+        } else {
+            self.line_seg.len().saturating_sub(1)
+        }
+    }
+
+    fn segs(&self, line: usize) -> std::ops::Range<usize> {
+        self.line_seg[line] as usize..self.line_seg[line + 1] as usize
+    }
+
+    /// The line segment `seg` belongs to.
+    fn line_of_seg(&self, seg: usize) -> usize {
+        self.line_seg
+            .partition_point(|s| *s as usize <= seg)
+            .saturating_sub(1)
+            .min(self.line_seg.len().saturating_sub(2))
+    }
+
+    /// The segment of `line` that holds byte `at` of the shown line.
+    fn seg_at(&self, line: usize, at: usize) -> usize {
+        let segs = self.segs(line);
+        let inside = self.seg_byte[segs.clone()].partition_point(|b| *b as usize <= at);
+        segs.start + inside.saturating_sub(1)
+    }
+
+    /// The byte range of segment `seg` in its shown line of `shown_len` bytes.
+    fn seg_bytes(&self, line: usize, seg: usize, shown_len: usize) -> (usize, usize) {
+        let end = if seg + 1 < self.line_seg[line + 1] as usize {
+            self.seg_byte[seg + 1] as usize
+        } else {
+            shown_len
+        };
+        (self.seg_byte[seg] as usize, end)
+    }
+}
+
+/// Place every line: O(text), done once per message, view and width.
+/// `mono` is the cell width when every printable ASCII character has it
+/// (such a line needs no per-character walk); `width_of` gives the width of
+/// any other character.
+fn build_rows(
+    lines: &[(LineKind, String)],
+    params: RowParams,
+    mono: Option<f32>,
+    width_of: &mut dyn FnMut(char) -> f32,
+) -> RowIndex {
+    let suffix = if params.show_np { NP_SUFFIX } else { "" };
+    let mut ix = RowIndex {
+        params,
+        line_seg: Vec::with_capacity(lines.len() + 1),
+        seg_byte: Vec::with_capacity(lines.len()),
+        seg_x: Vec::new(),
+        width: 0.0,
+    };
+    for (_, line) in lines {
+        ix.line_seg.push(ix.seg_byte.len() as u32);
+        ix.seg_byte.push(0);
+        if params.wrap_w.is_none() {
+            ix.seg_x.push(0.0);
+        }
+        let shown_len = line.len() + suffix.len();
+        if let Some(cell) = mono
+            && line.bytes().all(|b| (0x20..0x7f).contains(&b))
+        {
+            match params.wrap_w {
+                Some(max) => {
+                    let per = ((max / cell).floor() as usize).max(1);
+                    let mut at = per;
+                    while at < shown_len {
+                        ix.seg_byte.push(at as u32);
+                        at += per;
+                    }
+                    ix.width = ix.width.max(shown_len.min(per) as f32 * cell);
+                }
+                None => {
+                    let mut at = PIECE_CHARS;
+                    while at < shown_len {
+                        ix.seg_byte.push(at as u32);
+                        ix.seg_x.push(at as f32 * cell);
+                        at += PIECE_CHARS;
+                    }
+                    ix.width = ix.width.max(shown_len as f32 * cell);
+                }
+            }
+            continue;
+        }
+        // x: width of the row so far; n: characters in the segment so far.
+        let (mut x, mut n, mut total) = (0.0f32, 0usize, 0.0f32);
+        let chars = line
+            .char_indices()
+            .chain(suffix.char_indices().map(|(i, c)| (line.len() + i, c)));
+        for (i, ch) in chars {
+            let w = width_of(ch);
+            match params.wrap_w {
+                Some(max) if n > 0 && x + w > max => {
+                    ix.width = ix.width.max(x);
+                    ix.seg_byte.push(i as u32);
+                    x = 0.0;
+                    n = 0;
+                }
+                None if n >= PIECE_CHARS => {
+                    ix.seg_byte.push(i as u32);
+                    ix.seg_x.push(total);
+                    n = 0;
+                }
+                _ => {}
+            }
+            x += w;
+            n += 1;
+            total += w;
+        }
+        ix.width = ix
+            .width
+            .max(if params.wrap_w.is_some() { x } else { total });
+    }
+    ix.line_seg.push(ix.seg_byte.len() as u32);
+    ix
+}
+
+/// The search matches of a text view: how many fall before each line.
+#[derive(Debug)]
+struct HitIndex {
+    search: String,
+    case_sensitive: bool,
+    show_np: bool,
+    /// Matches before each line, and the total at the end.
+    before: Vec<u32>,
+}
+
+impl HitIndex {
+    fn total(&self) -> usize {
+        self.before.last().copied().unwrap_or(0) as usize
+    }
+
+    /// The line holding match number `cur`.
+    fn line_of(&self, cur: usize) -> Option<usize> {
+        (cur < self.total()).then(|| {
+            self.before
+                .partition_point(|n| *n as usize <= cur)
+                .saturating_sub(1)
+        })
+    }
+}
+
+/// The width and colour a Render galley was laid out for.
+type RenderParams = (f32, Color32, f32);
+
+/// Everything a read-only pane derives from the message it shows (#1693).
+/// It belongs to one message: selecting another message, or none, drops
+/// all of it. Its size is bounded by the preview ([`PREVIEW_MAX_BYTES`]):
+/// the lines, a few integers per line and row, and one Render galley.
+#[derive(Clone)]
+pub(crate) struct ViewCache {
+    key: MsgKey,
+    /// The lines of the Pretty (true) or Raw view.
+    lines: Option<(bool, Lines)>,
+    rows: Option<std::sync::Arc<RowIndex>>,
+    hits: Option<std::sync::Arc<HitIndex>>,
+    /// #1398 highlight ranges and where they fall in the lines.
+    marks: Option<MarksCache>,
+    /// (search, case sensitive, matches) of the Hex view.
+    hex_hits: Option<(String, bool, usize)>,
+    /// The Render view's text, its matches and its galley.
+    render: Option<std::sync::Arc<str>>,
+    render_hits: Option<(String, bool, usize)>,
+    render_galley: Option<(RenderParams, std::sync::Arc<egui::Galley>)>,
+    /// The Render view's picture; `Some(None)` when it does not decode.
+    render_image: Option<Option<egui::TextureHandle>>,
+}
+
+impl std::fmt::Debug for ViewCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ViewCache")
+            .field("key", &self.key)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ViewCache {
+    fn new(key: MsgKey) -> Self {
+        Self {
+            key,
+            lines: None,
+            rows: None,
+            hits: None,
+            marks: None,
+            hex_hits: None,
+            render: None,
+            render_hits: None,
+            render_galley: None,
+            render_image: None,
+        }
+    }
+
+    /// Bytes of line text held (tests).
+    #[cfg(test)]
+    fn line_bytes(&self) -> usize {
+        self.lines
+            .iter()
+            .flat_map(|(_, lines)| lines.iter())
+            .map(|(_, l)| l.len())
+            .sum()
+    }
+
+    /// `message_lines`, built once per message and view.
+    fn lines(&mut self, bytes: &[u8], pretty: bool, work: &mut FrameWork) -> Lines {
+        if let Some((p, lines)) = &self.lines
+            && *p == pretty
+        {
+            return lines.clone();
+        }
+        work.built += bytes.len();
+        let lines = std::sync::Arc::new(message_lines(bytes, pretty));
+        self.lines = Some((pretty, lines.clone()));
+        // These describe the lines that were just replaced.
+        self.rows = None;
+        self.hits = None;
+        self.marks = None;
+        lines
+    }
+
+    /// Where the rows fall, built once per `params`.
+    fn rows(
+        &mut self,
+        lines: &Lines,
+        params: RowParams,
+        ctx: &egui::Context,
+        font: &FontId,
+        work: &mut FrameWork,
+    ) -> std::sync::Arc<RowIndex> {
+        if let Some(rows) = &self.rows
+            && rows.params == params
+        {
+            return rows.clone();
+        }
+        work.measured += lines.iter().map(|(_, l)| l.len()).sum::<usize>();
+        let ix = ctx.fonts_mut(|f| {
+            // A character outside printable ASCII is measured as egui lays
+            // it out on its own (a tab, a fallback font, a missing glyph's
+            // box): once per distinct character.
+            let measure = |f: &mut egui::epaint::FontsView<'_>, c: char| {
+                const RUN: usize = 8;
+                let run: String = std::iter::repeat_n(c, RUN).collect();
+                f.layout_no_wrap(run, font.clone(), Color32::PLACEHOLDER)
+                    .size()
+                    .x
+                    / RUN as f32
+            };
+            let mut ascii = [0.0f32; 128];
+            for (c, w) in ascii.iter_mut().enumerate() {
+                let ch = c as u8 as char;
+                *w = if (0x20..0x7f).contains(&c) {
+                    f.glyph_width(font, ch) * params.scale
+                } else {
+                    measure(f, ch)
+                };
+            }
+            let uniform = ascii[0x20..0x7f]
+                .iter()
+                .all(|w| (*w - params.advance).abs() < 0.01);
+            let mut other = std::collections::HashMap::<char, f32>::new();
+            let mut width_of = |c: char| {
+                if c.is_ascii() {
+                    ascii[c as usize]
+                } else {
+                    *other.entry(c).or_insert_with(|| measure(f, c))
+                }
+            };
+            build_rows(
+                lines,
+                params,
+                uniform.then_some(params.advance),
+                &mut width_of,
+            )
+        });
+        let ix = std::sync::Arc::new(ix);
+        self.rows = Some(ix.clone());
+        ix
+    }
+
+    /// The matches per line, counted once per search.
+    fn hits(
+        &mut self,
+        lines: &Lines,
+        search: &str,
+        case_sensitive: bool,
+        show_np: bool,
+        work: &mut FrameWork,
+    ) -> Option<std::sync::Arc<HitIndex>> {
+        if search.is_empty() {
+            self.hits = None;
+            return None;
+        }
+        if let Some(h) = &self.hits
+            && h.search == search
+            && h.case_sensitive == case_sensitive
+            && h.show_np == show_np
+        {
+            return Some(h.clone());
+        }
+        let mut before = Vec::with_capacity(lines.len() + 1);
+        let mut n = 0u32;
+        for (_, line) in lines.iter() {
+            before.push(n);
+            work.searched += line.len();
+            n += match_ranges_cs(&shown_line(line, show_np), search, case_sensitive).len() as u32;
+        }
+        before.push(n);
+        let h = std::sync::Arc::new(HitIndex {
+            search: search.to_string(),
+            case_sensitive,
+            show_np,
+            before,
+        });
+        self.hits = Some(h.clone());
+        Some(h)
+    }
+
+    /// `mark_line_ranges`, worked out once per set of ranges.
+    fn marks(
+        &mut self,
+        bytes: &[u8],
+        lines: &Lines,
+        marks: &[(usize, usize)],
+        work: &mut FrameWork,
+    ) -> Option<LineRanges> {
+        if let Some((m, ranges)) = &self.marks
+            && m.as_slice() == marks
+        {
+            return ranges.clone();
+        }
+        work.searched += bytes.len();
+        let ranges = mark_line_ranges(bytes, lines, marks).map(std::sync::Arc::new);
+        self.marks = Some((marks.to_vec(), ranges.clone()));
+        ranges
+    }
+
+    /// The matches in the hex dump, counted once per search.
+    fn hex_hits(
+        &mut self,
+        bytes: &[u8],
+        digits: usize,
+        search: &str,
+        case_sensitive: bool,
+        work: &mut FrameWork,
+    ) -> usize {
+        if search.is_empty() {
+            self.hex_hits = None;
+            return 0;
+        }
+        if let Some((s, cs, n)) = &self.hex_hits
+            && s == search
+            && *cs == case_sensitive
+        {
+            return *n;
+        }
+        work.searched += bytes.len();
+        let n = bytes
+            .chunks(16)
+            .enumerate()
+            .map(|(i, chunk)| {
+                match_ranges_cs(&hex_row(i * 16, chunk, digits), search, case_sensitive).len()
+            })
+            .sum();
+        self.hex_hits = Some((search.to_string(), case_sensitive, n));
+        n
+    }
+
+    /// The Render view's text (html2text), built once per message.
+    fn render(&mut self, bytes: &[u8], work: &mut FrameWork) -> std::sync::Arc<str> {
+        if let Some(text) = &self.render {
+            return text.clone();
+        }
+        work.built += bytes.len();
+        let text = webprobe_core::charset::message_text(bytes);
+        let body = text.split_once("\r\n\r\n").map(|x| x.1).unwrap_or("");
+        let shown: std::sync::Arc<str> = render_text(body).into();
+        self.render = Some(shown.clone());
+        shown
+    }
+
+    /// The matches in the Render view's text, counted once per search.
+    fn render_hits(
+        &mut self,
+        shown: &str,
+        search: &str,
+        case_sensitive: bool,
+        work: &mut FrameWork,
+    ) -> usize {
+        if search.is_empty() {
+            self.render_hits = None;
+            return 0;
+        }
+        if let Some((s, cs, n)) = &self.render_hits
+            && s == search
+            && *cs == case_sensitive
+        {
+            return *n;
+        }
+        work.searched += shown.len();
+        let n = match_ranges_cs(shown, search, case_sensitive).len();
+        self.render_hits = Some((search.to_string(), case_sensitive, n));
+        n
+    }
+}
+
+/// The pane's cache for `bytes`, taken out of the state: the one it holds
+/// when it is for this message, else a new, empty one (the old one is
+/// dropped here). The caller puts it back when the frame is drawn.
+fn take_cache(st: &mut PaneState, bytes: &[u8]) -> ViewCache {
+    let key = match st.stable.take() {
+        Some((at, len)) => MsgKey::Stable(at, len),
+        None => {
+            st.work.hashed += bytes.len();
+            MsgKey::Content(fingerprint(bytes), bytes.len())
+        }
+    };
+    match st.cache.take() {
+        Some(cache) if cache.key == key => cache,
+        _ => ViewCache::new(key),
+    }
+}
+
+/// `message_lines`, cached in the pane state until the message or view changes.
+#[cfg(test)]
+fn cached_lines(st: &mut PaneState, bytes: &[u8], pretty: bool) -> Lines {
+    let mut cache = take_cache(st, bytes);
+    let lines = cache.lines(bytes, pretty, &mut st.work);
+    st.cache = Some(cache);
     lines
+}
+
+/// A line as the text views show it: with the "\n" toggle's suffix.
+fn shown_line(line: &str, show_np: bool) -> std::borrow::Cow<'_, str> {
+    if show_np {
+        std::borrow::Cow::Owned(format!("{line}{NP_SUFFIX}"))
+    } else {
+        std::borrow::Cow::Borrowed(line)
+    }
+}
+
+/// Bytes `a..b` of `line` followed by `suffix`, without building the whole.
+fn shown_slice<'a>(line: &'a str, suffix: &str, a: usize, b: usize) -> std::borrow::Cow<'a, str> {
+    let n = line.len();
+    if b <= n {
+        return std::borrow::Cow::Borrowed(&line[a..b]);
+    }
+    let mut s = String::with_capacity(b - a);
+    if a < n {
+        s.push_str(&line[a..]);
+    }
+    s.push_str(&suffix[a.saturating_sub(n)..b - n]);
+    std::borrow::Cow::Owned(s)
+}
+
+/// The parts of `ranges` inside `a..b`, as offsets from `a`.
+fn clip_ranges(ranges: &[(usize, usize)], a: usize, b: usize) -> Vec<(usize, usize)> {
+    ranges
+        .iter()
+        .filter_map(|&(s, e)| {
+            let (s, e) = (s.max(a), e.min(b));
+            (s < e).then(|| (s - a, e - a))
+        })
+        .collect()
+}
+
+/// The search matches inside bytes `a..b` of a long shown line, as offsets
+/// from `a`. Only the segment and a search-length margin around it are
+/// read, so a megabyte line costs what is in view. (A search text that
+/// overlaps itself, "aa" in "aaaa", can pair up differently here than in
+/// the count, which reads the line from its start.)
+fn window_hits(
+    line: &str,
+    suffix: &str,
+    (a, b): (usize, usize),
+    search: &str,
+    case_sensitive: bool,
+) -> Vec<(usize, usize)> {
+    let pad = search.len().saturating_sub(1);
+    let shown_len = line.len() + suffix.len();
+    let mut from = a.saturating_sub(pad);
+    while from < line.len() && !line.is_char_boundary(from) {
+        from -= 1;
+    }
+    let mut to = (b + pad).min(shown_len);
+    while to < line.len() && !line.is_char_boundary(to) {
+        to += 1;
+    }
+    let window = shown_slice(line, suffix, from, to);
+    let found: Vec<(usize, usize)> = match_ranges_cs(&window, search, case_sensitive)
+        .into_iter()
+        .map(|(s, e)| (s + from, e + from))
+        .collect();
+    clip_ranges(&found, a, b)
+}
+
+/// One row of the hex dump, as `util::hex_view` writes it (without the
+/// line break): offset, sixteen bytes, their ASCII.
+fn hex_row(offset: usize, chunk: &[u8], digits: usize) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::with_capacity(digits + 70);
+    let _ = write!(s, "{offset:0digits$x}  ");
+    for b in chunk {
+        let _ = write!(s, "{b:02x} ");
+    }
+    for _ in chunk.len()..16 {
+        s.push_str("   ");
+    }
+    s.push_str(" |");
+    for b in chunk {
+        s.push(if b.is_ascii_graphic() || *b == b' ' {
+            *b as char
+        } else {
+            '.'
+        });
+    }
+    s.push('|');
+    s
 }
 
 /// Lines of a message for the text views, each tagged with its syntax role.
@@ -705,24 +1298,322 @@ fn line_job_marked(
         LineKind::Body => spans.push((0, line.len(), ec.text)),
     }
     let hits = match_ranges_cs(line, search, cs);
-    let mut cuts: Vec<usize> = vec![0, line.len()];
-    for (s, e, _) in &spans {
-        cuts.push(*s);
-        cuts.push(*e);
+    let mut job = spans_job(line, font, &spans, &hits, marks);
+    if let Some(w) = wrap_w {
+        job.wrap.max_width = w;
+    }
+    if line.is_empty() {
+        job.append(" ", 0.0, TextFormat::simple(font.clone(), ec.text));
+    }
+    job
+}
+
+/// The width of one monospace cell as egui lays text out, and that width
+/// over the nominal glyph width (the two differ by pixel snapping). A tiny
+/// galley egui caches: no work that grows with the message.
+fn mono_metrics(ui: &Ui, font: &FontId) -> (f32, f32) {
+    const CELLS: usize = 64;
+    let measured = ui
+        .painter()
+        .layout_no_wrap("m".repeat(CELLS), font.clone(), Color32::PLACEHOLDER)
+        .size()
+        .x
+        / CELLS as f32;
+    let nominal = ui.ctx().fonts_mut(|f| f.glyph_width(font, 'm'));
+    let scale = if nominal > 0.0 && measured > 0.0 {
+        measured / nominal
+    } else {
+        1.0
+    };
+    (if measured > 0.0 { measured } else { 8.0 }, scale)
+}
+
+/// The height of one row of the text and hex views.
+fn row_height(ui: &Ui, font: &FontId) -> f32 {
+    ui.ctx().fonts_mut(|f| f.row_height(font)).max(14.0) + 1.0
+}
+
+/// The rows `first..last` of `total` rows of height `row_h` under `top`
+/// that the clip rectangle shows.
+fn rows_in_view(ui: &Ui, top: f32, row_h: f32, total: usize) -> (usize, usize) {
+    let clip = ui.clip_rect();
+    let first = ((clip.top() - top) / row_h).floor().max(0.0) as usize;
+    let last = ((clip.bottom() - top) / row_h).ceil().max(0.0) as usize;
+    (first.min(total), last.min(total))
+}
+
+/// The Pretty and Raw views (#1693): the lines, the rows they fall on and
+/// the search matches are cached per message; a frame lays out and paints
+/// the rows in view and nothing else. Returns the number of highlights.
+fn text_view(
+    ui: &mut Ui,
+    st: &mut PaneState,
+    cache: &mut ViewCache,
+    bytes: &[u8],
+    pretty: bool,
+    font: &FontId,
+) -> usize {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let lines = cache.lines(bytes, pretty, &mut st.work);
+    let ec = theme::editor_colours();
+    let gutter = crate::widgets::gutter_width(lines.len());
+    let text_w = (ui.available_width() - gutter - 8.0).max(80.0);
+    let row_h = row_height(ui, font);
+    let (advance, scale) = mono_metrics(ui, font);
+    let params = RowParams {
+        wrap_w: st.wrap.then_some(text_w),
+        show_np: st.show_np,
+        advance,
+        scale,
+    };
+    let rows = cache.rows(&lines, params, ui.ctx(), font, &mut st.work);
+    let hits = cache.hits(
+        &lines,
+        &st.search,
+        st.case_sensitive,
+        st.show_np,
+        &mut st.work,
+    );
+    // #1398: the message's highlight ranges, per line; none when the shown
+    // lines are not its own bytes.
+    let line_marks = if st.marks.is_empty() || st.show_np {
+        None
+    } else {
+        cache.marks(bytes, &lines, &st.marks, &mut st.work)
+    };
+    let suffix = if st.show_np { NP_SUFFIX } else { "" };
+    let total_rows = rows.rows();
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(
+            gutter + 6.0 + rows.width.max(text_w),
+            total_rows as f32 * row_h,
+        ),
+        egui::Sense::hover(),
+    );
+    let text_left = rect.left() + gutter + 6.0;
+    let highlights = hits.as_ref().map_or(0, |h| h.total());
+    let cur_line = hits.as_ref().and_then(|h| h.line_of(st.cur));
+
+    // The < > buttons: bring the current match into view. Its place in the
+    // line is looked up on this frame only.
+    if st.jump
+        && let (Some(h), Some(line)) = (&hits, cur_line)
+    {
+        let shown = shown_line(&lines[line].1, st.show_np);
+        st.work.searched += shown.len();
+        let nth = st.cur - h.before[line] as usize;
+        if let Some(&(at, end)) = match_ranges_cs(&shown, &st.search, st.case_sensitive).get(nth) {
+            let seg = rows.seg_at(line, at);
+            let row = if st.wrap { seg } else { line };
+            let seg_from = rows.seg_byte[seg] as usize;
+            let x = rows.seg_x.get(seg).copied().unwrap_or(0.0)
+                + shown[seg_from..at].chars().count() as f32 * advance;
+            let target = egui::Rect::from_min_size(
+                egui::pos2(text_left + x, rect.top() + row as f32 * row_h),
+                egui::vec2(shown[at..end].chars().count() as f32 * advance, row_h),
+            );
+            ui.scroll_to_rect(target, Some(egui::Align::Center));
+        }
+        st.jump = false;
+    }
+
+    let clip = ui.clip_rect();
+    let (first, last) = rows_in_view(ui, rect.top(), row_h, total_rows);
+    let painter = ui.painter().clone();
+    let num_font = FontId::monospace(theme::mono_size() - 1.0);
+    let mut line = if st.wrap {
+        rows.line_of_seg(first)
+    } else {
+        first
+    };
+    // The matches of the line being painted, when it is searched whole.
+    let mut whole: Option<(usize, Vec<(usize, usize)>)> = None;
+    for row in first..last {
+        let top = rect.top() + row as f32 * row_h;
+        let segs = if st.wrap {
+            while rows.line_seg[line + 1] as usize <= row {
+                line += 1;
+            }
+            row..row + 1
+        } else {
+            line = row;
+            let all = rows.segs(line);
+            if all.len() > 1 {
+                // A long line: only the pieces the clip rectangle shows.
+                let xs = &rows.seg_x[all.clone()];
+                let lo = xs
+                    .partition_point(|x| *x <= clip.left() - text_left)
+                    .saturating_sub(1);
+                let hi = xs
+                    .partition_point(|x| *x < clip.right() - text_left)
+                    .max(lo + 1);
+                all.start + lo..all.start + hi
+            } else {
+                all
+            }
+        };
+        let (kind, text) = &lines[line];
+        let shown_len = text.len() + suffix.len();
+        if !st.wrap || row == rows.line_seg[line] as usize {
+            // One number per line, on the row where the line starts.
+            let num =
+                painter.layout_no_wrap((line + 1).to_string(), num_font.clone(), ec.line_numbers);
+            painter.galley(
+                egui::pos2(rect.left() + gutter - num.size().x - 4.0, top + 1.0),
+                num,
+                ec.line_numbers,
+            );
+        }
+        if cur_line == Some(line) {
+            // Burp marks the current match's line.
+            painter.rect_filled(
+                egui::Rect::from_min_size(egui::pos2(rect.left(), top), egui::vec2(3.0, row_h)),
+                0.0,
+                theme::accent(),
+            );
+        }
+        // Colour spans of the whole shown line, as (start, end, colour).
+        let spans: [(usize, usize, Color32); 2] = match kind {
+            LineKind::First => [(0, shown_len, ec.first_line), (0, 0, ec.text)],
+            LineKind::Header => {
+                // A header name is short: look for its colon near the start.
+                match text.as_bytes().iter().take(8192).position(|b| *b == b':') {
+                    Some(i) => [(0, i, ec.header_name), (i, shown_len, ec.header_value)],
+                    None => [(0, shown_len, ec.header_value), (0, 0, ec.text)],
+                }
+            }
+            LineKind::Body => [(0, shown_len, ec.text), (0, 0, ec.text)],
+        };
+        for seg in segs {
+            let (a, b) = rows.seg_bytes(line, seg, shown_len);
+            if a >= b {
+                continue;
+            }
+            let seg_text = shown_slice(text, suffix, a, b);
+            let seg_hits = if st.search.is_empty() {
+                Vec::new()
+            } else if shown_len <= WHOLE_LINE_SEARCH {
+                if whole.as_ref().is_none_or(|(l, _)| *l != line) {
+                    let shown = shown_line(text, st.show_np);
+                    whole = Some((line, match_ranges_cs(&shown, &st.search, st.case_sensitive)));
+                }
+                whole
+                    .as_ref()
+                    .map(|(_, found)| clip_ranges(found, a, b))
+                    .unwrap_or_default()
+            } else {
+                window_hits(text, suffix, (a, b), &st.search, st.case_sensitive)
+            };
+            let seg_marks = line_marks
+                .as_ref()
+                .and_then(|m| m.get(line))
+                .map(|m| clip_ranges(m, a, b))
+                .unwrap_or_default();
+            let seg_spans: Vec<(usize, usize, Color32)> = spans
+                .iter()
+                .filter_map(|&(s, e, colour)| {
+                    let (s, e) = (s.max(a), e.min(b));
+                    (s < e).then(|| (s - a, e - a, colour))
+                })
+                .collect();
+            let job = spans_job(&seg_text, font, &seg_spans, &seg_hits, &seg_marks);
+            st.work.jobs += 1;
+            st.work.job_bytes += seg_text.len();
+            let x = rows.seg_x.get(seg).copied().unwrap_or(0.0);
+            painter.galley(
+                egui::pos2(text_left + x, top),
+                painter.layout_job(job),
+                ec.text,
+            );
+        }
+    }
+    let gx = ui.min_rect().left() + gutter + 1.0;
+    ui.painter().vline(
+        gx,
+        ui.min_rect().y_range(),
+        egui::Stroke::new(1.0, ec.gutter_border),
+    );
+    highlights
+}
+
+/// The Hex view (#1693): one selectable label per row in view. The dump
+/// used to be written, searched and laid out whole on every frame (and
+/// stopped at 64 KiB); now a frame formats the rows it shows, and the
+/// matches are counted once per search. Returns the number of highlights.
+fn hex_view(
+    ui: &mut Ui,
+    st: &mut PaneState,
+    cache: &mut ViewCache,
+    bytes: &[u8],
+    font: &FontId,
+) -> usize {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let ec = theme::editor_colours();
+    // The offset column as `util::hex_view` writes it, wider for a dump
+    // whose offsets need more than four digits.
+    let digits = if bytes.len() > 0x1_0000 { 6 } else { 4 };
+    let total_rows = bytes.len().div_ceil(16);
+    let row_h = row_height(ui, font);
+    let (advance, _) = mono_metrics(ui, font);
+    // offset, two spaces, 16 x "xx ", " |", 16 characters, "|".
+    let width = (digits + 2 + 48 + 2 + 16 + 1) as f32 * advance;
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(width, total_rows as f32 * row_h),
+        egui::Sense::hover(),
+    );
+    let (first, last) = rows_in_view(ui, rect.top(), row_h, total_rows);
+    for row in first..last {
+        let from = row * 16;
+        let text = hex_row(from, &bytes[from..(from + 16).min(bytes.len())], digits);
+        let found = match_ranges_cs(&text, &st.search, st.case_sensitive);
+        let job = spans_job(&text, font, &[(0, text.len(), ec.text)], &found, &[]);
+        st.work.jobs += 1;
+        st.work.job_bytes += text.len();
+        let row_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.left(), rect.top() + row as f32 * row_h),
+            egui::vec2(width, row_h),
+        );
+        // A hex dump never wraps: a wrapped row drops its ASCII column
+        // onto a line of its own. The id follows the row, so a selection
+        // stays on its bytes while the view scrolls.
+        let mut row_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("hex-row", row))
+                .max_rect(row_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Min)),
+        );
+        row_ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend));
+    }
+    cache.hex_hits(bytes, digits, &st.search, st.case_sensitive, &mut st.work)
+}
+
+/// A layout job for `text`: `spans` give the text colour as (start, end,
+/// colour); `hits` (search matches) and `marks` (#1398 highlights) are
+/// painted under it, a hit winning where both fall. All are byte ranges
+/// into `text`.
+fn spans_job(
+    text: &str,
+    font: &FontId,
+    spans: &[(usize, usize, Color32)],
+    hits: &[(usize, usize)],
+    marks: &[(usize, usize)],
+) -> LayoutJob {
+    let ec = theme::editor_colours();
+    let mut cuts: Vec<usize> = vec![0, text.len()];
+    for (s, e, _) in spans {
+        cuts.push((*s).min(text.len()));
+        cuts.push((*e).min(text.len()));
     }
     for (s, e) in hits.iter().chain(marks) {
-        cuts.push((*s).min(line.len()));
-        cuts.push((*e).min(line.len()));
+        cuts.push((*s).min(text.len()));
+        cuts.push((*e).min(text.len()));
     }
     cuts.sort_unstable();
     cuts.dedup();
     let mut job = LayoutJob::default();
-    if let Some(w) = wrap_w {
-        job.wrap.max_width = w;
-    }
     for w in cuts.windows(2) {
         let (a, b) = (w[0], w[1]);
-        if a >= b || !line.is_char_boundary(a) || !line.is_char_boundary(b) {
+        if a >= b || !text.is_char_boundary(a) || !text.is_char_boundary(b) {
             continue;
         }
         let colour = spans
@@ -742,10 +1633,7 @@ fn line_job_marked(
                 fmt.color = Color32::BLACK;
             }
         }
-        job.append(&line[a..b], 0.0, fmt);
-    }
-    if line.is_empty() {
-        job.append(" ", 0.0, TextFormat::simple(font.clone(), ec.text));
+        job.append(&text[a..b], 0.0, fmt);
     }
     job
 }
@@ -876,6 +1764,7 @@ pub fn message_pane_ex(
     mut menu: Option<PaneMenu>,
 ) {
     let width = ui.available_width();
+    st.work = FrameWork::default();
     ui.allocate_ui_with_layout(
         egui::vec2(width, height),
         egui::Layout::top_down(egui::Align::Min),
@@ -931,6 +1820,9 @@ pub fn message_pane_ex(
             let font = FontId::monospace(theme::mono_size());
             let mut highlights = 0usize;
             let Some(full_bytes) = bytes else {
+                // Nothing selected: nothing of the last message is kept.
+                st.cache = None;
+                st.stable = None;
                 ui.allocate_ui(egui::vec2(width, body_h), |ui| {
                     ui.set_min_height(body_h);
                 });
@@ -939,6 +1831,8 @@ pub fn message_pane_ex(
             };
             let total_len = full_bytes.len();
             let (bytes, clipped) = preview_of(full_bytes);
+            // The caches of this message; another message's are dropped here.
+            let mut cache = take_cache(st, bytes);
             let scroll = egui::ScrollArea::both()
                 .id_salt(id)
                 .max_height(body_h)
@@ -957,20 +1851,7 @@ pub fn message_pane_ex(
                         );
                     }
                     match st.view {
-                    2 => {
-                        let hex = util::hex_view(bytes, 65536);
-                        highlights = match_ranges_cs(&hex, &st.search, st.case_sensitive).len();
-                        // A hex dump never wraps: a wrapped row drops its
-                        // ASCII column onto a line of its own.
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(hex)
-                                    .font(font.clone())
-                                    .color(theme::editor_colours().text),
-                            )
-                            .wrap_mode(egui::TextWrapMode::Extend),
-                        );
-                    }
+                    2 => highlights = hex_view(ui, st, &mut cache, bytes, &font),
                     3 if clipped => {
                         ui.label(
                             RichText::new("Render is not available for a truncated preview; use Raw or Hex.")
@@ -982,20 +1863,14 @@ pub fn message_pane_ex(
                         // Burp's Render tab shows an image response as the picture.
                         let body = body_of(bytes);
                         let kind = image_kind(body).unwrap_or("image");
-                        // Decode once per distinct body: the texture is kept in
-                        // egui's memory under the body's length and checksum.
-                        let key = egui::Id::unique((
-                            "render-image",
-                            body.len(),
-                            body.iter().fold(0u64, |h, b| {
-                                h.wrapping_mul(1_099_511_628_211).wrapping_add(*b as u64)
-                            }),
-                        ));
-                        let cached: Option<Option<egui::TextureHandle>> =
-                            ui.data_mut(|d| d.get_temp(key));
-                        let texture = match cached {
-                            Some(t) => t,
+                        // Decode once per message: the texture is kept with the
+                        // pane's caches and freed with them (it used to stay in
+                        // egui's memory, found by a checksum of the body taken
+                        // on every frame).
+                        let texture = match &cache.render_image {
+                            Some(t) => t.clone(),
                             None => {
+                                st.work.built += body.len();
                                 let t = decode_image(body).map(|(w, h, rgba)| {
                                     ui.ctx().load_texture(
                                         "render-image",
@@ -1003,7 +1878,7 @@ pub fn message_pane_ex(
                                         egui::TextureOptions::LINEAR,
                                     )
                                 });
-                                ui.data_mut(|d| d.insert_temp(key, t.clone()));
+                                cache.render_image = Some(t.clone());
                                 t
                             }
                         };
@@ -1038,10 +1913,6 @@ pub fn message_pane_ex(
                         }
                     }
                     3 => {
-                        let text = webprobe_core::charset::message_text(bytes);
-                        let body = text.split_once("\r\n\r\n").map(|x| x.1).unwrap_or("");
-                        let shown = render_text(body);
-                        highlights = match_ranges_cs(&shown, &st.search, st.case_sensitive).len();
                         // #1707: say what this is, since Burp's tab of the
                         // same name draws the page.
                         ui.label(
@@ -1049,110 +1920,43 @@ pub fn message_pane_ex(
                                 .size(11.5)
                                 .color(theme::ink_faint()),
                         );
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(shown).size(13.0).color(theme::ink_dim()),
-                            )
-                            .wrap(),
+                        let shown = cache.render(bytes, &mut st.work);
+                        highlights = cache.render_hits(
+                            &shown,
+                            &st.search,
+                            st.case_sensitive,
+                            &mut st.work,
                         );
-                    }
-                    v => {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        let lines = cached_lines(st, bytes, v == 0);
-                        // #1398: the message's highlight ranges, per line;
-                        // none when the shown lines are not its own bytes.
-                        let line_marks = if st.marks.is_empty() {
-                            None
-                        } else {
-                            mark_line_ranges(bytes, &lines, &st.marks)
-                        };
-                        let ec = theme::editor_colours();
-                        let gutter = crate::widgets::gutter_width(lines.len());
-                        let text_w = (ui.available_width() - gutter - 8.0).max(80.0);
-                        for (n, (kind, line)) in lines.iter().take(MAX_LINES).enumerate() {
-                            let shown: std::borrow::Cow<str> = if st.show_np {
-                                std::borrow::Cow::Owned(format!("{line}\\r\\n"))
-                            } else {
-                                std::borrow::Cow::Borrowed(line.as_str())
-                            };
-                            let here = match_ranges_cs(&shown, &st.search, st.case_sensitive).len();
-                            let has_cur =
-                                here > 0 && st.cur >= highlights && st.cur < highlights + here;
-                            highlights += here;
-                            let no_marks = Vec::new();
-                            let marks = if st.show_np {
-                                &no_marks
-                            } else {
-                                line_marks.as_ref().and_then(|m| m.get(n)).unwrap_or(&no_marks)
-                            };
-                            let job = line_job_marked(
-                                *kind,
-                                &shown,
-                                &font,
-                                &st.search,
-                                st.wrap.then_some(text_w),
-                                st.case_sensitive,
-                                marks,
-                            );
-                            let galley = ui.painter().layout_job(job);
-                            let row_h = galley.size().y.max(14.0) + 1.0;
-                            let (rect, _) = ui.allocate_exact_size(
-                                egui::vec2(gutter + 6.0 + galley.size().x.max(text_w), row_h),
-                                egui::Sense::hover(),
-                            );
-                            let num = ui.painter().layout_no_wrap(
-                                (n + 1).to_string(),
-                                FontId::monospace(theme::mono_size() - 1.0),
-                                ec.line_numbers,
-                            );
-                            ui.painter().galley(
-                                egui::pos2(
-                                    rect.left() + gutter - num.size().x - 4.0,
-                                    rect.top() + 1.0,
-                                ),
-                                num,
-                                ec.line_numbers,
-                            );
-                            if has_cur {
-                                // Burp marks the current match's line.
-                                ui.painter().rect_filled(
-                                    egui::Rect::from_min_size(
-                                        rect.min,
-                                        egui::vec2(3.0, rect.height()),
-                                    ),
-                                    0.0,
-                                    theme::accent(),
+                        // The galley is kept for this width and colour: the
+                        // label (selectable, as before) is not laid out, or
+                        // its text hashed, again on every frame.
+                        let colour = theme::ink_dim();
+                        let params: RenderParams =
+                            (ui.available_width(), colour, ui.ctx().pixels_per_point());
+                        let galley = match &cache.render_galley {
+                            Some((p, galley)) if *p == params => galley.clone(),
+                            _ => {
+                                st.work.jobs += 1;
+                                st.work.job_bytes += shown.len();
+                                let galley = egui::WidgetText::from(
+                                    RichText::new(&*shown).size(13.0).color(colour),
+                                )
+                                .into_galley(
+                                    ui,
+                                    Some(egui::TextWrapMode::Wrap),
+                                    params.0,
+                                    egui::TextStyle::Body,
                                 );
-                                if st.jump {
-                                    ui.scroll_to_rect(rect, Some(egui::Align::Center));
-                                    st.jump = false;
-                                }
+                                cache.render_galley = Some((params, galley.clone()));
+                                galley
                             }
-                            ui.painter().galley(
-                                egui::pos2(rect.left() + gutter + 6.0, rect.top()),
-                                galley,
-                                ec.text,
-                            );
-                        }
-                        if lines.len() > MAX_LINES {
-                            ui.label(
-                                RichText::new(format!(
-                                    "\u{2026} {} more lines",
-                                    lines.len() - MAX_LINES
-                                ))
-                                .size(12.0)
-                                .color(theme::ink_hint()),
-                            );
-                        }
-                        let gx = ui.min_rect().left() + gutter + 1.0;
-                        ui.painter().vline(
-                            gx,
-                            ui.min_rect().y_range(),
-                            egui::Stroke::new(1.0, ec.gutter_border),
-                        );
+                        };
+                        ui.add(egui::Label::new(galley));
                     }
+                    v => highlights = text_view(ui, st, &mut cache, bytes, v == 0, &font),
                     }
                 });
+            st.cache = Some(cache);
             if let Some(menu) = menu.as_mut() {
                 ui.interact(
                     scroll.inner_rect,
@@ -2050,10 +2854,8 @@ mod tests {
                 });
             })
             .drop_without_applying_deltas();
-            if let Some((_, _, lines)) = &st.lines_cache {
-                let held: usize = lines.iter().map(|(_, l)| l.len()).sum();
-                assert!(held <= 3 << 20, "view {view} held {held} bytes of lines");
-            }
+            let held = st.cache.as_ref().map_or(0, ViewCache::line_bytes);
+            assert!(held <= 3 << 20, "view {view} held {held} bytes of lines");
         }
         let mut insp = InspectorState::default();
         let raw = egui::RawInput {
@@ -2308,5 +3110,642 @@ mod tests {
         assert_eq!(pretty_body(want), want);
         // Not JSON: left alone.
         assert_eq!(pretty_body("{not json}"), "{not json}");
+    }
+
+    /// #1693 fixtures: a response of about `size` bytes whose body is JSON on
+    /// many lines, JSON on one line, or HTML.
+    fn sized_response(kind: &str, size: usize) -> Vec<u8> {
+        let (ctype, open, item, close): (&str, &str, &dyn Fn(usize) -> String, &str) = match kind {
+            "json-lines" => (
+                "application/json",
+                "[\n",
+                &|i| {
+                    format!(
+                        "  {{\"id\": {i}, \"name\": \"item {i}\", \"tags\": [\"a\", \"b\"]}},\n"
+                    )
+                },
+                "  {}\n]",
+            ),
+            "json-one-line" => (
+                "application/json",
+                "[",
+                &|i| format!("{{\"id\":{i},\"name\":\"item {i}\",\"tags\":[\"a\",\"b\"]}},"),
+                "{}]",
+            ),
+            _ => (
+                "text/html",
+                "<html><body>\n",
+                &|i| {
+                    format!(
+                        "<div class=\"row\"><a href=\"/item/{i}\">item {i}</a> <span>text</span></div>\n"
+                    )
+                },
+                "</body></html>",
+            ),
+        };
+        let mut msg =
+            format!("HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\n\r\n{open}").into_bytes();
+        for i in 0.. {
+            let next = item(i);
+            if msg.len() + next.len() + close.len() > size {
+                break;
+            }
+            msg.extend_from_slice(next.as_bytes());
+        }
+        msg.extend_from_slice(close.as_bytes());
+        msg
+    }
+
+    /// One frame of a read-only pane, 900 x 600, with the pointer over it.
+    /// Returns the texts painted.
+    fn pane_frame(
+        ctx: &egui::Context,
+        msg: &[u8],
+        st: &mut PaneState,
+        frame: usize,
+    ) -> Vec<String> {
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 600.0));
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            events: vec![egui::Event::PointerMoved(egui::pos2(
+                300.0 + (frame % 7) as f32 * 9.0,
+                250.0 + (frame % 5) as f32 * 7.0,
+            ))],
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                message_pane(ui, "i1693", "Response", Some(msg), st, true, 560.0);
+            });
+        });
+        let texts = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        out.drop_without_applying_deltas();
+        texts
+    }
+
+    /// #1693: the first frame of a 1 MiB message builds its lines and row
+    /// positions; after that a frame where nothing changed does no work
+    /// that grows with the message (nothing hashed, rebuilt, measured or
+    /// searched) and lays out only the rows in view, in every view, wrapped
+    /// or not, for many lines and for one very long line.
+    #[test]
+    fn a_steady_frame_costs_the_rows_in_view_not_the_message() {
+        for kind in ["json-lines", "json-one-line", "html"] {
+            let msg = sized_response(kind, 1 << 20);
+            for view in 0..3 {
+                for wrap in [false, true] {
+                    let ctx = egui::Context::default();
+                    let mut st = PaneState {
+                        view,
+                        wrap,
+                        search: "item 3".into(),
+                        ..Default::default()
+                    };
+                    let what = format!("{kind} view {view} wrap {wrap}");
+                    // A stored body: known by its place, as History passes it.
+                    st.stable = Some((0x1000, msg.len()));
+                    pane_frame(&ctx, &msg, &mut st, 0);
+                    let first = st.work;
+                    assert_eq!(first.hashed, 0, "{what}: {first:?}");
+                    assert!(first.per_message() >= msg.len(), "{what}: {first:?}");
+                    for frame in 1..6 {
+                        st.stable = Some((0x1000, msg.len()));
+                        pane_frame(&ctx, &msg, &mut st, frame);
+                        let w = st.work;
+                        assert_eq!(w.per_message(), 0, "{what} frame {frame}: {w:?}");
+                        // 560 px of rows about 15 px high, at most two
+                        // pieces of a long line each.
+                        assert!(w.jobs > 0 && w.jobs <= 90, "{what} frame {frame}: {w:?}");
+                        assert!(w.job_bytes <= 16 * 1024, "{what} frame {frame}: {w:?}");
+                    }
+                    // Without an identity the bytes are fingerprinted to see
+                    // that the message is the same one, and nothing more.
+                    // (The first such frame starts a new cache: the key
+                    // differs from the stored one.)
+                    pane_frame(&ctx, &msg, &mut st, 6);
+                    pane_frame(&ctx, &msg, &mut st, 7);
+                    let w = st.work;
+                    assert_eq!(w.hashed, msg.len(), "{what}: {w:?}");
+                    assert_eq!(w.per_message(), msg.len(), "{what}: {w:?}");
+                    // A new search is counted once, then costs nothing.
+                    st.stable = Some((0x2000, msg.len()));
+                    pane_frame(&ctx, &msg, &mut st, 8);
+                    st.search = "item 4".into();
+                    st.stable = Some((0x2000, msg.len()));
+                    pane_frame(&ctx, &msg, &mut st, 9);
+                    let w = st.work;
+                    assert!(w.searched > 0 && w.built == 0, "{what}: {w:?}");
+                    st.stable = Some((0x2000, msg.len()));
+                    pane_frame(&ctx, &msg, &mut st, 10);
+                    assert_eq!(st.work.per_message(), 0, "{what}: {:?}", st.work);
+                }
+            }
+        }
+    }
+
+    /// #1693: only the rows in view are painted, with their line numbers;
+    /// a search match far down is reached with the search buttons (the old
+    /// pane stopped at 4000 lines), and painting it is still bounded.
+    #[test]
+    fn rows_out_of_view_are_not_painted_and_a_far_match_is_reached() {
+        let msg = sized_response("json-lines", 1 << 20);
+        let lines = message_lines(&msg, false);
+        assert!(lines.len() > 10_000, "{}", lines.len());
+        let last_item = lines.len() - 7;
+        let needle = format!("\"item {last_item}\"");
+        let ctx = egui::Context::default();
+        let mut st = PaneState {
+            view: 1,
+            ..Default::default()
+        };
+        let top = pane_frame(&ctx, &msg, &mut st, 0);
+        assert!(top.iter().any(|t| t == "HTTP/1.1 200 OK"), "{top:?}");
+        assert!(top.iter().any(|t| t == "1"), "line number 1: {top:?}");
+        assert!(!top.iter().any(|t| t.contains(&needle)));
+        assert!(top.len() < 200, "{} texts painted", top.len());
+        st.search = format!("item {last_item}\"");
+        st.jump = true;
+        pane_frame(&ctx, &msg, &mut st, 1);
+        assert!(!st.jump, "the jump was taken");
+        // The scroll is animated over a few frames.
+        let mut far = Vec::new();
+        for frame in 2..60 {
+            far = pane_frame(&ctx, &msg, &mut st, frame);
+            assert!(st.work.jobs <= 90, "frame {frame}: {:?}", st.work);
+            if far.iter().any(|t| t.contains(&needle)) {
+                break;
+            }
+        }
+        assert!(far.iter().any(|t| t.contains(&needle)), "{far:?}");
+        assert!(!far.iter().any(|t| t == "HTTP/1.1 200 OK"));
+        assert!(far.len() < 200, "{} texts painted", far.len());
+        // The "N highlights" count is the whole message's.
+        assert!(far.iter().any(|t| t == "1 highlight"), "{far:?}");
+    }
+
+    /// #1693: the caches belong to one message. Another message replaces
+    /// them, no message drops them, and what is held is bounded by the
+    /// message shown.
+    #[test]
+    fn the_caches_follow_the_selection_and_are_dropped_with_it() {
+        let big = sized_response("json-one-line", 1 << 20);
+        let small = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nhello".to_vec();
+        let ctx = egui::Context::default();
+        let mut st = PaneState {
+            view: 0,
+            wrap: true,
+            search: "item".into(),
+            ..Default::default()
+        };
+        pane_frame(&ctx, &big, &mut st, 0);
+        let held = st.cache.as_ref().unwrap();
+        let rows = held.rows.as_ref().unwrap();
+        // A few integers per row and line, not a layout per line.
+        assert!(held.line_bytes() <= 4 << 20, "{}", held.line_bytes());
+        assert!(rows.seg_byte.len() <= big.len(), "{}", rows.seg_byte.len());
+        let lines = held.lines.as_ref().unwrap().1.clone();
+        assert_eq!(std::sync::Arc::strong_count(&lines), 2);
+        pane_frame(&ctx, &small, &mut st, 1);
+        assert_eq!(
+            std::sync::Arc::strong_count(&lines),
+            1,
+            "the big message's lines are no longer held"
+        );
+        assert!(st.cache.as_ref().unwrap().line_bytes() < 100);
+        // No selection: nothing is kept.
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 600.0));
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                message_pane(ui, "i1693", "Response", None, &mut st, true, 560.0);
+            });
+        })
+        .drop_without_applying_deltas();
+        assert!(st.cache.is_none());
+    }
+
+    fn row_params(wrap_w: Option<f32>, show_np: bool) -> RowParams {
+        RowParams {
+            wrap_w,
+            show_np,
+            advance: 8.0,
+            scale: 1.0,
+        }
+    }
+
+    /// #1693: rows and pieces. A wrapped line breaks where the width runs
+    /// out; an unwrapped long line is cut into pieces placed side by side;
+    /// every cut is on a character boundary; the quick path for plain
+    /// ASCII and the per-character path agree.
+    #[test]
+    fn lines_are_placed_in_rows_and_long_lines_in_pieces() {
+        let long = "x".repeat(1300);
+        let uni = "\u{00e9}\u{4e16}a".repeat(500);
+        let lines = vec![
+            (LineKind::First, "HTTP/1.1 200 OK".to_string()),
+            (LineKind::Body, String::new()),
+            (LineKind::Body, long.clone()),
+            (LineKind::Body, uni.clone()),
+        ];
+        let mut cell = |_: char| 8.0f32;
+        // Wrapped at 10 cells.
+        let quick = build_rows(&lines, row_params(Some(80.0), false), Some(8.0), &mut cell);
+        let slow = build_rows(&lines, row_params(Some(80.0), false), None, &mut cell);
+        assert_eq!(quick.line_seg, slow.line_seg);
+        assert_eq!(quick.seg_byte, slow.seg_byte);
+        assert_eq!(quick.line_seg, [0, 2, 3, 133, 283]);
+        assert_eq!(quick.rows(), 283);
+        assert_eq!(&quick.seg_byte[..3], [0, 10, 0]);
+        assert_eq!(quick.seg_bytes(0, 1, 15), (10, 15));
+        assert_eq!(quick.line_of_seg(132), 2);
+        assert_eq!(quick.line_of_seg(133), 3);
+        assert_eq!(quick.seg_at(2, 25), 3 + 2);
+        assert!(quick.seg_x.is_empty() && quick.width <= 80.0);
+        for seg in quick.segs(3) {
+            let (a, b) = quick.seg_bytes(3, seg, uni.len());
+            assert!(uni.is_char_boundary(a) && uni.is_char_boundary(b));
+            assert_eq!(uni[a..b].chars().count(), 10);
+        }
+        // Not wrapped: one row per line, long lines in pieces.
+        let quick = build_rows(&lines, row_params(None, false), Some(8.0), &mut cell);
+        let slow = build_rows(&lines, row_params(None, false), None, &mut cell);
+        assert_eq!(quick.seg_byte, slow.seg_byte);
+        assert_eq!(quick.seg_x, slow.seg_x);
+        assert_eq!(quick.rows(), 4);
+        assert_eq!(quick.segs(2), 2..5);
+        assert_eq!(&quick.seg_byte[2..5], [0, 512, 1024]);
+        assert_eq!(&quick.seg_x[2..5], [0.0, 4096.0, 8192.0]);
+        assert_eq!(quick.width, 1500.0 * 8.0);
+        for seg in quick.segs(3) {
+            let (a, b) = quick.seg_bytes(3, seg, uni.len());
+            assert!(uni.is_char_boundary(a) && uni.is_char_boundary(b));
+        }
+        // The "\n" toggle's suffix is part of the line it ends.
+        let np = build_rows(&lines, row_params(Some(80.0), true), Some(8.0), &mut cell);
+        assert_eq!(
+            np.segs(1),
+            2..3,
+            "an empty line shows the suffix on one row"
+        );
+        assert_eq!(np.segs(0).len(), 2, "15 + 4 characters at 10 a row");
+        assert_eq!(shown_slice("abc", NP_SUFFIX, 1, 5), "bc\\r");
+        assert_eq!(shown_slice("abc", NP_SUFFIX, 4, 7), "r\\n");
+        assert_eq!(shown_slice("abc", NP_SUFFIX, 0, 2), "ab");
+    }
+
+    /// #1693: the matches painted in a piece of a long line are the ones a
+    /// search of the whole line finds there.
+    #[test]
+    fn a_piece_of_a_long_line_shows_the_matches_inside_it() {
+        let line = "ab-\u{00e9}needle-".repeat(1000);
+        let whole = match_ranges_cs(&line, "NEEDLE", false);
+        assert_eq!(whole.len(), 1000);
+        for (a, b) in [
+            (0, 512),
+            (509, 1031),
+            (4096, 4611),
+            (line.len() - 40, line.len()),
+        ] {
+            let (mut a, mut b) = (a, b);
+            while !line.is_char_boundary(a) {
+                a += 1;
+            }
+            while !line.is_char_boundary(b) {
+                b += 1;
+            }
+            assert_eq!(
+                window_hits(&line, "", (a, b), "NEEDLE", false),
+                clip_ranges(&whole, a, b),
+                "{a}..{b}"
+            );
+        }
+        // The suffix of the "\n" toggle can be found too.
+        assert_eq!(
+            window_hits("abc", NP_SUFFIX, (0, 7), "c\\r", true),
+            [(2, 5)]
+        );
+    }
+
+    /// #1693: the Hex view's rows are the lines `util::hex_view` writes.
+    #[test]
+    fn hex_rows_match_the_hex_dump() {
+        let bytes: Vec<u8> = (0..=255u8).cycle().take(1000).collect();
+        let dump = util::hex_view(&bytes, 65536);
+        let rows: Vec<String> = bytes
+            .chunks(16)
+            .enumerate()
+            .map(|(i, c)| hex_row(i * 16, c, 4))
+            .collect();
+        assert_eq!(dump.lines().collect::<Vec<_>>(), rows);
+        assert!(hex_row(0x10000, b"ab", 6).starts_with("010000  61 62 "));
+        // Every row has the width the view allocates.
+        assert!(
+            rows.iter()
+                .all(|r| r.len() == 4 + 2 + 48 + 2 + 16 + 1 || r.len() == 4 + 2 + 48 + 2 + 8 + 1)
+        );
+    }
+
+    /// #1693: the Hex view shows the whole preview (it stopped at 64 KiB),
+    /// keeps its rows selectable labels, and counts the matches.
+    #[test]
+    fn the_hex_view_paints_rows_in_view_and_counts_matches() {
+        let mut msg = b"HTTP/1.1 200 OK\r\n\r\n".to_vec();
+        msg.resize(200_000, b'z');
+        msg.extend_from_slice(b"needle");
+        let ctx = egui::Context::default();
+        let mut st = PaneState {
+            view: 2,
+            search: "6e 65 65 64".into(),
+            ..Default::default()
+        };
+        let texts = pane_frame(&ctx, &msg, &mut st, 0);
+        assert!(
+            texts.iter().any(|t| t.starts_with("000000  48 54 54 50")),
+            "{texts:?}"
+        );
+        assert!(texts.iter().any(|t| t.contains("1 highlight")), "{texts:?}");
+        assert!(st.work.jobs <= 60, "{:?}", st.work);
+    }
+
+    /// #1693: a piece of an unwrapped long line is drawn where the pieces
+    /// before it end: the placing agrees with egui's own layout.
+    #[test]
+    fn pieces_are_placed_where_the_layout_puts_them() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 600.0));
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| {
+            let font = FontId::monospace(theme::mono_size());
+            let (advance, scale) = mono_metrics(ui, &font);
+            let ascii: String = (0..2000).map(|i| (b' ' + (i % 95) as u8) as char).collect();
+            let mixed = "h\u{00e9}llo w\u{00f6}rld \u{4e16}\u{754c} ".repeat(150);
+            for text in [ascii, mixed] {
+                let lines: Lines = std::sync::Arc::new(vec![(LineKind::Body, text.clone())]);
+                let mut cache = ViewCache::new(MsgKey::Content(0, 0));
+                let params = RowParams {
+                    wrap_w: None,
+                    show_np: false,
+                    advance,
+                    scale,
+                };
+                let rows = cache.rows(&lines, params, ui.ctx(), &font, &mut FrameWork::default());
+                assert!(rows.segs(0).len() >= 3);
+                for seg in rows.segs(0) {
+                    let at = rows.seg_byte[seg] as usize;
+                    let real = ui
+                        .painter()
+                        .layout_no_wrap(text[..at].to_string(), font.clone(), Color32::WHITE)
+                        .size()
+                        .x;
+                    assert!(
+                        (rows.seg_x[seg] - real).abs() <= 1.0,
+                        "piece {seg}: placed at {}, laid out at {real}",
+                        rows.seg_x[seg]
+                    );
+                }
+            }
+        })
+        .drop_without_applying_deltas();
+    }
+
+    /// One frame of the pane with `events`: the texts painted with their
+    /// rectangles, and the texts copied to the clipboard.
+    fn pane_frame_with(
+        ctx: &egui::Context,
+        msg: &[u8],
+        st: &mut PaneState,
+        events: Vec<egui::Event>,
+    ) -> (Vec<(String, egui::Rect)>, Vec<String>) {
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 600.0));
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                message_pane(ui, "i1693", "Response", Some(msg), st, true, 560.0);
+            });
+        });
+        let texts = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) => Some((
+                    t.galley.text().to_string(),
+                    egui::Rect::from_min_size(t.pos, t.galley.size()),
+                )),
+                _ => None,
+            })
+            .collect();
+        let copied = out
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                egui::OutputCommand::CopyText(t) => Some(t.clone()),
+                _ => None,
+            })
+            .collect();
+        out.drop_without_applying_deltas();
+        (texts, copied)
+    }
+
+    /// #1693: rows keep their place. Wrapped rows of one long line stack
+    /// without overlap and stay inside the pane, the line number left of
+    /// them; unwrapped, only the piece of the line in view is painted.
+    #[test]
+    fn rows_stack_and_only_the_piece_in_view_is_painted() {
+        let msg = sized_response("json-one-line", 1 << 20);
+        let ctx = egui::Context::default();
+        let mut st = PaneState {
+            view: 1,
+            wrap: true,
+            ..Default::default()
+        };
+        let body = |texts: &[(String, egui::Rect)]| -> Vec<(String, egui::Rect)> {
+            texts
+                .iter()
+                .filter(|(t, _)| t.contains("\"id\":"))
+                .cloned()
+                .collect()
+        };
+        let (texts, _) = pane_frame_with(&ctx, &msg, &mut st, Vec::new());
+        let rows = body(&texts);
+        assert!(rows.len() > 10, "{}", rows.len());
+        let number = texts.iter().find(|(t, _)| t == "4").expect("line number 4");
+        for pair in rows.windows(2) {
+            let ((_, a), (_, b)) = (&pair[0], &pair[1]);
+            assert!(b.top() >= a.bottom() - 0.5, "rows overlap: {a:?} {b:?}");
+            assert_eq!(a.left(), b.left());
+            assert!(a.right() <= 900.0, "a wrapped row leaves the pane: {a:?}");
+            assert!(number.1.right() < a.left());
+        }
+        // The rows together are the line, in order.
+        let joined: String = rows.iter().map(|(t, _)| t.as_str()).collect();
+        assert!(String::from_utf8_lossy(&msg).contains(&joined));
+        assert!(joined.starts_with("[{\"id\":0,"), "{joined}");
+
+        st.wrap = false;
+        let (texts, _) = pane_frame_with(&ctx, &msg, &mut st, Vec::new());
+        let pieces = body(&texts);
+        // One piece fills the pane; the megabyte after it is not laid out.
+        assert_eq!(pieces.len(), 1, "the pieces in view: {pieces:?}");
+        let (first, a) = &pieces[0];
+        assert_eq!(first.chars().count(), PIECE_CHARS);
+        assert!(first.starts_with("[{\"id\":0,"), "{first}");
+        assert!(number.1.right() < a.left());
+        assert!(st.work.job_bytes < 2 * PIECE_CHARS, "{:?}", st.work);
+    }
+
+    /// #1693: the Hex view's rows stay selectable labels, as the one big
+    /// label was: a drag over a row selects its text and Copy copies it.
+    #[test]
+    fn hex_rows_can_be_selected_and_copied() {
+        let msg = b"HTTP/1.1 200 OK\r\n\r\nhello hex rows".to_vec();
+        let ctx = egui::Context::default();
+        let mut st = PaneState {
+            view: 2,
+            ..Default::default()
+        };
+        let (texts, _) = pane_frame_with(&ctx, &msg, &mut st, Vec::new());
+        let (row, rect) = texts
+            .iter()
+            .find(|(t, _)| t.starts_with("0010  "))
+            .expect("the second hex row")
+            .clone();
+        let (from, to) = (rect.left_center(), rect.right_center());
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for events in [
+            vec![egui::Event::PointerMoved(from)],
+            vec![button(from, true)],
+            vec![egui::Event::PointerMoved(to)],
+            vec![button(to, false)],
+            Vec::new(),
+        ] {
+            pane_frame_with(&ctx, &msg, &mut st, events);
+        }
+        let (_, copied) = pane_frame_with(&ctx, &msg, &mut st, vec![egui::Event::Copy]);
+        assert_eq!(copied, [row]);
+    }
+
+    /// The work of the last frame, for the timing report.
+    fn work_note(st: &PaneState) -> String {
+        let w = st.work;
+        format!(
+            "{} bytes hashed, {} walked otherwise, {} jobs of {} bytes",
+            w.hashed,
+            w.per_message() - w.hashed,
+            w.jobs,
+            w.job_bytes
+        )
+    }
+
+    /// #1693, for the report only: UI build time per frame of the read-only
+    /// pane with a 1 MiB response, per body shape and view. Run with
+    /// `cargo test -p webprobe --bin webprobe i1693_frame_times -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "prints timings; not an assertion"]
+    fn i1693_frame_times() {
+        for kind in ["json-lines", "json-one-line", "html"] {
+            let msg = sized_response(kind, 1 << 20);
+            for (view, name) in [(0, "Pretty"), (1, "Raw"), (2, "Hex")] {
+                // Not stored: the pane fingerprints the bytes on every frame.
+                // Stored: History's panes, which know the body by its place.
+                for (wrap, stored) in [(false, false), (true, false), (false, true)] {
+                    let ctx = egui::Context::default();
+                    let mut st = PaneState {
+                        view,
+                        wrap,
+                        ..Default::default()
+                    };
+                    let id = stored.then_some((0x1000, msg.len()));
+                    st.stable = id;
+                    let t0 = std::time::Instant::now();
+                    pane_frame(&ctx, &msg, &mut st, 0);
+                    let first = t0.elapsed();
+                    let mut times = Vec::new();
+                    for frame in 1..=12 {
+                        st.stable = id;
+                        let t = std::time::Instant::now();
+                        pane_frame(&ctx, &msg, &mut st, frame);
+                        times.push(t.elapsed().as_secs_f64() * 1000.0);
+                    }
+                    times.sort_by(f64::total_cmp);
+                    println!(
+                        "i1693 {kind:14} {name:6} wrap={wrap:5} stored={stored:5} first {:9.2} ms, later median {:8.3} ms, worst {:8.3} ms; last frame: {}",
+                        first.as_secs_f64() * 1000.0,
+                        times[times.len() / 2],
+                        times[times.len() - 1],
+                        work_note(&st),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Resident memory of this process, in MiB (Linux; 0 elsewhere).
+    fn rss_mib() -> f64 {
+        std::fs::read_to_string("/proc/self/statm")
+            .ok()
+            .and_then(|s| s.split_whitespace().nth(1)?.parse::<f64>().ok())
+            .map_or(0.0, |pages| pages * 4096.0 / (1024.0 * 1024.0))
+    }
+
+    /// #1693, for the report only: resident memory as one pane shows large
+    /// messages one after another and then a small one. Run alone, with
+    /// `cargo test -p webprobe --bin webprobe i1693_memory -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "prints memory use; not an assertion"]
+    fn i1693_memory() {
+        let ctx = egui::Context::default();
+        let mut st = PaneState::default();
+        let small = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nhello".to_vec();
+        for frame in 0..5 {
+            pane_frame(&ctx, &small, &mut st, frame);
+        }
+        println!("i1693 rss {:7.1} MiB at start (1 KB response)", rss_mib());
+        for (kind, view, name) in [
+            ("json-lines", 0, "Pretty"),
+            ("json-lines", 1, "Raw"),
+            ("json-lines", 2, "Hex"),
+            ("html", 0, "Pretty"),
+            ("json-one-line", 0, "Pretty"),
+            ("json-one-line", 1, "Raw"),
+        ] {
+            let msg = sized_response(kind, 1 << 20);
+            st.view = view;
+            for frame in 0..5 {
+                pane_frame(&ctx, &msg, &mut st, frame);
+            }
+            drop(msg);
+            println!("i1693 rss {:7.1} MiB after {kind} {name}", rss_mib());
+        }
+        st.view = 0;
+        for frame in 0..5 {
+            pane_frame(&ctx, &small, &mut st, frame);
+        }
+        println!(
+            "i1693 rss {:7.1} MiB after the 1 KB response again",
+            rss_mib()
+        );
     }
 }
