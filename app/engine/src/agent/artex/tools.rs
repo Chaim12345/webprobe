@@ -166,8 +166,14 @@ pub fn worker_specs() -> Vec<ToolSpec> {
     let mut specs = vec![
         ToolSpec::new(
             "history_list",
-            "Proxy history rows in task scope, newest first, metadata only.",
-            schema(json!({ "page": int_prop("page, default 0") }), &[]),
+            "HTTP history rows in task scope, newest first, metadata only; each row ends with its source when that is not the proxy.",
+            schema(
+                json!({
+                    "page": int_prop("page, default 0"),
+                    "source": str_prop("only rows from this source: proxy, scanner or crawler; default every row"),
+                }),
+                &[],
+            ),
         ),
         ToolSpec::new(
             "exchange_read",
@@ -399,6 +405,7 @@ pub fn proxy_specs() -> Vec<ToolSpec> {
                         "tools to search: proxy, repeater, scanner, websockets; default [\"proxy\"]",
                         "string",
                     ),
+                    "source": str_prop("of HTTP history (tool proxy), only rows from this source: proxy, scanner or crawler; default every row"),
                 }),
                 &["q"],
             ),
@@ -483,6 +490,18 @@ fn history_search(ctx: &ToolCtx<'_>, args: &serde_json::Value) -> ToolOutcome {
             *tools.slot(source) = true;
         }
     }
+    // #1666: `source` narrows the HTTP history rows to one tool's.
+    let history_source = match as_str(args.get("source")) {
+        None => None,
+        Some(name) => match webprobe_support::hist::HistSource::parse(name) {
+            Some(source) => Some(source),
+            None => {
+                return ToolOutcome::err(format!(
+                    "unknown source {name}: use proxy, scanner or crawler"
+                ));
+            }
+        },
+    };
     let opts = SearchOptions {
         text: as_str(args.get("q")).unwrap_or("").to_string(),
         regex: flag("regex", false),
@@ -496,12 +515,14 @@ fn history_search(ctx: &ToolCtx<'_>, args: &serde_json::Value) -> ToolOutcome {
         // The task's scope is a boundary, not an option of the call.
         in_scope_only: ctx.scope.has_includes(),
         max_hits: (as_u64(args.get("limit")).unwrap_or(20) as usize).max(1),
+        history_source,
     };
     let progress = SearchProgress::default();
     let mut hits = Vec::new();
     let outcome = crate::search::search(ctx.shared, &opts, ctx.scope, &progress, &mut |hit| {
         hits.push(json!({
             "tool": hit.source.label(),
+            "source": hit.history_source.map(webprobe_support::hist::HistSource::key),
             "id": hit.id,
             "method": hit.method,
             "host": hit.host,
@@ -755,7 +776,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
         "list_assets" => {
             let mut counts: std::collections::BTreeMap<(String, u16), u64> =
                 std::collections::BTreeMap::new();
-            for row in ctx.shared.history.snapshot() {
+            for row in ctx.shared.history.proxied_snapshot() {
                 if ctx.scope.has_includes()
                     && ctx
                         .scope
@@ -823,7 +844,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
             let limit = as_u64(call.args.get("limit")).unwrap_or(200) as usize;
             let mut map: std::collections::BTreeMap<(String, u16, String), (u64, String)> =
                 std::collections::BTreeMap::new();
-            for row in ctx.shared.history.snapshot() {
+            for row in ctx.shared.history.proxied_snapshot() {
                 if ctx.scope.has_includes()
                     && !ctx
                         .scope

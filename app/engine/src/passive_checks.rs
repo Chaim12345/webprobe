@@ -1710,6 +1710,7 @@ mod tests {
             listener_port: 0,
             ip: String::new(),
             diffs: 0,
+            source: Default::default(),
         }
     }
 

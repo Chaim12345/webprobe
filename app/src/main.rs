@@ -203,6 +203,12 @@ type HistRow = (
     Option<String>,
 );
 
+/// Whether the Logger mirrors this history row: the proxy's rows only. A
+/// tool's send has its own Logger row, from the tool exchange log.
+fn mirrored_to_logger(e: &net::HistEntry) -> bool {
+    e.source.is_proxy()
+}
+
 impl App {
     /// Mirror proxy history into the Logger, once per history id.
     ///
@@ -241,6 +247,12 @@ impl App {
         let filtering = capture.capture_enabled && !capture.is_default();
         let newest = entries.iter().map(|e| e.id).max().unwrap_or(0);
         for e in &entries {
+            // #1666: a Scanner or crawl request listed in history reaches
+            // the Logger as a tool exchange (below); mirroring its history
+            // row too would list it twice.
+            if !mirrored_to_logger(e) {
+                continue;
+            }
             // The capture filter: an exchange it turns away never becomes
             // a row (and is not looked at again: `seen` moves past it).
             if filtering && e.id > self.log.seen {
@@ -1426,6 +1438,7 @@ fn main() {
                 listener_port: 6566,
                 ip: String::new(),
                 diffs: 0,
+                source: Default::default(),
             });
         }
         shared.history.extend(hist);
@@ -2086,6 +2099,72 @@ mod tests {
         assert_eq!(paths(&app), vec!["/ok", "/gone", "/again"]);
     }
 
+    /// #1666: a Scanner request listed in HTTP history is in the Logger
+    /// once, as the Scanner's tool exchange; its history row is not
+    /// mirrored as a second, Proxy row. A proxied exchange still is.
+    #[test]
+    fn a_scanner_request_in_history_is_in_the_logger_once() {
+        let mut app = App::new(net::Shared::in_memory());
+        {
+            let _tool = net::tool_scope("Scanner");
+            net::log_tool_exchange(
+                &app.shared,
+                &net::SendContext::capture(),
+                "example.com",
+                80,
+                false,
+                b"GET /scanned HTTP/1.1\r\nHost: example.com\r\n\r\n",
+                &net::Upstream {
+                    resp: Some(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\nhi".to_vec()),
+                    ..Default::default()
+                },
+            );
+        }
+        let scanned = app.shared.history.last().expect("listed in history");
+        assert_eq!(scanned.source, net::HistSource::Scanner);
+        app.shared.push_history(net::HistEntry {
+            id: scanned.id + 1,
+            method: "GET".into(),
+            host: "example.com".into(),
+            port: 80,
+            path: "/browsed".into(),
+            status: "200".into(),
+            req_raw: b"GET /browsed HTTP/1.1\r\nHost: example.com\r\n\r\n"
+                .to_vec()
+                .into(),
+            resp_raw: Some(b"HTTP/1.1 200 OK\r\n\r\nhi".to_vec().into()),
+            ..Default::default()
+        });
+        app.sync_logger();
+        app.sync_logger();
+        let rows: Vec<(String, String)> = app
+            .log
+            .logger
+            .entries
+            .iter()
+            .map(|e| (e.tool.to_string(), e.path.clone()))
+            .collect();
+        assert_eq!(
+            rows.iter().filter(|(_, path)| path == "/scanned").count(),
+            1,
+            "{rows:?}"
+        );
+        assert!(
+            rows.contains(&("Scanner".to_string(), "/scanned".to_string())),
+            "{rows:?}"
+        );
+        assert!(
+            rows.contains(&("Proxy".to_string(), "/browsed".to_string())),
+            "{rows:?}"
+        );
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(
+            app.log.seen,
+            scanned.id + 1,
+            "the mirror moved past both rows"
+        );
+    }
+
     #[test]
     fn mirror_respects_the_logger_cap() {
         let mut log = logger::Logger::new(2);
@@ -2139,6 +2218,7 @@ mod tests {
             listener_port: 8080,
             ip: String::new(),
             diffs: 0,
+            source: Default::default(),
         };
         assert_eq!(response_mime(&entry), "application/json");
         entry.resp_raw = None;

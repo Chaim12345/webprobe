@@ -6,7 +6,7 @@
 //! (`with_rows`, `get`, `snapshot`) and never hold the lock while doing UI or
 //! network work.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use webprobe_support::hist::HistEntry;
 use webprobe_support::sync::Mutex;
 
@@ -20,6 +20,14 @@ pub struct ProxyHistory {
     /// so a cache keyed on the history also sees edits that keep its
     /// length and newest id (#952 review).
     edits: AtomicU64,
+    /// How many rows are not proxy traffic (a tool's send listed in
+    /// history, #1666), so [`Self::proxied_len`] is O(1). A row's source
+    /// never changes once it is stored.
+    tool_rows: AtomicUsize,
+}
+
+fn tool_rows_in(rows: &[HistEntry]) -> usize {
+    rows.iter().filter(|e| !e.source.is_proxy()).count()
 }
 
 impl ProxyHistory {
@@ -27,6 +35,9 @@ impl ProxyHistory {
     pub fn push(&self, e: HistEntry) {
         let e = e.spilled();
         self.max_id.fetch_max(e.id, Ordering::SeqCst);
+        if !e.source.is_proxy() {
+            self.tool_rows.fetch_add(1, Ordering::SeqCst);
+        }
         self.rows.lock().push(e);
     }
 
@@ -36,6 +47,8 @@ impl ProxyHistory {
         for e in &entries {
             self.max_id.fetch_max(e.id, Ordering::SeqCst);
         }
+        self.tool_rows
+            .fetch_add(tool_rows_in(&entries), Ordering::SeqCst);
         self.rows.lock().extend(entries);
     }
 
@@ -44,12 +57,15 @@ impl ProxyHistory {
         let entries: Vec<HistEntry> = entries.into_iter().map(HistEntry::spilled).collect();
         let max = entries.iter().map(|e| e.id).max().unwrap_or(0);
         self.max_id.store(max, Ordering::SeqCst);
+        self.tool_rows
+            .store(tool_rows_in(&entries), Ordering::SeqCst);
         *self.rows.lock() = entries;
         self.edits.fetch_add(1, Ordering::SeqCst);
     }
 
     pub fn clear(&self) {
         self.rows.lock().clear();
+        self.tool_rows.store(0, Ordering::SeqCst);
         self.max_id.store(0, Ordering::SeqCst);
         self.edits.fetch_add(1, Ordering::SeqCst);
     }
@@ -87,6 +103,13 @@ impl ProxyHistory {
         self.len() == 0
     }
 
+    /// How many entries are proxy traffic (see [`Self::proxied_snapshot`]).
+    pub fn proxied_len(&self) -> usize {
+        let rows = self.rows.lock();
+        rows.len()
+            .saturating_sub(self.tool_rows.load(Ordering::SeqCst))
+    }
+
     /// (number of entries, id of the newest): changes whenever entries are
     /// added or removed, for caches keyed on the history.
     pub fn edits(&self) -> u64 {
@@ -119,6 +142,18 @@ impl ProxyHistory {
         self.rows.lock().clone()
     }
 
+    /// The entries the proxy recorded, oldest first: every row whose
+    /// source is the proxy. Rows a tool's send added (#1666) are left
+    /// out, for readers that mean "what was browsed".
+    pub fn proxied_snapshot(&self) -> Vec<HistEntry> {
+        self.rows
+            .lock()
+            .iter()
+            .filter(|e| e.source.is_proxy())
+            .cloned()
+            .collect()
+    }
+
     /// Read access for the length of `f`. Keep `f` short: proxy threads
     /// wait for this lock to record traffic.
     pub fn with_rows<R>(&self, f: impl FnOnce(&[HistEntry]) -> R) -> R {
@@ -134,6 +169,7 @@ impl ProxyHistory {
         if removed > 0 {
             let max = rows.iter().map(|e| e.id).max().unwrap_or(0);
             self.max_id.store(max, Ordering::SeqCst);
+            self.tool_rows.store(tool_rows_in(&rows), Ordering::SeqCst);
         }
         removed
     }
@@ -158,6 +194,7 @@ impl ProxyHistory {
         if !removed.is_empty() {
             let max = rows.iter().map(|e| e.id).max().unwrap_or(0);
             self.max_id.store(max, Ordering::SeqCst);
+            self.tool_rows.store(tool_rows_in(&rows), Ordering::SeqCst);
             self.edits.fetch_add(1, Ordering::SeqCst);
         }
         removed
@@ -191,6 +228,7 @@ impl ProxyHistory {
         }
         *rows = out;
         if restored > 0 {
+            self.tool_rows.store(tool_rows_in(&rows), Ordering::SeqCst);
             self.edits.fetch_add(1, Ordering::SeqCst);
         }
         restored
@@ -232,6 +270,38 @@ impl ProxyHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1666: rows a tool's send added are counted apart, through every
+    /// write, so readers of proxy traffic can leave them out cheaply.
+    #[test]
+    fn proxied_rows_are_counted_and_listed_apart_from_tool_rows() {
+        use webprobe_support::hist::HistSource;
+        let row = |id: u64, source: HistSource| HistEntry {
+            id,
+            source,
+            ..Default::default()
+        };
+        let h = ProxyHistory::default();
+        h.push(row(1, HistSource::Proxy));
+        h.push(row(2, HistSource::Scanner));
+        h.extend([row(3, HistSource::Crawler), row(4, HistSource::Proxy)]);
+        assert_eq!((h.len(), h.proxied_len()), (4, 2));
+        let ids = |rows: Vec<HistEntry>| rows.iter().map(|e| e.id).collect::<Vec<_>>();
+        assert_eq!(ids(h.proxied_snapshot()), [1, 4]);
+        assert_eq!(ids(h.snapshot()), [1, 2, 3, 4]);
+
+        let removed = h.remove_where(|e| e.id == 2);
+        assert_eq!((h.len(), h.proxied_len()), (3, 2));
+        assert_eq!(h.restore(removed), 1);
+        assert_eq!((h.len(), h.proxied_len()), (4, 2));
+        assert_eq!(h.retain(|e| e.id != 3), 1);
+        assert_eq!((h.len(), h.proxied_len()), (3, 2));
+
+        h.replace_all([row(9, HistSource::Scanner)]);
+        assert_eq!((h.len(), h.proxied_len()), (1, 0));
+        h.clear();
+        assert_eq!((h.len(), h.proxied_len()), (0, 0));
+    }
 
     #[test]
     fn in_place_edits_are_counted() {

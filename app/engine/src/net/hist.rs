@@ -277,6 +277,7 @@ pub fn record_entry_verbatim(
         listener_port,
         ip: String::new(),
         diffs: 0,
+        source: Default::default(),
     };
     let mut e = e;
     annotate(&mut e, ann);

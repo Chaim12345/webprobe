@@ -57,7 +57,7 @@ fn report_write(shared: &Arc<Shared>, args: &Value) -> suite::ToolReply {
     }
     let issues = shared.issues.lock().clone();
     let mut known: Vec<HistEntry> = shared.crawl.items.snapshot();
-    known.extend(shared.history.snapshot());
+    known.extend(shared.history.proxied_snapshot());
     let chosen = report::select_issues(&issues, &options);
     let kb = report::KnowledgeBase::discover();
     let items = report::build_report_issues(&chosen, &known, &kb);

@@ -106,12 +106,13 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         ToolSpec::new(
             "history_rows",
-            "Proxy history as JSON, newest first, whatever the call's origins: id, time, method, host, port, path, status, sizes, comment and highlight. q keeps rows whose host or path contains it.",
+            "HTTP history as JSON, newest first, whatever the call's origins: id, time, method, host, port, path, status, sizes, comment, highlight and source (proxy, scanner or crawler). q keeps rows whose host or path contains it; source keeps one tool's rows.",
             schema(
                 json!({
                     "limit": int_prop("max rows, default 100"),
                     "before_id": int_prop("only rows with a smaller id, to page back"),
                     "q": str_prop("case-insensitive substring of host or path"),
+                    "source": str_prop("only rows from this source: proxy, scanner or crawler; default every row"),
                 }),
                 &[],
             ),
@@ -674,11 +675,19 @@ fn history_rows(shared: &Arc<Shared>, args: &Value) -> ToolReply {
         .get("q")
         .and_then(Value::as_str)
         .map(str::to_ascii_lowercase);
+    let source =
+        match args.get("source").and_then(Value::as_str) {
+            None => None,
+            Some(name) => Some(webprobe_support::hist::HistSource::parse(name).ok_or_else(
+                || format!("history_rows: unknown source '{name}': use proxy, scanner or crawler"),
+            )?),
+        };
     let (total, rows) = shared.history.with_rows(|rows| {
         let listed: Vec<Value> = rows
             .iter()
             .rev()
             .filter(|e| e.id < before)
+            .filter(|e| source.is_none_or(|source| source == e.source))
             .filter(|e| {
                 q.as_deref().is_none_or(|q| {
                     e.host.to_ascii_lowercase().contains(q) || e.path.to_ascii_lowercase().contains(q)
@@ -698,6 +707,7 @@ fn history_rows(shared: &Arc<Shared>, args: &Value) -> ToolReply {
                     "request_bytes": e.req_raw.len(),
                     "response_bytes": e.resp_raw.as_ref().map(|r| r.len()),
                     "edited": e.edited,
+                    "source": e.source.key(),
                     "comment": e.note,
                     "highlight": e.highlight.and_then(|i| crate::ext_host::HIGHLIGHT_COLOURS.get(i as usize).copied()),
                 })

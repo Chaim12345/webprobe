@@ -3503,6 +3503,7 @@ fn listener_restart_keeps_history() {
         listener_port: 0,
         ip: String::new(),
         diffs: 0,
+        source: Default::default(),
         item_uuid: None,
         timing: None,
     });

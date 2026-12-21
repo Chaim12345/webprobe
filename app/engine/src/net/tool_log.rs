@@ -264,6 +264,10 @@ pub struct SendContext {
     /// responses; a check that must read what a stream says (LLM prompt
     /// injection on a streamed chat API) asks for it on its own sends.
     pub(crate) read_streams: bool,
+    /// The HTTP history source of this context's sends when it is not the
+    /// tool's own (#1666): the Scanner's crawl sends as the Scanner and is
+    /// listed as the Crawler. Set on an explicit context only.
+    pub(crate) history_source: Option<webprobe_support::hist::HistSource>,
 }
 
 impl SendContext {
@@ -281,7 +285,15 @@ impl SendContext {
             task_run: super::TASK_RUN.with(|r| r.borrow().clone()),
             task_timeouts: super::task_timeouts(),
             read_streams: false,
+            history_source: None,
         }
+    }
+
+    /// This context with its sends listed in HTTP history as `source`'s
+    /// (see [`SendContext::history_source`]).
+    pub fn listed_as(mut self, source: webprobe_support::hist::HistSource) -> Self {
+        self.history_source = Some(source);
+        self
     }
 
     /// This context reading streaming responses to their end (see
@@ -437,6 +449,9 @@ pub fn log_tool_exchange(
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
+    add_to_history(
+        shared, ctx, tool, host, port, https, request, up, &method, &path, &status, ts,
+    );
     let keep = |b: &[u8]| -> Arc<[u8]> { Arc::from(&b[..b.len().min(TOOL_LOG_MESSAGE_MAX)]) };
     shared
         .ui_events
@@ -461,4 +476,88 @@ pub fn log_tool_exchange(
                 0
             },
         }));
+}
+
+/// The HTTP history source of a send by `tool`: the context's own when it
+/// names one, else the tool's. `None` for a tool whose sends are not
+/// listed in history (Repeater, Intruder and the rest keep their own
+/// tabs; the Proxy records its own rows).
+pub fn history_source_of(
+    ctx: &SendContext,
+    tool: &str,
+) -> Option<webprobe_support::hist::HistSource> {
+    (tool == "Scanner").then(|| {
+        ctx.history_source
+            .unwrap_or(webprobe_support::hist::HistSource::Scanner)
+    })
+}
+
+/// #1666: a Scanner or crawl send also becomes an HTTP history row, with
+/// its source, while "Add scanner and crawler requests to HTTP history" is
+/// on. The row is only stored: nothing that works on proxied traffic runs
+/// for it (no live crawl, live audit, passive check or live task, no
+/// cookie jar or Alt-Svc update, no diff count, no DNS lookup), and
+/// readers that mean proxy traffic skip it by its source. The response is
+/// kept as the tool received it, as the Logger shows it.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one send's inputs, passed straight on from log_tool_exchange"
+)]
+fn add_to_history(
+    shared: &Shared,
+    ctx: &SendContext,
+    tool: &str,
+    host: &str,
+    port: u16,
+    https: bool,
+    request: &[u8],
+    up: &Upstream,
+    method: &str,
+    path: &str,
+    status: &str,
+    ts: u64,
+) {
+    let Some(source) = history_source_of(ctx, tool) else {
+        return;
+    };
+    if !incoming_request_edits(shared).tool_requests_in_history {
+        return;
+    }
+    // A dropped connection reads as an empty response on plain HTTP: the
+    // row then has no response, as a proxied exchange would.
+    let resp = up.resp.as_deref().filter(|r| !r.is_empty());
+    let mut e = HistEntry {
+        id: shared.ids.next_id.fetch_add(1, Ordering::SeqCst),
+        ts,
+        method: if method.is_empty() {
+            "?".into()
+        } else {
+            method.to_string()
+        },
+        host: host.to_string(),
+        port,
+        https,
+        path: path.to_string(),
+        status: status.to_string(),
+        resp_len: resp.map_or(0, <[u8]>::len),
+        req_raw: request.to_vec().into(),
+        resp_raw: resp.map(|r| r.to_vec().into()),
+        timing: up.timing,
+        source,
+        // F-26 (#1317): a history item has its identity from capture.
+        #[cfg(feature = "f26")]
+        item_uuid: Some(webprobe_support::ids::new_item_uuid()),
+        ..Default::default()
+    };
+    let derived = derive_history_fields(&e);
+    e.params = derived.0;
+    e.extension = derived.1;
+    e.title = derived.2;
+    e.cookies = derived.3;
+    shared.history.push(e);
+    // As `push_history`: a front end that shows no traffic is not redrawn
+    // for every exchange (#1692).
+    if !shared.wakeup.traffic_unseen.load(Ordering::Relaxed) {
+        shared.wake();
+    }
 }

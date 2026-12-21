@@ -57,6 +57,15 @@ Two things to know:
   `location` and `excerpt`; the answer also says how many items were
   `searched` and whether it was `truncated` at the limit. An invalid
   regular expression or an unknown tool name is an error.
+- **History rows have a source.** HTTP history holds the proxied exchanges
+  and, while "Add scanner and crawler requests to HTTP history" is on (see
+  below), the requests the Scanner and its crawl sent. `history_rows` gives
+  each row's `source` (`proxy`, `scanner` or `crawler`), a `history_search`
+  hit from HTTP history carries it too (null for a hit from another tool),
+  and `history_list` ends a row that is not the proxy's with it, as
+  `[scanner]`. All three take an optional `source` argument that keeps one
+  source's rows; without it every row is listed. An unknown source name is
+  an error.
 - **A target on a port other than 80 or 443 needs `scope_add_urls`.** The
   sending tools reach such a port only through a scope rule that names it,
   and a plain-text rule from `scope_add` does not. The sending tools also
@@ -746,6 +755,28 @@ limits new connections, set it:
 On a one-URL scan of a local target it cut 435 connections to 40, with the
 same issues.
 
+## Scanner and crawler requests in HTTP history
+
+The requests the Scanner and its crawl send are listed in HTTP history as
+well as in the Logger, each with its source (`scanner` or `crawler`; a
+proxied exchange is `proxy`). The setting is on by default and is saved
+with the project; a project saved before it existed opens with it on. To
+change it:
+- desktop: Settings, Proxy, Miscellaneous, "Add scanner and crawler requests to HTTP history"
+- `webprobe-headless proxy|scan ... --scanner-history on|off` (without the
+  option the opened project's setting applies; the setting the run used is
+  saved with `--project`)
+- `settings_set` with `scanner_history` (`settings_get` reports it)
+
+What stays as it was: these rows are not crawled or audited again, no
+passive check runs on them, they add nothing to the site map, reports or an
+extension's proxy history, and the Logger lists each request once.
+`webprobe-headless proxy` prints proxied exchanges only. The response of
+such a row is kept as the tool received it (not unpacked). A scan sends far
+more requests than browsing does, so history and the project file grow with
+it; turn the setting off for a long scan whose requests you do not need to
+keep.
+
 ## Not covered yet
 
 `logger_rows` reads the tool traffic a window-less instance keeps (the last
@@ -793,10 +824,10 @@ optional `delay_ms` between them).
 | `get_worker_output` | The last result a worker wrote for one intent. |
 | `graph_overview` | The whole task situation: goals and states, open/running/done intents, recent facts and findings. |
 | `history_annotate` | Set or clear the comment and highlight of one proxy history item. |
-| `history_list` | Proxy history rows in task scope, newest first, metadata only. |
+| `history_list` | HTTP history rows in task scope, newest first, metadata only; each row ends with its source when that is not the proxy. source keeps one source's rows (proxy, scanner or crawler). |
 | `history_read` | One proxy history item in full and unredacted: the request and the response as text, or as base64 with base64 true. max_bytes bounds each. |
-| `history_rows` | Proxy history as JSON, newest first, whatever the call's origins: id, time, method, host, port, path, status, sizes, comment and highlight. q keeps rows whose host or path contains it. |
-| `history_search` | Search request and response text across proxy history in task scope. |
+| `history_rows` | HTTP history as JSON, newest first, whatever the call's origins: id, time, method, host, port, path, status, sizes, comment, highlight and source (proxy, scanner or crawler). q keeps rows whose host or path contains it; source keeps one tool's rows. |
+| `history_search` | Search request and response text across proxy history in task scope. source keeps the HTTP history rows of one source (proxy, scanner or crawler). |
 | `identify_technologies` | Technology fingerprinting (Wappalyzer style) from an origin's captured responses or fetched URLs. |
 | `intercept_list` | Held intercept items: id, host, port, kind, method, URL and size. |
 | `intercept_release` | Forward or drop held items. With id, one item (optionally with an edited message); without id, all held items. |
@@ -847,8 +878,8 @@ optional `delay_ms` between them).
 | `sequencer_analyze` | Sequencer's analysis of a list of tokens: count, unique tokens, entropy per character, effective alphabet, chi-square and numeric statistics. |
 | `set_constraints` | Record an operation constraint (allow or deny). |
 | `set_goals` | Add goals the task must reach. |
-| `settings_get` | Current scan speed, accuracy, extra checks, concurrency, proxy port and interception state. |
-| `settings_set` | Set scan speed (0-2), accuracy (0-2), extra checks and concurrency. |
+| `settings_get` | Current scan speed, accuracy, extra checks, concurrency, whether scanner and crawler requests are listed in HTTP history, proxy port and interception state. |
+| `settings_set` | Set scan speed (0-2), accuracy (0-2), extra checks, concurrency, and whether scanner and crawler requests are listed in HTTP history (`scanner_history`). |
 | `sitemap` | Unique host and path entries seen in proxy history. |
 | `target_scope_list` | The Target scope: the simple rules (scope_add, scope_remove), the advanced rules (scope_add_urls) and which of the two lists decides. |
 | `task_engine` | Read the task execution engine's state, or pause or resume every scan task at once. |
