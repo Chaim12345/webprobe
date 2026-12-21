@@ -186,11 +186,22 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
     if let Some(section) = section {
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Asked first (#1700): one click must not undo a page of
+                // settings.
+                let confirm_id = egui::Id::unique("confirm_restore_page_defaults");
                 if ui
                     .small_button("Restore defaults")
                     .on_hover_text("Put the settings on this page back to their defaults")
                     .clicked()
                 {
+                    crate::confirm::open(ui.ctx(), confirm_id);
+                }
+                if crate::confirm::show(ui.ctx(), confirm_id, || crate::confirm::Confirm {
+                    title: "Restore defaults".to_string(),
+                    question: "Put the settings on this page back to their defaults?".to_string(),
+                    detail: "The settings on the other pages stay as they are.".to_string(),
+                    action: "Restore".to_string(),
+                }) {
                     // #698 c: never drop an unrecoverable key silently.
                     match crate::project_io::reset_keeping_client_keys(app, |app| {
                         snapshot(app).and_then(|current| {
@@ -221,6 +232,7 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
             });
         });
     }
+    restore_all_confirmation(app, ui.ctx());
     match pane {
         SettingsPane::Appearance => crate::tools::appearance_options(ui),
         SettingsPane::Hotkeys => crate::shortcuts::settings_panel(app, ui),
@@ -491,6 +503,27 @@ fn manage_menu(app: &mut App, ui: &mut Ui) {
     }
     ui.separator();
     if ui.button("Restore defaults").clicked() {
+        crate::confirm::open(ui.ctx(), restore_all_id());
+        ui.close();
+    }
+    ui.data_mut(|d| d.insert_temp(path_id, path));
+}
+
+fn restore_all_id() -> egui::Id {
+    egui::Id::unique("confirm_restore_all_defaults")
+}
+
+/// The question behind Manage settings > Restore defaults (#1700), asked
+/// from the dialog itself: the menu that opened it has closed by then.
+fn restore_all_confirmation(app: &mut App, ctx: &egui::Context) {
+    use crate::feedback::{Level, toast};
+    if crate::confirm::show(ctx, restore_all_id(), || crate::confirm::Confirm {
+        title: "Restore defaults".to_string(),
+        question: "Put every setting back to its default?".to_string(),
+        detail: "Project and user settings on all pages are reset. History and issues are kept."
+            .to_string(),
+        action: "Restore".to_string(),
+    }) {
         match crate::project_io::reset_keeping_client_keys(app, |app| {
             snapshot(app)
                 .and_then(|current| install(app, &crate::project::with_default_settings(&current)))
@@ -508,9 +541,7 @@ fn manage_menu(app: &mut App, ui: &mut Ui) {
             }
             Err(e) => toast(Level::Error, format!("Could not restore defaults: {e}")),
         }
-        ui.close();
     }
-    ui.data_mut(|d| d.insert_temp(path_id, path));
 }
 
 /// Burp's scan configuration: insertion point types and the audit checks.
