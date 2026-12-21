@@ -46,9 +46,12 @@ project; it is left out of the settings JSON while it is empty.
 - Uses HTTP/1.1. There is no ALPN, so no HTTP/2.
 - Does not check the server's certificate. With "Verify upstream server
   certificates" on, a request to a legacy host is refused.
-- Applies to HTTP requests from the proxy, Repeater, Intruder and the
-  scanner. WebSockets, HTTP/2 and Repeater's send-in-parallel groups to a
-  legacy host still use the usual connector.
+- Applies to HTTP requests from the proxy, Repeater (send-in-parallel
+  groups included), Intruder and the scanner.
+- A WebSocket to a legacy host is not opened: the proxy answers 502 with
+  `X-WebProbe-Error: legacy-tls-websocket` and the event log says why.
+  Repeater's own WebSocket connections to a legacy host still use the
+  usual connector.
 
 Hosts that are not listed are not affected: they use the usual connector
 with its usual checks.

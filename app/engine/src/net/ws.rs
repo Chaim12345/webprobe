@@ -1210,6 +1210,17 @@ pub fn handle_tls_websocket<C: ProxyIo>(
         shared.log(&why);
         return;
     }
+    if super::legacy_tls::wanted(shared, &up_host) {
+        // #1709: the legacy connector carries HTTP requests only. Say so
+        // instead of failing a handshake the usual connector cannot make.
+        shared.log(&format!(
+            "TLS WebSocket to {up_host} not opened: it is a legacy TLS host, and WebSockets to legacy TLS hosts are not supported"
+        ));
+        let _ = client.write_all(
+            b"HTTP/1.1 502 Bad Gateway\r\nX-WebProbe-Error: legacy-tls-websocket\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        return;
+    }
     let config = shared.upstream_for(&up_host);
     let upstream_tcp =
         match webprobe_upstream::upstream::connect_tls_target(&config, &up_host, up_port) {
