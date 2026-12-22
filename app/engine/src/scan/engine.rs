@@ -1479,6 +1479,14 @@ fn crawl_run(
                 ),
             }
         } else if !audit_only {
+            // Live progress (D-05): say what the static pass found and that
+            // the browser pass has begun, so a long crawl is not silent.
+            shared.event(
+                Level::Info,
+                "crawl.static.finished",
+                "Static crawl of a start URL finished; browser crawl started",
+                &[Field::Count("items", items.len() as u64)],
+            );
             let crawled = prefetched
                 .remove(url.as_str())
                 .unwrap_or_else(|| crate::crawl::browser_crawl(shared, url));
@@ -1543,6 +1551,15 @@ fn crawl_run(
             }
             continue;
         }
+        // Live site map (D-05): a crawl-and-audit run lists each start
+        // URL's items when its crawl ends, not when the whole crawl has.
+        shared.add_crawl_items(items.iter().cloned());
+        shared.event(
+            Level::Info,
+            "crawl.start_url.finished",
+            "Crawl of a start URL finished",
+            &[Field::Count("items", items.len() as u64)],
+        );
         pending.extend(items);
         if shared.scan.run().stop.load(Ordering::SeqCst) {
             return;
@@ -1559,6 +1576,7 @@ fn crawl_run(
         if crawl_only {
             shared.add_crawl_items(found);
         } else {
+            shared.add_crawl_items(found.iter().cloned());
             pending.extend(found);
         }
         if shared.scan.run().stop.load(Ordering::SeqCst) {
@@ -1573,12 +1591,13 @@ fn crawl_run(
             .discover_params
     {
         let found = guessed_param_items(shared, &pending, &mut audited);
+        shared.add_crawl_items(found.iter().cloned());
         pending.extend(found);
         if shared.scan.run().stop.load(Ordering::SeqCst) {
             return;
         }
     }
-    if !crawl_only && !audit_items(shared, pending, collect_gen) {
+    if !crawl_only && !audit_items(shared, pending, collect_gen, true) {
         return;
     }
     shared.event(
@@ -1846,14 +1865,23 @@ fn out_of_time(shared: &Shared) -> bool {
     up
 }
 
-fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>, collect_gen: u64) -> bool {
+/// `listed`: the caller already put `items` on the site map as its crawl
+/// found them (the live site map of a crawl-and-audit run).
+fn audit_items(
+    shared: &Arc<Shared>,
+    items: Vec<HistEntry>,
+    collect_gen: u64,
+    listed: bool,
+) -> bool {
     shared.event(
         Level::Info,
         "crawl.finished",
         "Crawl finished",
         &[Field::Count("items", items.len() as u64)],
     );
-    shared.add_crawl_items(items.iter().cloned());
+    if !listed {
+        shared.add_crawl_items(items.iter().cloned());
+    }
     if let Some(step) = post_scan() {
         step(shared, &items);
     }
@@ -2039,7 +2067,7 @@ pub fn audit_requests(shared: &Arc<Shared>, items: Vec<HistEntry>) {
         .audit_timeouts
         .enter();
     let _wanted = OobWanted::new(shared);
-    audit_items(shared, items, 0);
+    audit_items(shared, items, 0, false);
 }
 
 #[cfg(test)]
@@ -2157,7 +2185,7 @@ mod g11_tests {
             params: true,
             ..Default::default()
         };
-        assert!(!audit_items(&shared, vec![item], 0), "the run stops");
+        assert!(!audit_items(&shared, vec![item], 0, false), "the run stops");
         assert!(
             shared
                 .events
