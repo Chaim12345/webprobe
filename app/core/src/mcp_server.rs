@@ -88,6 +88,7 @@ pub fn annotations(name: &str) -> Value {
         "collection_authz",
         "collection_fuzz",
         "authz_run",
+        "fast_send_start",
         "graphql_operations",
         "graphql_build_request",
         "scan_start",
@@ -144,6 +145,7 @@ pub fn annotations(name: &str) -> Value {
     // The JWT tools only compute: nothing is stored or sent.
     const READ_NAMES: &[&str] = &[
         "collection_run_results",
+        "fast_send_results",
         "jwt_decode",
         "jwt_sign",
         "jwt_attack",

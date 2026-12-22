@@ -182,9 +182,13 @@ responses, over reused or pipelined connections, and runs gated race-condition a
   `parallel_last_byte_synchronizes_twenty_senders`,
   `parallel_single_packet_one_connection_all_at_once`); keyword fuzzing
   (`engine/src/fuzz.rs`, headless and agent).
-- **Missing:** a script that queues requests and reacts to responses, pipelining, and a gated
-  burst of generated payloads (group send takes tabs written by hand). Intruder's throughput was
-  not measured here.
+- **Added for NX-18 and NX-19:** Intruder > High-rate attack, `webprobe-headless fast` and the
+  `fast_send_*` tools (`engine/src/fast_send/`): a word list or payload sets over reused
+  connections, HTTP/1.1 pipelining, gates over HTTP/1 and HTTP/2, and WebAssembly scripts
+  (`wasmext/src/attack.rs`). Tests in `engine/src/fast_send/tests.rs` and
+  `core/src/fast_script/tests.rs`.
+- **Limits:** scripts are WebAssembly text or modules, not Python; at most 500 requests a second;
+  an HTTP/2 gate holds up to 30 requests. Throughput was not measured.
 
 ### 10. HTTP Request Smuggler: partly
 

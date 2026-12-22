@@ -17,6 +17,8 @@
 pub mod manifest;
 
 #[cfg(feature = "runtime")]
+pub mod attack;
+#[cfg(feature = "runtime")]
 pub mod engine;
 #[cfg(feature = "runtime")]
 pub mod host;
