@@ -89,9 +89,11 @@ pub fn record_menu(ui: &mut Ui, has_request: bool, has_response: bool) -> Option
     let mut out = None;
     ui.menu_button(RichText::new("Record an issue").size(13.0), |ui| {
         ui.set_min_width(220.0);
+        // Burp 2026.11.3's wording (qa/ui-gap-2026-12-22); 2026.7.3 had
+        // "Create an issue" and "Add to manually created issue".
         for (label, pick) in [
-            ("Create an issue", Pick::Create),
-            ("Add to manually created issue", Pick::AddTo),
+            ("Create a new issue", Pick::Create),
+            ("Add to existing issue", Pick::AddTo),
         ] {
             if ui
                 .add(

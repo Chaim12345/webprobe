@@ -1168,9 +1168,16 @@ fn proxy_history_with_browser_launcher(
                     }
                     None => {}
                 }
-                if menu_action(ui, "Request in browser") {
-                    pending_menu = Some((e.clone(), "req_browser"));
-                }
+                // Burp's submenu: the browser's own cookies, or the cookies
+                // the item was sent with.
+                ui.menu_button(RichText::new("Request in browser").size(13.0), |ui| {
+                    if menu_action(ui, "In original session") {
+                        pending_menu = Some((e.clone(), "req_browser_original"));
+                    }
+                    if menu_action(ui, "In current session") {
+                        pending_menu = Some((e.clone(), "req_browser"));
+                    }
+                });
                 if menu_action(ui, "Send to WebProbe AI") {
                     pending_menu = Some((e.clone(), "ai"));
                 }
@@ -1412,6 +1419,12 @@ fn proxy_history_with_browser_launcher(
                 app.hist.browser_url = Some((
                     "Request in browser".into(),
                     format!("http://webprobe/repeat/{}", e.id),
+                ))
+            }
+            "req_browser_original" => {
+                app.hist.browser_url = Some((
+                    "Request in browser (original session)".into(),
+                    format!("http://webprobe/repeat/{}?session=original", e.id),
                 ))
             }
             "issue_create" | "issue_add" => {

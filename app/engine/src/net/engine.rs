@@ -1340,8 +1340,12 @@ pub fn upstream_and_deliver<S: ProxyIo>(
         ));
         return true;
     }
+    // "Request in browser > In original session": the browser's repeat of a
+    // stored item goes out with that item's cookies.
+    let repeated = apply_repeat_session(shared, &req, &host, port, use_tls);
+    let req_in: &[u8] = repeated.as_deref().unwrap_or(&req);
     // Session rules run before match-and-replace, matching Burp's handling chain.
-    let req_session = match apply_session_rules(shared, &req, default_port) {
+    let req_session = match apply_session_rules(shared, req_in, default_port) {
         Ok(request) => request,
         Err(error) => {
             shared.log(&error);
