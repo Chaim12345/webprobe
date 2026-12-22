@@ -19,9 +19,14 @@ DIRS = {
 }
 # ...or its file name matches one of these.
 FILES = ["session-*.json", "conversation-*.txt", "opencode.json", "webprobe-ca.pem"]
+# Tracked on purpose: cargo-nextest reads its repository configuration only
+# from <workspace>/.config/nextest.toml, and CI's test steps depend on it.
+ALLOWED = {"app/.config/nextest.toml"}
 
 
 def stray(path: str) -> bool:
+    if path in ALLOWED:
+        return False
     parts = path.split("/")
     if any(p in DIRS for p in parts[:-1]):
         return True
@@ -37,7 +42,9 @@ def self_test() -> int:
     good = [
         "app/src/sessions_ui.rs", "docs/session-handling.md", "app/session/src/lib.rs",
         "qa/config/session.json", ".github/workflows/ci.yml", ".gitignore",
+        "app/.config/nextest.toml",
     ]
+    bad.append("app/.config/hakari.toml")
     wrong = [p for p in bad if not stray(p)] + [p for p in good if stray(p)]
     for p in wrong:
         print(f"self-test: wrong answer for {p}")
