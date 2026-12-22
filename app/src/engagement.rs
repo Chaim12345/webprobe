@@ -707,9 +707,34 @@ pub fn folder_id(origin: &str, path: &str) -> egui::Id {
     egui::Id::unique(("site", origin, path))
 }
 
+fn pending_open_id() -> egui::Id {
+    egui::Id::unique("site_map_folders_to_open")
+}
+
+fn folders_below(
+    origin: &str,
+    path: &str,
+    node: &MapNode,
+    requested_only: bool,
+    out: &mut Vec<egui::Id>,
+) {
+    if node.children.is_empty() || requested_only && !node.children.values().any(|c| c.requested) {
+        return;
+    }
+    out.push(folder_id(origin, path));
+    for (name, child) in &node.children {
+        folders_below(origin, &format!("{path}{name}"), child, requested_only, out);
+    }
+}
+
 /// Target > Site map > "Expand branch": open the folder `node` (at `path` of
 /// `origin`) and every folder below it. With `requested_only` ("Expand
 /// requested items") only the folders that lead to a requested item.
+///
+/// The folders open at the start of the next frame
+/// ([`open_expanded_folders`]): the menu is drawn inside the header of the
+/// folder it belongs to, and that header writes its own (closed) state back
+/// when it has finished drawing, after anything the menu stored.
 pub fn expand_folders(
     ctx: &egui::Context,
     origin: &str,
@@ -717,17 +742,23 @@ pub fn expand_folders(
     node: &MapNode,
     requested_only: bool,
 ) {
-    if node.children.is_empty() || requested_only && !node.children.values().any(|c| c.requested) {
-        return;
+    let mut ids = Vec::new();
+    folders_below(origin, path, node, requested_only, &mut ids);
+    if !ids.is_empty() {
+        ctx.data_mut(|d| d.insert_temp(pending_open_id(), ids));
+        ctx.request_repaint();
     }
-    let id = folder_id(origin, path);
-    let mut state =
-        egui::collapsing_header::CollapsingState::load_with_default_open(ctx, id, false);
-    state.set_open(true);
-    state.store(ctx);
-    for (name, child) in &node.children {
-        let below = format!("{path}{name}");
-        expand_folders(ctx, origin, &below, child, requested_only);
+}
+
+/// Open the folders an expand command asked for. Called before the tree is
+/// drawn.
+pub fn open_expanded_folders(ctx: &egui::Context) {
+    let ids: Option<Vec<egui::Id>> = ctx.data_mut(|d| d.remove_temp(pending_open_id()));
+    for id in ids.unwrap_or_default() {
+        let mut state =
+            egui::collapsing_header::CollapsingState::load_with_default_open(ctx, id, false);
+        state.set_open(true);
+        state.store(ctx);
     }
 }
 
@@ -741,6 +772,9 @@ pub fn site_map_menu(
     branch: &str,
     folder: Option<&MapNode>,
 ) {
+    // The tree's own path of the node ("" for the host): what its open
+    // state is kept under (`folder_id`).
+    let tree_path = branch;
     let branch = if branch.is_empty() { "/" } else { branch };
     let whole_host = branch == "/";
     let location = format!("{origin}{branch}");
@@ -770,7 +804,7 @@ pub fn site_map_menu(
         for (label, requested_only) in [("Expand branch", false), ("Expand requested items", true)]
         {
             if ui.button(label).clicked() {
-                expand_folders(ui.ctx(), origin, branch, node, requested_only);
+                expand_folders(ui.ctx(), origin, tree_path, node, requested_only);
                 ui.close();
             }
         }

@@ -2263,8 +2263,7 @@ mod tests {
         assert!(text.contains("\r\nX-Montoya-Demo: 1\r\n"), "{text}");
     }
 
-    const NO_LEGACY_JAR: &str =
-        "no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR)";
+    const NO_LEGACY_JAR: &str = "no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR)";
 
     /// The line a test prints when it leaves early for want of `what`. With
     /// Java required (CI-4: the CI jobs that own these tests set
@@ -2305,7 +2304,9 @@ mod tests {
         assert_eq!(skip_line(false, "no JDK"), "skipping: no JDK");
         let failed =
             std::panic::catch_unwind(|| skip_line(true, "no JDK")).expect_err("required: fails");
-        let text = failed.downcast_ref::<String>().expect("a formatted message");
+        let text = failed
+            .downcast_ref::<String>()
+            .expect("a formatted message");
         assert!(
             text.contains("WEBPROBE_REQUIRE_JAVA") && text.ends_with("cannot run: no JDK"),
             "{text}"
@@ -5612,7 +5613,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let frame = |file: &str| serde_json::json!({"file": file, "path": [], "kind": "String", "key": "k", "value": "v"});
         for bad in ["../x.json", "a/b.json", ".hidden.json", "x.txt", ""] {
-            assert!(apply_prefs_delta(&dir, "put", &frame(bad)).is_err(), "{bad}");
+            assert!(
+                apply_prefs_delta(&dir, "put", &frame(bad)).is_err(),
+                "{bad}"
+            );
         }
         apply_prefs_delta(&dir, "put", &frame("My Ext.json")).unwrap();
         apply_prefs_delta(&dir, "delete", &frame("My Ext.json")).unwrap();
@@ -7010,9 +7014,7 @@ mod tests {
             apply_persist_delta(&mut data, "list", &frame);
             data.as_ref().unwrap()["ChildObject"]["c"]["IntegerList"]["n"].clone()
         };
-        let splice = |at: u64, remove: u64, values: serde_json::Value| {
-            serde_json::json!({"op": "splice", "at": at, "remove": remove, "values": values})
-        };
+        let splice = |at: u64, remove: u64, values: serde_json::Value| serde_json::json!({"op": "splice", "at": at, "remove": remove, "values": values});
         let json = |v: &[i64]| serde_json::json!(v);
         assert_eq!(edit(splice(3, 0, json(&[4, 5]))), json(&[1, 2, 3, 4, 5]));
         assert_eq!(edit(splice(0, 0, json(&[0]))), json(&[0, 1, 2, 3, 4, 5]));
@@ -7085,7 +7087,10 @@ mod tests {
             child["StringList"]["names"],
             serde_json::json!(["a", "b", "c", "unload"])
         );
-        assert_eq!(unloaded["StringList"]["alias"], child["StringList"]["names"]);
+        assert_eq!(
+            unloaded["StringList"]["alias"],
+            child["StringList"]["names"]
+        );
         // The sequence's end state, spot-checked.
         assert_eq!(snapshot["String"]["name"], "second");
         assert!(snapshot["String"].get("gone").is_none());
@@ -7103,7 +7108,10 @@ mod tests {
             child["StringList"]["names"],
             serde_json::json!(["a", "b", "c"])
         );
-        assert_eq!(snapshot["StringList"]["alias"], child["StringList"]["names"]);
+        assert_eq!(
+            snapshot["StringList"]["alias"],
+            child["StringList"]["names"]
+        );
         assert_eq!(snapshot["StringList"]["cleared"], serde_json::json!(["z"]));
         assert_eq!(
             snapshot["IntegerList"]["ports"],

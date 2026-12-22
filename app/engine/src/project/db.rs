@@ -293,7 +293,11 @@ impl BodyReader<'_> {
                     .map_err(|_| damaged("it does not decompress"))?;
                 out
             }
-            _ => return Err(damaged("it is compressed in a way this build does not know")),
+            _ => {
+                return Err(damaged(
+                    "it is compressed in a way this build does not know",
+                ));
+            }
         };
         if bytes.len() as u64 != raw_len {
             return Err(damaged("its length does not match"));

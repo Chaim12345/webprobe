@@ -4678,13 +4678,16 @@ fn site_map_expand_commands_open_the_tree() {
         );
         assert!(has_text(&menu, "Expand branch"), "{menu:?}");
         assert!(has_text(&menu, "Expand requested items"), "{menu:?}");
-        let texts = click_text(
+        click_text(
             &ctx,
             &mut app,
             target::target,
             command,
             egui::PointerButton::Primary,
         );
+        // The command opens the folders; the frame after it draws them.
+        painted_frame(&ctx, Vec::new(), &mut app, target::target);
+        let texts = painted_frame(&ctx, Vec::new(), &mut app, target::target);
         for want in [folder("a/"), folder("b/"), file("page"), folder("x/")] {
             assert!(has_text(&texts, &want), "{command}: {want:?}: {texts:?}");
         }

@@ -412,13 +412,19 @@ fn config_step(app: &mut App, ui: &mut Ui) {
     }
     ui.add_space(6.0);
     // New scan's picker, on this task's own selection.
-    std::mem::swap(&mut app.dash.scan_lib.launch, &mut app.dash.new_live.configs);
+    std::mem::swap(
+        &mut app.dash.scan_lib.launch,
+        &mut app.dash.new_live.configs,
+    );
     crate::scan_library_ui::picker(
         app,
         ui,
         "Configurations are applied in order onto the current scan settings; where two set the same setting, the later one wins. The result belongs to this task; Settings > Scanner stays as it is.",
     );
-    std::mem::swap(&mut app.dash.scan_lib.launch, &mut app.dash.new_live.configs);
+    std::mem::swap(
+        &mut app.dash.scan_lib.launch,
+        &mut app.dash.new_live.configs,
+    );
 }
 
 /// A live passive crawl's settings (Burp's `crawler.live_passive_crawl`):
@@ -596,7 +602,11 @@ fn new_pool_fields(ui: &mut Ui, pool: &mut NewPool) {
     ui.add_enabled_ui(o.throttle_interval_enabled, |ui| {
         ui.horizontal(|ui| {
             ui.radio_value(&mut o.throttle_random_enabled, false, "Fixed");
-            ui.radio_value(&mut o.throttle_random_enabled, true, "With random variations");
+            ui.radio_value(
+                &mut o.throttle_random_enabled,
+                true,
+                "With random variations",
+            );
         });
     });
     ui.checkbox(&mut o.auto_backoff, "Automatic throttling");

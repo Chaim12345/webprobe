@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 use webprobe_support::util;
 
 use crate::api_client::{
-    self, Auth, Collection, EnvVariable, Environment, Folder, Item, ProjectApiClient,
-    SavedRequest, add_collection, export_postman, import_openapi, import_postman,
+    self, Auth, Collection, EnvVariable, Environment, Folder, Item, ProjectApiClient, SavedRequest,
+    add_collection, export_postman, import_openapi, import_postman,
 };
 use crate::api_workbench::{Vars, unresolved};
 
@@ -159,11 +159,7 @@ fn collection<'a>(section: &'a ProjectApiClient, id: &str) -> Result<&'a Collect
 }
 
 /// A request and the folders above it, outermost first.
-fn find<'a>(
-    items: &'a [Item],
-    id: &str,
-    above: &mut Vec<&'a Folder>,
-) -> Option<&'a SavedRequest> {
+fn find<'a>(items: &'a [Item], id: &str, above: &mut Vec<&'a Folder>) -> Option<&'a SavedRequest> {
     for item in items {
         match item {
             Item::Request(r) if r.id == id => return Some(r),
@@ -182,13 +178,15 @@ fn find<'a>(
 
 /// Folders and requests under `items`, at any depth.
 fn counts(items: &[Item]) -> (usize, usize) {
-    items.iter().fold((0, 0), |(folders, requests), item| match item {
-        Item::Request(_) => (folders, requests + 1),
-        Item::Folder(f) => {
-            let (inner_folders, inner_requests) = counts(&f.items);
-            (folders + 1 + inner_folders, requests + inner_requests)
-        }
-    })
+    items
+        .iter()
+        .fold((0, 0), |(folders, requests), item| match item {
+            Item::Request(_) => (folders, requests + 1),
+            Item::Folder(f) => {
+                let (inner_folders, inner_requests) = counts(&f.items);
+                (folders + 1 + inner_folders, requests + inner_requests)
+            }
+        })
 }
 
 fn list(section: &ProjectApiClient) -> String {
@@ -329,9 +327,8 @@ fn request_get(section: &ProjectApiClient, args: &Value) -> ToolReply {
         }
     }
     let env = active(section);
-    let secret_name = |name: &str| {
-        env.is_some_and(|e| e.variables.iter().any(|v| v.secret && v.name == name))
-    };
+    let secret_name =
+        |name: &str| env.is_some_and(|e| e.variables.iter().any(|v| v.secret && v.name == name));
     let in_force: Vec<Value> = variables(c, env)
         .0
         .iter()
@@ -483,9 +480,7 @@ fn prepare(section: &ProjectApiClient, args: &Value) -> Result<Prepared, ToolErr
             Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
         })
         .map_err(|e| ToolError(e.to_string()))?;
-    let (https, host, port) = r
-        .destination(&vars)
-        .map_err(|e| ToolError(e.to_string()))?;
+    let (https, host, port) = r.destination(&vars).map_err(|e| ToolError(e.to_string()))?;
     let missing = unresolved(&String::from_utf8_lossy(&raw), &vars);
     Ok(Prepared {
         https,

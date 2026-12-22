@@ -252,9 +252,7 @@ fn an_imported_operation_is_the_expected_bytes() {
     let c = import_openapi(SWAGGER2).unwrap();
     assert_eq!(
         wire(&c, "getItem", &[("hk", FIXTURE_SECRET)]),
-        format!(
-            "GET /v2/items/7 HTTP/1.1\r\nHost: h.test\r\nX-Key: {FIXTURE_SECRET}\r\n\r\n"
-        )
+        format!("GET /v2/items/7 HTTP/1.1\r\nHost: h.test\r\nX-Key: {FIXTURE_SECRET}\r\n\r\n")
     );
 }
 

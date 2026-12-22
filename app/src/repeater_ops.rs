@@ -5025,7 +5025,7 @@ mod tests {
             entry("POST /2 HTTP/1.1\r\n\r\n\u{fffd}", Some(vec![0xff])),
         ]);
         assert!(dump.starts_with(b"===== 1 of 2 =====\r\nGET /1 "));
-        assert!(dump.windows(9).any(|w| w == b"\r\n\r\n\xff\r\n\r\nH"));
+        assert!(dump.windows(10).any(|w| w == b"\r\n\r\n\xff\r\n\r\nH"));
     }
 
     fn labels(entries: &[MenuEntry], prefix: &str, out: &mut Vec<String>) {

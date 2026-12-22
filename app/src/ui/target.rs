@@ -2524,6 +2524,8 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                         }
                         return;
                     }
+                    // "Expand branch" from the node menu, asked for last frame.
+                    crate::engagement::open_expanded_folders(ui.ctx());
                     // Recursive tree painter; its arguments are the path down the tree.
                     #[expect(clippy::too_many_arguments, reason = "the parameters are one call's inputs; a struct would only move the list to the call sites")]
                     fn draw(ui: &mut Ui, app: &mut App, scope_set: bool, origin: &str, prefix: &str, name: &str, node: &crate::site_map::MapNode, depth: usize) {

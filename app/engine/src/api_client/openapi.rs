@@ -161,12 +161,7 @@ fn media_example(doc: &Value, media: &Value) -> Option<Value> {
 }
 
 /// A text body from the definition's example, else a skeleton of its schema.
-fn raw_body(
-    doc: &Value,
-    content_type: &str,
-    given: Option<Value>,
-    schema: Option<&Value>,
-) -> Body {
+fn raw_body(doc: &Value, content_type: &str, given: Option<Value>, schema: Option<&Value>) -> Body {
     let content_type = if content_type == "*/*" {
         "application/json"
     } else {
@@ -230,9 +225,7 @@ fn multipart_body(doc: &Value, media: &Value) -> Body {
         .map(|(name, property)| {
             let property = deref(doc, property);
             let file = is_binary(doc, property)
-                || property
-                    .get("items")
-                    .is_some_and(|i| is_binary(doc, i));
+                || property.get("items").is_some_and(|i| is_binary(doc, i));
             let value = if file {
                 PartValue::File(String::new())
             } else {
@@ -260,10 +253,7 @@ fn multipart_body(doc: &Value, media: &Value) -> Body {
 }
 
 /// The first content type that is `wanted`, with its media object.
-fn pick<'a>(
-    content: &'a Map<String, Value>,
-    wanted: impl Fn(&str) -> bool,
-) -> Option<(&'a String, &'a Value)> {
+fn pick(content: &Map<String, Value>, wanted: impl Fn(&str) -> bool) -> Option<(&String, &Value)> {
     content.iter().find(|(ct, _)| wanted(ct))
 }
 
@@ -313,9 +303,7 @@ fn request_body(doc: &Value, op: &Value) -> Body {
 /// A Swagger 2 body, which is spelled as parameters.
 fn swagger_body(doc: &Value, op: &Value, params: &[&Value]) -> Body {
     let consumes: Vec<String> = list(op, "consumes")
-        .chain(
-            list(doc, "consumes").filter(|_| op.get("consumes").is_none()),
-        )
+        .chain(list(doc, "consumes").filter(|_| op.get("consumes").is_none()))
         .map(scalar)
         .collect();
     if let Some(body) = params.iter().find(|p| text(p, "in") == "body") {
@@ -608,7 +596,11 @@ pub fn import_openapi(document: &str) -> Result<Collection, ApiClientError> {
     let info = doc.get("info").unwrap_or(&Value::Null);
     let title = text(info, "title");
     Ok(Collection {
-        name: if title.is_empty() { "API".into() } else { title },
+        name: if title.is_empty() {
+            "API".into()
+        } else {
+            title
+        },
         description: text(info, "description"),
         variables,
         auth: security_auth(&doc, doc.get("security")),

@@ -204,7 +204,8 @@ mod tests {
                 let mut buf = [0u8; 8192];
                 let n = s.read(&mut buf).unwrap_or(0);
                 let head = String::from_utf8_lossy(&buf[..n]);
-                log.lock().push(head.lines().next().unwrap_or("").to_string());
+                log.lock()
+                    .push(head.lines().next().unwrap_or("").to_string());
                 let _ = s.write_all(
                     b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
                 );
@@ -298,7 +299,11 @@ mod tests {
         assert_eq!(live_tasks(&shared).queued(id), 1, "task paused");
         assert!(shared.tasks.lock().is_empty());
         proxied(&shared, 9, "/b");
-        assert_eq!(live_tasks(&shared).queued(id), 1, "a paused task takes nothing");
+        assert_eq!(
+            live_tasks(&shared).queued(id),
+            1,
+            "a paused task takes nothing"
+        );
     }
 
     #[test]
@@ -346,6 +351,9 @@ mod tests {
         assert!(outside_log.lock().is_empty());
         assert_eq!(live_tasks(&shared).cards()[0].audited, 1);
         assert_eq!(live_tasks(&shared).queued(id), 0);
-        assert!(shared.tasks.lock().is_empty(), "the batch is not listed after");
+        assert!(
+            shared.tasks.lock().is_empty(),
+            "the batch is not listed after"
+        );
     }
 }
