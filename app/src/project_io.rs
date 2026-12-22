@@ -736,6 +736,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         api_client: (*webprobe_core::api_client::current(&app.shared)).clone(),
         burp_origin: webprobe_core::burp_project::origin(&app.shared),
         jwt_keys: (*webprobe_core::jwt_keys::current(&app.shared)).clone(),
+        authz: (*webprobe_core::authz::current(&app.shared)).clone(),
         ..project::ProjectData::default()
     }
 }
@@ -1079,6 +1080,7 @@ pub(crate) fn apply_project_with(
         webprobe_core::api_client::replace(&app.shared, data.api_client.clone());
         webprobe_core::burp_project::set_origin(&app.shared, data.burp_origin.clone());
         webprobe_core::jwt_keys::replace(&app.shared, data.jwt_keys.clone());
+        webprobe_core::authz::replace(&app.shared, data.authz.clone());
         // Cross-response passive state belongs to the project it was built in.
         app.shared.passive().clear();
         // Montoya extensions get this project's extensionData().
@@ -1487,7 +1489,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         app.hist.proxy_sub = v.min(4);
     }
     if let Some(v) = l.target_sub {
-        app.target.sub = v.min(2);
+        app.target.sub = v.min(3);
     }
     if let Some(v) = l.target_view {
         app.target.view = v.min(1);

@@ -428,6 +428,20 @@ pub fn patch_header(raw: &[u8], name: &str, value: &str) -> Vec<u8> {
     out
 }
 
+/// Whether a request path belongs to the site map branch `branch`: a
+/// folder (ending in `/`, or the root) holds everything under it; an item
+/// holds itself and its query-string variants and sub-paths, not siblings
+/// that merely share a prefix (`/api` is not the branch of `/apiv2`).
+pub fn path_in_branch(path: &str, branch: &str) -> bool {
+    if branch.is_empty() || branch.ends_with('/') {
+        return path.starts_with(branch) || (branch.is_empty() && path.is_empty());
+    }
+    match path.strip_prefix(branch) {
+        Some(rest) => rest.is_empty() || rest.starts_with(['?', '/', '#']),
+        None => false,
+    }
+}
+
 /// Convert an absolute-form request URI (proxy form) to origin form before
 /// sending to an origin server (HTTP/1.1 spec §5.3.2).
 pub fn origin_form(raw: &[u8]) -> std::borrow::Cow<'_, [u8]> {

@@ -10,6 +10,7 @@ pub mod api_defs;
 pub mod api_workbench;
 pub mod audit_plan;
 pub mod body_convert;
+pub mod authz;
 pub mod burp_config;
 pub mod burp_items;
 mod burp_origin;

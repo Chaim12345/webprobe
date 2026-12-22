@@ -13,6 +13,7 @@
 //! network steps reuse `agent.send_one`, `intruder.attack` and
 //! `scanner.passive` under the task's `ScopeRules`.
 
+pub mod authz;
 pub mod catalog;
 pub mod collections;
 pub mod coordinator;

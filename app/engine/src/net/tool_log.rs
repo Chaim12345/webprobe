@@ -238,6 +238,10 @@ pub struct SendContext {
     /// tool's own (#1666): the Scanner's crawl sends as the Scanner and is
     /// listed as the Crawler. Set on an explicit context only.
     pub(crate) history_source: Option<webprobe_support::hist::HistSource>,
+    /// Send the request as written: no credential of WebProbe's own is
+    /// added to it. The authorization matrix compares who is let in, so
+    /// what goes out must be exactly who it says.
+    pub(crate) as_written: bool,
 }
 
 impl SendContext {
@@ -256,7 +260,18 @@ impl SendContext {
             task_timeouts: super::task_timeouts(),
             read_streams: false,
             history_source: None,
+            as_written: false,
         }
+    }
+
+    /// This context sending each request as written: under no tool, so that
+    /// the cookie jar, session handling rules and extensions leave it alone,
+    /// and without platform authentication.
+    pub fn as_written(mut self) -> Self {
+        self.tool = None;
+        self.extension_send = false;
+        self.as_written = true;
+        self
     }
 
     /// This context with its sends listed in HTTP history as `source`'s

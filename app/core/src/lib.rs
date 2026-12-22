@@ -20,6 +20,7 @@ pub use webprobe_engine::api_client;
 pub use webprobe_engine::api_defs;
 pub use webprobe_engine::api_workbench;
 pub use webprobe_engine::audit_plan;
+pub use webprobe_engine::authz;
 #[cfg(feature = "agent")]
 pub mod mcp_server;
 #[cfg(feature = "agent")]
