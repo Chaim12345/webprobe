@@ -487,6 +487,38 @@ Left out: a request without a response, a path with a `;` (Burp hashes it
 without session identifiers) or a `#`, and the whole site map when an index has
 another hash version than 3.
 
+**An issue.** The record of section 3 with the fields 0 to 17 in order: 0 a random
+positive long, 1 service, 2 path without the query (bytes), 3 the same as a
+string, 4 and 5 null, 6 and 7 severity and confidence, 8 the user's severity (-1
+for a false positive, else 0), 9 and 10 zero, 11 byte 0, 12 plain list of
+evidence, 13 and 14 null, 15 type, 16 texts, 17 false (C). The texts are a hash
+set with numbers as keys (no field 4) of 32 buckets.
+
+* A type Burp defines (WebProbe's table and Burp's have the same 183): field 15
+  is that type, and the texts hold only 0x26, the detail, and 0x27. Burp takes
+  the name and background from the type. For an issue of its own it fills 0x26
+  and 0x27 itself when they are first shown, and reads them from there afterwards,
+  so a detail written there is shown in place of Burp's (I).
+* Any other: field 15 is 0x08000000 and the texts also hold 0x0f, the name (C).
+
+Evidence is a record of variant 1 `{32: null, 33: message}`, the message `{0:
+service, 1: URL, 2: request, 3: response, 4 and 5: empty plain lists (highlight
+marks), 6: short status, 7: int response length, 8: long time, 9: false, 10:
+null, 11: byte protocol, 12: null, 13: false}` (C).
+
+What must be updated:
+
+1. The list of issues at field 35 of the **path node** for the issue's path. When
+   the site map has no such node it is made, holding the evidence's exchange.
+2. The flags of that node and of every node above it, when the issue is more
+   serious than what they carry. Order of severity and confidence, most serious
+   first: 4/3, 4/2, 3/3, 4/1, 3/2, 2/3, 3/1, 2/2, 2/1, 1/3, 1/2, 1/1, false
+   positive.
+3. The Dashboard's list, which Burp does not make from the site map: root field 7
+   field 3 is a paged list of `{0: int index from 0, 1: byte 1 (issue found), 2:
+   long time, 3: byte 0, 4: null, 5: the issue, 6: int task, -1 for none}`.
+   2026.11.3 writes three more fields, 8 to 10, all zero (C).
+
 **Services.** Root field 5 is a plain list of every service record. Use the one
 with the same host, port and TLS flag; otherwise write `{0: host, 1: port, 2:
 TLS, 3: 0, 4: 0, 5: null, 6: 0}` (the form of a service Burp has not resolved;
@@ -554,11 +586,15 @@ written back; one changed in Burp too since the import gets WebProbe's. Every
 export adds a record of the same form for the file it wrote (the last eight are
 kept), so an export onto an earlier output adds only what is new to it. Of the
 other tools the records keep a digest of each item: for a Repeater tab its
-target and request, without carriage returns.
+target and request, without carriage returns; for an issue its type, name, host
+and path.
 
 ### Not written (open)
 
-* Issues, Organizer items, WebSocket history.
+* Organizer items, WebSocket history.
+* Changes to an issue the file holds (its severity, or that it is a false
+  positive), the highlight marks of evidence, and an issue whose port and
+  protocol WebProbe does not know.
 * Changes to a site map entry the file holds, and its comments and highlights.
 * Changes to a Repeater tab the file holds: a tab whose request was edited is
   written as a new one, and a new name alone is not written. Earlier sends of a

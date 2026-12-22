@@ -1890,6 +1890,11 @@ pub fn into_project(burp: BurpProject) -> (ProjectData, ImportSummary) {
     held.imported = (count > 0).then_some((1, count)).into_iter().collect();
     held.tools = Some(BurpTools {
         repeater: data.repeaters.iter().map(write::tab_key).collect(),
+        issues: data
+            .issues
+            .iter()
+            .map(|i| write::issue_key(i.type_id, &i.name, &i.host, &i.path))
+            .collect(),
         ..Default::default()
     });
     data.burp_origin = Some(held);
@@ -2078,6 +2083,7 @@ pub fn merge(
                 added.marks.extend(held.marks.iter().copied());
                 if let (Some(tools), Some(more)) = (&mut added.tools, &held.tools) {
                     tools.repeater.extend(&more.repeater);
+                    tools.issues.extend(&more.issues);
                 }
                 added.copies = std::mem::take(&mut held.copies);
                 added.newest_time = added.newest_time.max(held.newest_time);
@@ -2182,6 +2188,7 @@ struct Held {
     history: Vec<HistEntry>,
     crawl: Vec<HistEntry>,
     repeaters: Vec<ProjectRepeater>,
+    issues: std::sync::Arc<Vec<webprobe_support::issues::ScanIssue>>,
 }
 
 impl Held {
@@ -2190,6 +2197,7 @@ impl Held {
             history: shared.history.snapshot(),
             crawl: shared.crawl.items.snapshot(),
             repeaters: shared.repeaters.lock().iter().map(saved_tab).collect(),
+            issues: shared.issues.snapshot(),
         }
     }
 
@@ -2198,6 +2206,7 @@ impl Held {
             history: &self.history,
             crawl: &self.crawl,
             repeaters: &self.repeaters,
+            issues: &self.issues,
         }
     }
 }
