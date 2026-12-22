@@ -1920,3 +1920,58 @@ fn target_analyze_reports_capped_lists_and_sends_nothing() {
     // What the Logger is fed from.
     assert!(shared.ui_events.tool_sends().is_empty(), "Logger unchanged");
 }
+
+/// NX-14: the Logger's expressions, highlight rules, regex columns and
+/// export switch over the tool catalog.
+#[test]
+fn logger_tools_take_expressions_rules_and_the_export_switch() {
+    let shared = Shared::in_memory();
+    for (id, method, status) in [(1u64, "GET", "200"), (2, "POST", "403")] {
+        shared.history.push(crate::net::HistEntry {
+            id,
+            method: method.into(),
+            host: "api.test".into(),
+            port: 443,
+            https: true,
+            path: format!("/p{id}"),
+            status: status.into(),
+            req_raw: format!("{method} /p{id} HTTP/1.1\r\nHost: api.test\r\n\r\n")
+                .into_bytes()
+                .into(),
+            resp_raw: Some(b"HTTP/1.1 200 OK\r\nX-Id: n-77\r\n\r\nmarker".to_vec().into()),
+            ..Default::default()
+        });
+    }
+    let call = |tool: &str, args: serde_json::Value| {
+        let result = super::catalog::call(&shared, 1, "test", "goal", &[], tool, args);
+        let content = result["content"].as_str().unwrap_or_default().to_string();
+        let parsed = serde_json::from_str(&content).unwrap_or(serde_json::Value::String(content));
+        (result["ok"] == true, parsed)
+    };
+    let filter = "method == \"POST\" AND response.body contains \"marker\"";
+    let (ok, rows) = call("logger_rows", serde_json::json!({ "filter": filter }));
+    assert!(ok && rows["total"] == 1, "{rows}");
+    assert_eq!(rows["rows"][0]["path"], "/p2");
+    let (ok, bad) = call("logger_rows", serde_json::json!({ "filter": "status >" }));
+    assert!(!ok && bad.to_string().contains("at character 9"), "{bad}");
+
+    let (ok, state) = call(
+        "logger_control",
+        serde_json::json!({
+            "highlights": [{"expression": "status == 403", "colour": "Red"}],
+            "columns": [{"name": "id", "field": "response.header.x-id", "pattern": "n-(\\d+)"}],
+        }),
+    );
+    assert!(ok && state["rules"]["highlights"][0]["colour"] == 0, "{state}");
+    let (_, rows) = call("logger_rows", serde_json::json!({}));
+    assert!(rows["rows"][0]["highlight"].is_null(), "{rows}");
+    assert_eq!(rows["rows"][1]["highlight"], "red");
+    assert_eq!(rows["rows"][1]["columns"]["id"], "77");
+    let (ok, _) = call("logger_control", serde_json::json!({"expression": "nope"}));
+    assert!(!ok);
+
+    let (ok, off) = call("logger_export_set", serde_json::json!({}));
+    assert!(ok && off["on"] == false, "{off}");
+    let (ok, _) = call("logger_export_set", serde_json::json!({"on": true}));
+    assert!(!ok, "a path is needed");
+}

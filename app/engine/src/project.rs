@@ -2686,6 +2686,9 @@ pub struct ProjectLoggerFilter {
     /// absent for the defaults, which capture everything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture: Option<webprobe_support::logger::CaptureFilter>,
+    /// NX-14: the filter expression, highlight rules and extra columns.
+    #[serde(default, skip_serializing_if = "crate::log_expr::LoggerRules::is_empty")]
+    pub rules: crate::log_expr::LoggerRules,
 }
 
 impl Default for ProjectLoggerFilter {
@@ -2697,6 +2700,7 @@ impl Default for ProjectLoggerFilter {
             mime: String::new(),
             logging_on: true,
             capture: None,
+            rules: Default::default(),
         }
     }
 }
@@ -3858,6 +3862,7 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
         .history
         .with_rows(|rows| rows.iter().map(ProjectWebsocket::from_entry).collect());
     let websocket_services = ws_services_of(shared, &websockets);
+    let logger_rules = (*crate::net::log_store(shared).lock().rules).clone();
     ProjectData {
         history: shared
             .history
@@ -3886,6 +3891,10 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
             &shared.session.cookie_jar.lock(),
         )),
         api_client: (*crate::api_client::current(shared)).clone(),
+        logger_filter: ProjectLoggerFilter {
+            rules: logger_rules,
+            ..Default::default()
+        },
         tool_settings: crate::tool_settings::get(shared),
         burp_origin: crate::burp_origin::origin(shared),
         ..Default::default()
@@ -3910,6 +3919,10 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
         cookie_jar: now.cookie_jar,
         api_client: now.api_client,
         burp_origin: now.burp_origin.or_else(|| base.burp_origin.clone()),
+        logger_filter: ProjectLoggerFilter {
+            rules: now.logger_filter.rules,
+            ..base.logger_filter.clone()
+        },
         // #642: the id in force (an older file's migrated id included).
         project_id: crate::ext_calls::project_id(shared),
         ..base
@@ -4026,6 +4039,8 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
             .collect(),
         data.scope_advanced_mode,
     );
+    crate::net::log_store(shared).lock().rules =
+        std::sync::Arc::new(data.logger_filter.rules.clone());
     *shared.session.cookie_jar.lock() = data
         .cookie_jar
         .as_ref()
@@ -5487,6 +5502,10 @@ mod tests {
                     },
                     ..Default::default()
                 }),
+                rules: crate::log_expr::LoggerRules {
+                    expression: "status >= 400".into(),
+                    ..Default::default()
+                },
             },
             site_filter: ProjectSiteFilter {
                 text: "shop".into(),

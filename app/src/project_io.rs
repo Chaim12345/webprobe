@@ -454,7 +454,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
     };
     // Read in one go: the lock must not still be held where another field of
     // the document below takes it.
-    let (logger_rows, logging_on, capture) = {
+    let (logger_rows, logging_on, capture, rules) = {
         let log = app.log.store.lock();
         let rows = log
             .logger
@@ -488,6 +488,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             rows,
             log.on,
             (!capture.is_default()).then(|| capture.clone()),
+            (*log.rules).clone(),
         )
     };
     project::ProjectData {
@@ -693,6 +694,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             mime: app.log.filter.mime.clone(),
             logging_on,
             capture,
+            rules,
         },
         site_filter: project::ProjectSiteFilter {
             text: app.target.site_filter.text.clone(),
@@ -1662,6 +1664,8 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         let mut log = app.log.store.lock();
         let revision = log.logger.revision.wrapping_add(1);
         log.on = data.logger_filter.logging_on;
+        // NX-15: these rows are saved ones, not new traffic to export.
+        log.loaded += 1;
         log.logger = crate::logger::Logger::new(log.logger.cap);
         log.logger.revision = revision;
         log.logger.entries = data

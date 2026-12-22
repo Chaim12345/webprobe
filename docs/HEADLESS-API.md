@@ -887,7 +887,8 @@ optional `delay_ms` between them).
 | `list_facts` | Facts recorded by workers, newest first. |
 | `list_findings` | All confirmed findings in this task. |
 | `logger_rows` | The Logger: every exchange of the proxy and the tools (Repeater, Intruder, Scanner, extensions, the API's own sends), oldest first. The desktop app and a window-less instance keep the same rows: the last 5000, the oldest without their messages past the Logger's memory limit. tool and host filter; with messages true each row carries its request and response text. |
-| `logger_control` | Turn the Logger's capture on or off (`on`), or remove its rows (`clear`). Returns the state. |
+| `logger_control` | Turn the Logger's capture on or off (`on`), remove its rows (`clear`), or set the filter expression (`expression`), highlight rules (`highlights`) and regex columns (`columns`). Returns the state. |
+| `logger_export_set` | Switch the continuous export of new Logger rows to a CSV or JSON Lines file on or off (`on`, `path`, `bodies`). |
 | `node_detail` | Full detail and evidence for one graph node. |
 | `options_export` | The project settings WebProbe models, as Burp's project options JSON (proxy listener, HTTP, match and replace, scope, interception rules, response modification, sessions, timeouts, hostname resolution overrides, traffic logging files). paths narrows it, e.g. ["proxy.match_replace_rules"]. |
 | `options_import` | Apply Burp project options JSON to this session. Only the keys present change. Returns the event-log lines the import wrote, which name every setting that was applied, skipped or not modelled. |
