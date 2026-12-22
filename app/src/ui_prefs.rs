@@ -1031,6 +1031,10 @@ pub fn update(change: impl FnOnce(&mut UiPrefs)) {
     let mut p = get();
     change(&mut p);
     set(p);
+    // A test that clicks a setting must not rewrite the user's own file.
+    if cfg!(test) {
+        return;
+    }
     if let Err(e) = save() {
         tracing::warn!(error = %e, "could not save the UI customizations");
     }

@@ -23,6 +23,10 @@ pub struct ProjectScanner {
     /// Burp's defaults).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resource_pool: Option<crate::resource_pool::PoolOptions>,
+    /// The named resource pool a scan task is assigned to. Only a task's
+    /// saved settings carry it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool_name: Option<String>,
     /// Check ids switched off in the scan configuration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_checks: Vec<String>,
@@ -531,6 +535,7 @@ impl Default for ProjectScanner {
             extra_checks: false,
             concurrency: None,
             resource_pool: None,
+            pool_name: None,
             disabled_checks: Vec::new(),
             parallel_timing: false,
             static_js_analysis: false,
