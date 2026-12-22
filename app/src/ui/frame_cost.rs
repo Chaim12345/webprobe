@@ -78,7 +78,7 @@ fn frame_cost() {
             ..Default::default()
         };
         let t = std::time::Instant::now();
-        app.sync_logger();
+        net::sync_logger(&app.shared);
         let mut out = ctx.run_ui(raw, |ui| show(app, ui));
         let build = t.elapsed();
         let shapes = std::mem::take(&mut out.shapes);

@@ -183,43 +183,9 @@ pub fn jar_response(shared: &Shared, ctx: &SendContext, host: &str, request: &[u
     }
 }
 
-/// One request a tool sent, summarised for the Logger (Burp's Logger lists
-/// every tool's traffic, not only the proxy's).
-#[derive(Clone, Debug, PartialEq)]
-pub struct ToolExchange {
-    pub ts: u64,
-    pub tool: &'static str,
-    pub host: String,
-    pub port: u16,
-    pub https: bool,
-    pub method: String,
-    pub path: String,
-    /// Status code text, empty when no response arrived.
-    pub status: String,
-    pub req_len: usize,
-    pub resp_len: usize,
-    /// Response Content-Type without parameters.
-    pub mime: String,
-    /// The messages, each cut at [`TOOL_LOG_MESSAGE_MAX`] bytes.
-    pub request: Arc<[u8]>,
-    pub response: Option<Arc<[u8]>>,
-    /// When the request went out and how long the response took (Burp's
-    /// `timingData()` on a Logger item); `None` where not measured.
-    pub timing: Option<webprobe_support::hist::Timing>,
-    /// The scan task a Scanner send belongs to, 0 for none (other tools,
-    /// or a scan outside the task queue).
-    pub task: u64,
-}
-
-/// Bytes of each message kept for the Logger's detail pane.
-pub const TOOL_LOG_MESSAGE_MAX: usize = 256 * 1024;
-
-/// Unlogged tool exchanges kept while nothing collects them (a headless run).
-pub const TOOL_LOG_MAX: usize = 5000;
-
 /// Marks the current thread as working for `tool` until the guard is dropped:
 /// every request it sends through `send_raw`/`send_tls_raw` is then recorded
-/// in `Shared::tool_log` under that name.
+/// in the Logger under that name.
 pub fn tool_scope(tool: &'static str) -> ToolScope {
     ToolScope(TOOL.with(|t| t.replace(Some(tool))))
 }
@@ -452,12 +418,12 @@ pub fn log_tool_exchange(
     add_to_history(
         shared, ctx, tool, host, port, https, request, up, &method, &path, &status, ts,
     );
-    let keep = |b: &[u8]| -> Arc<[u8]> { Arc::from(&b[..b.len().min(TOOL_LOG_MESSAGE_MAX)]) };
-    shared
-        .ui_events
-        .push(EngineEvent::ToolExchange(ToolExchange {
+    super::log_store::log_send(
+        shared,
+        webprobe_support::logger::LogEntry {
             ts,
-            tool,
+            tool: tool.to_string(),
+            source: tool.to_ascii_lowercase(),
             host: host.to_string(),
             port,
             https,
@@ -467,15 +433,17 @@ pub fn log_tool_exchange(
             req_len: request.len(),
             resp_len,
             mime,
-            request: keep(request),
-            response: up.resp.as_deref().map(keep),
             timing: up.timing,
             task: if tool == "Scanner" {
                 shared.scan.current_task()
             } else {
                 0
             },
-        }));
+            ..Default::default()
+        },
+        request,
+        up.resp.as_deref(),
+    );
 }
 
 /// The HTTP history source of a send by `tool`: the context's own when it

@@ -53,8 +53,11 @@ impl DetailView {
         if self.shown.as_ref().is_none_or(|s| s.key != key) {
             self.shown = shared.history.get(id).map(|entry| ShownEntry {
                 key,
-                req: util::origin_form(&entry.req_raw).into(),
-                orig_req: entry.orig_req.as_ref().map(|r| util::origin_form(r).into()),
+                req: util::origin_form(&entry.req_raw).into_owned().into(),
+                orig_req: entry
+                    .orig_req
+                    .as_ref()
+                    .map(|r| util::origin_form(r).into_owned().into()),
                 entry,
             });
         }

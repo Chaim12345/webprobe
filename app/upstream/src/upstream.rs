@@ -478,7 +478,7 @@ pub fn absolute_form_request(
 ) -> Vec<u8> {
     let request = util::origin_form(raw);
     if config.kind != UpstreamKind::Http {
-        return request;
+        return request.into_owned();
     }
     let parts = util::parse_http(&request);
     let raw_parts = util::parse_http(raw);

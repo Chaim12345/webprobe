@@ -142,8 +142,9 @@ fn jar_is_applied_to_covered_tools_and_fed_by_monitored_ones() {
                 .contains("got [Cookie: sid=from-origin]")
         );
     }
-    let log = shared.ui_events.tool_exchanges();
+    let log = tool_rows(&shared);
     assert!(
-        String::from_utf8_lossy(&log.last().unwrap().request).contains("Cookie: sid=from-origin")
+        String::from_utf8_lossy(log.last().unwrap().request.as_ref().unwrap())
+            .contains("Cookie: sid=from-origin")
     );
 }

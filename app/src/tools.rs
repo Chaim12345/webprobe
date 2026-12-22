@@ -1701,7 +1701,8 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 }
             }
             if let Some(root) = json.as_object_mut() {
-                let l = &app.log.logger;
+                let log = app.log.store.lock();
+                let l = &log.logger;
                 root.insert(
                     "logger".to_string(),
                     serde_json::json!({ "capture_filter": {
@@ -1983,7 +1984,8 @@ pub(crate) fn apply_view_options(app: &mut App, json: &serde_json::Value, notes:
         let cf = json
             .pointer("/logger/capture_filter")
             .or_else(|| json.pointer("/project_options/logger/capture_filter"));
-        let l = &mut app.log.logger;
+        let mut log = app.log.store.lock();
+        let l = &mut log.logger;
         // The capture rules: the keys the file names
         // change, the rest stay as they are.
         if let Some(rules) = cf.and_then(serde_json::Value::as_object) {
@@ -2053,13 +2055,11 @@ mod tests {
         let raw = vec![0xff, 0x00, b'a', 0xfe];
         app.shared
             .ui_events
-            .push(webprobe_core::net::EngineEvent::ToolSend(
-                webprobe_core::ext_calls::ToolSend::Comparer(raw.clone()),
-            ));
+            .push(webprobe_core::ext_calls::ToolSend::Comparer(raw.clone()));
         app.shared
             .ui_events
-            .push(webprobe_core::net::EngineEvent::ToolSend(
-                webprobe_core::ext_calls::ToolSend::Comparer(b"plain".to_vec()),
+            .push(webprobe_core::ext_calls::ToolSend::Comparer(
+                b"plain".to_vec(),
             ));
         drain_tool_sends(&mut app);
         assert_eq!(app.comparer.items.len(), 2);
@@ -2484,14 +2484,14 @@ mod save_restore_tests {
             host: "h.test".into(),
             ..Default::default()
         });
-        app.log.logger.push(crate::logger::LogEntry {
+        app.log.store.lock().logger.push(crate::logger::LogEntry {
             tool: "Proxy".into(),
             source: "proxy".into(),
             hist_id: Some(5),
             host: "h.test".into(),
             ..Default::default()
         });
-        app.log.logger.push(crate::logger::LogEntry {
+        app.log.store.lock().logger.push(crate::logger::LogEntry {
             tool: "Repeater".into(),
             host: "h.test".into(),
             ..Default::default()
@@ -2543,7 +2543,8 @@ mod save_restore_tests {
         );
         assert!(reps[0].history[1].response.is_none());
         drop(reps);
-        let logger = &fresh.log.logger.entries;
+        let log = fresh.log.store.lock();
+        let logger = &log.logger.entries;
         assert_eq!(logger[0].source, "proxy");
         assert_eq!(logger[0].hist_id, Some(5));
         assert_eq!(logger[1].source, "repeater", "derived from the tool");
@@ -3716,7 +3717,7 @@ mod save_restore_tests {
         assert!(!edits.intercept_requests && !edits.update_request_length);
         assert!(edits.update_response_length, "a key the file lacks stays");
         // The view settings of the file are put back too.
-        assert_eq!(app.log.logger.memory_limit, 7 * 1024 * 1024);
+        assert_eq!(app.log.store.lock().logger.memory_limit, 7 * 1024 * 1024);
         assert_eq!(app.proj.config_trees.len(), 1, "kept for the next open");
     }
 
@@ -3850,7 +3851,7 @@ mod save_restore_tests {
         app.log.filter.tool = Some("Repeater".into());
         app.log.filter.status_class = Some(4);
         app.log.filter.mime = "json".into();
-        app.log.on = false;
+        app.log.store.lock().on = false;
         app.target.site_filter.text = "shop".into();
         app.target.site_filter.in_scope_only = true;
         app.target.site_filter.hide_unrequested = true;
@@ -3897,7 +3898,7 @@ mod save_restore_tests {
         assert_eq!(fresh.log.filter.tool.as_deref(), Some("Repeater"));
         assert_eq!(fresh.log.filter.status_class, Some(4));
         assert_eq!(fresh.log.filter.mime, "json");
-        assert!(!fresh.log.on, "Logging on is part of that bar");
+        assert!(!fresh.log.store.lock().on, "Logging on is part of that bar");
         assert_eq!(fresh.target.site_filter.text, "shop");
         assert!(
             fresh.target.site_filter.in_scope_only && fresh.target.site_filter.hide_unrequested

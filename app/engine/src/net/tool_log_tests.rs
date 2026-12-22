@@ -25,7 +25,7 @@ fn tool_requests_are_logged_under_the_tool_name_and_untagged_ones_are_not() {
 
     // No tool scope (the proxy's own forwarding, tests): nothing recorded.
     assert!(send_raw(&shared, "127.0.0.1", port, request).resp.is_some());
-    assert!(shared.ui_events.tool_exchanges().is_empty());
+    assert!(tool_rows(&shared).is_empty());
 
     {
         let _tool = tool_scope("Repeater");
@@ -39,9 +39,9 @@ fn tool_requests_are_logged_under_the_tool_name_and_untagged_ones_are_not() {
     }
     send_raw(&shared, "127.0.0.1", port, request);
 
-    let log = shared.ui_events.tool_exchanges();
+    let log = tool_rows(&shared);
     assert_eq!(
-        log.iter().map(|e| e.tool).collect::<Vec<_>>(),
+        log.iter().map(|e| e.tool.as_str()).collect::<Vec<_>>(),
         ["Repeater", "Scanner", "Repeater"]
     );
     let e = &log[0];
@@ -56,7 +56,7 @@ fn tool_requests_are_logged_under_the_tool_name_and_untagged_ones_are_not() {
     assert_eq!(e.mime, "text/html");
     assert_eq!(e.req_len, request.len());
     assert!(e.resp_len > 0);
-    assert_eq!(&e.request[..], &request[..]);
+    assert_eq!(e.request.as_deref(), Some(&request[..]));
     assert!(
         e.response
             .as_deref()

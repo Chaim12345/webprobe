@@ -790,7 +790,7 @@ fn start_live_capture(app: &mut App, e: net::HistEntry) {
         return;
     }
     let (h, p) = net::split_h_p(&host, e.port);
-    let req = crate::util::origin_form(&e.req_raw);
+    let req = crate::util::origin_form(&e.req_raw).into_owned();
     let https = e.https;
     let buf = std::sync::Arc::new(crate::sync::Mutex::new(Vec::new()));
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));

@@ -361,7 +361,7 @@ fn http1_wire(shared: &Shared, item: &GroupItem, request: &[u8]) -> Vec<u8> {
     let req = net::as_http1(request).into_owned();
     let req = crate::util::origin_form(&req);
     if item.https {
-        req
+        req.into_owned()
     } else {
         crate::upstream::absolute_form_request(
             &shared.upstream_for(&item.host),

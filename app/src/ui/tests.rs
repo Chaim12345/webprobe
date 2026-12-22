@@ -1396,7 +1396,7 @@ mod logger_menu_tests {
     #[test]
     fn right_click_on_logger_row_opens_the_menu() {
         let mut app = App::new(net::Shared::in_memory());
-        app.log.logger.push(tool_row());
+        app.log.store.lock().logger.push(tool_row());
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1200.0, 800.0));
         let mut texts = String::new();
@@ -2235,14 +2235,12 @@ fn intruder_tabs_keep_their_own_attack() {
     // An extension's sendToIntruder(request, "named") opens a tab so titled.
     app.shared
         .ui_events
-        .push(webprobe_core::net::EngineEvent::ToolSend(
-            webprobe_core::ext_calls::ToolSend::Intruder {
-                request: "GET /three HTTP/1.1\r\nHost: lab.local\r\n\r\n".into(),
-                target: "http://lab.local".into(),
-                https: false,
-                tab_name: "named".into(),
-            },
-        ));
+        .push(webprobe_core::ext_calls::ToolSend::Intruder {
+            request: "GET /three HTTP/1.1\r\nHost: lab.local\r\n\r\n".into(),
+            target: "http://lab.local".into(),
+            https: false,
+            tab_name: "named".into(),
+        });
     crate::tools::drain_tool_sends(&mut app);
     assert_eq!(app.intr.tab_names(), ["1", "login", "named"]);
     assert!(app.intr.req.contains("/three"));

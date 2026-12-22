@@ -126,26 +126,6 @@ impl ProxyHistory {
         self.max_id.load(Ordering::SeqCst)
     }
 
-    /// The rows added since a mirror pass, for consumers that copy new
-    /// entries out on every frame (the Logger mirror). `cursor` is the row
-    /// count mirrored so far and `cursor_id` the id of the row at
-    /// `cursor - 1` from that pass; both come from the previous return.
-    /// When earlier rows changed since (a deletion, a project load), the
-    /// cursor no longer lines up and every row is returned with `resynced`
-    /// set. Without a cursor a mirror pass scanned the whole history on
-    /// every frame and held the lock while doing it, so proxy threads
-    /// stalled behind the UI at large histories.
-    pub fn rows_since(&self, cursor: usize, cursor_id: u64) -> (Vec<HistEntry>, usize, u64, bool) {
-        let rows = self.rows.lock();
-        let valid = cursor <= rows.len()
-            && (cursor == 0 || rows.get(cursor - 1).map(|e| e.id) == Some(cursor_id));
-        let start = if valid { cursor } else { 0 };
-        let out: Vec<HistEntry> = rows[start..].to_vec();
-        let new_cursor = rows.len();
-        let new_cursor_id = rows.last().map(|e| e.id).unwrap_or(0);
-        (out, new_cursor, new_cursor_id, !valid)
-    }
-
     /// What `pick` takes from the rows added since `at`, which moves to the
     /// end. `None` when the rows before `at` changed (a removal, a project
     /// load): `at` is back at the start, and the reader drops what it has
@@ -383,6 +363,9 @@ mod tests {
         h.push(row(4));
         assert_eq!(read(&mut at), None);
         assert_eq!(read(&mut at), Some(vec![2, 3, 4]));
+        h.replace_all([row(9)]);
+        assert_eq!(read(&mut at), None);
+        assert_eq!(read(&mut at), Some(vec![9]));
         h.clear();
         assert_eq!(read(&mut at), None);
     }
@@ -567,90 +550,6 @@ mod tests {
         assert_eq!(h.max_id(), 42);
         h.clear();
         assert_eq!(h.max_id(), 0);
-    }
-
-    #[test]
-    fn rows_since_returns_only_new_rows_while_the_cursor_lines_up() {
-        let h = ProxyHistory::default();
-        for id in 1..=5 {
-            h.push(HistEntry {
-                id,
-                ..Default::default()
-            });
-        }
-        let (rows, cursor, cursor_id, resynced) = h.rows_since(0, 0);
-        assert!(!resynced);
-        assert_eq!(rows.len(), 5);
-        assert_eq!(cursor, 5);
-        assert_eq!(cursor_id, 5);
-        // A pass with no new rows returns nothing and does not resync.
-        let (rows, cursor, cursor_id, resynced) = h.rows_since(cursor, cursor_id);
-        assert!(!resynced);
-        assert!(rows.is_empty());
-        // Two new rows: only those come back.
-        h.push(HistEntry {
-            id: 6,
-            ..Default::default()
-        });
-        h.push(HistEntry {
-            id: 7,
-            ..Default::default()
-        });
-        let (rows, cursor, cursor_id, resynced) = h.rows_since(cursor, cursor_id);
-        assert!(!resynced);
-        assert_eq!(rows.iter().map(|e| e.id).collect::<Vec<_>>(), [6, 7]);
-        assert_eq!((cursor, cursor_id), (7, 7));
-        // A deletion before the cursor invalidates it: full resync.
-        h.retain(|e| e.id != 3);
-        let (rows, cursor, _, resynced) = h.rows_since(cursor, cursor_id);
-        assert!(resynced);
-        assert_eq!(rows.len(), 6);
-        assert_eq!(cursor, 6);
-        // A project load (replace_all) invalidates it the same way.
-        h.replace_all([HistEntry {
-            id: 1,
-            ..Default::default()
-        }]);
-        let (rows, cursor, cursor_id, resynced) = h.rows_since(cursor, 7);
-        assert!(resynced);
-        assert_eq!(rows.len(), 1);
-        assert_eq!((cursor, cursor_id), (1, 1));
-        // A cursor past the end (history shrunk under it) also resyncs.
-        let (_, _, _, resynced) = h.rows_since(99, 1);
-        assert!(resynced);
-    }
-
-    /// Diagnostic timing for the Logger mirror's history access: the old
-    /// per-frame whole-history scan vs one `rows_since` pass at the same
-    /// history size. Run with
-    /// `cargo test -p webprobe-core benchmark_mirror_history_access -- --ignored --nocapture`.
-    #[test]
-    #[ignore = "diagnostic timing, not a CI threshold"]
-    fn benchmark_mirror_history_access() {
-        let h = ProxyHistory::default();
-        for id in 1..=100_000u64 {
-            h.push(HistEntry {
-                id,
-                ..Default::default()
-            });
-        }
-        let t0 = std::time::Instant::now();
-        let mut newest = 0u64;
-        let mut copied = 0usize;
-        h.with_rows(|rows| {
-            for e in rows.iter() {
-                newest = newest.max(e.id);
-            }
-            for e in rows.iter().filter(|e| e.id > newest.saturating_sub(1)) {
-                copied += e.method.len();
-            }
-        });
-        let scan = t0.elapsed();
-        let t0 = std::time::Instant::now();
-        let (rows, _, _, _) = h.rows_since(99_999, 99_999);
-        let incremental = t0.elapsed();
-        copied += rows.len();
-        eprintln!("100k rows: old two-pass scan {scan:?}, rows_since {incremental:?} ({copied})");
     }
 
     /// #1696: a large table grows an eighth at a time, not by doubling.

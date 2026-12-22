@@ -1439,7 +1439,7 @@ pub fn ws_client_connect(
         WsClientConn::Plain(tcp)
     };
     let req = if tls {
-        util::origin_form(handshake)
+        util::origin_form(handshake).into_owned()
     } else {
         webprobe_upstream::upstream::absolute_form_request(
             &config,

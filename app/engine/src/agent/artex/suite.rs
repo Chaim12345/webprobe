@@ -223,7 +223,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         ToolSpec::new(
             "logger_rows",
-            "What the tools sent (Repeater, Intruder, Scanner, extensions, the API's own sends), oldest first: the last 5000 exchanges a window-less instance keeps for the Logger. In the desktop app the Logger tab collects them, so this is empty there. tool and host filter; with messages true each row carries its request and response text.",
+            "The Logger: every exchange of the proxy and the tools (Repeater, Intruder, Scanner, extensions, the API's own sends), oldest first. The desktop app and a window-less instance keep the same rows: the last 5000, the oldest without their messages past the Logger's memory limit. tool and host filter; with messages true each row carries its request and response text.",
             schema(
                 json!({
                     "tool": str_prop("only this tool, e.g. Scanner"),
@@ -232,6 +232,17 @@ pub fn specs() -> Vec<ToolSpec> {
                     "limit": int_prop("rows to return, default 100, at most 1000"),
                     "messages": bool_prop("include request and response text, default false"),
                     "max_bytes": int_prop("bound on each message, default 16384"),
+                }),
+                &[],
+            ),
+        ),
+        ToolSpec::new(
+            "logger_control",
+            "Turn the Logger's capture on or off, or clear its rows. Returns the state. While off, traffic makes no rows.",
+            schema(
+                json!({
+                    "on": bool_prop("whether traffic becomes rows; left out: unchanged"),
+                    "clear": bool_prop("remove every row, default false"),
                 }),
                 &[],
             ),
@@ -361,6 +372,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
         }
         "ca_certificate" => Ok(json!({"pem": ctx.shared.mitm.ca_pem()}).to_string()),
         "logger_rows" => logger_rows(ctx.shared, args),
+        "logger_control" => logger_control(ctx.shared, args),
         "organizer_list" => organizer_list(ctx.shared),
         "organizer_add" => organizer_add(ctx.shared, args),
         "organizer_update" => organizer_update(ctx.shared, args),
@@ -432,40 +444,71 @@ fn logger_rows(shared: &Arc<Shared>, args: &Value) -> ToolReply {
         .get("messages")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let kept: Vec<_> = shared
-        .ui_events
-        .tool_exchanges()
-        .into_iter()
-        .filter(|x| tool.is_none_or(|t| x.tool.eq_ignore_ascii_case(t)))
-        .filter(|x| host.is_none_or(|h| x.host.eq_ignore_ascii_case(h)))
-        .collect();
-    let rows: Vec<Value> = kept
+    crate::net::sync_logger(shared);
+    let (total, page): (usize, Vec<_>) = {
+        let store = crate::net::log_store(shared);
+        let state = store.lock();
+        let kept = || {
+            let rows = state.logger.entries.iter();
+            rows.filter(|x| tool.is_none_or(|t| x.tool.eq_ignore_ascii_case(t)))
+                .filter(|x| host.is_none_or(|h| x.host.eq_ignore_ascii_case(h)))
+        };
+        let page = kept().skip(offset).take(limit).cloned().collect();
+        (kept().count(), page)
+    };
+    let rows: Vec<Value> = page
         .iter()
-        .skip(offset)
-        .take(limit)
         .map(|x| {
+            // A proxied row's messages and scheme are its history item's.
+            let item = x.hist_id.and_then(|id| shared.history.get(id));
             let mut row = json!({
+                "id": x.id,
                 "time": x.ts,
                 "tool": x.tool,
                 "method": x.method,
                 "host": x.host,
                 "port": x.port,
-                "https": x.https,
+                "https": item.as_ref().map_or(x.https, |i| i.https),
                 "path": x.path,
                 "status": x.status,
                 "request_bytes": x.req_len,
                 "response_bytes": x.resp_len,
                 "mime": x.mime,
                 "task": x.task,
+                "note": x.note,
+                "history_id": x.hist_id,
             });
             if messages {
-                row["request"] = bounded(&x.request, max);
-                row["response"] = x.response.as_deref().map(|r| bounded(r, max)).into();
+                let (request, response) = match &item {
+                    Some(i) => (Some(&*i.req_raw), i.resp_raw.as_deref()),
+                    None => (x.request.as_deref(), x.response.as_deref()),
+                };
+                row["request"] = request.map(|r| bounded(r, max)).into();
+                row["response"] = response.map(|r| bounded(r, max)).into();
             }
             row
         })
         .collect();
-    Ok(json!({"total": kept.len(), "rows": rows}).to_string())
+    Ok(json!({"total": total, "rows": rows}).to_string())
+}
+
+fn logger_control(shared: &Arc<Shared>, args: &Value) -> ToolReply {
+    // What passed until now follows the switch as it was.
+    crate::net::sync_logger(shared);
+    let store = crate::net::log_store(shared);
+    let mut state = store.lock();
+    if args.get("clear").and_then(Value::as_bool).unwrap_or(false) {
+        state.logger.clear();
+    }
+    if let Some(on) = args.get("on").and_then(Value::as_bool) {
+        state.on = on;
+    }
+    Ok(json!({
+        "on": state.on,
+        "rows": state.logger.len(),
+        "capture": state.logger.capture_filter_text(),
+    })
+    .to_string())
 }
 
 fn organizer_list(shared: &Arc<Shared>) -> ToolReply {

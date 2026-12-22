@@ -39,6 +39,12 @@ pub struct TeamState {
     online: bool,
     offline_reason: String,
     rx: mpsc::Receiver<FeedEvent>,
+    /// The edits made here that wait for the batch being posted.
+    outbox: Vec<Edit>,
+    /// The batch a worker is posting, and its answers.
+    posting: Option<(Vec<Edit>, mpsc::Receiver<Posted>)>,
+    /// What the tables draw: rebuilt when the state or an edit changes.
+    rows: std::sync::Arc<RowMap>,
     /// The audit log view: its user filter, the rows last loaded, and the
     /// error of the last load.
     pub audit_user: String,
@@ -55,6 +61,80 @@ pub struct TeamState {
     audit_loaded_user: String,
     /// Where "Export with audit log" writes the bundle.
     pub export_path: String,
+}
+
+/// A note or highlight set here that the server has not sequenced yet.
+#[derive(Clone, Debug, PartialEq)]
+struct Edit {
+    item_uuid: String,
+    value: EditValue,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum EditValue {
+    /// The item's note; blank removes it.
+    Note(String),
+    Highlight(Option<u8>),
+}
+
+impl Edit {
+    /// Whether `other` sets the same thing.
+    fn same_field(&self, other: &Edit) -> bool {
+        self.item_uuid == other.item_uuid
+            && matches!(self.value, EditValue::Note(_)) == matches!(other.value, EditValue::Note(_))
+    }
+
+    /// The op that makes this edit on `state`; `None` when there is nothing
+    /// to change. The desktop shows one note per item, its newest live
+    /// comment, and that is the one an edit changes or removes (R5).
+    fn op(&self, state: &ProjectRuntime) -> Option<OpRequest> {
+        let (item_uuid, op_id) = (self.item_uuid.clone(), webprobe_teamclient::new_op_id());
+        let now = state.annotations.get(&item_uuid);
+        match &self.value {
+            EditValue::Highlight(index) => {
+                let name = index.and_then(|i| HIGHLIGHT_NAMES.get(i as usize).copied());
+                let same = now.and_then(|a| a.highlight.as_deref()) == name;
+                (!same).then(|| OpRequest::SetHighlight {
+                    item_uuid,
+                    op_id,
+                    highlight: name.map(str::to_string),
+                })
+            }
+            EditValue::Note(body) => {
+                let comment = now.and_then(|a| a.comments.iter().rev().find(|c| !c.deleted));
+                match comment {
+                    None if body.trim().is_empty() => None,
+                    None => Some(OpRequest::AddComment {
+                        item_uuid,
+                        op_id,
+                        body: body.clone(),
+                    }),
+                    Some(c) if c.body == *body => None,
+                    Some(c) if body.trim().is_empty() => Some(OpRequest::DeleteComment {
+                        item_uuid,
+                        op_id,
+                        comment_uuid: c.comment_uuid.clone(),
+                    }),
+                    Some(c) => Some(OpRequest::EditComment {
+                        item_uuid,
+                        op_id,
+                        comment_uuid: c.comment_uuid.clone(),
+                        body: body.clone(),
+                    }),
+                }
+            }
+        }
+    }
+}
+
+/// What came of a posted batch: the ops the server sequenced, and the
+/// errors, the first unreachable one ending the batch.
+#[derive(Default)]
+struct Posted {
+    applied: Vec<OpRecord>,
+    errors: Vec<ClientError>,
+    /// Edits not tried after the server became unreachable.
+    skipped: usize,
 }
 
 /// One audit page a worker fetched: its rows newest first, the cursor of
@@ -161,34 +241,168 @@ impl RowMap {
     pub fn highlight_of(&self, item_uuid: Option<&str>) -> Option<u8> {
         item_uuid.and_then(|uuid| self.highlights.get(uuid).copied())
     }
+
+    /// The server's `state` with `edits`, made here since, on top.
+    fn new<'a>(state: &ProjectRuntime, edits: impl Iterator<Item = &'a Edit>) -> RowMap {
+        let mut map = RowMap {
+            active: true,
+            ..Default::default()
+        };
+        for (item_uuid, a) in &state.annotations {
+            if let Some(name) = &a.highlight
+                && let Some(index) = HIGHLIGHT_NAMES.iter().position(|n| n == name)
+            {
+                map.highlights.insert(item_uuid.clone(), index as u8);
+            }
+            // The desktop shows one note per row: the newest live comment.
+            if let Some(c) = a.comments.iter().rev().find(|c| !c.deleted)
+                && !c.body.trim().is_empty()
+            {
+                map.notes.insert(item_uuid.clone(), c.body.clone());
+            }
+        }
+        for edit in edits {
+            let uuid = edit.item_uuid.clone();
+            match &edit.value {
+                EditValue::Highlight(Some(k)) => {
+                    map.highlights.insert(uuid, *k);
+                }
+                EditValue::Highlight(None) => {
+                    map.highlights.remove(&uuid);
+                }
+                EditValue::Note(text) if text.trim().is_empty() => {
+                    map.notes.remove(&uuid);
+                }
+                EditValue::Note(text) => {
+                    map.notes.insert(uuid, text.clone());
+                }
+            }
+        }
+        map
+    }
 }
 
-/// The annotation snapshot, or an inactive empty map when not attached.
-pub fn row_map(app: &App) -> RowMap {
-    let mut map = RowMap::default();
-    let Some(team) = app.proj.team.as_ref() else {
-        return map;
-    };
-    map.active = true;
-    for (item_uuid, a) in &team.sequencer.runtime().annotations {
-        if let Some(name) = &a.highlight
-            && let Some(index) = HIGHLIGHT_NAMES.iter().position(|n| n == name)
-        {
-            map.highlights.insert(item_uuid.clone(), index as u8);
+/// The annotations the tables draw, or an inactive empty map when not
+/// attached. A shared handle: nothing is built here.
+pub fn row_map(app: &App) -> std::sync::Arc<RowMap> {
+    app.proj
+        .team
+        .as_ref()
+        .map(|team| team.rows.clone())
+        .unwrap_or_default()
+}
+
+impl TeamState {
+    fn refresh_rows(&mut self) {
+        let posting = self.posting.iter().flat_map(|(batch, _)| batch);
+        let edits = posting.chain(&self.outbox);
+        self.rows = std::sync::Arc::new(RowMap::new(self.sequencer.runtime(), edits));
+    }
+
+    /// Queue `edits` and start posting them, unless a batch is on its way.
+    fn send(&mut self, shared: &std::sync::Arc<webprobe_core::net::Shared>, edits: Vec<Edit>) {
+        self.outbox
+            .retain(|old| !edits.iter().any(|new| new.same_field(old)));
+        self.outbox.extend(edits);
+        self.post_next(shared);
+        self.refresh_rows();
+    }
+
+    /// Post the waiting edits on a worker thread, one batch at a time, so
+    /// that each op is made from the state the last batch left.
+    fn post_next(&mut self, shared: &std::sync::Arc<webprobe_core::net::Shared>) {
+        if self.posting.is_some() || self.outbox.is_empty() {
+            return;
         }
-        // The desktop shows one note per row: the newest live comment.
-        if let Some(c) = a.comments.iter().rev().find(|c| !c.deleted)
-            && !c.body.trim().is_empty()
-        {
-            map.notes.insert(item_uuid.clone(), c.body.clone());
+        let batch = std::mem::take(&mut self.outbox);
+        let state = self.sequencer.runtime();
+        let ops: Vec<OpRequest> = batch.iter().filter_map(|e| e.op(state)).collect();
+        if ops.is_empty() {
+            return;
+        }
+        let (client, project_id) = (self.client.clone(), self.project_id.clone());
+        let (tx, rx) = mpsc::channel();
+        let shared = shared.clone();
+        let spawned = util::try_spawn_named("team-ops", move || {
+            let _ = tx.send(post_all(&ops, |op| client.post_op(&project_id, op)));
+            shared.wake();
+        });
+        match spawned {
+            Ok(_) => self.posting = Some((batch, rx)),
+            Err(e) => feedback::toast(Level::Error, format!("The change was not sent: {e}")),
         }
     }
-    map
+
+    /// Take the answer to the posted batch. True when there was one.
+    fn take_posted(&mut self, shared: &std::sync::Arc<webprobe_core::net::Shared>) -> bool {
+        let posted = match self.posting.as_ref().map(|(_, rx)| rx.try_recv()) {
+            None | Some(Err(mpsc::TryRecvError::Empty)) => return false,
+            Some(Ok(posted)) => posted,
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                feedback::toast(Level::Error, "The change was not sent");
+                Posted::default()
+            }
+        };
+        self.posting = None;
+        // Applied at once; the feed's redelivery folds idempotently (R2).
+        for record in posted.applied {
+            self.sequencer.push(record);
+        }
+        for e in posted.errors {
+            // Unreachable takes the session offline (phase 1 shows the
+            // reason); a rejection is the one change's.
+            if unreachable(&e) {
+                self.online = false;
+                self.offline_reason = e.to_string();
+                let mut text = self.offline_reason.clone();
+                if posted.skipped > 0 {
+                    text.push_str(&util::plurals(format!(
+                        "; {} more change(s) not sent",
+                        posted.skipped
+                    )));
+                }
+                feedback::toast(Level::Warn, text);
+            } else {
+                feedback::toast(Level::Error, e.to_string());
+            }
+        }
+        self.post_next(shared);
+        true
+    }
+}
+
+fn unreachable(e: &ClientError) -> bool {
+    matches!(e, ClientError::Connect { .. } | ClientError::Io(_))
+}
+
+/// Post `ops` in order. A rejected op does not stop the rest; an
+/// unreachable server does.
+fn post_all(
+    ops: &[OpRequest],
+    mut post: impl FnMut(&OpRequest) -> Result<OpRecord, ClientError>,
+) -> Posted {
+    let mut out = Posted::default();
+    for (i, op) in ops.iter().enumerate() {
+        match post(op) {
+            Ok(record) => out.applied.push(record),
+            Err(e) => {
+                let stop = unreachable(&e);
+                out.errors.push(e);
+                if stop {
+                    out.skipped = ops.len() - i - 1;
+                    break;
+                }
+            }
+        }
+    }
+    out
 }
 
 /// R8's clean-session rule: no project file, no history, no logger rows.
 pub fn session_is_clean(app: &App) -> bool {
-    app.proj.path.is_empty() && app.shared.history.is_empty() && app.log.logger.is_empty()
+    app.proj.path.is_empty()
+        && app.shared.history.is_empty()
+        && app.log.store.lock().logger.is_empty()
 }
 
 /// Attach to a team project: fetch the snapshot, replace the local
@@ -235,6 +449,9 @@ pub fn connect(app: &mut App, address: &str, token: &str, project_id: &str) -> R
         let _ = tx.send(FeedEvent::Offline(reason));
     });
     app.proj.team = Some(TeamState {
+        outbox: Vec::new(),
+        posting: None,
+        rows: std::sync::Arc::new(RowMap::new(sequencer.runtime(), std::iter::empty())),
         sequencer,
         client,
         project_id: project_id.to_string(),
@@ -450,8 +667,19 @@ pub fn export_with_audit(app: &mut App) -> Result<(), String> {
 
 /// Drop the attach. The feed thread ends when its sends start failing.
 pub fn disconnect(app: &mut App) {
-    if app.proj.team.take().is_some() {
-        feedback::toast(Level::Success, "Disconnected from the team server");
+    let Some(team) = app.proj.team.take() else {
+        return;
+    };
+    feedback::toast(Level::Success, "Disconnected from the team server");
+    // The batch on its way still arrives; what waited behind it does not.
+    if !team.outbox.is_empty() {
+        feedback::toast(
+            Level::Warn,
+            util::plurals(format!(
+                "{} change(s) had not been sent yet",
+                team.outbox.len()
+            )),
+        );
     }
 }
 
@@ -462,11 +690,16 @@ pub fn poll(app: &mut App) -> bool {
         return false;
     };
     let mut changed = team.take_audit_page();
+    let mut rows_changed = team.take_posted(&app.shared);
     while let Ok(event) = team.rx.try_recv() {
         changed = true;
         match event {
-            FeedEvent::Op(record) => team.sequencer.push(record),
+            FeedEvent::Op(record) => {
+                team.sequencer.push(record);
+                rows_changed = true;
+            }
             FeedEvent::Resync(runtime) => {
+                rows_changed = true;
                 team.sequencer.replace(runtime);
                 team.online = true;
                 team.offline_reason.clear();
@@ -477,84 +710,39 @@ pub fn poll(app: &mut App) -> bool {
             }
         }
     }
-    changed
-}
-
-/// Report a posted op's outcome: a reachability failure flips the session
-/// offline (phase 1 shows the reason); a server rejection is just a toast.
-fn posted(app: &mut App, result: Result<(), ClientError>) {
-    match result {
-        Ok(_) => {}
-        Err(e @ (ClientError::Connect { .. } | ClientError::Io(_))) => {
-            let reason = e.to_string();
-            if let Some(team) = app.proj.team.as_mut() {
-                team.online = false;
-                team.offline_reason = reason.clone();
-            }
-            feedback::toast(Level::Warn, reason);
-        }
-        Err(e) => feedback::toast(Level::Error, e.to_string()),
+    if rows_changed {
+        team.refresh_rows();
     }
+    changed || rows_changed
 }
 
 /// Route a note edit through the team session when attached. Returns true
 /// when the team session handled it and the caller skips its local write.
-/// An empty body clears the note (the comment tombstones, R5). The
-/// returned record is applied to the UI runtime at once; the feed's
-/// redelivery of it folds idempotently (R2).
+/// An empty body clears the note (the comment tombstones, R5). The post
+/// runs on a worker; the row shows the edit meanwhile.
 pub fn add_note(app: &mut App, item_uuid: &str, body: &str) -> bool {
-    if app.proj.team.is_none() {
-        return false;
-    }
-    let team = app.proj.team.as_mut().expect("checked is_some above");
-    let existing = team
-        .sequencer
-        .runtime()
-        .annotations
-        .get(item_uuid)
-        .and_then(|a| a.comments.iter().rev().find(|c| !c.deleted))
-        .map(|c| c.comment_uuid.clone());
-    let op = match (existing, body.trim().is_empty()) {
-        (Some(comment_uuid), true) => OpRequest::DeleteComment {
-            item_uuid: item_uuid.to_string(),
-            op_id: webprobe_teamclient::new_op_id(),
-            comment_uuid,
-        },
-        (Some(comment_uuid), false) => OpRequest::EditComment {
-            item_uuid: item_uuid.to_string(),
-            op_id: webprobe_teamclient::new_op_id(),
-            comment_uuid,
-            body: body.to_string(),
-        },
-        (None, true) => return true,
-        (None, false) => OpRequest::AddComment {
-            item_uuid: item_uuid.to_string(),
-            op_id: webprobe_teamclient::new_op_id(),
-            body: body.to_string(),
-        },
+    let edit = Edit {
+        item_uuid: item_uuid.to_string(),
+        value: EditValue::Note(body.to_string()),
     };
-    let result = team.client.post_op(&team.project_id, &op);
-    let applied = result.map(|record| team.sequencer.push(record));
-    posted(app, applied);
-    true
+    send_edits(app, vec![edit])
 }
 
-/// Route a highlight change through the team session when attached, with
-/// the same handled-or-local contract as add_note.
-pub fn set_highlight(app: &mut App, item_uuid: &str, index: Option<u8>) -> bool {
-    if app.proj.team.is_none() {
+/// Route a highlight change of one or more items through the team session
+/// when attached, with the same handled-or-local contract as add_note.
+pub fn set_highlight(app: &mut App, item_uuids: &[&str], index: Option<u8>) -> bool {
+    let edits = item_uuids.iter().map(|uuid| Edit {
+        item_uuid: uuid.to_string(),
+        value: EditValue::Highlight(index),
+    });
+    send_edits(app, edits.collect())
+}
+
+fn send_edits(app: &mut App, edits: Vec<Edit>) -> bool {
+    let Some(team) = app.proj.team.as_mut() else {
         return false;
-    }
-    let name = index.and_then(|i| HIGHLIGHT_NAMES.get(i as usize).copied());
-    let op = OpRequest::SetHighlight {
-        item_uuid: item_uuid.to_string(),
-        op_id: webprobe_teamclient::new_op_id(),
-        highlight: name.map(str::to_string),
     };
-    let team = app.proj.team.as_mut().expect("checked is_some above");
-    let result = team.client.post_op(&team.project_id, &op);
-    let applied = result.map(|record| team.sequencer.push(record));
-    posted(app, applied);
+    team.send(&app.shared, edits);
     true
 }
 
@@ -610,5 +798,89 @@ mod tests {
         assert!(refused.contains("already exists"), "{refused}");
         assert_eq!(std::fs::read_to_string(path).unwrap(), "first");
         let _ = std::fs::remove_file(path);
+    }
+
+    fn edit(item: &str, value: EditValue) -> Edit {
+        Edit {
+            item_uuid: item.into(),
+            value,
+        }
+    }
+
+    fn state() -> ProjectRuntime {
+        let mut state = ProjectRuntime::default();
+        let annotation = serde_json::from_value(serde_json::json!({
+            "highlight": "Red",
+            "comments": [{"comment_uuid": "c1", "author": "ana", "created_at": 1,
+                          "body": "old", "deleted": false}],
+        }))
+        .unwrap();
+        state.annotations.insert("i1".into(), annotation);
+        state
+    }
+
+    /// An edit becomes the op that makes it, and none when the server
+    /// already says so.
+    #[test]
+    fn an_edit_becomes_the_op_the_state_needs() {
+        let (state, note) = (state(), |t: &str| EditValue::Note(t.into()));
+        let op = |item: &str, value| edit(item, value).op(&state);
+        assert!(
+            matches!(op("i1", note("new")), Some(OpRequest::EditComment { comment_uuid, .. }) if comment_uuid == "c1")
+        );
+        assert!(matches!(
+            op("i1", note(" ")),
+            Some(OpRequest::DeleteComment { .. })
+        ));
+        assert!(matches!(
+            op("i2", note("new")),
+            Some(OpRequest::AddComment { .. })
+        ));
+        assert!(op("i1", note("old")).is_none() && op("i2", note("")).is_none());
+        assert!(op("i1", EditValue::Highlight(Some(0))).is_none());
+        assert!(matches!(
+            op("i1", EditValue::Highlight(None)),
+            Some(OpRequest::SetHighlight {
+                highlight: None,
+                ..
+            })
+        ));
+    }
+
+    /// The tables show an edit before the server has answered.
+    #[test]
+    fn rows_show_edits_that_are_still_on_their_way() {
+        let edits = [
+            edit("i1", EditValue::Note("new".into())),
+            edit("i1", EditValue::Highlight(None)),
+            edit("i2", EditValue::Highlight(Some(3))),
+        ];
+        let rows = RowMap::new(&state(), std::iter::empty());
+        assert_eq!(rows.note_of(Some("i1")), Some("old"));
+        assert_eq!(rows.highlight_of(Some("i1")), Some(0));
+        let rows = RowMap::new(&state(), edits.iter());
+        assert_eq!(rows.note_of(Some("i1")), Some("new"));
+        assert_eq!(rows.highlight_of(Some("i1")), None);
+        assert_eq!(rows.highlight_of(Some("i2")), Some(3));
+    }
+
+    /// A rejected op does not stop the batch; an unreachable server does,
+    /// and what was not tried is counted.
+    #[test]
+    fn a_batch_ends_when_the_server_is_unreachable() {
+        let state = ProjectRuntime::default();
+        let ops: Vec<_> = (0..5)
+            .map(|i| edit(&format!("i{i}"), EditValue::Highlight(Some(1))))
+            .filter_map(|e| e.op(&state))
+            .collect();
+        let mut n = 0;
+        let posted = post_all(&ops, |_| {
+            n += 1;
+            Err(match n {
+                3 => ClientError::Io("gone".into()),
+                _ => ClientError::Parse("rejected".into()),
+            })
+        });
+        assert_eq!((n, posted.errors.len(), posted.skipped), (3, 3, 2));
     }
 }
