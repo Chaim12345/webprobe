@@ -123,3 +123,64 @@ pub struct ScanTask {
     /// None when it was not recorded, as for tasks from older projects (#830).
     pub config_name: Option<String>,
 }
+
+impl ScanTask {
+    /// The task without the messages it audits: all that a task list shows,
+    /// at no cost for a scan of thousands of requests.
+    pub fn listed(&self) -> ScanTask {
+        ScanTask {
+            kind: match &self.kind {
+                TaskKind::Audit(_) => TaskKind::Audit(Vec::new()),
+                TaskKind::Single { .. } => TaskKind::Single {
+                    entry: Default::default(),
+                    oob: Vec::new(),
+                    smtp: Vec::new(),
+                },
+                kind => kind.clone(),
+            },
+            id: self.id,
+            name: self.name.clone(),
+            state: self.state,
+            done: self.done,
+            total: self.total,
+            issues_found: self.issues_found,
+            errors: self.errors,
+            created: self.created,
+            finished: self.finished,
+            config_name: self.config_name.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod listed_tests {
+    use super::*;
+
+    #[test]
+    fn a_listed_task_keeps_all_but_its_messages() {
+        let task = |kind| ScanTask {
+            id: 4,
+            name: "n".into(),
+            kind,
+            state: TaskState::Running,
+            done: 1,
+            total: Some(2),
+            issues_found: 3,
+            errors: 5,
+            created: 6,
+            finished: Some(7),
+            config_name: Some("c".into()),
+        };
+        let listed = task(TaskKind::Audit(vec![Default::default(); 3])).listed();
+        assert!(matches!(&listed.kind, TaskKind::Audit(items) if items.is_empty()));
+        assert_eq!((listed.id, listed.name.as_str()), (4, "n"));
+        assert!(listed.state == TaskState::Running);
+        assert_eq!((listed.done, listed.total), (1, Some(2)));
+        assert_eq!((listed.issues_found, listed.errors), (3, 5));
+        assert_eq!((listed.created, listed.finished), (6, Some(7)));
+        assert_eq!(listed.config_name.as_deref(), Some("c"));
+        let urls = vec!["http://a.test/".to_string()];
+        let crawl = task(TaskKind::Crawl { urls: urls.clone() }).listed();
+        assert!(matches!(crawl.kind, TaskKind::Crawl { urls: u } if u == urls));
+    }
+}

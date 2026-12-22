@@ -28,6 +28,13 @@ pub struct IssueGuard<'a> {
     rev: &'a AtomicU64,
 }
 
+impl IssueGuard<'_> {
+    /// The revision of the list as this lock holds it.
+    pub fn rev(&self) -> u64 {
+        self.rev.load(Ordering::SeqCst)
+    }
+}
+
 impl Deref for IssueGuard<'_> {
     type Target = Vec<ScanIssue>;
     fn deref(&self) -> &Vec<ScanIssue> {

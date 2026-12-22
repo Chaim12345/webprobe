@@ -4110,10 +4110,10 @@ mod save_restore_tests {
         assert_eq!(collection, 0, "reloaded into the Inbox");
         assert_eq!(note, "auth flow", "note preserved");
         assert_eq!(
-            request, "POST /login HTTP/1.1",
+            &*request, "POST /login HTTP/1.1",
             "request evidence preserved"
         );
-        assert_eq!(response, "200 OK", "response evidence preserved");
+        assert_eq!(&*response, "200 OK", "response evidence preserved");
     }
 }
 

@@ -58,6 +58,8 @@ pub(crate) use search::*;
 pub(crate) mod title_bar;
 
 #[cfg(test)]
+mod frame_cost;
+#[cfg(test)]
 mod tests;
 
 /// Burp's 13 top-level tools, in Burp's order (live 52685 window).

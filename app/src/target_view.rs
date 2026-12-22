@@ -3,23 +3,27 @@
 
 use crate::*;
 
-/// Issue markers of the site map: (host, path, severity rank).
-pub type IssueMarks = std::sync::Arc<Vec<(String, String, usize)>>;
+/// Issue markers of the site map.
+pub type IssueMarks = Arc<Vec<site_map::IssueMark>>;
+
+/// The selected node's Contents rows in table order: their places in the
+/// site map contents, and their selection keys (`ui::site_key`).
+#[derive(Default)]
+pub struct SiteRows {
+    pub at: Vec<usize>,
+    pub keys: Vec<u64>,
+}
 
 pub struct TargetView {
-    /// The site map tree built from `site_cache`, keyed by `site_tree_key`.
-    pub(crate) site_tree: Arc<std::collections::BTreeMap<String, ui::MapNode>>,
-    /// Site map filter, and the filtered contents with the inputs they were
-    /// built from.
+    /// Site map filter, and the filtered contents with their tree. The key
+    /// is what else they depend on; new traffic is added to them.
     pub site_filter: site_map::SiteFilter,
-    pub site_cache: Arc<SiteCache>,
+    pub site_cache: Arc<site_map::SiteContents>,
     pub site_cache_key: String,
     /// The site map's issue markers (host, path, severity rank), as of a
     /// revision of the issue list.
     pub issue_marks: (u64, IssueMarks),
-    pub site_tree_key: String,
-    /// Indices into `site_cache` for the selected site map node.
-    pub site_rows: Arc<Vec<usize>>,
+    pub site_rows: Arc<SiteRows>,
     pub site_rows_key: String,
     pub site_req_pane: msgpane::PaneState,
     pub site_resp_pane: msgpane::PaneState,
@@ -53,12 +57,10 @@ pub struct TargetView {
 impl Default for TargetView {
     fn default() -> Self {
         TargetView {
-            site_tree: Default::default(),
             site_filter: site_map::SiteFilter::default(),
-            site_cache: Arc::new((Vec::new(), Vec::new(), Vec::new())),
+            site_cache: Default::default(),
             site_cache_key: String::new(),
             issue_marks: (u64::MAX, std::sync::Arc::default()),
-            site_tree_key: String::new(),
             site_rows: Default::default(),
             site_rows_key: String::new(),
             site_req_pane: msgpane::PaneState::default(),

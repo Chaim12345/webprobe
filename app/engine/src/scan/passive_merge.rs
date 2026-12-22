@@ -63,13 +63,18 @@ pub fn add_passive_issues_owned(shared: &Shared, mut issues: Vec<ScanIssue>, own
     if issues.is_empty() {
         return;
     }
+    let slot = shared.tool_state.get_or_insert::<ListedSlot>();
     let mut iss = shared.issues.lock();
-    let key = passive_merge_key;
+    let mut listed = slot.lock();
+    if listed.rev != Some(iss.rev()) {
+        *listed = Listed::of(&iss);
+    }
     let before = issues.len();
-    let mut seen = std::collections::BTreeSet::new();
-    issues.retain(|i| seen.insert(key(i)));
-    let mut known: std::collections::BTreeSet<String> = iss.iter().map(&key).collect();
-    issues.retain(|i| known.insert(key(i)));
+    let mut seen = std::collections::HashSet::new();
+    issues.retain(|i| {
+        let key = passive_merge_key(i);
+        !listed.keys.contains(&key) && seen.insert(key)
+    });
     let mut incoming = 0;
     let mut added = Vec::new();
     let mut logged = Vec::new();
@@ -82,7 +87,16 @@ pub fn add_passive_issues_owned(shared: &Shared, mut issues: Vec<ScanIssue>, own
         .consolidate_passive_issues;
     for mut issue in issues {
         let merged = if consolidate {
-            pervasive_merge(&mut iss, &issue)
+            match listed.groups.get(&Listed::group(&issue)) {
+                Some(g) if g.pervasive => Pervasive::Kept,
+                Some(g) if g.members + 1 >= PERVASIVE_AT => {
+                    let merged = pervasive_merge(&mut iss, &issue);
+                    // Once per group: from here on it is pervasive.
+                    *listed = Listed::of(&iss);
+                    merged
+                }
+                _ => Pervasive::No,
+            }
         } else {
             Pervasive::No
         };
@@ -97,10 +111,13 @@ pub fn add_passive_issues_owned(shared: &Shared, mut issues: Vec<ScanIssue>, own
         }
         issue.id = shared.ids.next_issue.fetch_add(1, Ordering::SeqCst);
         added.push(issue.id);
+        listed.add(&issue);
         iss.push(issue.clone());
         logged.push(issue);
         incoming += 1;
     }
+    listed.rev = Some(iss.rev());
+    drop(listed);
     // Before the issues lock goes, so a reader that sees an added issue
     // finds its owner (lock order: issues, then owners).
     if let Some(task) = owner {
@@ -126,6 +143,51 @@ pub fn add_passive_issues_owned(shared: &Shared, mut issues: Vec<ScanIssue>, own
                 Field::Count("consolidated", (before - incoming) as u64),
             ],
         );
+    }
+}
+
+/// What the merge asks about the issues already listed, kept from one batch
+/// to the next: a batch arrives with every audited response, and going
+/// through the whole list for each held the issues lock for longer the more
+/// issues there were. Good for one revision of the list; any other writer
+/// (a removal, an active finding, a project load) makes the next batch
+/// build it again.
+#[derive(Default)]
+struct Listed {
+    rev: Option<u64>,
+    /// [`passive_merge_key`] of every issue.
+    keys: std::collections::HashSet<String>,
+    /// By [`Listed::group`].
+    groups: std::collections::HashMap<(String, String, String), Group>,
+}
+
+/// The listed issues of one type, host and pervasive identifier.
+#[derive(Default)]
+struct Group {
+    members: usize,
+    /// One of them already stands for multiple locations.
+    pervasive: bool,
+}
+
+// Locked after the issues, never before.
+crate::net::tool_slot!(ListedSlot(webprobe_support::sync::Mutex<Listed>));
+
+impl Listed {
+    fn of(iss: &[ScanIssue]) -> Listed {
+        let mut out = Listed::default();
+        iss.iter().for_each(|i| out.add(i));
+        out
+    }
+
+    fn group(i: &ScanIssue) -> (String, String, String) {
+        (i.name.clone(), i.host.clone(), i.ident.clone())
+    }
+
+    fn add(&mut self, i: &ScanIssue) {
+        self.keys.insert(passive_merge_key(i));
+        let group = self.groups.entry(Listed::group(i)).or_default();
+        group.members += 1;
+        group.pervasive |= i.detail.ends_with(MULTIPLE_LOCATIONS);
     }
 }
 
@@ -322,5 +384,124 @@ mod id_sequence_tests {
         // Held intercept items and WebSocket frames have their own sequences.
         assert_eq!(shared.intercept.next_id.load(Ordering::SeqCst), 1);
         assert_eq!(shared.ws.next_id.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[cfg(test)]
+mod listed_tests {
+    use super::*;
+
+    /// The merge as a walk over the whole list per batch: what the kept
+    /// index has to agree with.
+    fn by_walking(iss: &mut Vec<ScanIssue>, next_id: &mut u64, mut batch: Vec<ScanIssue>) {
+        let mut seen = std::collections::BTreeSet::new();
+        batch.retain(|i| seen.insert(passive_merge_key(i)));
+        let mut known: std::collections::BTreeSet<String> =
+            iss.iter().map(passive_merge_key).collect();
+        batch.retain(|i| known.insert(passive_merge_key(i)));
+        for mut issue in batch {
+            if matches!(pervasive_merge(iss, &issue), Pervasive::No) {
+                issue.id = *next_id;
+                *next_id += 1;
+                iss.push(issue);
+            }
+        }
+    }
+
+    fn facts(iss: &[ScanIssue]) -> Vec<String> {
+        iss.iter()
+            .map(|i| {
+                let ScanIssue {
+                    id,
+                    name,
+                    host,
+                    path,
+                    ident,
+                    detail,
+                    false_positive,
+                    ..
+                } = i;
+                format!("{id} {name} {host} {path} {ident} {detail} {false_positive}")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_kept_index_merges_as_a_walk_over_the_list_does() {
+        let shared = Shared::in_memory();
+        let (mut want, mut next_id) = (Vec::new(), 1);
+        let mut seed = 7u64;
+        let mut pick = |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let mut folded = 0;
+        for round in 0..400 {
+            let batch: Vec<ScanIssue> = (0..pick(6))
+                .map(|_| ScanIssue {
+                    name: ["Email addresses disclosed", "Source code disclosure"][pick(2) as usize]
+                        .into(),
+                    host: format!("h{}.test", pick(3)),
+                    path: format!("/d{}/p{}", pick(3), pick(12)),
+                    ident: ["", "a@x.test", "b@x.test"][pick(3) as usize].into(),
+                    evidence: Vec::new(),
+                    ..Default::default()
+                })
+                .collect();
+            by_walking(&mut want, &mut next_id, batch.clone());
+            add_passive_issues(&shared, batch);
+            // Other writers, between batches.
+            match pick(40) {
+                0 => {
+                    let at = pick(want.len().max(1) as u64) as usize;
+                    if at < want.len() {
+                        want.remove(at);
+                        shared.issues.lock().remove(at);
+                    }
+                }
+                1 => {
+                    want.iter_mut().for_each(|i| i.false_positive ^= true);
+                    let mut iss = shared.issues.lock();
+                    iss.iter_mut().for_each(|i| i.false_positive ^= true);
+                }
+                2 if round > 250 => {
+                    want.clear();
+                    shared.issues.lock().clear();
+                }
+                _ => {}
+            }
+            let got = shared.issues.lock().clone();
+            assert_eq!(facts(&got), facts(&want), "round {round}");
+            folded += want
+                .iter()
+                .filter(|i| i.detail.ends_with(MULTIPLE_LOCATIONS))
+                .count();
+        }
+        assert!(
+            folded > 0,
+            "no group became pervasive: the data tests too little"
+        );
+    }
+
+    /// A batch that adds nothing leaves the list's revision alone, so the
+    /// UI's caches stay good and the index is not built again.
+    #[test]
+    fn a_batch_already_listed_changes_nothing() {
+        let shared = Shared::in_memory();
+        let issue = |n: usize| ScanIssue {
+            name: "Email addresses disclosed".into(),
+            host: "x.test".into(),
+            path: format!("/p{n}"),
+            ..Default::default()
+        };
+        (0..PERVASIVE_AT).for_each(|n| add_passive_issues(&shared, vec![issue(n)]));
+        let rev = shared.issues.rev();
+        // One listed already, one of a group that is pervasive.
+        add_passive_issues(&shared, vec![issue(0), issue(99)]);
+        assert_eq!(shared.issues.rev(), rev);
+        let slot = shared.tool_state.get_or_insert::<ListedSlot>();
+        assert_eq!(slot.lock().rev, Some(rev));
     }
 }

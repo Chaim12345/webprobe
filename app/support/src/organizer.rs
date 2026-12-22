@@ -2,6 +2,8 @@
 //! responses that survives across tools. Items keep their id for their whole
 //! lifetime; removing one never renumbers the others.
 
+use std::sync::Arc;
+
 /// Burp's Organizer item statuses, in its menu order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Status {
@@ -101,8 +103,9 @@ pub struct OrganizerItem {
     pub id: u64,
     pub name: String,
     pub note: String,
-    pub request: String,
-    pub response: String,
+    /// The messages are shared, so that a copy of the item is cheap.
+    pub request: Arc<str>,
+    pub response: Arc<str>,
     pub created: u64,
     /// Owning collection id; 0 is the built-in Inbox.
     pub collection: u64,
@@ -461,8 +464,8 @@ impl Organizer {
             id,
             name: name.to_string(),
             note: note.to_string(),
-            request: request.to_string(),
-            response: response.to_string(),
+            request: request.into(),
+            response: response.into(),
             created: now,
             collection: 0,
             status: Status::New,
@@ -668,8 +671,8 @@ mod tests {
         let item = o.get(2).expect("item 2");
         assert_eq!(item.name, "Upload");
         assert_eq!(item.note, "file upload");
-        assert_eq!(item.request, "POST /up HTTP/1.1");
-        assert_eq!(item.response, "201 Created");
+        assert_eq!(&*item.request, "POST /up HTTP/1.1");
+        assert_eq!(&*item.response, "201 Created");
         assert_eq!(item.created, 20);
         assert!(o.get(99).is_none());
     }

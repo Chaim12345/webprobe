@@ -448,6 +448,12 @@ pub(crate) fn log_row_entry(
 /// Apply a Logger context-menu command to one row. Same commands and labels
 /// as the Proxy history menu (Burp's Logger offers them too).
 pub(crate) fn logger_command(app: &mut App, e: &net::HistEntry, cmd: &str) {
+    entry_command(app, e, cmd, "Logger");
+}
+
+/// The commands of a message table's row menu on one message, whichever
+/// store it is from; `tool` is where the Organizer says it came from.
+pub(crate) fn entry_command(app: &mut App, e: &net::HistEntry, cmd: &str, tool: &str) {
     match cmd {
         "scope" => {
             app.shared.scope.lock().add_origin(e.https, &e.host, e.port);
@@ -467,7 +473,7 @@ pub(crate) fn logger_command(app: &mut App, e: &net::HistEntry, cmd: &str) {
         }
         "intruder" => send_entry_to_intruder(app, e),
         "repeater" => send_entry_to_repeater(app, e),
-        "organizer" => send_entry_to_organizer(app, e, "Logger"),
+        "organizer" => send_entry_to_organizer(app, e, tool),
         "sequencer" => {
             app.sequencer.requests.push(e.clone());
             app.sequencer.req_sel = Some(app.sequencer.requests.len() - 1);

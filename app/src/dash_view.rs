@@ -32,6 +32,8 @@ pub struct DashView {
     pub sub: usize,
     pub search: String,
     pub items_table: table::TableState,
+    /// The Audit items rows as last filtered and sorted, with their key.
+    pub items_rows: (String, std::sync::Arc<Vec<crate::net::HistEntry>>),
     /// #1031: the Audit items row whose base request, base response and
     /// insertion points show below the table.
     pub items_sel: Option<u64>,
@@ -111,6 +113,7 @@ impl Default for DashView {
             sub: 0,
             search: String::new(),
             items_table: table::TableState::sorted(),
+            items_rows: Default::default(),
             items_sel: None,
             audit_comment: None,
             audit_table: table::TableState::sorted(),

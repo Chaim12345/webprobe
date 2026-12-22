@@ -682,15 +682,7 @@ pub fn find_references(entries: &[HistEntry], origin: &str, path: &str) -> Vec<(
 
 /// Site map node context menu: copy URLs and the Engagement tools submenu.
 /// `origin` is the host node (`scheme://host`), `branch` the node path.
-/// Host of an origin such as `http://app.test:8080` as issues record it
-/// (no scheme, no port).
-pub fn origin_host(origin: &str) -> &str {
-    let rest = origin.split_once("://").map(|(_, r)| r).unwrap_or(origin);
-    match rest.rsplit_once(':') {
-        Some((h, p)) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => h,
-        _ => rest,
-    }
-}
+pub use crate::site_map::origin_host;
 
 /// Ids of the issues located in a branch of the site map.
 pub fn issues_in_branch(issues: &[crate::scan::ScanIssue], origin: &str, prefix: &str) -> Vec<u64> {
@@ -736,12 +728,22 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
     }
     // #1232: "Record an issue" on a site map item, for its latest message
     // with a response (Burp's Target > Site map context menu).
-    let latest: Option<HistEntry> = in_branch(&site_entries(app), origin, branch)
-        .into_iter()
-        .rev()
-        .find(|e| e.resp_raw.is_some())
-        .cloned();
-    if let Some(e) = latest.filter(|_| !whole_host)
+    // Looked up on every frame the menu is open: newest first, no copies.
+    let latest = |rows: &[HistEntry]| {
+        rows.iter()
+            .rev()
+            .find(|e| {
+                e.source.is_proxy() && e.resp_raw.is_some() && is_in_branch(e, origin, branch)
+            })
+            .cloned()
+    };
+    let latest = (!whole_host)
+        .then(|| {
+            let crawled = app.shared.crawl.items.with_rows(latest);
+            crawled.or_else(|| app.shared.history.with_rows(latest))
+        })
+        .flatten();
+    if let Some(e) = latest
         && let Some(pick) = crate::manual_issue_ui::record_menu(ui, true, true)
     {
         crate::manual_issue_ui::open_for_entry(app, pick, &e, &e.req_raw, e.resp_raw.as_deref());
@@ -843,6 +845,7 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
             .lock()
             .retain(|(o, p)| !(o == origin && p.starts_with(branch)));
         app.hist.cache_key.clear();
+        app.target.site_cache_key.clear();
         crate::feedback::toast(
             crate::feedback::Level::Success,
             webprobe_core::util::plurals(format!("Deleted {removed} item(s)")),
@@ -850,6 +853,10 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
         ui.close();
     }
     ui.separator();
+    if ui.button("Copy URL").clicked() {
+        ui.ctx().copy_text(location.clone());
+        ui.close();
+    }
     let copy = |ui: &mut egui::Ui, app: &crate::App, prefix: &str| {
         let entries = site_entries(app);
         let links: Vec<(String, String)> = app.shared.crawl.links.lock().iter().cloned().collect();

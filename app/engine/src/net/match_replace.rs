@@ -66,27 +66,60 @@ pub fn append_cookie(raw: &[u8], name: &str, value: &str) -> Vec<u8> {
     }
 }
 
-pub fn latest_cookie(shared: &Shared, name: &str) -> Option<String> {
-    // Proxied rows only: a cookie a Scanner request was answered with is
-    // not the browser's session (#1666).
-    let history = shared.history.proxied_snapshot();
-    for entry in history.iter().rev() {
-        let Some(resp) = &entry.resp_raw else {
-            continue;
-        };
-        let p = util::parse_http(resp);
-        for (key, set_cookie) in &p.headers {
-            if !key.eq_ignore_ascii_case("Set-Cookie") {
-                continue;
-            }
-            let first = set_cookie.split(';').next().unwrap_or("");
-            let (cookie_name, cookie_value) = first.split_once('=').unwrap_or(("", ""));
-            if cookie_name.trim().eq_ignore_ascii_case(name) {
-                return Some(cookie_value.trim().to_string());
+/// The latest value each cookie was set to by a proxied response, by lower
+/// case name: what [`latest_cookie`] answers from. Follows the history from
+/// `at`; a response removed, restored or replaced (`rev`) makes it start
+/// again.
+#[derive(Default)]
+struct LatestCookies {
+    rev: u64,
+    at: webprobe_session::history::Cursor,
+    values: std::collections::HashMap<String, String>,
+}
+
+super::tool_state::tool_slot!(LatestCookiesSlot(Mutex<LatestCookies>));
+
+impl LatestCookies {
+    /// Read the responses recorded since the last call. The history is
+    /// locked only to copy their handles.
+    fn follow(&mut self, history: &webprobe_session::history::ProxyHistory) {
+        // Proxied rows only: a cookie a Scanner request was answered with is
+        // not the browser's session (#1666).
+        let response = |e: &HistEntry| e.resp_raw.clone().filter(|_| e.source.is_proxy());
+        let rev = history.responses_rev();
+        let mut new = None;
+        if rev == self.rev {
+            new = history.read_new(&mut self.at, response);
+        }
+        let new = new.unwrap_or_else(|| {
+            *self = LatestCookies {
+                rev,
+                ..Default::default()
+            };
+            history.read_new(&mut self.at, response).unwrap_or_default()
+        });
+        for resp in &new {
+            // Backwards, so that of a response setting one name twice the
+            // first header stays.
+            for (key, set_cookie) in util::parse_http(resp).headers.iter().rev() {
+                if !key.eq_ignore_ascii_case("Set-Cookie") {
+                    continue;
+                }
+                let first = set_cookie.split(';').next().unwrap_or("");
+                let (name, value) = first.split_once('=').unwrap_or(("", ""));
+                self.values
+                    .insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
             }
         }
     }
-    None
+}
+
+/// The value the newest proxied response setting the cookie `name` gave it.
+pub fn latest_cookie(shared: &Shared, name: &str) -> Option<String> {
+    let slot = shared.tool_state.get_or_insert::<LatestCookiesSlot>();
+    let mut cookies = slot.lock();
+    cookies.follow(&shared.history);
+    cookies.values.get(&name.to_ascii_lowercase()).cloned()
 }
 
 #[cfg(test)]
