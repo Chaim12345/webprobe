@@ -1399,7 +1399,7 @@ pub const INTERCEPT_COLUMNS: [(&str, bool); 20] = [
 
 /// WebSockets history display filter (ProjectDefaults.json
 /// web_sockets_history_display_filter).
-#[derive(Clone, Debug, Default, Hash)]
+#[derive(Clone, Debug, Default, Hash, PartialEq)]
 pub struct WsFilter {
     pub hide_incoming: bool,
     pub hide_outgoing: bool,
@@ -1560,6 +1560,16 @@ pub fn normalize_http1_line_endings(req: &str) -> String {
     out
 }
 
+/// What the WebSockets history rows were built from.
+#[derive(Clone, PartialEq)]
+pub struct WsKey {
+    pub stamp: u64,
+    pub filter: WsFilter,
+    pub bambda: u64,
+    /// The sorted column and whether ascending; `None` is arrival order.
+    pub sort: Option<(usize, bool)>,
+}
+
 /// Repeater / intercept / WebSockets UI state owned by this module.
 pub struct State {
     /// #1334: the request editor's selection when "Record an issue" was
@@ -1609,9 +1619,9 @@ pub struct State {
     pub ws_filter_open: bool,
     pub ws_sel: Option<u64>,
     pub ws_hex: bool,
-    /// WebSockets history rows passing the filter: (history stamp, filter
-    /// hash, (row number, position)). Redone only when either changes.
-    pub ws_rows: (u64, u64, Vec<(usize, usize)>),
+    /// WebSockets history rows passing the filter, as (row number,
+    /// position). Redone only when the history or the filter changes.
+    pub ws_rows: crate::row_cache::RowCache<WsKey, Vec<(usize, usize)>>,
     /// The URL of each connection in the history, from its upgrade request
     /// (rebuilt with `ws_rows`).
     pub ws_urls: std::collections::HashMap<u64, String>,
@@ -1795,7 +1805,7 @@ impl Default for State {
             ws_filter_open: false,
             ws_sel: None,
             ws_hex: false,
-            ws_rows: (u64::MAX, 0, Vec::new()),
+            ws_rows: Default::default(),
             ws_urls: std::collections::HashMap::new(),
             ws_handshake: false,
             ws_cols: crate::table::TableState::sorted(),
@@ -3517,10 +3527,11 @@ fn ws_table(
     let State {
         ws_cols: state,
         ws_sel: selected,
-        ws_rows: (_, _, rows),
+        ws_rows,
         ws_urls: urls,
         ..
     } = st;
+    let rows: &[(usize, usize)] = ws_rows;
     let id_at = |r: &(usize, usize)| history.with_rows(|all| all.get(r.1).map_or(0, |e| e.id));
     table::keyboard_select(ui.ctx(), rows, selected, state, 10, id_at);
     state.empty_message = Some(
@@ -3702,16 +3713,13 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
     // A new Bambda verdict is a filter change (R-16).
     let sort = (st.ws_cols.sort_col < WS_COLUMNS.len())
         .then_some((st.ws_cols.sort_col, st.ws_cols.sort_asc));
-    let filter_key = {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        st.ws_filter.hash(&mut h);
-        app.bambdas.tables.websocket.filter_version().hash(&mut h);
-        sort.hash(&mut h);
-        h.finish()
+    let key = WsKey {
+        stamp: history.stamp(),
+        filter: st.ws_filter.clone(),
+        bambda: app.bambdas.tables.websocket.filter_version(),
+        sort,
     };
-    let stamp = history.stamp();
-    if st.ws_rows.0 != stamp || st.ws_rows.1 != filter_key {
+    if !st.ws_rows.is_current(&key) {
         let f = st.ws_filter.clone();
         // The sort key of each kept row, taken in the same pass that
         // filters, so sorting never copies a payload.
@@ -3750,11 +3758,8 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
             }
             positions = order.into_iter().map(|i| positions[i]).collect();
         }
-        st.ws_rows = (
-            stamp,
-            filter_key,
-            positions.into_iter().enumerate().collect(),
-        );
+        st.ws_rows
+            .put(&key, positions.into_iter().enumerate().collect());
         st.ws_urls = urls;
     }
     let table_h = (ui.available_height() * 0.5).max(120.0);
@@ -5653,7 +5658,7 @@ mod tests {
             .collect();
         cols.push(crate::table::Column::new("Mine", 160.0));
         let mut st = State::default();
-        st.ws_rows.2 = (0..2000).map(|k| (k, k)).collect();
+        st.ws_rows = crate::row_cache::RowCache::holding((0..2000).map(|k| (k, k)).collect());
         let ctx = egui::Context::default();
         let draw = |ui: &mut Ui, st: &mut State| {
             ws_table(ui, &shared, st, &cols, 200.0, &|id| {

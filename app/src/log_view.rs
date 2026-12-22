@@ -16,11 +16,11 @@ pub struct LogView {
     /// The note being typed in a row's menu, set when its field closes.
     pub note_draft: Option<(u64, String)>,
     /// The rows the table shows, keyed by what they were built from.
-    pub rows_cache: Option<(RowsKey, std::sync::Arc<Vec<logger::LogEntry>>)>,
+    pub rows_cache: RowCache<RowsKey, Vec<logger::LogEntry>>,
 }
 
 /// What a Logger table's rows were built from.
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct RowsKey {
     pub revision: u64,
     pub len: usize,
@@ -50,7 +50,7 @@ impl LogView {
             req_pane: msgpane::PaneState::default(),
             resp_pane: msgpane::PaneState::default(),
             note_draft: None,
-            rows_cache: None,
+            rows_cache: Default::default(),
         }
     }
 }

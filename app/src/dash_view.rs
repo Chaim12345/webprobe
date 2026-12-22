@@ -21,9 +21,44 @@ pub enum DashCard {
 }
 
 /// The Audit log tab's rows: entry, Source, Severity.
-pub type AuditRows = std::sync::Arc<Vec<(scan::AuditLogEntry, String, String)>>;
-/// A shared list of scanner issues.
-pub type IssueList = std::sync::Arc<Vec<scan::ScanIssue>>;
+pub type AuditRows = Vec<(scan::AuditLogEntry, String, String)>;
+
+/// What the Audit log tab's rows were built from.
+#[derive(Clone, PartialEq)]
+pub struct AuditKey {
+    pub revision: u64,
+    pub card: DashCard,
+    pub severities: [bool; 4],
+    pub filter: String,
+    pub sort: (usize, bool),
+    /// The task names the Source column shows, by task id.
+    pub names: Vec<(u64, String)>,
+}
+
+/// What the issue view's rows were built from.
+#[derive(Clone, PartialEq)]
+pub struct IssueKey {
+    pub revision: u64,
+    /// The issues the view is limited to, in order.
+    pub only: Option<Vec<u64>>,
+    pub issue_filter: issue_view::IssueFilter,
+    pub filter: String,
+    pub sort: (usize, bool),
+}
+
+/// What the Audit items rows were built from.
+#[derive(Clone, PartialEq)]
+pub struct ItemsKey {
+    /// The history's (row count, newest id).
+    pub stamp: (usize, u64),
+    pub shown_edits: u64,
+    pub card: DashCard,
+    /// Whether the selected task is still there.
+    pub listed: bool,
+    /// The audit records' revision, while a phase column sorts the rows.
+    pub phases: Option<u64>,
+    pub sort: (usize, bool),
+}
 
 pub struct DashView {
     /// Dashboard: selected card (a DashCard), task sub-tab, task
@@ -33,7 +68,7 @@ pub struct DashView {
     pub search: String,
     pub items_table: table::TableState,
     /// The Audit items rows as last filtered and sorted, with their key.
-    pub items_rows: (String, std::sync::Arc<Vec<crate::net::HistRow>>),
+    pub items_rows: RowCache<ItemsKey, Vec<crate::net::HistRow>>,
     /// #1031: the Audit items row whose base request, base response and
     /// insertion points show below the table.
     pub items_sel: Option<u64>,
@@ -46,10 +81,14 @@ pub struct DashView {
     /// selected row ("#") and the severity filter (High, Medium, Low,
     /// Information).
     pub audit_table: table::TableState,
-    /// The Audit log tab's rows (row, Source, Severity) and whether the
-    /// card has any rows before the severity filter, keyed by a fingerprint
-    /// of what they were built from.
-    pub audit_rows_cache: Option<(u64, bool, AuditRows)>,
+    /// The Audit log tab's rows.
+    pub audit_rows: RowCache<AuditKey, AuditRows>,
+    /// Whether the card had any rows before the severity filter, when
+    /// `audit_rows` was built.
+    pub audit_any: bool,
+    /// Proxied items, audited ones and those without a response, by (history
+    /// row count, newest id, edits): counting walks the whole history.
+    pub proxy_counts: RowCache<(usize, u64, u64), (usize, usize, usize)>,
     pub audit_sel: Option<u64>,
     pub audit_sev: [bool; 4],
     /// The selected task's Event log tab (#1336 items 1 and 2).
@@ -82,9 +121,10 @@ pub struct DashView {
     pub scan_lib: scan_library_ui::LibraryState,
     /// Shared table state for the scanner issue list.
     pub scan_table: table::TableState,
-    /// The issue view's rows, keyed by a fingerprint of what they were built
-    /// from (see `ui::scanner::issue_rows`).
-    pub scan_rows_cache: Option<(u64, IssueList, IssueList)>,
+    /// The issue view's table rows, and the issues they were filtered from
+    /// (see `ui::scanner::issue_rows`).
+    pub scan_rows: RowCache<IssueKey, Vec<scan::ScanIssue>>,
+    pub scan_issues: std::sync::Arc<Vec<scan::ScanIssue>>,
     pub scan_sel: Option<u64>,
     /// #1028: the New live task dialog: open, its task, URL scope choice
     /// (0 everything, 1 suite, 2 custom) and custom prefixes.
@@ -123,7 +163,9 @@ impl Default for DashView {
             rename: None,
             audit_comment: None,
             audit_table: table::TableState::sorted(),
-            audit_rows_cache: None,
+            audit_rows: Default::default(),
+            audit_any: false,
+            proxy_counts: Default::default(),
             audit_sel: None,
             audit_sev: [true; 4],
             events: crate::event_log_view::EventLogView::default(),
@@ -141,7 +183,8 @@ impl Default for DashView {
             new_scan_pool_concurrency: webprobe_core::net::DEFAULT_SCAN_CONCURRENCY,
             scan_lib: Default::default(),
             scan_table: table::TableState::sorted(),
-            scan_rows_cache: None,
+            scan_rows: Default::default(),
+            scan_issues: Default::default(),
             scan_sel: None,
             new_live_open: false,
             new_live: crate::live_task_ui::draft(),

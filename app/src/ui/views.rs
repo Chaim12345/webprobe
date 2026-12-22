@@ -1180,36 +1180,31 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
             sort: (app.log.table.sort_col, app.log.table.sort_asc),
         }
     };
-    let rows = match &app.log.rows_cache {
-        Some((key, rows)) if *key == rows_key => std::sync::Arc::clone(rows),
-        _ => {
-            let mut rows: Vec<crate::logger::LogEntry> = store
-                .lock()
-                .logger
-                .filter(&app.log.filter)
-                .into_iter()
-                .rev()
-                .filter(|e| task.is_none_or(|t| e.task == t))
-                .filter(|e| app.bambdas.tables.logger.keeps(e.id))
-                .cloned()
-                .collect();
-            table::sort_rows(&mut rows, &app.log.table, |e, col| match col {
-                0 => format!("{:020}", e.id),
-                1 => format!("{:020}", e.ts),
-                2 => e.tool.clone(),
-                3 => e.method.clone(),
-                4 => e.host.clone(),
-                5 => e.path.clone(),
-                6 => e.status.clone(),
-                7 => format!("{:020}", e.resp_len),
-                8 => logger_mime_label(&e.mime),
-                _ => e.note.clone(),
-            });
-            let rows = std::sync::Arc::new(rows);
-            app.log.rows_cache = Some((rows_key, std::sync::Arc::clone(&rows)));
-            rows
-        }
-    };
+    let rows = app.log.rows_cache.rows_for(rows_key, || {
+        let mut rows: Vec<crate::logger::LogEntry> = store
+            .lock()
+            .logger
+            .filter(&app.log.filter)
+            .into_iter()
+            .rev()
+            .filter(|e| task.is_none_or(|t| e.task == t))
+            .filter(|e| app.bambdas.tables.logger.keeps(e.id))
+            .cloned()
+            .collect();
+        table::sort_rows(&mut rows, &app.log.table, |e, col| match col {
+            0 => format!("{:020}", e.id),
+            1 => format!("{:020}", e.ts),
+            2 => e.tool.clone(),
+            3 => e.method.clone(),
+            4 => e.host.clone(),
+            5 => e.path.clone(),
+            6 => e.status.clone(),
+            7 => format!("{:020}", e.resp_len),
+            8 => logger_mime_label(&e.mime),
+            _ => e.note.clone(),
+        });
+        rows
+    });
     if rows.is_empty() {
         if !store.lock().logger.is_empty() {
             // Filtered out, not empty: the log still holds rows.
@@ -1732,7 +1727,13 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                     app.org.coll = 0;
                 }
                 if app.org.coll == 0 {
-                    app.shared.organizer().lock().mark_inbox_seen();
+                    // Only when there is something to mark: any write makes
+                    // the Contents rows stale.
+                    let organizer_slot = app.shared.organizer();
+                    let mut org = organizer_slot.lock();
+                    if org.inbox_new > 0 {
+                        org.mark_inbox_seen();
+                    }
                 }
                 // Send to Organizer files into the selected collection.
                 if app.org.tab_coll != app.org.coll {
@@ -1868,22 +1869,35 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                     }
                     return;
                 }
-                let q = app.org.search.to_ascii_lowercase();
-                let items: Vec<crate::organizer::OrganizerItem> = app
-                    .shared
-                    .organizer()
-                    .lock()
-                    .list()
-                    .into_iter()
-                    .filter(|i| i.collection == app.org.coll)
-                    .filter(|i| org_status_filter.is_none_or(|s| i.status == s))
-                    .filter(|i| {
-                        q.is_empty()
-                            || i.name.to_ascii_lowercase().contains(&q)
-                            || i.note.to_ascii_lowercase().contains(&q)
+                // Filtered, copied and sorted once per change of the Organizer
+                // or of the view, not on every frame.
+                let items = {
+                    let organizer_slot = app.shared.organizer();
+                    let org = organizer_slot.lock();
+                    let key = crate::org_view::OrgKey {
+                        revision: org.rev(),
+                        collection: app.org.coll,
+                        status: org_status_filter,
+                        search: app.org.search.to_ascii_lowercase(),
+                        sort: (app.org.table.sort_col, app.org.table.sort_asc),
+                    };
+                    let q = key.search.clone();
+                    app.org.rows.rows_for(key, || {
+                        let items: Vec<crate::organizer::OrganizerItem> = org
+                            .list()
+                            .into_iter()
+                            .filter(|i| i.collection == app.org.coll)
+                            .filter(|i| org_status_filter.is_none_or(|s| i.status == s))
+                            .filter(|i| {
+                                q.is_empty()
+                                    || i.name.to_ascii_lowercase().contains(&q)
+                                    || i.note.to_ascii_lowercase().contains(&q)
+                            })
+                            .cloned()
+                            .collect();
+                        organizer_rows(items, &app.org.table, &mut app.org.columns)
                     })
-                    .cloned()
-                    .collect();
+                };
                 if items.is_empty() {
                     ui.add_space(ui.available_height() * 0.25);
                     ui.vertical_centered(|ui| {
@@ -1940,7 +1954,6 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                     .vertical(|mut col| {
                         col.cell(|ui| {
                             let mut st = app.org.table.clone();
-                            let items = organizer_rows(items, &st, &mut app.org.columns);
                             let mut pick = None;
                             let mut act: Option<(u64, u8, u64)> = None;
                             // #271: status and highlight set from the row menu.

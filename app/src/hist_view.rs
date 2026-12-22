@@ -3,6 +3,19 @@
 
 use crate::*;
 
+/// What the history view was built from, besides the rows themselves: new
+/// rows are merged into the view and edited ones patched in place.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct HistoryKey {
+    pub filter: String,
+    pub sort_col: usize,
+    pub sort_asc: bool,
+    pub filter_version: u64,
+    pub column_version: u64,
+    /// Empty unless "in scope only" is on.
+    pub scope: String,
+}
+
 pub struct HistView {
     /// History context-menu dialogs: the browser URL (title, url) and the CSRF PoC page.
     pub browser_url: Option<(String, String)>,
@@ -13,7 +26,7 @@ pub struct HistView {
     pub filter: history_filter::HistoryFilter,
     /// Cached filtered/sorted view of the history (N-02): recomputing it every
     /// frame is a full scan of every entry, so it is keyed on the inputs.
-    pub cache: Arc<Vec<net::HistRow>>,
+    pub cache: RowCache<HistoryKey, Vec<net::HistRow>>,
     pub cache_len: usize,
     /// The ids of the rows in `cache`, kept across updates so the dedup of new
     /// rows against the cache costs the size of the new rows (#1063). Not a
@@ -22,7 +35,6 @@ pub struct HistView {
     pub cache_ids: std::collections::HashSet<u64>,
     /// The same ids in table order.
     pub cache_order: Arc<Vec<u64>>,
-    pub cache_key: String,
     /// The view being built for a long history, and the rows given a note
     /// or a highlight since that build read them.
     pub build: crate::background_view::Build<BuiltHistory>,
@@ -31,6 +43,8 @@ pub struct HistView {
     pub window_open: bool,
     pub window_filter: String,
     pub window_table: table::TableState,
+    /// The history window's rows, by (row count, newest id, search text).
+    pub window_rows: RowCache<(usize, u64, String), Vec<net::HistRow>>,
     pub sel: Option<u64>,
     /// Rows selected with Ctrl/Shift in Proxy > HTTP history.
     pub multi: table::MultiSelect,
@@ -56,7 +70,6 @@ impl HistView {
         self.cache_order = Default::default();
         self.cache_ids.clear();
         self.cache_len = 0;
-        self.cache_key.clear();
         self.sel = None;
     }
 }
@@ -73,17 +86,17 @@ impl Default for HistView {
                 ..Default::default()
             },
             filter: history_filter::HistoryFilter::default(),
-            cache: Arc::new(Vec::new()),
+            cache: Default::default(),
             cache_len: 0,
             cache_ids: std::collections::HashSet::new(),
             cache_order: Default::default(),
             build: Default::default(),
             patched: Vec::new(),
-            cache_key: String::new(),
             cache_truncated: false,
             window_open: false,
             window_filter: String::new(),
             window_table: table::TableState::default(),
+            window_rows: Default::default(),
             sel: std::env::var("WEBPROBE_SELECT_ID")
                 .ok()
                 .and_then(|v| v.trim().parse().ok()),

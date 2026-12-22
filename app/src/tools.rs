@@ -2032,7 +2032,7 @@ pub(crate) fn apply_view_options(app: &mut App, json: &serde_json::Value, notes:
         .or_else(|| json.pointer("/project_options/proxy/http_history_display_filter"))
     {
         app.hist.filter.apply_burp_options(f, notes);
-        app.hist.cache_key.clear();
+        app.hist.cache.invalidate();
     }
     webprobe_core::burp_config::apply_sequencer_options(
         json,

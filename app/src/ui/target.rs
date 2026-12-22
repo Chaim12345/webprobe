@@ -755,14 +755,15 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         let history = &app.shared.history;
                         let listed = card_task(card).is_some();
                         let phases = (st.sort_col >= 5).then(|| records.revision());
-                        let key = format!(
-                            "{:?}|{}|{card:?}|{listed}|{phases:?}|{}|{}",
-                            history.stamp(),
-                            history.shown_edits(),
-                            st.sort_col,
-                            st.sort_asc
-                        );
-                        if app.dash.items_rows.0 != key {
+                        let key = crate::dash_view::ItemsKey {
+                            stamp: history.stamp(),
+                            shown_edits: history.shown_edits(),
+                            card,
+                            listed,
+                            phases,
+                            sort: (st.sort_col, st.sort_asc),
+                        };
+                        let rows = app.dash.items_rows.rows_for(key, || {
                             let task_rows = task_rows(&app.shared.tasks.lock(), card);
                             let mut rows: Vec<net::HistRow> = history.with_rows(|h| {
                                 h.iter()
@@ -780,9 +781,8 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                 4 => e.status.clone(),
                                 _ => audit_sort_key(&records.get(e.id).unwrap_or_default(), col),
                             });
-                            app.dash.items_rows = (key, std::sync::Arc::new(rows));
-                        }
-                        let rows = app.dash.items_rows.1.clone();
+                            rows
+                        });
                         if app
                             .dash
                             .items_sel
@@ -1322,8 +1322,12 @@ fn task_side_cards(app: &mut App, ui: &mut Ui) {
     let msgs = app.shared.conn.messages.load(Ordering::SeqCst);
     // The live tasks' numbers are about proxied traffic: a Scanner or
     // crawl request listed in history (#1666) is not one of their items.
-    let (total, audited, net_errors) = {
-        app.shared.history.with_rows(|h| {
+    // Counted again only when a row was added, removed or changed: this
+    // walks the whole history under its lock.
+    let history = &app.shared.history;
+    let (len, last) = history.stamp();
+    let (total, audited, net_errors) = *app.dash.proxy_counts.rows_for((len, last, history.edits()), || {
+        history.with_rows(|h| {
             let mut counts = (0usize, 0usize, 0usize);
             for e in h.iter().filter(|e| e.source.is_proxy()) {
                 counts.0 += 1;
@@ -1332,7 +1336,7 @@ fn task_side_cards(app: &mut App, ui: &mut Ui) {
             }
             counts
         })
-    };
+    });
     // #578: progress belongs to the selected card. A queued
     // scan task carries its own counters; the crawl card
     // counts captured history; the live audit (and the
@@ -1615,98 +1619,86 @@ fn audit_log_tab(app: &mut App, ui: &mut Ui) {
     // Built once per change of the log, the card, the filters or the sort:
     // the log holds up to 10,000 rows, and copying, filtering and sorting
     // them on every frame was a fixed cost per frame.
-    let audit_key = {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        crate::scan::audit_log_revision(&app.shared).hash(&mut h);
-        format!("{:?}", app.dash.task).hash(&mut h);
-        sev_on.hash(&mut h);
-        (
-            &app.dash.audit_table.filter,
-            app.dash.audit_table.sort_col,
-            app.dash.audit_table.sort_asc,
-        )
-            .hash(&mut h);
-        let mut named: Vec<(&u64, &String)> = names.iter().collect();
-        named.sort_unstable();
-        named.hash(&mut h);
-        h.finish()
+    let mut named: Vec<(u64, String)> = names.iter().map(|(id, n)| (*id, n.clone())).collect();
+    named.sort_unstable();
+    let audit_key = crate::dash_view::AuditKey {
+        revision: crate::scan::audit_log_revision(&app.shared),
+        card: app.dash.task,
+        severities: sev_on,
+        filter: app.dash.audit_table.filter.clone(),
+        sort: (app.dash.audit_table.sort_col, app.dash.audit_table.sort_asc),
+        names: named,
     };
-    let (any, rows) = match &app.dash.audit_rows_cache {
-        Some((k, any, rows)) if *k == audit_key => (*any, std::sync::Arc::clone(rows)),
-        _ => {
-            // (row, Source, Severity as shown)
-            let all: Vec<(crate::scan::AuditLogEntry, String, String)> =
-                crate::scan::audit_log_rows(&app.shared)
-                    .into_iter()
-                    .filter(|e| match (app.dash.task, e.task) {
-                        (crate::dash_view::DashCard::Audit, None) => true,
-                        (crate::dash_view::DashCard::Direct, Some(0)) => true,
-                        (crate::dash_view::DashCard::Task(card), Some(task)) => card == task,
-                        _ => false,
-                    })
-                    .rev()
-                    .map(|e| {
-                        let source = match e.task {
-                            None => "Live audit".to_string(),
-                            Some(0) => "Active scan".to_string(),
-                            Some(t) => names
-                                .get(&t)
-                                .cloned()
-                                .unwrap_or_else(|| format!("Task {t}")),
-                        };
-                        let sev = sev_word(&e.sev);
-                        (e, source, sev)
-                    })
-                    .collect();
-            let any = !all.is_empty();
-            let shown: Vec<_> = all
+    let rows = app.dash.audit_rows.rows_for(audit_key, || {
+        // (row, Source, Severity as shown)
+        let all: Vec<(crate::scan::AuditLogEntry, String, String)> =
+            crate::scan::audit_log_rows(&app.shared)
                 .into_iter()
-                .filter(|(e, _, _)| {
-                    let k = match e.sev.as_str() {
-                        "high" => 0,
-                        "medium" => 1,
-                        "low" => 2,
-                        _ => 3,
+                .filter(|e| match (app.dash.task, e.task) {
+                    (crate::dash_view::DashCard::Audit, None) => true,
+                    (crate::dash_view::DashCard::Direct, Some(0)) => true,
+                    (crate::dash_view::DashCard::Task(card), Some(task)) => card == task,
+                    _ => false,
+                })
+                .rev()
+                .map(|e| {
+                    let source = match e.task {
+                        None => "Live audit".to_string(),
+                        Some(0) => "Active scan".to_string(),
+                        Some(t) => names
+                            .get(&t)
+                            .cloned()
+                            .unwrap_or_else(|| format!("Task {t}")),
                     };
-                    sev_on[k]
+                    let sev = sev_word(&e.sev);
+                    (e, source, sev)
                 })
                 .collect();
-            let mut rows = table::filter_rows(&shown, &app.dash.audit_table, |(e, src, sev)| {
-                format!(
-                    "{} {src} {} {} {} {} {} {sev} {} {}",
-                    e.n,
-                    e.action.label(),
-                    e.issue,
-                    e.host,
-                    e.path,
-                    e.insertion_point,
-                    e.confidence,
-                    e.comment
-                )
-            });
-            table::sort_rows(
-                &mut rows,
-                &app.dash.audit_table,
-                |(e, src, sev), col| match col {
-                    0 | 1 => format!("{:020}", e.n),
-                    2 => src.clone(),
-                    3 => e.action.label().to_string(),
-                    4 => e.issue.clone(),
-                    5 => e.host.clone(),
-                    6 => e.path.clone(),
-                    7 => e.insertion_point.clone(),
-                    8 => sev.clone(),
-                    9 => e.confidence.clone(),
-                    _ => e.comment.clone(),
-                },
-            );
-
-            let rows = std::sync::Arc::new(rows);
-            app.dash.audit_rows_cache = Some((audit_key, any, std::sync::Arc::clone(&rows)));
-            (any, rows)
-        }
-    };
+        app.dash.audit_any = !all.is_empty();
+        let shown: Vec<_> = all
+            .into_iter()
+            .filter(|(e, _, _)| {
+                let k = match e.sev.as_str() {
+                    "high" => 0,
+                    "medium" => 1,
+                    "low" => 2,
+                    _ => 3,
+                };
+                sev_on[k]
+            })
+            .collect();
+        let mut rows = table::filter_rows(&shown, &app.dash.audit_table, |(e, src, sev)| {
+            format!(
+                "{} {src} {} {} {} {} {} {sev} {} {}",
+                e.n,
+                e.action.label(),
+                e.issue,
+                e.host,
+                e.path,
+                e.insertion_point,
+                e.confidence,
+                e.comment
+            )
+        });
+        table::sort_rows(
+            &mut rows,
+            &app.dash.audit_table,
+            |(e, src, sev), col| match col {
+                0 | 1 => format!("{:020}", e.n),
+                2 => src.clone(),
+                3 => e.action.label().to_string(),
+                4 => e.issue.clone(),
+                5 => e.host.clone(),
+                6 => e.path.clone(),
+                7 => e.insertion_point.clone(),
+                8 => sev.clone(),
+                9 => e.confidence.clone(),
+                _ => e.comment.clone(),
+            },
+        );
+        rows
+    });
+    let any = app.dash.audit_any;
     ui.horizontal(|ui| {
         ui.label(
             RichText::new("Severity:")
@@ -2374,7 +2366,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
     let loading = refresh_site_contents(app, ui.ctx());
     // Advanced mode narrows even with no enabled include rule (#853).
     let scope_set = app.shared.scope.lock().narrows();
-    let contents = app.target.site_cache.clone();
+    let contents = app.target.site_cache.rows().clone();
     let links = &contents.links;
     if loading && contents.len() == 0 {
         ui.add_space(ui.available_height() * 0.25);
@@ -2607,14 +2599,12 @@ pub(crate) fn refresh_site_contents(app: &mut App, ctx: &egui::Context) -> bool 
         app.shared.crawl.items.shown_edits(),
     );
     let scope_key = app.shared.scope.lock().cache_key();
-    let key = format!(
-        "{edits:?}|{}|{}|{}|{}|{:?}|{scope_key}",
-        app.bambdas.tables.site_map.filter_version(),
-        app.target.site_filter.text,
-        app.target.site_filter.in_scope_only,
-        app.target.site_filter.hide_unrequested,
-        app.target.site_filter.rules
-    );
+    let key = crate::target_view::SiteKey {
+        edits,
+        bambda: app.bambdas.tables.site_map.filter_version(),
+        filter: app.target.site_filter.clone(),
+        scope: scope_key.clone(),
+    };
     // Issue markers: the most severe issue under each node gets a dot.
     // Rebuilt when the issue list changes, not on every frame.
     let issues_rev = app.shared.issues.rev();
@@ -2652,7 +2642,7 @@ pub(crate) fn refresh_site_contents(app: &mut App, ctx: &egui::Context) -> bool 
         }
     };
     let unread = app.target.site_cache.unread(&app.shared);
-    if key != app.target.site_cache_key
+    if !app.target.site_cache.is_current(&key)
         || unread.is_none_or(|n| n > crate::background_view::FRAME_ROWS)
     {
         // Made anew. For a long history on a worker thread, and the site
@@ -2665,7 +2655,7 @@ pub(crate) fn refresh_site_contents(app: &mut App, ctx: &egui::Context) -> bool 
         };
         let (history, items) = (&app.shared.history, &app.shared.crawl.items);
         let build_key = format!(
-            "{key}|{}|{}",
+            "{key:?}|{}|{}",
             history.responses_rev(),
             items.responses_rev()
         );
@@ -2673,17 +2663,15 @@ pub(crate) fn refresh_site_contents(app: &mut App, ctx: &egui::Context) -> bool 
         let built = (app.target.site_build).get(ctx, "site-map", &build_key, rows, make);
         let loading = built.is_none();
         if let Some(contents) = built {
-            let contents = std::sync::Arc::new(contents);
-            let old = std::mem::replace(&mut app.target.site_cache, contents);
+            let old = app.target.site_cache.put(&key, contents);
             let n = old.len();
             crate::background_view::free(old, n);
-            app.target.site_cache_key = key;
         }
         loading
     } else {
         // Shared only while the selected node's rows are made from it: what
         // was recorded meanwhile waits for that.
-        match std::sync::Arc::get_mut(&mut app.target.site_cache) {
+        match app.target.site_cache.exclusive() {
             Some(contents) => follow(contents, &Default::default()),
             None => ctx.request_repaint(),
         }
@@ -3220,7 +3208,7 @@ fn site_window_body(
             ui.spinner();
         }
     });
-    let contents = app.target.site_cache.clone();
+    let contents = app.target.site_cache.rows().clone();
     let scope_set = app.shared.scope.lock().narrows();
     let tree_w = (ui.available_width() * 0.28).clamp(160.0, 360.0);
     egui_extras::StripBuilder::new(ui)

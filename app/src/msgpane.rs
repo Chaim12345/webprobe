@@ -2641,6 +2641,30 @@ pub struct InspectorState {
     /// (another row, or the editor changed it) drops the edit, so a stale
     /// index never lands on another message (#976 review).
     pub edit_req: u64,
+    /// The sections of the message shown, split out once per message: the
+    /// Inspector used to parse it on every frame.
+    sections: crate::row_cache::RowCache<(u64, Option<u64>), InspectorSections>,
+}
+
+/// What [`insp::sections`] gives.
+type InspectorSections = Vec<(Section, Vec<(String, String)>)>;
+
+/// The key of a response's part of the sections: they read only its head.
+fn response_head_key(resp: &[u8]) -> u64 {
+    let end = |sep: &[u8]| {
+        let at = resp.windows(sep.len()).position(|w| w == sep);
+        at.map(|at| at + sep.len())
+    };
+    let head = end(b"\r\n\r\n").or_else(|| end(b"\n\n"));
+    inspector_req_key(&resp[..head.unwrap_or(resp.len())])
+}
+
+#[cfg(test)]
+impl InspectorState {
+    /// How often the sections were split out, for the frame guard.
+    pub(crate) fn rebuilds(&self) -> u64 {
+        self.sections.rebuilds()
+    }
 }
 
 /// The key `InspectorState::edit_req` compares.
@@ -2716,8 +2740,11 @@ pub fn inspector_ex(
     let mut applied: Option<insp::Edit> = None;
     // Protocol control clicked: the request switched to HTTP/2 (true) or HTTP/1.
     let mut switched: Option<&'static str> = None;
+    let sections = st
+        .sections
+        .rows_for((key, resp.map(response_head_key)), || insp::sections(req, resp));
     egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, |ui| {
-        for (section, rows) in insp::sections(req, resp) {
+        for (section, rows) in sections.iter().map(|(section, rows)| (*section, rows)) {
             let name = section.label();
             let is_open = st.open.contains(name);
             let (rect, resp_) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 36.0), egui::Sense::click());

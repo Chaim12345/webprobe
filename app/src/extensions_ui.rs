@@ -487,14 +487,13 @@ fn bapp_store(app: &mut App, ui: &mut Ui) {
 
     // Rows: filtered and sorted once per change of the list, the filter or
     // the sort.
-    let key = format!(
-        "{version}|{}|{}|{}|{}",
-        app.ext.store_table.filter,
-        app.ext.store_table.sort_col,
-        app.ext.store_table.sort_asc,
-        installed.len()
-    );
-    if app.ext.store_rows.0 != key {
+    let key = StoreKey {
+        version,
+        filter: app.ext.store_table.filter.clone(),
+        sort: (app.ext.store_table.sort_col, app.ext.store_table.sort_asc),
+        installed: installed.len(),
+    };
+    let rows = app.ext.store_rows.rows_for(key, || {
         let s = app.ext.store.lock().unwrap_or_else(|p| p.into_inner());
         let mut rows = table::filter_rows(&s.list, &app.ext.store_table, |b| {
             format!("{} {} {}", b.name, b.author, b.kind.label())
@@ -514,9 +513,8 @@ fn bapp_store(app: &mut App, ui: &mut Ui) {
             4 => format!("{:020}", b.last_updated_ms),
             _ => b.kind.label().to_string(),
         });
-        app.ext.store_rows = (key, std::sync::Arc::new(rows));
-    }
-    let rows = std::sync::Arc::clone(&app.ext.store_rows.1);
+        rows
+    });
     let max_pop = rows.iter().map(|b| b.popularity).max().unwrap_or(1).max(1);
     let columns = [
         table::Column::new("Name", 260.0),
@@ -1912,6 +1910,17 @@ impl BcheckUiCache {
             })
             .collect();
     }
+}
+
+/// What the BApp Store's rows were built from.
+#[derive(Clone, PartialEq)]
+pub struct StoreKey {
+    /// The fetched list's version.
+    pub version: u64,
+    pub filter: String,
+    pub sort: (usize, bool),
+    /// How many BApps are installed, for the "Installed" column.
+    pub installed: usize,
 }
 
 /// The largest BCheck file the UI loads: definitions are kilobytes of
