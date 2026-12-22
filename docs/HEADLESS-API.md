@@ -168,15 +168,22 @@ any random name.
 ## Hidden parameter discovery
 
 `webprobe-headless params URL` (or `params --request FILE [--https]`), the
-`discover_params` agent tool and the desktop's site-map menu item
-**Engagement tools > Guess parameters** look for parameters a page reads but
+`discover_params` agent tool and the desktop's menu item
+**Engagement tools > Guess parameters** (on the site map, and on a request in
+Proxy history or Repeater, where the location and word list are chosen) look for parameters a page reads but
 does not advertise, in the manner of x8 and Burp's Param Miner:
 
 1. Names come from the page itself first: form field names and ids, query
    keys in its links, JSON keys. Then, in the desktop and agent tool, names
    already seen on the host in captured traffic. Then the bundled SecLists
    list of 6,453 parameter names, or a list of 64 common headers for
-   `--location header`.
+   `--location header`, or common cookie names and then the 6,453 for
+   `--location cookie`. `--list NAME` takes a built-in payload list
+   instead, and `--wordlist FILE` a file.
+
+   The agent tool (`word_list`, `word_file`, `record_issues`) and the
+   desktop dialog record each name found as an Information issue with its
+   request and response.
 2. Names are sent in batches (128 per request, 32 for headers), each with
    a unique value. A batch whose response differs from the baseline (status,
    or word or line count beyond the noise between two identical requests) is
@@ -896,6 +903,7 @@ optional `delay_ms` between them).
 | `proxy_status` | Whether the proxy listener is running, its port, whether interception is on and how many items are held. |
 | `recon` | Subdomains, live sites, technologies, endpoints, secrets and (optionally) content in one run. A domain is sent to Cert Spotter and crt.sh. |
 | `record_fact` | Write one exploration fact back to the graph (summary + detail + confidence + evidence). |
+| `request_convert_body` | Convert a request body between URL-encoded form, JSON and XML; refused with the reason when something would be lost. |
 | `repeater_create` | Create a Repeater tab with a raw request. Returns the tab id. |
 | `repeater_delete` | Delete a Repeater tab by id. |
 | `repeater_list` | Open Repeater tabs and their targets. |

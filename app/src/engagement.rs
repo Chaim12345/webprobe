@@ -52,6 +52,8 @@ pub struct State {
     pub manual_issue: crate::manual_issue_ui::State,
     /// Engagement tools > Analyze target.
     pub analyze: crate::target_analysis_ui::State,
+    /// "Guess parameters" on one request (history, Repeater).
+    pub guess: crate::param_guess_ui::State,
 }
 
 /// (URL, text) rows of the Find results window.
@@ -1392,6 +1394,7 @@ pub fn windows(app: &mut crate::App, ctx: &egui::Context) {
     crate::sitemap_compare_ui::window(app, ctx);
     browser_recovery_window(app, ctx);
     crate::manual_issue_ui::windows(app, ctx);
+    crate::param_guess_ui::window(app, ctx);
 }
 
 /// Burp's in-browser session recovery prompt: a "check session" rule found
