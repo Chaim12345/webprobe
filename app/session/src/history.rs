@@ -40,6 +40,27 @@ fn grow_gently(rows: &mut Vec<HistEntry>) {
     }
 }
 
+/// Where the entry with `id` is. Proxy threads wait for the lock this runs
+/// under, and the detail panes ask on every frame, so it must not walk the
+/// table: the newest row first (live tasks and the crawl queue ask for the
+/// row just recorded), then a binary search, since ids rise with position
+/// but for a few neighbours (a row is numbered when its exchange starts and
+/// appended when it ends) and restored rows. Only when that misses is the
+/// table walked, newest first.
+fn index_of(rows: &[HistEntry], id: u64) -> Option<usize> {
+    let last = rows.len().checked_sub(1)?;
+    if rows[last].id == id {
+        return Some(last);
+    }
+    let at = rows.partition_point(|e| e.id < id);
+    // Around the place the search lands: rows that finished out of order.
+    let near = at.saturating_sub(16)..(at + 16).min(rows.len());
+    if let Some(i) = near.clone().find(|&i| rows[i].id == id) {
+        return Some(i);
+    }
+    rows.iter().rposition(|e| e.id == id)
+}
+
 impl ProxyHistory {
     /// Append one entry (bodies spilled).
     pub fn push(&self, e: HistEntry) {
@@ -138,10 +159,8 @@ impl ProxyHistory {
 
     /// The entry with `id`.
     pub fn get(&self, id: u64) -> Option<HistEntry> {
-        // Newest first: nearly every lookup is for a row just recorded
-        // (live tasks, the crawl queue), and proxy threads wait for this
-        // lock.
-        self.rows.lock().iter().rev().find(|e| e.id == id).cloned()
+        let rows = self.rows.lock();
+        index_of(&rows, id).map(|i| rows[i].clone())
     }
 
     /// The newest entry.
@@ -250,9 +269,10 @@ impl ProxyHistory {
     /// there is none. Bodies set by `f` are spilled.
     pub fn update(&self, id: u64, f: impl FnOnce(&mut HistEntry)) -> bool {
         let mut rows = self.rows.lock();
-        let Some(e) = rows.iter_mut().find(|e| e.id == id) else {
+        let Some(i) = index_of(&rows, id) else {
             return false;
         };
+        let e = &mut rows[i];
         f(e);
         *e = std::mem::take(e).spilled();
         self.edits.fetch_add(1, Ordering::SeqCst);
@@ -534,5 +554,32 @@ mod tests {
         assert_eq!(len, 10_000);
         assert!(cap < len + len / 7, "{cap} slots for {len} rows");
         assert_eq!(h.get(10_000).map(|e| e.id), Some(10_000));
+    }
+
+    /// A lookup finds its row without walking the table when ids rise, and
+    /// still finds it when rows finished out of order or were restored.
+    #[test]
+    fn a_lookup_finds_rows_in_and_out_of_order() {
+        let row = |id: u64| HistEntry {
+            id,
+            ..Default::default()
+        };
+        let h = ProxyHistory::default();
+        // 1..=2000 with neighbours swapped, then a restored low id at the end.
+        let mut ids: Vec<u64> = (1..=2000).collect();
+        ids.swap(10, 11);
+        ids.swap(1500, 1503);
+        ids.push(3000);
+        ids.push(7);
+        ids.retain(|id| *id != 8);
+        ids.insert(1990, 8);
+        h.extend(ids.iter().copied().map(row));
+        for id in [1, 11, 12, 7, 8, 1501, 1504, 2000, 3000] {
+            assert_eq!(h.get(id).map(|e| e.id), Some(id), "row {id}");
+        }
+        assert!(h.get(2500).is_none() && h.get(0).is_none());
+        assert!(h.update(8, |e| e.note = Some("n".into())));
+        assert_eq!(h.get(8).and_then(|e| e.note), Some("n".to_string()));
+        assert!(!h.update(9999, |_| ()));
     }
 }

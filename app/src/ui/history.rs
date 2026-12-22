@@ -30,6 +30,20 @@ pub(crate) fn history_cache_key(
     )
 }
 
+/// Change one row of the cached history view in place (a note, a
+/// highlight), without rebuilding the view. The row keeps its place: a
+/// filter or sort that reads the changed field catches up at the next
+/// rebuild.
+pub(crate) fn history_patch_row(app: &mut App, id: u64, f: impl FnOnce(&mut net::HistEntry)) {
+    if !app.hist.cache_ids.contains(&id) {
+        return;
+    }
+    let rows = std::sync::Arc::make_mut(&mut app.hist.cache);
+    if let Some(row) = rows.iter_mut().find(|e| e.id == id) {
+        f(row);
+    }
+}
+
 /// Drop rows the cached view already holds, so a row that arrived while a
 /// rebuild was scanning the history is not listed twice (#913).
 ///

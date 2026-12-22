@@ -25,18 +25,21 @@ pub(crate) fn mr_table(ui: &mut Ui, app: &mut App, request_side: bool) {
 /// Burp's message area under the history table: Request over Response on the
 /// left, the Inspector (or Notes) panel and the vertical dock on the right.
 pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
-    let entry = app.hist.sel.and_then(|id| app.shared.history.get(id));
     // Burp shows the request in origin form even when the browser sent it to
-    // the proxy in absolute form.
-    let req = entry.as_ref().map(|e| util::origin_form(&e.req_raw));
+    // the proxy in absolute form. Entry and origin form are kept between
+    // frames (handles: bodies are shared, the request is one shared slice).
+    let (entry, req, orig_req) = match app.detail.shown_entry(&app.shared, app.hist.sel) {
+        Some(s) => (
+            Some(s.entry.clone()),
+            Some(s.req.clone()),
+            s.orig_req.clone(),
+        ),
+        None => (None, None, None),
+    };
     let resp = entry.as_ref().and_then(|e| e.resp_raw.clone());
     // #942: when rules or extensions changed the message, Burp offers the
     // original beside the auto-modified one; the panes and the Inspector
     // show the side picked.
-    let orig_req = entry
-        .as_ref()
-        .and_then(|e| e.orig_req.as_ref())
-        .map(|r| util::origin_form(r));
     let orig_resp = entry.as_ref().and_then(|e| e.orig_resp.clone());
     let (has_orig_req, has_orig_resp) = (orig_req.is_some(), orig_resp.is_some());
     app.detail.follow_original_selection(app.hist.sel);
@@ -177,10 +180,13 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
                                     .as_deref()
                                     .is_some_and(|uuid| crate::team_ui::add_note(app, uuid, body));
                                 if !handled {
-                                    app.shared.history.update(e.id, |h| h.note = text);
+                                    app.shared.history.update(e.id, |h| h.note = text.clone());
                                     // The filtered rows are cached copies:
-                                    // refresh the Notes column now.
-                                    app.hist.cache_key.clear();
+                                    // set the note in the one row. (Clearing
+                                    // the cache key here rebuilt, filtered
+                                    // and sorted the whole table for every
+                                    // key typed.)
+                                    crate::ui::history_patch_row(app, e.id, |h| h.note = text);
                                 }
                             }
                         }
@@ -280,20 +286,9 @@ fn issue_rows(
 ) {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    for i in app.shared.issues.lock().iter() {
-        (
-            i.id,
-            &i.sev,
-            &i.confidence,
-            i.false_positive,
-            &i.name,
-            &i.host,
-            &i.path,
-            i.detail.len(),
-            i.evidence.len(),
-        )
-            .hash(&mut h);
-    }
+    // The list's revision stands for its contents: hashing every issue
+    // here took the issues lock and walked the list on every frame.
+    app.shared.issues.rev().hash(&mut h);
     match only {
         Some(ids) => {
             let mut ids: Vec<u64> = ids.iter().copied().collect();

@@ -25,6 +25,41 @@ pub struct DetailView {
     pub resp_original: bool,
     /// The history item those two switches belong to.
     pub original_for: Option<u64>,
+    /// The history item the panes show, kept between frames.
+    pub shown: Option<ShownEntry>,
+}
+
+/// The selected history item as the detail panes show it, fetched when the
+/// selection or the history's in-place edits change. Before, every frame
+/// looked the row up under the history lock and copied its request into
+/// origin form.
+pub struct ShownEntry {
+    /// (item id, `ProxyHistory::edits`).
+    pub key: (u64, u64),
+    pub entry: net::HistEntry,
+    /// The request in origin form, as Burp shows it.
+    pub req: std::sync::Arc<[u8]>,
+    pub orig_req: Option<std::sync::Arc<[u8]>>,
+}
+
+impl DetailView {
+    /// The history item `sel`, from the kept copy when it is current.
+    pub fn shown_entry(&mut self, shared: &net::Shared, sel: Option<u64>) -> Option<&ShownEntry> {
+        let Some(id) = sel else {
+            self.shown = None;
+            return None;
+        };
+        let key = (id, shared.history.edits());
+        if self.shown.as_ref().is_none_or(|s| s.key != key) {
+            self.shown = shared.history.get(id).map(|entry| ShownEntry {
+                key,
+                req: util::origin_form(&entry.req_raw).into(),
+                orig_req: entry.orig_req.as_ref().map(|r| util::origin_form(r).into()),
+                entry,
+            });
+        }
+        self.shown.as_ref()
+    }
 }
 
 impl DetailView {
@@ -55,6 +90,7 @@ impl Default for DetailView {
             req_original: false,
             resp_original: false,
             original_for: None,
+            shown: None,
         }
     }
 }

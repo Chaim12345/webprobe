@@ -3,6 +3,9 @@
 
 use crate::*;
 
+/// Issue markers of the site map: (host, path, severity rank).
+pub type IssueMarks = std::sync::Arc<Vec<(String, String, usize)>>;
+
 pub struct TargetView {
     /// The site map tree built from `site_cache`, keyed by `site_tree_key`.
     pub(crate) site_tree: Arc<std::collections::BTreeMap<String, ui::MapNode>>,
@@ -11,6 +14,9 @@ pub struct TargetView {
     pub site_filter: site_map::SiteFilter,
     pub site_cache: Arc<SiteCache>,
     pub site_cache_key: String,
+    /// The site map's issue markers (host, path, severity rank), as of a
+    /// revision of the issue list.
+    pub issue_marks: (u64, IssueMarks),
     pub site_tree_key: String,
     /// Indices into `site_cache` for the selected site map node.
     pub site_rows: Arc<Vec<usize>>,
@@ -51,6 +57,7 @@ impl Default for TargetView {
             site_filter: site_map::SiteFilter::default(),
             site_cache: Arc::new((Vec::new(), Vec::new(), Vec::new())),
             site_cache_key: String::new(),
+            issue_marks: (u64::MAX, std::sync::Arc::default()),
             site_tree_key: String::new(),
             site_rows: Default::default(),
             site_rows_key: String::new(),
