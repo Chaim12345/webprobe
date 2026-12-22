@@ -24,7 +24,8 @@ pub struct Shared {
     pub events: Mutex<Vec<String>>,
     pub repeaters: Mutex<Vec<RepTab>>,
     /// The private listener of the embedded browser (0 until first opened).
-    pub issues: Mutex<Vec<webprobe_support::issues::ScanIssue>>,
+    /// The project's issues, with a change counter readers cache by.
+    pub issues: webprobe_support::sync::Versioned<Vec<webprobe_support::issues::ScanIssue>>,
     /// The active scanner's run state (claim, stop, pause, progress).
     pub scan: Arc<webprobe_scan_state::scan_run::ScanRun>,
     /// Collaborator ids: the payload pool, registered ids and matching.
@@ -143,7 +144,7 @@ impl Shared {
                 response_sources: Vec::new(),
                 ws: None,
             }]),
-            issues: Mutex::new(Vec::new()),
+            issues: webprobe_support::sync::Versioned::new(Vec::new()),
             scan: Default::default(),
             oob: Default::default(),
             rep: Default::default(),

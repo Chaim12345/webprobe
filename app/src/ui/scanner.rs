@@ -269,20 +269,9 @@ fn issue_rows(
 ) {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    for i in app.shared.issues.lock().iter() {
-        (
-            i.id,
-            &i.sev,
-            &i.confidence,
-            i.false_positive,
-            &i.name,
-            &i.host,
-            &i.path,
-            i.detail.len(),
-            i.evidence.len(),
-        )
-            .hash(&mut h);
-    }
+    // Any write to the issue list bumps its revision (#1684): no per-frame
+    // walk over every issue under the lock the scan threads need.
+    app.shared.issues.revision().hash(&mut h);
     match only {
         Some(ids) => {
             let mut ids: Vec<u64> = ids.iter().copied().collect();

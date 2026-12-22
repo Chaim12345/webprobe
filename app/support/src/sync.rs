@@ -57,6 +57,107 @@ impl<T> Mutex<T> {
     }
 }
 
+/// A [`Mutex`] with a change counter: a guard that is written through
+/// (`DerefMut`) bumps [`Versioned::revision`] when it is dropped, while the
+/// lock is still held. A reader that caches something derived from the
+/// value keys it by the revision and never needs to look at the value to
+/// know it changed (#1684); a reader that sees the new revision and then
+/// locks gets the new value.
+#[derive(Default)]
+pub struct Versioned<T> {
+    value: Mutex<T>,
+    rev: std::sync::atomic::AtomicU64,
+}
+
+impl<T> Versioned<T> {
+    pub const fn new(value: T) -> Self {
+        Versioned {
+            value: Mutex::new(value),
+            rev: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    pub fn lock(&self) -> VersionedGuard<'_, T> {
+        VersionedGuard {
+            guard: self.value.lock(),
+            rev: &self.rev,
+            written: false,
+        }
+    }
+
+    pub fn try_lock(&self) -> Option<VersionedGuard<'_, T>> {
+        Some(VersionedGuard {
+            guard: self.value.try_lock()?,
+            rev: &self.rev,
+            written: false,
+        })
+    }
+
+    /// How many times the value has been written through a guard.
+    pub fn revision(&self) -> u64 {
+        self.rev.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// The guard of a [`Versioned`].
+pub struct VersionedGuard<'a, T> {
+    guard: MutexGuard<'a, T>,
+    rev: &'a std::sync::atomic::AtomicU64,
+    written: bool,
+}
+
+impl<T> std::ops::Deref for VersionedGuard<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.guard
+    }
+}
+
+impl<T> std::ops::DerefMut for VersionedGuard<'_, T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.written = true;
+        &mut self.guard
+    }
+}
+
+impl<T> Drop for VersionedGuard<'_, T> {
+    fn drop(&mut self) {
+        // Runs before the inner guard unlocks.
+        if self.written {
+            self.rev.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+#[cfg(test)]
+mod versioned_tests {
+    use super::Versioned;
+
+    #[test]
+    fn only_writes_bump_the_revision() {
+        let v = Versioned::new(vec![1]);
+        assert_eq!(v.lock().len(), 1);
+        assert_eq!(v.revision(), 0, "a read does not count");
+        v.lock().push(2);
+        assert_eq!(v.revision(), 1);
+        *v.lock() = vec![];
+        assert_eq!(v.revision(), 2);
+        let g = v.try_lock().unwrap();
+        assert!(g.is_empty());
+        drop(g);
+        assert_eq!(v.revision(), 2);
+    }
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for Versioned<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Versioned")
+            .field("value", &*self.lock())
+            .field("rev", &self.revision())
+            .finish()
+    }
+}
+
 impl<T: std::fmt::Debug> std::fmt::Debug for Mutex<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)
