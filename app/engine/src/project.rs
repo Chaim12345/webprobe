@@ -2917,6 +2917,10 @@ pub struct ProjectData {
     /// Burp's defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls_negotiation: Option<webprobe_support::tls::TlsNegotiation>,
+    /// Settings > Network > DNS preference and TLS custom CA certificates.
+    /// Absent: the system's order and the public roots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<crate::net::NetworkOptions>,
     /// Settings > Project > Logging (`misc.logging`): the files requests
     /// and responses are appended to, per tool. Absent: nothing is logged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3342,6 +3346,7 @@ pub fn apply_settings(current: &ProjectData, settings: &ProjectData) -> ProjectD
         traffic_logging: settings.traffic_logging.clone(),
         platform_authentication: settings.platform_authentication.clone(),
         tls_negotiation: settings.tls_negotiation.clone(),
+        network: settings.network.clone(),
         listener_port: settings.listener_port,
         scanner: settings.scanner.clone(),
         proxy: settings.proxy.clone(),
@@ -3440,6 +3445,7 @@ pub fn with_section_defaults(current: &ProjectData, section: SettingsSection) ->
             out.hostname_resolution = d.hostname_resolution;
             out.platform_authentication = d.platform_authentication;
             out.tls_negotiation = d.tls_negotiation;
+            out.network = d.network;
         }
     }
     out
@@ -3870,6 +3876,8 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
     out.platform_authentication = (auth != Default::default()).then_some(auth);
     let negotiation = crate::net::tls_negotiation(shared);
     out.tls_negotiation = (!negotiation.is_default()).then_some(negotiation);
+    let network = crate::net::network_options(shared);
+    out.network = (!network.is_default()).then_some(network);
     // #1666: whether the run listed its scanner and crawler requests in
     // history (`--scanner-history` over the project's setting), so the
     // file's switch agrees with the rows it holds.
@@ -3930,6 +3938,10 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
         shared,
         data.platform_authentication.clone().unwrap_or_default(),
     );
+    // Before the negotiation settings, whose verifying config reads the roots.
+    for note in crate::net::set_network_options(shared, data.network.clone().unwrap_or_default()) {
+        shared.log(&note);
+    }
     // Settings this build cannot honour leave the defaults in force.
     if let Some(e) = crate::net::restore_tls_negotiation(
         shared,
@@ -4911,6 +4923,7 @@ mod tests {
             traffic_logging: None,
             platform_authentication: None,
             tls_negotiation: None,
+            network: None,
             audit_log: Vec::new(),
             intruder_tabs: Vec::new(),
             intruder_active: None,

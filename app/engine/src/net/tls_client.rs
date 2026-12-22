@@ -409,6 +409,75 @@ pub fn tls_client_config_base(shared: &Shared, host: &str) -> std::sync::Arc<rus
     fallback_tls_config(shared)
 }
 
+/// The network settings Burp keeps in the project that live nowhere else:
+/// which address family is tried first (`dns.lookup_policy`) and the CA
+/// certificates upstream verification also trusts (WebProbe's
+/// `ssl.custom_ca_certificates`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct NetworkOptions {
+    pub lookup_policy: webprobe_support::dns::LookupPolicy,
+    pub custom_ca_certificates: Vec<webprobe_support::tls::CustomCa>,
+}
+
+impl NetworkOptions {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+crate::net::tool_slot!(
+    /// The custom CA certificates in force, as a tool-state slot.
+    pub CustomCaSlot(Mutex<Vec<webprobe_support::tls::CustomCa>>)
+);
+
+/// The network settings in force.
+pub fn network_options(shared: &Shared) -> NetworkOptions {
+    NetworkOptions {
+        lookup_policy: webprobe_support::dns::lookup_policy(),
+        custom_ca_certificates: shared
+            .tool_state
+            .get_or_insert::<CustomCaSlot>()
+            .lock()
+            .clone(),
+    }
+}
+
+/// Put `options` in force for new lookups and connections. A CA certificate
+/// that cannot be read is left out; the returned lines say which.
+pub fn set_network_options(shared: &Shared, options: NetworkOptions) -> Vec<String> {
+    webprobe_support::dns::set_lookup_policy(options.lookup_policy);
+    let mut notes = Vec::new();
+    let mut pems = String::new();
+    let mut kept = Vec::new();
+    for ca in options.custom_ca_certificates {
+        match webprobe_support::tls::upstream_roots(Some(&ca.pem)) {
+            Ok(_) => {
+                pems.push_str(&ca.pem);
+                pems.push('\n');
+                kept.push(ca);
+            }
+            Err(e) => notes.push(format!("CA certificate {}: {e}; not added", ca.name)),
+        }
+    }
+    let slot = shared.tool_state.get_or_insert::<CustomCaSlot>();
+    if *slot.lock() == kept {
+        return notes;
+    }
+    match webprobe_support::tls::upstream_roots((!kept.is_empty()).then_some(pems.as_str())) {
+        Ok(roots) => {
+            *shared.egress.tls_roots.lock() = roots;
+            *slot.lock() = kept;
+            // The verifying config holds its own copy of the roots.
+            if let Some(e) = restore_tls_negotiation(shared, tls_negotiation(shared)) {
+                notes.push(format!("TLS negotiation: {e}"));
+            }
+        }
+        Err(e) => notes.push(format!("CA certificates: {e}; not changed")),
+    }
+    notes
+}
+
 /// The project's TLS negotiation settings and the config built from them
 /// (None while they are Burp's defaults: the shared config then applies).
 #[derive(Default)]

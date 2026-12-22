@@ -389,6 +389,18 @@ pub struct Editor {
     pub show_non_printing: bool,
     pub default_view: EditorView,
     pub case_sensitive_search: bool,
+    pub highlight_requests: bool,
+    pub highlight_responses: bool,
+    /// `auto` (from the headers), `default` (UTF-8), `raw` (bytes), or a
+    /// character set's name.
+    pub charset: String,
+    /// A new message brings its first search match into view.
+    pub scroll_to_match: bool,
+    /// Leave the listed headers out of the Pretty view.
+    pub hide_request_headers: bool,
+    pub hidden_request_headers: Vec<String>,
+    pub hide_response_headers: bool,
+    pub hidden_response_headers: Vec<String>,
 }
 
 impl Default for Editor {
@@ -398,8 +410,141 @@ impl Default for Editor {
             show_non_printing: false,
             default_view: EditorView::Pretty,
             case_sensitive_search: false,
+            highlight_requests: true,
+            highlight_responses: true,
+            charset: CHARSET_AUTO.to_string(),
+            scroll_to_match: false,
+            hide_request_headers: false,
+            hidden_request_headers: Vec::new(),
+            hide_response_headers: false,
+            hidden_response_headers: Vec::new(),
         }
     }
+}
+
+pub const CHARSET_AUTO: &str = "auto";
+pub const CHARSET_DEFAULT: &str = "default";
+pub const CHARSET_RAW: &str = "raw";
+
+impl Editor {
+    pub fn display_charset(&self) -> webprobe_core::charset::DisplayCharset<'_> {
+        use webprobe_core::charset::DisplayCharset;
+        match self.charset.as_str() {
+            CHARSET_AUTO => DisplayCharset::FromHeaders,
+            CHARSET_DEFAULT => DisplayCharset::PlatformDefault,
+            CHARSET_RAW => DisplayCharset::RawBytes,
+            name => DisplayCharset::Named(name),
+        }
+    }
+
+    /// The header names the Pretty view leaves out of a request or a
+    /// response; empty while hiding is off.
+    pub fn hidden_headers(&self, response: bool) -> &[String] {
+        match response {
+            false if self.hide_request_headers => &self.hidden_request_headers,
+            true if self.hide_response_headers => &self.hidden_response_headers,
+            _ => &[],
+        }
+    }
+
+    /// What the message panes show depends on these; a change rebuilds what
+    /// they cached.
+    fn shows_differently(&self, other: &Editor) -> bool {
+        self.charset != other.charset
+            || self.hidden_headers(false) != other.hidden_headers(false)
+            || self.hidden_headers(true) != other.hidden_headers(true)
+    }
+}
+
+/// The side panel beside a message (Settings > User interface > Side panel).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SidePanel {
+    /// Start with the panel closed, however much room there is.
+    pub always_collapsed: bool,
+    /// Inspector sections (by name) that start open.
+    pub open_widgets: Vec<String>,
+    /// Inspector sections (by name) left out.
+    pub hidden_widgets: Vec<String>,
+}
+
+/// Settings that concern the whole program: start-up, closing, temporary
+/// files and the project backup.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Suite {
+    pub pause_tasks_on_start: bool,
+    /// Ask before the window closes (Burp's "Don't confirm before closing"
+    /// unticked).
+    pub confirm_close: bool,
+    /// Where temporary files go; empty is the default directory. Read at
+    /// start.
+    pub temp_dir: String,
+    pub backup_enabled: bool,
+    pub backup_minutes: u32,
+    pub backup_in_scope_only: bool,
+    pub backup_delete_on_exit: bool,
+}
+
+impl Default for Suite {
+    fn default() -> Self {
+        Suite {
+            pause_tasks_on_start: true,
+            confirm_close: true,
+            temp_dir: String::new(),
+            backup_enabled: false,
+            backup_minutes: 30,
+            backup_in_scope_only: false,
+            backup_delete_on_exit: true,
+        }
+    }
+}
+
+/// The settings a user options file carries under
+/// `user_options.webprobe`; Burp has no key WebProbe maps for them.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct UserOptions {
+    editor: Option<Editor>,
+    side_panel: Option<SidePanel>,
+    suite: Option<Suite>,
+}
+
+/// The editor, side panel and suite settings for a user options file.
+pub fn user_options_json() -> serde_json::Value {
+    with(|p| {
+        serde_json::to_value(UserOptions {
+            editor: Some(p.editor.clone()),
+            side_panel: Some(p.side_panel.clone()),
+            suite: Some(p.suite.clone()),
+        })
+        .unwrap_or_default()
+    })
+}
+
+/// `prefs` with what a user options file's `webprobe` section names.
+pub fn with_user_options(
+    mut prefs: UiPrefs,
+    section: &serde_json::Value,
+) -> Result<UiPrefs, serde_json::Error> {
+    let options = UserOptions::deserialize(section)?;
+    if let Some(editor) = options.editor {
+        prefs.editor = editor;
+    }
+    if let Some(side_panel) = options.side_panel {
+        prefs.side_panel = side_panel;
+    }
+    if let Some(suite) = options.suite {
+        prefs.suite = suite;
+    }
+    Ok(sanitized(prefs))
+}
+
+static EDITOR_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Changes whenever what the message panes show would.
+pub fn editor_generation() -> u64 {
+    EDITOR_GENERATION.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// How times show in tables. All are UTC.
@@ -532,6 +677,8 @@ pub struct UiPrefs {
     pub layout: Layout,
     pub toasts: Toasts,
     pub editor: Editor,
+    pub side_panel: SidePanel,
+    pub suite: Suite,
     pub tables: Tables,
     /// The folder a save or export last went to (#1702): where the next
     /// one starts. Absolute; see `save_dir`.
@@ -563,6 +710,8 @@ impl Default for UiPrefs {
             layout: Layout::default(),
             toasts: Toasts::default(),
             editor: Editor::default(),
+            side_panel: SidePanel::default(),
+            suite: Suite::default(),
             tables: Tables::default(),
             last_save_dir: None,
         }
@@ -650,9 +799,13 @@ pub fn with<T>(f: impl FnOnce(&UiPrefs) -> T) -> T {
 /// Replace the customizations (not saved; see [`save`]).
 pub fn set(prefs: UiPrefs) {
     let prefs = sanitized(prefs);
-    *slot()
+    let mut slot = slot()
         .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = prefs;
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if slot.editor.shows_differently(&prefs.editor) {
+        EDITOR_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    *slot = prefs;
 }
 
 fn sanitized(mut p: UiPrefs) -> UiPrefs {
@@ -721,6 +874,13 @@ fn sanitized(mut p: UiPrefs) -> UiPrefs {
     p.last_save_dir = p
         .last_save_dir
         .filter(|d| std::path::Path::new(d).is_absolute());
+    for names in [
+        &mut p.editor.hidden_request_headers,
+        &mut p.editor.hidden_response_headers,
+    ] {
+        names.retain(|n| !n.trim().is_empty());
+    }
+    p.suite.backup_minutes = p.suite.backup_minutes.clamp(1, 24 * 60);
     p
 }
 
@@ -861,6 +1021,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_user_options_section_replaces_only_what_it_names() {
+        let mine = UiPrefs {
+            editor: Editor {
+                highlight_requests: false,
+                hide_response_headers: true,
+                hidden_response_headers: vec!["Date".into()],
+                scroll_to_match: true,
+                charset: CHARSET_RAW.into(),
+                ..Default::default()
+            },
+            side_panel: SidePanel {
+                open_widgets: vec!["Request cookies".into()],
+                ..Default::default()
+            },
+            suite: Suite {
+                pause_tasks_on_start: false,
+                confirm_close: false,
+                backup_enabled: true,
+                backup_in_scope_only: true,
+                backup_minutes: 5,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let exported = serde_json::json!({
+            "editor": &mine.editor, "side_panel": &mine.side_panel, "suite": &mine.suite,
+        });
+        let back = with_user_options(UiPrefs::default(), &exported).expect("section");
+        assert_eq!(back.editor, mine.editor);
+        assert_eq!(back.side_panel, mine.side_panel);
+        assert_eq!(back.suite, mine.suite);
+        let only = serde_json::json!({"suite": {"backup_minutes": 0}});
+        let back = with_user_options(mine.clone(), &only).expect("section");
+        assert_eq!(back.editor, mine.editor);
+        assert_eq!(back.suite.backup_minutes, 1, "clamped");
+    }
+
+    #[test]
     fn colours_round_trip_as_hex_and_bad_ones_are_refused() {
         assert_eq!(Rgb::parse("#ff6633"), Some(Rgb([0xFF, 0x66, 0x33])));
         assert_eq!(Rgb::parse("00aaFF"), Some(Rgb([0x00, 0xAA, 0xFF])));
@@ -925,6 +1123,15 @@ mod tests {
             },
             editor: Editor {
                 default_view: EditorView::Hex,
+                charset: "windows-1251".into(),
+                ..Default::default()
+            },
+            side_panel: SidePanel {
+                always_collapsed: true,
+                ..Default::default()
+            },
+            suite: Suite {
+                temp_dir: "/var/tmp/wp".into(),
                 ..Default::default()
             },
             tables: Tables {

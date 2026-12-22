@@ -629,6 +629,119 @@ impl MitmAuthority {
     }
 }
 
+/// A CA certificate the user added (Settings > Network > TLS): with upstream
+/// verification on, server chains that end at it are accepted.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CustomCa {
+    pub name: String,
+    pub pem: String,
+}
+
+/// One certificate a destination server presented, for the list on the TLS
+/// settings page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerCertificate {
+    pub host: String,
+    pub name: String,
+    pub issuer: String,
+    der: Vec<u8>,
+}
+
+/// A crawl of many hosts must not grow the list without end; the oldest go.
+const SERVER_CERTIFICATES_KEPT: usize = 500;
+
+static SERVER_CERTIFICATES: std::sync::Mutex<Vec<ServerCertificate>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn server_certificates_lock() -> std::sync::MutexGuard<'static, Vec<ServerCertificate>> {
+    SERVER_CERTIFICATES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+static SERVER_CERTIFICATES_REVISION: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// Changes when the list of server certificates does.
+pub fn server_certificates_revision() -> u64 {
+    SERVER_CERTIFICATES_REVISION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The server certificates seen so far, oldest first.
+pub fn server_certificates() -> Vec<ServerCertificate> {
+    server_certificates_lock().clone()
+}
+
+fn remember_server_certificate(host: &str, der: &[u8]) {
+    let mut seen = server_certificates_lock();
+    if seen.iter().any(|c| c.host == host && c.der == der) {
+        return;
+    }
+    let Ok((_, cert)) = x509_parser::parse_x509_certificate(der) else {
+        return;
+    };
+    let common_name = |n: &x509_parser::x509::X509Name<'_>| {
+        n.iter_common_name()
+            .next()
+            .and_then(|cn| cn.as_str().ok())
+            .map(str::to_string)
+            .unwrap_or_else(|| n.to_string())
+    };
+    if seen.len() >= SERVER_CERTIFICATES_KEPT {
+        seen.remove(0);
+    }
+    seen.push(ServerCertificate {
+        host: host.to_string(),
+        name: common_name(cert.subject()),
+        issuer: common_name(cert.issuer()),
+        der: der.to_vec(),
+    });
+    SERVER_CERTIFICATES_REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Notes each server's certificate and then leaves the decision to `inner`.
+#[derive(Debug)]
+struct RecordingVerifier(Arc<dyn rustls::client::danger::ServerCertVerifier>);
+
+impl rustls::client::danger::ServerCertVerifier for RecordingVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &rustls::pki_types::ServerName<'_>,
+        ocsp: &[u8],
+        now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        // Recorded before the verdict: a refused certificate is the one the
+        // user wants to look at.
+        remember_server_certificate(&server_name.to_str(), end_entity.as_ref());
+        self.0
+            .verify_server_cert(end_entity, intermediates, server_name, ocsp, now)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.0.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.0.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.0.supported_verify_schemes()
+    }
+}
+
 /// TLS to the targets the proxy and tools talk to. Like Burp (which does not
 /// validate upstream server certificates by default), any certificate is
 /// accepted: self-signed, private-CA, expired or wrong-name servers are
@@ -640,7 +753,9 @@ pub fn upstream_config() -> Arc<ClientConfig> {
         .with_safe_default_protocol_versions()
         .expect("TLS versions")
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(AcceptAnyServerCert(provider)))
+        .with_custom_certificate_verifier(Arc::new(RecordingVerifier(Arc::new(
+            AcceptAnyServerCert(provider),
+        ))))
         .with_no_client_auth();
     // Offer HTTP/2 via ALPN; servers without it fall back to HTTP/1.1.
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
@@ -864,7 +979,7 @@ impl TlsNegotiation {
             .with_protocol_versions(&versions)
             .map_err(|e| NegotiationError::Settings(e.to_string()))?
             .dangerous()
-            .with_custom_certificate_verifier(verifier)
+            .with_custom_certificate_verifier(Arc::new(RecordingVerifier(verifier)))
             .with_no_client_auth();
         self.finish(&mut config);
         Ok(Arc::new(config))
@@ -1134,7 +1249,7 @@ pub fn client_auth_config_with(
             .with_protocol_versions(&versions)
             .map_err(|e| NegotiationError::Settings(e.to_string()))?
             .dangerous()
-            .with_custom_certificate_verifier(verifier)
+            .with_custom_certificate_verifier(Arc::new(RecordingVerifier(verifier)))
             .with_client_auth_cert(chain, key)
             .map_err(|e| {
                 NegotiationError::Identity(format!("configure client certificate: {e}"))
@@ -1153,7 +1268,9 @@ pub fn client_auth_config_with(
         .with_safe_default_protocol_versions()
         .map_err(|e| NegotiationError::Settings(e.to_string()))?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(AcceptAnyServerCert(provider)))
+        .with_custom_certificate_verifier(Arc::new(RecordingVerifier(Arc::new(
+            AcceptAnyServerCert(provider),
+        ))))
         .with_client_auth_cert(chain, key)
         .map_err(|e| NegotiationError::Identity(format!("configure client certificate: {e}")))?;
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];

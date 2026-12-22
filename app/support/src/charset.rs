@@ -83,6 +83,69 @@ pub fn message_text(raw: &[u8]) -> Cow<'_, str> {
     Cow::Owned(format!("{}{}", String::from_utf8_lossy(head), text))
 }
 
+/// How the message panes read a body's characters (Settings > User interface
+/// > Message editor > Character sets).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayCharset<'a> {
+    /// UTF-8, whatever the message says.
+    PlatformDefault,
+    /// From the headers, a `<meta>` declaration or detection.
+    FromHeaders,
+    /// One character per byte.
+    RawBytes,
+    /// A named character set; an unknown name reads as [`Self::FromHeaders`].
+    Named(&'a str),
+}
+
+/// The character sets offered by name.
+pub const NAMED_CHARSETS: &[&str] = &[
+    "UTF-8",
+    "UTF-16LE",
+    "UTF-16BE",
+    "windows-1250",
+    "windows-1251",
+    "windows-1252",
+    "windows-1253",
+    "windows-1254",
+    "windows-1255",
+    "windows-1256",
+    "windows-1257",
+    "windows-1258",
+    "windows-874",
+    "ISO-8859-2",
+    "ISO-8859-5",
+    "ISO-8859-7",
+    "ISO-8859-15",
+    "KOI8-R",
+    "KOI8-U",
+    "IBM866",
+    "macintosh",
+    "Shift_JIS",
+    "EUC-JP",
+    "ISO-2022-JP",
+    "EUC-KR",
+    "GBK",
+    "gb18030",
+    "Big5",
+];
+
+/// [`message_text`] with the reader's choice of character set.
+pub fn display_text<'a>(raw: &'a [u8], how: DisplayCharset<'_>) -> Cow<'a, str> {
+    match how {
+        DisplayCharset::FromHeaders => message_text(raw),
+        DisplayCharset::PlatformDefault => String::from_utf8_lossy(raw),
+        DisplayCharset::RawBytes => Cow::Owned(raw.iter().map(|&b| char::from(b)).collect()),
+        DisplayCharset::Named(label) => match encoding_rs::Encoding::for_label(label.as_bytes()) {
+            Some(encoding) => {
+                let (head, body) = raw.split_at(head_end(raw).unwrap_or(0));
+                let (text, _, _) = encoding.decode(body);
+                Cow::Owned(format!("{}{}", String::from_utf8_lossy(head), text))
+            }
+            None => message_text(raw),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,6 +155,27 @@ mod tests {
             format!("HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\n\r\n").into_bytes();
         raw.extend_from_slice(body);
         raw
+    }
+
+    #[test]
+    fn the_chosen_character_set_decides_how_a_body_reads() {
+        // "П" in windows-1251, in a message that says otherwise.
+        let raw = response("text/plain; charset=iso-8859-1", &[0xCF]);
+        let read = |how| display_text(&raw, how).into_owned();
+        assert!(read(DisplayCharset::Named("windows-1251")).ends_with('П'));
+        assert!(read(DisplayCharset::FromHeaders).ends_with('Ï'));
+        assert!(read(DisplayCharset::RawBytes).ends_with('Ï'));
+        assert!(read(DisplayCharset::PlatformDefault).ends_with('\u{fffd}'));
+        assert_eq!(
+            read(DisplayCharset::Named("no-such-set")),
+            read(DisplayCharset::FromHeaders)
+        );
+        for name in NAMED_CHARSETS {
+            assert!(
+                encoding_rs::Encoding::for_label(name.as_bytes()).is_some(),
+                "{name}"
+            );
+        }
     }
 
     #[test]

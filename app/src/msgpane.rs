@@ -736,6 +736,10 @@ type RenderParams = (f32, Color32, f32);
 /// the lines, a few integers per line and row, and one Render galley.
 #[derive(Clone)]
 pub(crate) struct ViewCache {
+    /// `ui_prefs::editor_generation` when it was made.
+    generation: u64,
+    /// Header lines the Pretty view left out.
+    hidden: usize,
     key: MsgKey,
     /// The lines of the Pretty (true) or Raw view.
     lines: Option<(bool, Lines)>,
@@ -860,6 +864,8 @@ impl std::fmt::Debug for ViewCache {
 impl ViewCache {
     fn new(key: MsgKey) -> Self {
         Self {
+            generation: crate::ui_prefs::editor_generation(),
+            hidden: 0,
             sel: None,
             text_response: None,
             key,
@@ -893,7 +899,15 @@ impl ViewCache {
             return lines.clone();
         }
         work.built += bytes.len();
-        let lines = std::sync::Arc::new(message_lines(bytes, pretty));
+        let mut lines = message_lines(bytes, pretty);
+        self.hidden = 0;
+        if pretty {
+            let response = lines.first().is_some_and(|(_, l)| l.starts_with("HTTP/"));
+            self.hidden = crate::ui_prefs::with(|p| {
+                hide_headers(&mut lines, p.editor.hidden_headers(response))
+            });
+        }
+        let lines = std::sync::Arc::new(lines);
         self.lines = Some((pretty, lines.clone()));
         // These describe the lines that were just replaced.
         self.rows = None;
@@ -1055,7 +1069,7 @@ impl ViewCache {
             return text.clone();
         }
         work.built += bytes.len();
-        let text = webprobe_core::charset::message_text(bytes);
+        let text = display_text(bytes);
         let body = text.split_once("\r\n\r\n").map(|x| x.1).unwrap_or("");
         let shown: std::sync::Arc<str> = render_text(body).into();
         self.render = Some(shown.clone());
@@ -1091,6 +1105,13 @@ impl ViewCache {
 /// when it is for this message, else a new, empty one (the old one is
 /// dropped here). The caller puts it back when the frame is drawn.
 fn take_cache(st: &mut PaneState, bytes: &[u8]) -> ViewCache {
+    let scroll = crate::ui_prefs::with(|p| p.editor.scroll_to_match);
+    take_cache_with(st, bytes, scroll)
+}
+
+/// [`take_cache`]; with `scroll_to_match` a message the pane was not showing
+/// brings its first search match into view.
+fn take_cache_with(st: &mut PaneState, bytes: &[u8], scroll_to_match: bool) -> ViewCache {
     let key = match st.stable.take() {
         Some((at, len)) => MsgKey::Stable(at, len),
         None => {
@@ -1098,10 +1119,44 @@ fn take_cache(st: &mut PaneState, bytes: &[u8]) -> ViewCache {
             MsgKey::Content(fingerprint(bytes), bytes.len())
         }
     };
+    let generation = crate::ui_prefs::editor_generation();
     match st.cache.take() {
-        Some(cache) if cache.key == key => cache,
-        _ => ViewCache::new(key),
+        Some(cache) if cache.key == key && cache.generation == generation => cache,
+        _ => {
+            if scroll_to_match && !st.search.is_empty() {
+                st.cur = 0;
+                st.jump = true;
+            }
+            ViewCache::new(key)
+        }
     }
+}
+
+/// Drop the header lines named in `names` (any case); how many were dropped.
+/// The first line and the body stay.
+fn hide_headers(lines: &mut Vec<(LineKind, String)>, names: &[String]) -> usize {
+    if names.is_empty() {
+        return 0;
+    }
+    let before = lines.len();
+    lines.retain(|(kind, line)| {
+        *kind != LineKind::Header
+            || line.split_once(':').is_none_or(|(name, _)| {
+                !names.iter().any(|n| n.trim().eq_ignore_ascii_case(name.trim()))
+            })
+    });
+    before - lines.len()
+}
+
+/// Whether the message starting with `first_line` is syntax coloured.
+fn highlighted(first_line: &str) -> bool {
+    crate::ui_prefs::with(|p| {
+        if first_line.starts_with("HTTP/") {
+            p.editor.highlight_responses
+        } else {
+            p.editor.highlight_requests
+        }
+    })
 }
 
 /// `message_lines`, cached in the pane state until the message or view changes.
@@ -1201,11 +1256,18 @@ fn hex_row(offset: usize, chunk: &[u8], digits: usize) -> String {
     s
 }
 
+/// `bytes` as text in the character set Settings names.
+fn display_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    crate::ui_prefs::with(|p| {
+        webprobe_core::charset::display_text(bytes, p.editor.display_charset())
+    })
+}
+
 /// Lines of a message for the text views, each tagged with its syntax role.
 pub fn message_lines(bytes: &[u8], pretty: bool) -> Vec<(LineKind, String)> {
-    // In the message's own charset: a Shift_JIS or windows-1251 page reads
-    // as text, not as replacement characters.
-    let text = webprobe_core::charset::message_text(bytes);
+    // In the chosen character set, by default the message's own: a Shift_JIS
+    // or windows-1251 page reads as text, not as replacement characters.
+    let text = display_text(bytes);
     let (head, body, has_body) = if let Some(i) = text.find("\r\n\r\n") {
         (&text[..i], &text[i + 4..], true)
     } else if let Some(i) = text.find("\n\n") {
@@ -1454,6 +1516,17 @@ fn text_view(
     ui.spacing_mut().item_spacing.y = 0.0;
     let lines = cache.lines(bytes, pretty, &mut st.work);
     let ec = theme::editor_colours();
+    if pretty && cache.hidden > 0 {
+        ui.label(
+            RichText::new(webprobe_core::util::plurals(format!(
+                "{} header(s) hidden (Settings > User interface > Message editor)",
+                cache.hidden
+            )))
+            .size(11.5)
+            .color(theme::ink_faint()),
+        );
+    }
+    let colour = lines.first().is_none_or(|(_, l)| highlighted(l));
     let gutter = crate::widgets::gutter_width(lines.len());
     let text_w = (ui.available_width() - gutter - 8.0).max(80.0);
     let row_h = row_height(ui, font);
@@ -1697,6 +1770,7 @@ fn text_view(
         }
         // Colour spans of the whole shown line, as (start, end, colour).
         let spans: [(usize, usize, Color32); 2] = match kind {
+            _ if !colour => [(0, shown_len, ec.text), (0, 0, ec.text)],
             LineKind::First => [(0, shown_len, ec.first_line), (0, 0, ec.text)],
             LineKind::Header => {
                 // A header name is short: look for its colon near the start.
@@ -2399,6 +2473,7 @@ pub fn editable_pane_ex(
                                 let s = s.as_str();
                                 let mut job = LayoutJob::default();
                                 let mut in_body = false;
+                                let colour = highlighted(s);
                                 for (i, line) in s.split('\n').enumerate() {
                                     let l = line.trim_end_matches('\r');
                                     let kind = if i == 0 {
@@ -2414,6 +2489,8 @@ pub fn editable_pane_ex(
                                     let mut lj = if line.contains('\u{00A7}') {
                                         marker_line_job(kind, line, &font2)
                                     } else {
+                                        // The body's colour is the plain one.
+                                        let kind = if colour { kind } else { LineKind::Body };
                                         line_job(kind, line, &font2, &search, None, cs)
                                     };
                                     if i > 0 {
@@ -2632,7 +2709,7 @@ pub fn set_hex_byte(text: &mut String, i: usize, cell: &str) -> bool {
 /// Inspector state: which sections are expanded, keyed by section name, so
 /// the state stays with its section when others (cookies, body parameters)
 /// appear or disappear between messages; and the item being edited.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct InspectorState {
     pub open: std::collections::BTreeSet<String>,
     /// Item open for editing: section, index (past the end = new item), name, value.
@@ -2641,6 +2718,17 @@ pub struct InspectorState {
     /// (another row, or the editor changed it) drops the edit, so a stale
     /// index never lands on another message (#976 review).
     pub edit_req: u64,
+}
+
+impl Default for InspectorState {
+    fn default() -> Self {
+        Self {
+            // Settings > User interface > Side panel: open by default.
+            open: crate::ui_prefs::with(|p| p.side_panel.open_widgets.iter().cloned().collect()),
+            edit: None,
+            edit_req: 0,
+        }
+    }
 }
 
 /// The key `InspectorState::edit_req` compares.
@@ -2717,8 +2805,12 @@ pub fn inspector_ex(
     // Protocol control clicked: the request switched to HTTP/2 (true) or HTTP/1.
     let mut switched: Option<&'static str> = None;
     egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, |ui| {
+        let hidden = crate::ui_prefs::with(|p| p.side_panel.hidden_widgets.clone());
         for (section, rows) in insp::sections(req, resp) {
             let name = section.label();
+            if hidden.iter().any(|h| h == name) {
+                continue;
+            }
             let is_open = st.open.contains(name);
             let (rect, resp_) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 36.0), egui::Sense::click());
             if resp_.hovered() {
@@ -2952,6 +3044,37 @@ pub(crate) fn sub_tabs(ui: &mut Ui, labels: &[&str], current: usize) -> Option<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_headers_leave_the_first_line_and_body_alone() {
+        let mut lines = message_lines(
+            b"GET /date: HTTP/1.1\r\nDate: now\r\nHost: h.test\r\n\r\ndate: body",
+            false,
+        );
+        assert_eq!(hide_headers(&mut lines, &["date".to_string()]), 1);
+        let shown: Vec<&str> = lines.iter().map(|(_, l)| l.as_str()).collect();
+        assert_eq!(
+            shown,
+            ["GET /date: HTTP/1.1", "Host: h.test", "", "date: body"]
+        );
+    }
+
+    #[test]
+    fn a_new_message_jumps_to_its_first_match_only_when_asked() {
+        for (scroll, jumps) in [(true, true), (false, false)] {
+            let mut st = PaneState {
+                search: "a".into(),
+                cur: 3,
+                ..Default::default()
+            };
+            st.cache = Some(take_cache_with(&mut st, b"first", false));
+            st.cache = Some(take_cache_with(&mut st, b"first", scroll));
+            assert!(!st.jump, "the same message does not move");
+            let _ = take_cache_with(&mut st, b"second", scroll);
+            assert_eq!(st.jump, jumps);
+            assert_eq!(st.cur, if jumps { 0 } else { 3 });
+        }
+    }
 
     /// #1398: evidence highlight ranges land on the right lines of the Raw
     /// view, a range over a line break is split across both lines, and a

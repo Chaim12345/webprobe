@@ -7,6 +7,7 @@ use webprobe_core::analysis;
 use webprobe_core::burp_config;
 use webprobe_core::codec;
 mod analysis_ui;
+mod backup;
 mod background_view;
 mod diag_state;
 mod file_chooser;
@@ -107,6 +108,7 @@ use webprobe_core::seq_bits;
 mod scan_config_ui;
 mod scan_library_ui;
 mod settings_dialog;
+mod settings_pages;
 mod shortcuts;
 mod site_index;
 mod site_map;
@@ -301,9 +303,9 @@ impl eframe::App for App {
             |name| name == "project-save",
             std::time::Duration::from_secs(10),
         );
-        if should_save_on_exit(autosave_enabled(), self) {
-            let _ = project_io::save_project(self, true);
-        }
+        let saved = should_save_on_exit(autosave_enabled(), self)
+            && project_io::save_project(self, true).is_ok();
+        backup::on_exit(self, saved);
         // #881: extensions unload while the app is still up (after the save
         // above, which collects their data), so their unloading handlers
         // run, as when Burp exits.
@@ -327,6 +329,7 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         theme::apply_current(ctx);
+        settings_pages::confirm_close(self, ctx);
         // #1694: the restore at start reads the project behind the window.
         // Until it is in, the window shows only that; the tools, the
         // autosave and everything else below wait for the project.
@@ -343,6 +346,8 @@ impl eframe::App for App {
         save_dir::set_project(&self.proj.path);
         // Autosave once a minute when the project changed.
         tick_minute_autosave(self);
+        let temporary = ui::title_bar::is_temporary_path(&self.proj.path);
+        backup::tick(self, temporary);
         // A project being read for Open: switch over when it is ready, and
         // keep looking while it is not.
         if project_start::poll_opening(self) {
@@ -956,6 +961,7 @@ fn main() {
     // cannot be used notes itself and is skipped, like the other config
     // keys) and put in front of the project's after the restore.
     let mut config_client_certs: Vec<net::ClientCertRule> = Vec::new();
+    let mut config_network: Option<net::NetworkOptions> = None;
     for f in &config_files {
         let text = read_config(f);
         let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|e| {
@@ -988,6 +994,10 @@ fn main() {
         }
         if let Some(n) = burp_config::tls_negotiation_from_options(&json, &mut notes) {
             config_tls_negotiation = Some(n);
+        }
+        let current = config_network.clone().unwrap_or_default();
+        if let Some(n) = burp_config::network_from_options(&json, &current, &mut notes) {
+            config_network = Some(n);
         }
         for n in notes {
             eprintln!("{f}: {n}");
@@ -1135,6 +1145,11 @@ fn main() {
         }
         if let Some(a) = config_platform_auth.clone() {
             net::platform_auth::set(&shared, a);
+        }
+        if let Some(n) = config_network.clone() {
+            for note in net::set_network_options(&shared, n) {
+                shared.log(&format!("--config-file: {note}"));
+            }
         }
         if let Some(n) = config_tls_negotiation.clone()
             && let Err(e) = net::set_tls_negotiation(&shared, n)
@@ -1324,6 +1339,11 @@ fn main() {
     let port_txt = shared.listen.proxy_port.load(Ordering::SeqCst).to_string();
     // The user's UI customizations (accent, colours, tabs, status bar...).
     crate::ui_prefs::load();
+    // Before the first body is recorded: the store takes its directory once.
+    let temp_dir = crate::ui_prefs::with(|p| p.suite.temp_dir.trim().to_string());
+    if !temp_dir.is_empty() {
+        webprobe_core::body::set_store_dir(std::path::PathBuf::from(temp_dir));
+    }
     // The user's chosen startup tab (Settings > Appearance), unless a
     // scripted run names one.
     let startup = crate::ui_prefs::with(|p| p.startup_tab.clone())
@@ -1446,11 +1466,14 @@ fn main() {
     // `--unpause-spider-and-scanner` starts unpaused, as Burp's documentation
     // describes the flag (the 2026.11.3 desktop build ignored it). Scripted
     // runs (a fixed tab, no start screen) are not paused either.
-    if start_paused(
-        unpause,
-        std::env::var_os("WEBPROBE_TAB").is_some()
-            || std::env::var_os("WEBPROBE_NO_START_SCREEN").is_some(),
-    ) {
+    // Settings > Suite > Startup behavior can turn the pause off.
+    if crate::ui_prefs::with(|p| p.suite.pause_tasks_on_start)
+        && start_paused(
+            unpause,
+            std::env::var_os("WEBPROBE_TAB").is_some()
+                || std::env::var_os("WEBPROBE_NO_START_SCREEN").is_some(),
+        )
+    {
         webprobe_core::tasks::set_pause_on_open(&app.shared, true);
         webprobe_core::tasks::set_task_execution_paused(&app.shared, true);
     }

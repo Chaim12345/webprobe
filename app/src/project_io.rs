@@ -516,6 +516,10 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             let n = webprobe_core::net::tls_negotiation(&app.shared);
             (!n.is_default()).then_some(n)
         },
+        network: {
+            let n = webprobe_core::net::network_options(&app.shared);
+            (!n.is_default()).then_some(n)
+        },
         traffic_logging: {
             let logging = webprobe_core::traffic_log::settings(&app.shared);
             (!logging.is_empty()).then_some(logging)
@@ -1236,6 +1240,7 @@ pub(crate) fn apply_config_file_options(app: &mut App) -> Vec<String> {
     let mut notes = Vec::new();
     for tree in &trees {
         webprobe_core::burp_config::apply_project_connections(tree, &app.shared, &mut notes);
+        webprobe_core::burp_config::apply_network_options(tree, &app.shared, &mut notes);
         webprobe_core::burp_config::apply_proxy_message_options(tree, &app.shared, &mut notes);
         crate::tools::apply_view_options(app, tree, &mut notes);
     }

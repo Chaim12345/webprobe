@@ -1617,6 +1617,7 @@ pub fn dispatch(
             crate::burp_config::add_timeouts_options(&mut all, &webprobe_support::dns::project_timeouts());
             crate::burp_config::add_hostname_resolution_options(&mut all, &webprobe_support::dns::hostname_overrides());
             crate::burp_config::add_tls_negotiation_options(&mut all, &crate::net::tls_negotiation(shared));
+            crate::burp_config::add_network_options(&mut all, &crate::net::network_options(shared));
             crate::burp_config::add_traffic_logging_options(&mut all, &crate::traffic_log::settings(shared));
             {
                 let sequencer = crate::burp_config::sequencer_state(shared).current.lock().clone();
@@ -1879,6 +1880,10 @@ pub fn dispatch(
             if let Some(rows) = crate::burp_config::hostname_resolution_from_options(&tree, &mut notes) {
                 switch_parts.push(format!("hostname resolution overrides: {}", rows.len()));
                 webprobe_support::dns::set_hostname_overrides(rows);
+            }
+            if let Some(n) = crate::burp_config::network_from_options(&tree, &crate::net::network_options(shared), &mut notes) {
+                switch_parts.push("DNS preference and CA certificates".to_string());
+                notes.extend(crate::net::set_network_options(shared, n));
             }
             if let Some(n) = crate::burp_config::tls_negotiation_from_options(&tree, &mut notes) {
                 match crate::net::set_tls_negotiation(shared, n) {

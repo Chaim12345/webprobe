@@ -124,6 +124,8 @@ impl Default for ProxyListener {
 pub struct ApiState {
     pub config: Mutex<ApiConfig>,
     pub started: AtomicBool,
+    /// The running server's stop flag and address.
+    pub stop: Mutex<Option<(std::sync::Arc<AtomicBool>, std::net::SocketAddr)>>,
 }
 
 crate::net::tool_slot!(
@@ -2414,6 +2416,73 @@ pub fn add_tls_negotiation_options(
     }
 }
 
+/// `dns.lookup_policy` (Burp's key) and `ssl.custom_ca_certificates`
+/// (WebProbe's) of a project options file, laid over `current`: a key the
+/// file does not name stays as it is. None when the file has neither.
+pub fn network_from_options(
+    json: &Value,
+    current: &crate::net::NetworkOptions,
+    notes: &mut Vec<String>,
+) -> Option<crate::net::NetworkOptions> {
+    let section = |path: &str| {
+        json.pointer(path)
+            .or_else(|| json.pointer(&format!("/project_options{path}")))
+    };
+    let mut out = current.clone();
+    let mut named = false;
+    if let Some(v) = section("/dns/lookup_policy") {
+        match serde_json::from_value(v.clone()) {
+            Ok(policy) => {
+                out.lookup_policy = policy;
+                named = true;
+            }
+            Err(e) => notes.push(format!("dns.lookup_policy: {e}; ignored")),
+        }
+    }
+    if let Some(v) = section("/ssl/custom_ca_certificates") {
+        match serde_json::from_value(v.clone()) {
+            Ok(list) => {
+                out.custom_ca_certificates = list;
+                named = true;
+            }
+            Err(e) => notes.push(format!("ssl.custom_ca_certificates: {e}; ignored")),
+        }
+    }
+    named.then_some(out)
+}
+
+/// [`network_from_options`], put in force.
+pub fn apply_network_options(json: &Value, shared: &Shared, notes: &mut Vec<String>) {
+    if let Some(n) = network_from_options(json, &crate::net::network_options(shared), notes) {
+        notes.extend(crate::net::set_network_options(shared, n));
+    }
+}
+
+/// Write the network options into a project options export.
+pub fn add_network_options(options: &mut Value, network: &crate::net::NetworkOptions) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let mut put = |section: &str, key: &str, value: Value| {
+        let entry = root
+            .entry(section)
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Some(s) = entry.as_object_mut() {
+            s.insert(key.into(), value);
+        }
+    };
+    put(
+        "dns",
+        "lookup_policy",
+        serde_json::to_value(network.lookup_policy).unwrap_or_default(),
+    );
+    put(
+        "ssl",
+        "custom_ca_certificates",
+        serde_json::to_value(&network.custom_ca_certificates).unwrap_or_default(),
+    );
+}
+
 /// Write `http.redirections` into a project options export.
 pub fn add_redirections_options(options: &mut Value, redirections: &crate::net::Redirections) {
     let Some(root) = options.as_object_mut() else {
@@ -3660,8 +3729,9 @@ pub fn apply_user_options(json: &Value, api: &mut ApiConfig, notes: &mut Vec<Str
         return;
     };
     for section in user_options.keys() {
-        // `connections` is read by [`apply_connections`].
-        if section != "misc" && section != "connections" {
+        // `connections` is read by [`apply_connections`], `webprobe` (the
+        // desktop's own settings) by the desktop app.
+        if section != "misc" && section != "connections" && section != "webprobe" {
             notes.push(format!(
                 "unsupported user_options section `{section}` ignored"
             ));
@@ -5483,6 +5553,110 @@ mod intercept_rule_tests {
         assert!(rules[0].negate);
         assert_eq!(notes.len(), 3, "{notes:?}");
         assert!(request_intercept_rules_from_options(&json!({}), &mut notes).is_none());
+    }
+}
+
+#[cfg(test)]
+mod network_options_tests {
+    use super::*;
+    use crate::net::NetworkOptions;
+    use serde_json::json;
+
+    #[test]
+    fn dns_preference_and_custom_cas_round_trip_and_absent_keys_stay() {
+        let authority = webprobe_support::tls::MitmAuthority::in_memory().unwrap();
+        let set = NetworkOptions {
+            lookup_policy: webprobe_support::dns::LookupPolicy::PreferIpv4,
+            custom_ca_certificates: vec![webprobe_support::tls::CustomCa {
+                name: "lab".into(),
+                pem: authority.ca_pem().to_string(),
+            }],
+        };
+        let mut out = json!({});
+        add_network_options(&mut out, &set);
+        assert_eq!(out["dns"]["lookup_policy"], "prefer_ipv4");
+        let mut notes = Vec::new();
+        for file in [out.clone(), json!({"project_options": out})] {
+            assert_eq!(
+                network_from_options(&file, &NetworkOptions::default(), &mut notes),
+                Some(set.clone())
+            );
+        }
+        assert_eq!(network_from_options(&json!({"dns": {}}), &set, &mut notes), None);
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    /// A server whose certificate chains to a CA the user added verifies
+    /// with verification on, and is refused without it.
+    #[test]
+    fn a_server_signed_by_an_added_ca_verifies_with_verification_on() {
+        use std::io::{Read, Write};
+        let authority = webprobe_support::tls::MitmAuthority::in_memory().unwrap();
+        let config = authority.server_config("localhost").unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let shared = crate::net::Shared::in_memory();
+        crate::net::set_tls_negotiation(
+            &shared,
+            webprobe_support::tls::TlsNegotiation {
+                enforce_upstream_trust: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let handshake = || {
+            let name: rustls::pki_types::ServerName<'static> = "localhost".try_into().unwrap();
+            let conn =
+                rustls::ClientConnection::new(crate::net::fallback_tls_config(&shared), name)
+                    .unwrap();
+            let tcp = std::net::TcpStream::connect(address).unwrap();
+            let mut tls = rustls::StreamOwned::new(conn, tcp);
+            tls.write_all(b"x").and_then(|()| {
+                let mut answer = [0u8; 1];
+                tls.read_exact(&mut answer)
+            })
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for stream in listener.incoming().take(2).flatten() {
+                    let server = rustls::ServerConnection::new(config.clone()).unwrap();
+                    let mut tls = rustls::StreamOwned::new(server, stream);
+                    let mut byte = [0u8; 1];
+                    if tls.read_exact(&mut byte).is_ok() {
+                        let _ = tls.write_all(&byte);
+                    }
+                }
+            });
+            assert!(handshake().is_err(), "an unknown CA is refused");
+            let notes = crate::net::set_network_options(
+                &shared,
+                NetworkOptions {
+                    custom_ca_certificates: vec![webprobe_support::tls::CustomCa {
+                        name: "lab".into(),
+                        pem: authority.ca_pem().to_string(),
+                    }],
+                    ..Default::default()
+                },
+            );
+            assert!(notes.is_empty(), "{notes:?}");
+            handshake().unwrap();
+        });
+        assert!(
+            webprobe_support::tls::server_certificates()
+                .iter()
+                .any(|c| c.host == "localhost")
+        );
+        let notes = crate::net::set_network_options(
+            &shared,
+            NetworkOptions {
+                custom_ca_certificates: vec![webprobe_support::tls::CustomCa {
+                    name: "broken".into(),
+                    pem: "not a certificate".into(),
+                }],
+                ..Default::default()
+            },
+        );
+        assert_eq!(notes.len(), 1, "{notes:?}");
     }
 }
 
