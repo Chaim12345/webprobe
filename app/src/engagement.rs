@@ -20,6 +20,7 @@ use eframe::egui;
 use std::collections::BTreeSet;
 
 use crate::net::HistEntry;
+use crate::site_map::MapNode;
 
 /// Everything this area keeps between frames. One field on `App` (`eng`).
 #[derive(Default)]
@@ -699,10 +700,47 @@ pub fn is_in_branch(e: &HistEntry, origin: &str, prefix: &str) -> bool {
     origin_of(e) == origin && webprobe_core::sitemap_compare::path_in_branch(&e.path, prefix)
 }
 
+/// Where the site map tree keeps whether the folder at `path` of `origin` is
+/// open: egui's memory, under an id that does not depend on the widgets
+/// around it, so the menu can open folders that are not on screen yet.
+pub fn folder_id(origin: &str, path: &str) -> egui::Id {
+    egui::Id::unique(("site", origin, path))
+}
+
+/// Target > Site map > "Expand branch": open the folder `node` (at `path` of
+/// `origin`) and every folder below it. With `requested_only` ("Expand
+/// requested items") only the folders that lead to a requested item.
+pub fn expand_folders(
+    ctx: &egui::Context,
+    origin: &str,
+    path: &str,
+    node: &MapNode,
+    requested_only: bool,
+) {
+    if node.children.is_empty() || requested_only && !node.children.values().any(|c| c.requested) {
+        return;
+    }
+    let id = folder_id(origin, path);
+    let mut state =
+        egui::collapsing_header::CollapsingState::load_with_default_open(ctx, id, false);
+    state.set_open(true);
+    state.store(ctx);
+    for (name, child) in &node.children {
+        let below = format!("{path}{name}");
+        expand_folders(ctx, origin, &below, child, requested_only);
+    }
+}
+
 /// Site map node menu. Item names follow Burp: scan items from burp.Zeem
 /// ("Passively scan this host", "Actively scan this branch", Issues > Report
 /// issues / Delete issues, Engagement tools, Site map documentation).
-pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, branch: &str) {
+pub fn site_map_menu(
+    ui: &mut egui::Ui,
+    app: &mut crate::App,
+    origin: &str,
+    branch: &str,
+    folder: Option<&MapNode>,
+) {
     let branch = if branch.is_empty() { "/" } else { branch };
     let whole_host = branch == "/";
     let location = format!("{origin}{branch}");
@@ -725,6 +763,18 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
             format!("Excluded {location} from target scope"),
         );
         ui.close();
+    }
+    // Burp's two tree commands; a file has nothing to expand.
+    if let Some(node) = folder {
+        ui.separator();
+        for (label, requested_only) in
+            [("Expand branch", false), ("Expand requested items", true)]
+        {
+            if ui.button(label).clicked() {
+                expand_folders(ui.ctx(), origin, branch, node, requested_only);
+                ui.close();
+            }
+        }
     }
     // #1232: "Record an issue" on a site map item, for its latest message
     // with a response (Burp's Target > Site map context menu).
