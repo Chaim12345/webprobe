@@ -204,6 +204,11 @@ fn should_save_on_exit(autosave: bool, app: &App) -> bool {
         && app.proj.team.is_none()
 }
 
+/// Whether closing now would save the project, for what Restart says.
+pub(crate) fn saves_on_exit(app: &App) -> bool {
+    should_save_on_exit(autosave_enabled(), app)
+}
+
 /// Autosave once a minute when the project changed. While the project file
 /// failed to load the tick is inert: no save is queued, and neither the
 /// timer nor the latched signature moves, so a change made before the next
@@ -302,6 +307,13 @@ impl eframe::App for App {
         // run, as when Burp exits.
         webprobe_core::ext_store::unload_all(&self.shared);
         recovery::shutdown(self);
+        // Menu > Restart: after the save above, so the next instance reads
+        // the project as this one left it.
+        if let Some(args) = self.shell.restart.take()
+            && let Err(e) = ui::settings_menu::start_again(&args)
+        {
+            tracing::error!(target: "webprobe", event_code = "app.restart.failed", error = %e, "Could not start WebProbe again");
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

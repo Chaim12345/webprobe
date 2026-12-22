@@ -29,7 +29,7 @@ pub fn project_display_name(proj: &ProjectView) -> String {
 
 /// A path made by `project_io::temporary_project_path`: the marker of a
 /// project that keeps its settings but drops its contents on exit.
-fn is_temporary_path(path: &str) -> bool {
+pub(crate) fn is_temporary_path(path: &str) -> bool {
     std::path::Path::new(path)
         .file_name()
         .and_then(|s| s.to_str())
