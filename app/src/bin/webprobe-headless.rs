@@ -96,8 +96,12 @@
 //!                           (--items ID[,ID...] | --scope URL) [--include-state-changing]
 //!                           [--max-requests N] [--json]
 //!         The authorization matrix: send each request again as every
-//!         identity of FILE.json (`[{"name", "cookies", "headers", "remove"}]`,
-//!         highest privilege first) and with no credential, print one verdict
+//!         identity of FILE.json (`[{"name", "cookies", "headers", "remove",
+//!         "login" | "login_item", "keep_login", "login_env", "expired_if",
+//!         "rules"}]`, highest privilege first; a login request and rules let
+//!         an identity sign itself in and take its values from the answers,
+//!         and `login_env` names a variable holding the login when the
+//!         project does not keep it) and with no credential, print one verdict
 //!         per cell and save the results in the project. Only in-scope
 //!         requests are sent, and only GET, HEAD and OPTIONS unless
 //!         --include-state-changing is given.
@@ -3298,7 +3302,7 @@ fn authz_cmd(mut args: Vec<String>) {
             .unwrap_or_else(|e| fail(format!("cannot read {path}: {e}")));
         let value: serde_json::Value = serde_json::from_str(&text)
             .unwrap_or_else(|e| fail(format!("{path} is not JSON: {e}")));
-        authz::parse_identities(&value)
+        authz::parse_identities_for(&shared, &value)
             .and_then(|identities| authz::set_identities(&shared, identities))
             .unwrap_or_else(|e| fail(e.to_string()));
     }

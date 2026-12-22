@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use webprobe_support::compare::{Kind, Unit, compare};
 use webprobe_support::util;
 
-use super::{Identity, Verdict};
+use super::{Identity, Place, ValueRule, Verdict};
 use crate::api_client::decoded_body;
 
 /// What stands in for a credential in a saved or exported message.
@@ -62,9 +62,43 @@ pub fn named_headers(identities: &[Identity]) -> BTreeSet<String> {
                 .iter()
                 .map(|h| h.name.as_str())
                 .chain(i.remove.iter().map(String::as_str))
+                .chain(
+                    i.rules
+                        .iter()
+                        .filter(|r| r.into == Place::Header)
+                        .map(ValueRule::field),
+                )
         })
         .map(|n| n.trim().to_ascii_lowercase())
         .collect()
+}
+
+/// What names a header or parameter as a cross-site request forgery token.
+const TOKEN_PARTS: [&str; 4] = [
+    "csrf",
+    "xsrf",
+    "authenticity_token",
+    "requestverificationtoken",
+];
+
+/// The CSRF token header or parameter of `raw` that `identity` supplies
+/// neither by a header of its own nor by a rule.
+pub fn unsupplied_token(raw: &[u8], identity: &Identity) -> Option<String> {
+    let headers = util::parse_http(raw).headers.into_iter().map(|(n, _)| n);
+    let params = crate::macros::param_names(raw);
+    headers.chain(params).find(|name| {
+        let lower = name.to_ascii_lowercase();
+        TOKEN_PARTS.iter().any(|p| lower.contains(p))
+            && !identity
+                .headers
+                .iter()
+                .any(|h| h.name.trim().eq_ignore_ascii_case(name))
+            && !identity.rules.iter().any(|r| match r.into {
+                Place::Header | Place::Parameter => r.field().eq_ignore_ascii_case(name),
+                Place::Placeholder => util::find_sub(raw, r.field().as_bytes()).is_some(),
+                Place::Cookie => false,
+            })
+    })
 }
 
 /// The head lines of `raw` (line ends removed) and everything after the
