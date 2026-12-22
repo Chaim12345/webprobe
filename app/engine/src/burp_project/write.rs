@@ -26,6 +26,7 @@ use crate::project::ProjectRepeater;
 
 mod annotate;
 mod repeater;
+mod site;
 
 pub(super) use repeater::tab_key;
 
@@ -88,6 +89,8 @@ const POOL_HOLDER: u64 = 40;
 #[derive(Clone, Copy, Default)]
 pub struct Content<'a> {
     pub history: &'a [HistEntry],
+    /// The crawled site map. History makes its own entries.
+    pub crawl: &'a [HistEntry],
     pub repeaters: &'a [ProjectRepeater],
 }
 
@@ -136,6 +139,8 @@ pub struct ExportReport {
     /// Items of the base whose note or highlight was changed.
     pub annotated: u64,
     pub repeater_tabs: u64,
+    /// Exchanges added to the site map.
+    pub site_map: u64,
     pub left_out: Vec<(String, u64)>,
     pub notes: Vec<String>,
     /// The origin to keep from now on: it remembers what the written file
@@ -172,6 +177,7 @@ impl ExportReport {
         let also: Vec<String> = [
             (self.annotated, "changed note(s) or highlight(s)"),
             (self.repeater_tabs, "Repeater tab(s)"),
+            (self.site_map, "site map entry(ies)"),
         ]
         .iter()
         .filter(|(n, _)| *n > 0)
@@ -455,6 +461,16 @@ pub fn export_content(
     if let Some(held) = held {
         target.annotate(content.history, held, &context, &mut report)?;
     }
+    let mut site = if written.is_empty() && content.crawl.is_empty() {
+        None
+    } else {
+        target.site(&context, &mut report)?
+    };
+    if let Some(site) = &mut site {
+        let new = written.iter().map(|(entry, _)| *entry);
+        let new = new.chain(content.crawl);
+        target.site_entries(site, new, &mut context, &mut report)?;
+    }
     // A record without these was made by a build that did not keep them.
     let mut tools = held.map_or_else(|| Some(BurpTools::default()), |held| held.tools.clone());
     match &mut tools {
@@ -485,9 +501,9 @@ pub fn export_content(
             io(e)
         }
     })?;
-    report.notes.push(
-        "Not written: issues, the site map, Organizer items and WebSocket messages".to_string(),
-    );
+    report
+        .notes
+        .push("Not written: issues, Organizer items and WebSocket messages".to_string());
     let path = std::fs::canonicalize(out).unwrap_or_else(|_| out.to_path_buf());
     record.path = path.display().to_string();
     for (entry, number) in written {
@@ -1179,16 +1195,11 @@ impl Target<'_> {
         if protocol(&entry.req_raw) != 1 {
             report.leave_out("HTTP/2 message written in its text form, protocol unknown to Burp");
         }
-        let sent_ms = entry
-            .timing
-            .map(|t| t.sent_ms)
-            .filter(|ms| *ms > 0)
-            .unwrap_or_else(|| entry.ts.saturating_mul(1000));
         let elapsed =
             |nanos: Option<u64>| nanos.map_or(-1, |n| i64::try_from(n / 1_000_000).unwrap_or(-1));
         let start = elapsed(entry.timing.and_then(|t| t.start_nanos));
         let end = elapsed(entry.timing.and_then(|t| t.end_nanos));
-        let sent = i64::try_from(sent_ms).unwrap_or(0);
+        let sent = sent_time(entry);
 
         let mut values: HashMap<u8, Vec<u8>> = HashMap::new();
         values.insert(127, int(ITEM_CLASS_CONSTANT));
@@ -1288,6 +1299,12 @@ fn exchange(
         entry.req_raw = cut.into();
     }
     entry
+}
+
+/// When the request was sent, in epoch milliseconds.
+fn sent_time(entry: &HistEntry) -> i64 {
+    let sent = entry.timing.map(|t| t.sent_ms).filter(|ms| *ms > 0);
+    i64::try_from(sent.unwrap_or_else(|| entry.ts.saturating_mul(1000))).unwrap_or(0)
 }
 
 /// A request's text without carriage returns.

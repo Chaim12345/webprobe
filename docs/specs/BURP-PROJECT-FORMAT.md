@@ -255,24 +255,26 @@ pairs and reports how many messages it rebuilt.
 | 3 | long | time, epoch ms | C |
 | 4 | editable string | method | C |
 | 5 | short | status | C |
-| 7 | editable string | comment | I |
-| 8 | int | highlight | I |
+| 6 | short | MIME type code, as in a history item | C |
+| 7 | editable string | page title | C |
+| 8 | int | 0 in every node seen | I |
 
 ### Site map: Zk6
 
 | id | kind | meaning | |
 |---|---|---|---|
 | 0 | map | service to host node | C |
-| 1 | map | URL to content-discovery node (not imported) | I |
+| 1 | map | URL to folder node | C |
 | 2 | map | URL to path node | C |
-| 3 | set | all nodes | C |
+| 3 | set | all nodes, each with a byte of flags as its value | C |
+| 4 | plain list | empty in the files seen | C |
 
 Every node has the base fields (Zkb / SiteMapNodeRecordSchema2): 0 URL, 1 name
 string, 2 parent node, 3 plain list of child nodes (C). The variant byte is 1
-host, 2 content discovery, 3 path (Zkk), 4 query or body variant of a path
-(Zk2) (C for 1, 3, 4). Variants 3 and 4 hold their stored message at field 33
-(C). Variant 3 holds at field 35 a record `{0: plain list of issues}` (C for the
-empty list). The importer walks both maps and every child list, visiting each
+host, 2 folder, 3 path (Zkk), 4 query or body variant of a path (Zk2) (C).
+Variants 3 and 4 hold their stored message at field 33, and at field 34 a record
+`{1: byte highlight, 2: notes comment}` (C for none of either). Variant 3 holds
+at field 35 a record `{0: plain list of issues}` (C). The importer walks both maps and every child list, visiting each
 node once.
 
 ### Target scope
@@ -423,6 +425,68 @@ variant 1: 0 service, 1 URL, 2 request, 3 response, 4 long time sent, 5 long 0,
 6 int response length, 7 short status, 8 and 9 int 0, 10 null, 11 byte protocol,
 12 to 14 null strings, 15 long 0.
 
+**A site map entry.** History rows do not make site map entries: Burp shows only
+the nodes in the file. An exchange belongs to
+
+* a **path node** for the URL without its query, when it is a GET with neither
+  query nor body, or else
+* a **variant 4 node** below that path node, one for each different query, body
+  and method. The path node is then made without a message if it is new.
+
+Above a path node are a **folder node** for every `/` of the path but the first
+and a **host node**. `/a/b/c?x=1` has the host, folders `/a` and `/a/b`, path
+`/a/b/c` and a variant node. Records, with the fields in this order:
+
+| Variant | Fields |
+|---|---|
+| 1 host | 0 URL with path `/`, 1 name `scheme://host` and the port when it is not the scheme's own, 2 null, 3 children, 32 editable string IP address (null until Burp has looked it up) |
+| 2 folder | 0 URL without a slash at the end, 1 last part of the path, 2 parent, 3 children |
+| 3 path | 127 int 518968532, 32 state, 33 message, 34 marks, 35 `{0: issues}`, 36 null, 0 URL, 1 last part of the path or `/` when it ends in one, 2 parent, 3 children |
+| 4 query or body | 127 int 968708621, 32 to 34 as above, 35 int hash, 36 byte kind, 0 URL with the query, 1 name, 2 path node, 3 null |
+
+Field 3 is null until there is a child. State (32) is `{0: byte, 1: short 0, 2:
+null, 3: empty plain list, 4: short 0, 5: byte 0}`, byte 0 being 2 for a node
+that was requested and 0 for one that was not. The message (33) and marks (34)
+records are there in both cases, empty in the second.
+
+Kind and hash of a variant 4 node (C for 1 and 2; Burp computes both when the
+kind is 0, I):
+
+| Kind | When | Hash | Name |
+|---|---|---|---|
+| 1 | GET with a query | `q`, the 31-hash from 1 of the query's bytes | the query |
+| 2 | any body, or a query with another method | `((31 + q) * 31 + method) * 31 + body`, where `q` is 0 without a query and the body's hash is a 31-hash from 0 | the body, or the query without one |
+| 3 | another method with neither | that of the method's text | empty |
+
+Names are cut at 100 characters.
+
+What a writer must update, all of it required:
+
+1. The map of the node's variant (site map field 0 host by service, 1 folder and
+   2 path by URL): the key is the service record or the node's own URL record.
+   Burp finds nodes only by these. Variant 4 nodes are in none.
+2. The parent's list of children, appended.
+3. Field 36 of a path node that got a variant 4 child: an index of such children
+   that Burp makes again when it is null. Set it to null.
+4. The set of all nodes (field 3), with the node's flags: 1 shown, 2 requested,
+   bits 2 to 4 the confidence and bits 5 to 7 the severity of the most serious
+   issue at or below the node (severity 7 for a false positive), stored as a
+   signed byte widened to a long. **A node that is not in this set is not shown.**
+   Burp keeps it instead of filtering again on opening the project. A new path or
+   variant 4 node gets 1, and 2 when requested; the nodes above it get 2, and are
+   entered with 0 if they were missing.
+5. In each index: the entry count, and the buckets when they must double (section
+   2).
+
+A path node without a message, one Burp knows from a link or made for a variant
+4 child, takes the message of a later request in place: its message slots, the
+state byte and the null comment are fixed-width slots. One that has a message
+keeps it. Paths compare without regard to case.
+
+Left out: a request without a response, a path with a `;` (Burp hashes it
+without session identifiers) or a `#`, and the whole site map when an index has
+another hash version than 3.
+
 **Services.** Root field 5 is a plain list of every service record. Use the one
 with the same host, port and TLS flag; otherwise write `{0: host, 1: port, 2:
 TLS, 3: 0, 4: 0, 5: null, 6: 0}` (the form of a service Burp has not resolved;
@@ -478,8 +542,8 @@ it (one page at most: a larger gap is damage). Put the address in slot
 array, first replacing the array by a longer copy when it is full; then set the
 size.
 
-Not needed for history rows: the site map (the new items will not appear in it),
-any index by item number, or any checksum.
+Not needed for history rows: any index by item number, or any checksum. The site
+map does not follow the history: see "A site map entry".
 
 ### Knowing what a file holds
 
@@ -494,7 +558,8 @@ target and request, without carriage returns.
 
 ### Not written (open)
 
-* Issues, site-map nodes, Organizer items, WebSocket history.
+* Issues, Organizer items, WebSocket history.
+* Changes to a site map entry the file holds, and its comments and highlights.
 * Changes to a Repeater tab the file holds: a tab whose request was edited is
   written as a new one, and a new name alone is not written. Earlier sends of a
   tab, tab groups and WebSocket tabs are left out.
