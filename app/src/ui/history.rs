@@ -537,12 +537,7 @@ pub(crate) fn confirm_clear_history(app: &mut App, ctx: &egui::Context) -> bool 
 /// "Save item": the default file name and the bytes (request, blank line,
 /// response).
 pub(crate) fn saved_item(e: &net::HistEntry) -> (String, Vec<u8>) {
-    let mut bytes = e.req_raw.to_vec();
-    bytes.extend_from_slice(b"\r\n\r\n");
-    if let Some(r) = &e.resp_raw {
-        bytes.extend_from_slice(r);
-    }
-    (format!("item-{}.http", e.id), bytes)
+    (format!("item-{}.http", e.id), crate::save_as::item_bytes(e))
 }
 
 pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cmd: &str) {

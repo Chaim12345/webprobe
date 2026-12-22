@@ -443,6 +443,11 @@ impl SiteContents {
         }
     }
 
+    /// What the tree's markers were last made from ([`Self::mark`]).
+    pub fn marked(&self) -> &str {
+        &self.marked
+    }
+
     /// Put the issue markers and the hosts' scope on the tree. Does nothing
     /// while the tree and `key`, which stands for both inputs, are the same.
     pub fn mark(&mut self, issues: &[IssueMark], key: &str, in_scope: &dyn Fn(&str) -> bool) {

@@ -274,6 +274,8 @@ fn read_segments(parts: &[&[u8]], path: &Path) -> Result<BurpProject, BurpProjec
         what,
     };
     let total: u64 = parts.iter().map(|p| p.len() as u64).sum();
+    // Read from the header itself: every other read goes through the
+    // segment size, so that one cannot.
     let segment = head
         .get(48..56)
         .and_then(|b| b.try_into().ok())
@@ -1370,7 +1372,7 @@ pub fn into_project(burp: BurpProject) -> (ProjectData, ImportSummary) {
     data.site_links = burp
         .site_links
         .iter()
-        .map(|(s, path)| (origin(s), path.clone()))
+        .map(|(s, path)| (service_origin(s), path.clone()))
         .collect();
 
     for tab in &burp.repeater {
@@ -1583,7 +1585,7 @@ pub fn into_project(burp: BurpProject) -> (ProjectData, ImportSummary) {
     (data, summary)
 }
 
-fn origin(s: &BurpService) -> String {
+fn service_origin(s: &BurpService) -> String {
     let scheme = if s.https { "https" } else { "http" };
     if s.port == if s.https { 443 } else { 80 } {
         format!("{scheme}://{}", s.host)
@@ -1806,6 +1808,15 @@ mod write;
 pub use write::{BurpExportError, ExportReport, WRITABLE_SCHEMAS, export, is_imported, pending};
 
 pub use crate::burp_origin::{ProjectBurpOrigin, origin, set_origin};
+
+/// Put an imported project into the session in place of its traffic and
+/// issues, and take the file's target scope when it has one. Settings stay.
+pub fn replace_session(shared: &Shared, data: &ProjectData) {
+    if !data.scope.is_empty() || !data.scope_advanced.is_empty() {
+        *shared.scope.lock() = scope_rules(data);
+    }
+    crate::project::apply_engine_content(shared, data);
+}
 
 /// The history items an export would append to `base` now.
 pub fn pending_count(shared: &Shared, base: Option<&Path>) -> usize {

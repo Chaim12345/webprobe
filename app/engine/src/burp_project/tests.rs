@@ -8,6 +8,8 @@ impl Image {
     fn new() -> Self {
         let mut bytes = vec![0u8; HEADER_LEN];
         bytes[..4].copy_from_slice(&MAGIC);
+        // The container format. Every real file has it; the writer checks it.
+        bytes[4..8].copy_from_slice(&1i32.to_be_bytes());
         bytes[14..16].copy_from_slice(&231u16.to_be_bytes());
         bytes[48..56].copy_from_slice(&(i64::MAX as u64).to_be_bytes());
         Image(bytes)
@@ -715,4 +717,84 @@ fn a_real_project_takes_a_new_item() {
     println!("{}", report.lines().join("\n"));
     let burp = read(Path::new(&out)).unwrap();
     assert_eq!(burp.history.last().unwrap().path, "/from-webprobe");
+}
+
+#[test]
+fn an_absolute_form_request_is_written_in_origin_form() {
+    let at = |https: bool, host: &str, port: u16, line: &str| {
+        let mut e = row(2, host, "/");
+        (e.https, e.port) = (https, port);
+        let message = format!("{line}\r\nHost: {host}\r\n\r\nbody\r\n");
+        let cut = write::origin_form(message.as_bytes(), &e);
+        let cut = String::from_utf8(cut.into_owned()).unwrap();
+        assert_eq!(
+            cut.split_once("\r\n").unwrap().1,
+            message.split_once("\r\n").unwrap().1
+        );
+        cut.split("\r\n").next().unwrap().to_string()
+    };
+    assert_eq!(
+        at(
+            false,
+            "127.0.0.1",
+            8018,
+            "POST http://127.0.0.1:8018/a?v=1 HTTP/1.1"
+        ),
+        "POST /a?v=1 HTTP/1.1"
+    );
+    assert_eq!(
+        at(true, "Shop.test", 443, "GET https://shop.TEST HTTP/1.1"),
+        "GET / HTTP/1.1"
+    );
+    assert_eq!(
+        at(false, "::1", 80, "GET http://[::1]?q HTTP/1.1"),
+        "GET /?q HTTP/1.1"
+    );
+    // Another service, another scheme, or not absolute: untouched.
+    for line in [
+        "GET http://other.test/a HTTP/1.1",
+        "GET http://shop.test:81/a HTTP/1.1",
+        "GET https://shop.test/a HTTP/1.1",
+        "GET /http://shop.test/ HTTP/1.1",
+        "CONNECT shop.test:80 HTTP/1.1",
+    ] {
+        assert_eq!(at(false, "shop.test", 80, line), line);
+    }
+
+    let dir = Scratch::new("origin-form", &base_image());
+    let mut entry = row(2, "shop.test", "/p");
+    entry.req_raw = b"GET https://shop.test:8443/p HTTP/1.1\r\nHost: shop.test\r\n\r\n".into();
+    let out = dir.file("out.burp");
+    let report = export(&[entry], None, Some(&dir.file("base.burp")), &out).unwrap();
+    assert!(
+        report.left_out[0].0.starts_with("absolute-form"),
+        "{report:?}"
+    );
+    let burp = read(&out).unwrap();
+    assert_eq!(
+        burp.history[1].request.received.as_deref(),
+        Some(&b"GET /p HTTP/1.1\r\nHost: shop.test\r\n\r\n"[..])
+    );
+}
+
+/// The proxy's \`--burp-project\` and the import tool's into=new.
+#[test]
+fn an_imported_project_starts_a_session_that_exports_only_what_is_new() {
+    let dir = Scratch::new("session", &base_image());
+    let (data, _) = into_project(read(&dir.file("base.burp")).unwrap());
+    let shared = crate::net::Shared::in_memory();
+    replace_session(&shared, &data);
+    assert_eq!(shared.history.len(), 1);
+    assert_eq!(origin(&shared), data.burp_origin);
+    assert_eq!(pending_count(&shared, None), 0);
+    let mut new = row(0, "shop.test", "/mine");
+    new.id = shared
+        .ids
+        .next_id
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    shared.push_history(new);
+    assert_eq!(pending_count(&shared, None), 1);
+    let out = dir.file("out.burp");
+    let report = export_session(&shared, None, &out).unwrap();
+    assert_eq!((report.items, report.first_number), (1, 2));
 }

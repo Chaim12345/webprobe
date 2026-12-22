@@ -850,6 +850,27 @@ mod tests {
     }
 
     #[test]
+    fn open_in_browser_is_disabled_without_a_reference_link() {
+        for (references, enabled) in [
+            (None, false),
+            (Some("<p>plain text</p>"), false),
+            (Some("<a href='https://docs.test/a'>a</a>"), true),
+        ] {
+            let entry = crate::report::KbEntry {
+                references: references.map(str::to_string),
+                ..Default::default()
+            };
+            let mut shown = None;
+            egui::Context::default()
+                .run_ui(egui::RawInput::default(), |ui| {
+                    shown = Some(open_in_browser(ui, &entry).enabled());
+                })
+                .drop_without_applying_deltas();
+            assert_eq!(shown, Some(enabled), "{references:?}");
+        }
+    }
+
+    #[test]
     fn a_definition_without_a_web_link_has_nothing_to_open() {
         let entry = |references: Option<&str>| crate::report::KbEntry {
             references: references.map(str::to_string),
