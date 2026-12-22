@@ -390,6 +390,7 @@ mod suite {
 
     fn entry(id: u64, host: &str) -> HistEntry {
         HistEntry {
+            mime_memo: Default::default(),
             id,
             ts: 0,
             item_uuid: None,
@@ -4313,4 +4314,47 @@ fn history_source_column_sorts_by_the_source_name() {
         history_sort_key(&row(net::HistSource::Scanner), 19, Some(&custom)),
         "custom"
     );
+}
+
+/// #1694: the history filter does not parse a response again once its MIME
+/// type is on the row, and a replaced response is worked out afresh.
+#[cfg(test)]
+mod history_mime_memo {
+    use webprobe_core::net;
+
+    fn row(content_type: &str, body: &str) -> net::HistEntry {
+        net::HistEntry {
+            id: 1,
+            resp_raw: Some(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .into(),
+            ),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_mime_type_is_kept_on_the_row_and_follows_a_replaced_response() {
+        let mut e = row("application/json", "{\"a\":1}");
+        assert_eq!(net::burp_mime_of(&e), "JSON");
+        // Kept: a clone carries it, and asking again gives the same.
+        let copy = e.clone();
+        assert_eq!(net::burp_mime_of(&copy), "JSON");
+        // The response moved to the on-disk store is the same response.
+        let stored = e.clone().spilled();
+        assert_eq!(net::burp_mime_of(&stored), "JSON");
+        // A different response on the same row is worked out again, also
+        // when it is exactly as long as the one before.
+        e.resp_raw = row("text/css        ", "a{b:c} ").resp_raw;
+        assert_eq!(
+            e.resp_raw.as_ref().map(|r| r.len()),
+            copy.resp_raw.as_ref().map(|r| r.len())
+        );
+        assert_eq!(net::burp_mime_of(&e), "CSS");
+        e.resp_raw = None;
+        assert_eq!(net::burp_mime_of(&e), "");
+    }
 }

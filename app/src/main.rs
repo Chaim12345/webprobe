@@ -1410,6 +1410,7 @@ fn main() {
                 body
             );
             hist.push(net::HistEntry {
+                mime_memo: Default::default(),
                 id,
                 ts: i as u64,
                 item_uuid: None,
@@ -2186,6 +2187,7 @@ mod tests {
     #[test]
     fn response_mime_prefers_content_type_then_extension() {
         let mut entry = net::HistEntry {
+            mime_memo: Default::default(),
             id: 1,
             ts: 0,
             item_uuid: None,

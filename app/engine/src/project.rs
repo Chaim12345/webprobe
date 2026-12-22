@@ -3164,6 +3164,10 @@ impl ProjectHistory {
         e.extension = extension;
         e.title = title;
         e.cookies = cookies;
+        // The MIME type too, while the project is being read (off the UI
+        // thread for a start-up restore): the history table needs it for
+        // every row before it can show its first frame.
+        crate::net::burp_mime_of(&e);
         e
     }
 }
