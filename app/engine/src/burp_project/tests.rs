@@ -776,7 +776,8 @@ fn the_writer_agrees_with_the_script() {
     assert!(
         WRITABLE_SCHEMAS
             .iter()
-            .all(|v| script.contains(&format!("SCHEMA = {v}\n")))
+            // By line: the script is checked out with CRLF on Windows.
+            .all(|v| script.lines().any(|line| line == format!("SCHEMA = {v}")))
     );
 
     let dir = Scratch::new("script", &base_image());
