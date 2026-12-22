@@ -47,6 +47,14 @@ pub struct TargetView {
     pub table: table::TableState,
     /// Site map tree's share of the Target width.
     pub map_split: f32,
+    /// View > Tab view (kept in the project layout): the Contents table and
+    /// the messages are in tabs, and which of the two is shown.
+    pub site_tabs: bool,
+    pub site_tab: usize,
+    /// "Show new site map window", while it is open.
+    pub window: Option<Box<SiteWindow>>,
+    /// Contents menu > "Add notes", while its window is open.
+    pub note_edit: Option<NoteEdit>,
     pub map_cache_len: usize,
 }
 
@@ -59,7 +67,71 @@ impl TargetView {
         let old = self.site_cache.version;
         self.site_cache = Arc::new(site_map::SiteContents::in_place_of(old));
         self.site_cache_key.clear();
+        // Its selection is the other project's.
+        if self.window.is_some() {
+            self.window = Some(Default::default());
+        }
+        self.note_edit = None;
     }
+
+    /// Open the second site map window; an open one stays as it is.
+    pub fn open_window(&mut self) {
+        self.window.get_or_insert_with(Default::default);
+    }
+}
+
+/// The second site map window: its own node, filter and selection over the
+/// main site map's cached contents ([`TargetView::site_cache`]).
+pub struct SiteWindow {
+    pub node: Option<(String, String)>,
+    /// Text a Contents row's URL must hold.
+    pub filter: String,
+    pub table: table::TableState,
+    pub entry: Option<(bool, u64)>,
+    pub multi: table::MultiSelect,
+    /// The selected node's rows, and those being made for a long history.
+    pub rows: Arc<site_rows::SiteRows>,
+    pub rows_build: crate::background_view::Build<site_rows::SiteRows>,
+    /// The rows that pass `filter`, and what they were made from.
+    pub filtered: Option<FilteredRows>,
+    pub req_pane: msgpane::PaneState,
+    pub resp_pane: msgpane::PaneState,
+    /// The shown tab of View > Tab view.
+    pub tab: usize,
+}
+
+pub struct FilteredRows {
+    /// The contents' [`site_map::SiteContents::made`].
+    pub made: u64,
+    /// Which rows (their address and number) and which filter text.
+    pub from: (usize, usize, String),
+    pub rows: Vec<site_rows::SiteRow>,
+    pub keys: Vec<u64>,
+}
+
+impl Default for SiteWindow {
+    fn default() -> Self {
+        SiteWindow {
+            node: None,
+            filter: String::new(),
+            table: table::TableState::sorted(),
+            entry: None,
+            multi: table::MultiSelect::default(),
+            rows: Default::default(),
+            rows_build: Default::default(),
+            filtered: None,
+            req_pane: msgpane::PaneState::default(),
+            resp_pane: msgpane::PaneState::default(),
+            tab: 0,
+        }
+    }
+}
+
+/// The note being written for Contents rows: their keys
+/// (`site_rows::site_key`) and the text.
+pub struct NoteEdit {
+    pub keys: Vec<u64>,
+    pub text: String,
 }
 
 impl Default for TargetView {
@@ -89,6 +161,10 @@ impl Default for TargetView {
             items: Vec::new(),
             table: table::TableState::sorted(),
             map_split: 0.24,
+            site_tabs: false,
+            site_tab: 0,
+            window: None,
+            note_edit: None,
             map_cache_len: usize::MAX,
         }
     }

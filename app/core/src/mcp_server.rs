@@ -132,10 +132,11 @@ pub fn annotations(name: &str) -> Value {
         "options_export",
         "ca_certificate",
     ];
-    const READ_NAMES: [&str; 10] = [
+    const READ_NAMES: [&str; 11] = [
         "api_collection_get",
         "api_request_get",
         "sitemap",
+        "target_analyze",
         "decode",
         "encode",
         "compare",

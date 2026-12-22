@@ -416,6 +416,17 @@ pub fn proxy_specs() -> Vec<ToolSpec> {
             schema(json!({ "limit": int_prop("max rows, default 200") }), &[]),
         ),
         ToolSpec::new(
+            "target_analyze",
+            "Burp's target analyzer for one host or branch: counts of dynamic and static URLs and parameters, the URLs, and each parameter name with its type and number of URLs. Reads captured requests only; sends nothing.",
+            schema(
+                json!({
+                    "host": str_prop("host name, or origin such as http://h.test:8080"),
+                    "path": str_prop("branch of the site map, such as /api/; default the whole host"),
+                }),
+                &["host"],
+            ),
+        ),
+        ToolSpec::new(
             "issues_list",
             "Issues currently in WebProbe's Issues list.",
             schema(json!({}), &[]),
@@ -467,6 +478,66 @@ pub fn catalog_specs() -> Vec<ToolSpec> {
     specs.sort_by(|a, b| a.name.cmp(&b.name));
     specs.dedup_by(|a, b| a.name == b.name);
     specs
+}
+
+/// Rows of each list `target_analyze` returns at most.
+const ANALYZE_ROWS: usize = 500;
+
+/// `target_analyze`: [`crate::target_analysis`] over what the site map holds
+/// (proxied history and the crawl's items) within the task's scope.
+fn target_analyze(ctx: &ToolCtx<'_>, args: &serde_json::Value) -> ToolOutcome {
+    use crate::target_analysis::{UrlRow, analyze, selects};
+    let Some(host) = as_str(args.get("host")).filter(|h| !h.is_empty()) else {
+        return ToolOutcome::err("target_analyze needs a host".to_string());
+    };
+    let path = as_str(args.get("path")).unwrap_or("");
+    let mut rows = ctx.shared.history.proxied_rows();
+    rows.extend(ctx.shared.crawl.items.rows());
+    let found = analyze(
+        rows.iter().map(|e| &**e).filter(|e| {
+            selects(e, host, path)
+                && (!ctx.scope.has_includes()
+                    || ctx
+                        .scope
+                        .in_scope_exchange(e.https, &e.host, e.port, &e.path))
+        }),
+        ctx.cancel,
+    );
+    let summary = found.summary().map(|(_, n)| n);
+    let urls = |rows: &[UrlRow]| {
+        rows.iter()
+            .take(ANALYZE_ROWS)
+            .map(|u| json!({ "url": u.url, "parameters": u.parameters }))
+            .collect::<Vec<_>>()
+    };
+    let parameters: Vec<_> = found
+        .parameters
+        .iter()
+        .take(ANALYZE_ROWS)
+        .map(|p| json!({ "name": p.name, "type": p.kind.label(), "urls": p.urls }))
+        .collect();
+    let truncated = [
+        found.dynamic_urls.len(),
+        found.static_urls.len(),
+        found.parameters.len(),
+    ]
+    .iter()
+    .any(|n| *n > ANALYZE_ROWS);
+    ToolOutcome::ok(
+        json!({
+            "summary": {
+                "dynamic_urls": summary[0],
+                "static_urls": summary[1],
+                "parameters": summary[2],
+                "unique_parameter_names": summary[3],
+            },
+            "dynamic_urls": urls(&found.dynamic_urls),
+            "static_urls": urls(&found.static_urls),
+            "parameters": parameters,
+            "truncated": truncated,
+        })
+        .to_string(),
+    )
 }
 
 /// `history_search`: the Search engine (`crate::search`) over the task's
@@ -876,6 +947,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
                 .collect();
             ToolOutcome::ok(json!({ "entries": entries }).to_string())
         }
+        "target_analyze" => target_analyze(ctx, &call.args),
         "issues_list" => {
             let issues = ctx.shared.issues.lock();
             let rows: Vec<_> = issues

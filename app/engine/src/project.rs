@@ -2418,6 +2418,10 @@ pub struct ProjectLayout {
     /// Site map tree | contents split (tree share of the width).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub map_split: Option<f32>,
+    /// Site map View > Tab view: the contents table and the messages are in
+    /// tabs, not both on screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site_map_tabs: Option<bool>,
     #[serde(default)]
     pub repeater_tab: Option<usize>,
 }
@@ -5334,6 +5338,7 @@ mod tests {
                 split_detail: Some(300.0),
                 rep_split: Some(0.4),
                 map_split: Some(0.3),
+                site_map_tabs: Some(true),
                 repeater_tab: Some(1),
             },
             editors: ProjectEditors {
