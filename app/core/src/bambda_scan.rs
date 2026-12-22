@@ -74,7 +74,7 @@ pub fn issue(entry: &HistEntry, found: &CheckIssue) -> ScanIssue {
 /// batch. A failed batch fails the run; a failed row is counted.
 pub fn run_passive(
     program: &Program,
-    entries: &[HistEntry],
+    entries: &[impl std::borrow::Borrow<HistEntry>],
     deadline: Duration,
 ) -> Result<Report, Error> {
     let mut report = Report::default();
@@ -84,7 +84,7 @@ pub fn run_passive(
         let outcome = program.apply(Kind::PassiveCheck, &exchanges, deadline)?;
         report.row_errors += outcome.row_errors;
         for (id, found) in &outcome.issues {
-            let Some(entry) = chunk.iter().find(|e| e.id == *id) else {
+            let Some(entry) = chunk.iter().map(|e| e.borrow()).find(|e| e.id == *id) else {
                 continue;
             };
             report.issues.extend(found.iter().map(|f| issue(entry, f)));

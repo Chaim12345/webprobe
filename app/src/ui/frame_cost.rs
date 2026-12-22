@@ -1,14 +1,18 @@
-//! What a frame of each tab costs with a full project. A report to run by
-//! hand, not a check:
-//! `cargo test -p webprobe --release --bin webprobe frame_cost -- --ignored --nocapture`.
+//! What a frame of each tab costs with a full project, and the goal for it:
+//! 60 frames a second, so none may take longer than 16.7 ms, the one that
+//! opens a tab included. Timings mean nothing in a debug build or on a busy
+//! machine, so that check is run by hand:
+//! `cargo test -p webprobe --release --bin webprobe frame_cost -- --ignored --nocapture`
+//! (`WEBPROBE_FRAME_ROWS=100000` for a longer history).
 
 use super::*;
 
-const HISTORY: u64 = 20_000;
+/// 60 frames a second.
+const BUDGET_MS: f64 = 1000.0 / 60.0;
 
-fn full_app() -> App {
+fn full_app(history: u64) -> App {
     let shared = net::Shared::in_memory();
-    shared.history.extend((1..=HISTORY).map(|id| {
+    shared.history.extend((1..=history).map(|id| {
         let host = format!("host{}.example.com", id % 25);
         let path = format!("/api/v{}/folder{}/item{id}", id % 3, id % 40);
         let body = format!("{{\"id\":{id},\"text\":\"{}\"}}", "word ".repeat(400));
@@ -61,35 +65,135 @@ fn full_app() -> App {
     for _ in 0..40 {
         app.comparer.push_bytes(large.as_bytes());
     }
-    app.hist.sel = Some(HISTORY);
+    app.hist.sel = Some(history);
     app.target.node = Some(("https://host1.example.com".into(), "/".into()));
     app
 }
 
-#[test]
-#[ignore = "prints timings; not an assertion"]
-fn frame_cost() {
-    let mut app = full_app();
-    let ctx = egui::Context::default();
-    let frame = |app: &mut App| {
-        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
-        let raw = egui::RawInput {
-            screen_rect: Some(screen),
-            ..Default::default()
-        };
-        let t = std::time::Instant::now();
-        net::sync_logger(&app.shared);
-        let mut out = ctx.run_ui(raw, |ui| show(app, ui));
-        let build = t.elapsed();
-        let shapes = std::mem::take(&mut out.shapes);
-        let (n, scale) = (shapes.len(), out.pixels_per_point);
-        let t = std::time::Instant::now();
-        std::hint::black_box(ctx.tessellate(shapes, scale));
-        let mesh = t.elapsed();
-        out.drop_without_applying_deltas();
-        (build.as_secs_f64() * 1e3, mesh.as_secs_f64() * 1e3, n)
+/// A frame, its build and its tessellation in ms, and how many shapes it has.
+fn frame(app: &mut App, ctx: &egui::Context) -> (f64, f64, usize) {
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    let raw = egui::RawInput {
+        screen_rect: Some(screen),
+        ..Default::default()
     };
-    println!("tab                  first ms  build ms  worst ms   mesh ms  shapes");
+    let t = std::time::Instant::now();
+    net::sync_logger_for_a_frame(&app.shared);
+    let mut out = ctx.run_ui(raw, |ui| show(app, ui));
+    let build = t.elapsed();
+    let shapes = std::mem::take(&mut out.shapes);
+    let (n, scale) = (shapes.len(), out.pixels_per_point);
+    let t = std::time::Instant::now();
+    std::hint::black_box(ctx.tessellate(shapes, scale));
+    let mesh = t.elapsed();
+    out.drop_without_applying_deltas();
+    (build.as_secs_f64() * 1e3, mesh.as_secs_f64() * 1e3, n)
+}
+
+/// Draw until no view is being built. The first frame, the longest one and
+/// the whole wait, in ms.
+fn settle(app: &mut App, ctx: &egui::Context) -> (f64, f64, f64) {
+    let t = std::time::Instant::now();
+    let cost = |(build, mesh, _)| build + mesh;
+    let first = cost(frame(app, ctx));
+    let mut worst = first;
+    let busy = |app: &App| {
+        app.hist.build.is_running()
+            || app.target.site_build.is_running()
+            || app.target.site_rows_build.is_running()
+    };
+    while busy(app) {
+        assert!(t.elapsed().as_secs() < 60, "a view is never ready");
+        std::thread::yield_now();
+        worst = worst.max(cost(frame(app, ctx)));
+    }
+    // One more: what follows from the new view, such as its sorted rows.
+    worst = worst.max(cost(frame(app, ctx)));
+    (first, worst, t.elapsed().as_secs_f64() * 1e3)
+}
+
+/// Opening a tab on a long history does not go through it in that frame,
+/// and the view is there soon after.
+#[test]
+fn a_long_history_is_not_gone_through_in_a_frame() {
+    const ROWS: u64 = 3 * crate::background_view::FRAME_ROWS as u64;
+    let mut app = full_app(ROWS);
+    let ctx = egui::Context::default();
+    app.tab = Tab::Proxy;
+    app.hist.proxy_sub = 1;
+    frame(&mut app, &ctx);
+    assert!(app.hist.build.is_running());
+    assert_eq!(app.hist.sel, Some(ROWS), "the selection waits for the view");
+    settle(&mut app, &ctx);
+    let ids = |app: &App| app.hist.cache.iter().map(|e| e.id).collect::<Vec<_>>();
+    assert_eq!(ids(&app), (1..=ROWS).rev().collect::<Vec<_>>());
+    assert_eq!(*app.hist.cache_order, ids(&app));
+
+    // While another order is being made the old one stays, a row that comes
+    // in meanwhile is there afterwards, and so is a note given meanwhile.
+    app.hist.table.sort_col = 0;
+    app.hist.table.sort_asc = true;
+    frame(&mut app, &ctx);
+    assert_eq!(app.hist.cache[0].id, ROWS);
+    let mut row = app.shared.history.get(5).unwrap();
+    row.id = ROWS + 1;
+    app.shared.history.push(row);
+    let noted = |h: &mut net::HistEntry| h.note = Some("n".into());
+    app.shared.history.update(7, noted);
+    super::history::history_patch_row(&mut app, 7, noted);
+    settle(&mut app, &ctx);
+    assert_eq!(ids(&app), (1..=ROWS + 1).collect::<Vec<_>>());
+    assert_eq!(app.hist.cache[6].note.as_deref(), Some("n"));
+
+    // Rows deleted while a view is being made do not come back with it.
+    app.hist.table.sort_asc = false;
+    frame(&mut app, &ctx);
+    super::history::delete_history_rows(&mut app, &[3, ROWS + 1]);
+    settle(&mut app, &ctx);
+    let left = (1..=ROWS).rev().filter(|id| *id != 3);
+    assert_eq!(ids(&app), left.collect::<Vec<_>>());
+
+    app.tab = Tab::Target;
+    frame(&mut app, &ctx);
+    assert!(app.target.site_build.is_running());
+    settle(&mut app, &ctx);
+    assert_eq!(app.target.site_cache.len() as u64, ROWS - 1);
+    assert_eq!(
+        app.target.site_rows.keys.len(),
+        app.target.site_rows.rows.len()
+    );
+    let at_host = |id: &u64| id % 25 == 1 && *id != 3;
+    let listed = (1..=ROWS).filter(at_host).collect::<Vec<_>>();
+    assert_eq!(app.target.site_rows.keys, listed);
+    // A resolved address is not shown there: the site map is left alone.
+    let version = app.target.site_cache.version;
+    app.shared.history.fill_ip("host1.example.com", "127.0.0.1");
+    frame(&mut app, &ctx);
+    assert!(!app.target.site_build.is_running());
+    assert_eq!(app.target.site_cache.version, version);
+}
+
+#[test]
+#[ignore = "timings: for a release build on a quiet machine"]
+fn frame_cost() {
+    let rows = std::env::var("WEBPROBE_FRAME_ROWS").ok();
+    let rows = rows.and_then(|n| n.parse().ok()).unwrap_or(20_000);
+    let mut app = full_app(rows);
+    let ctx = egui::Context::default();
+    let mut slow = Vec::new();
+    let mut check = |what: String, ms: f64| {
+        if ms > BUDGET_MS {
+            slow.push(format!("{what}: {ms:.1} ms"));
+        }
+    };
+    // The start of the program, when the fonts are loaded.
+    app.tab = Tab::Decoder;
+    println!(
+        "{rows} rows; the first frame: {:.1} ms",
+        frame(&mut app, &ctx).0
+    );
+    while net::sync_logger_for_a_frame(&app.shared) {}
+    println!("tab                  first ms  worst ms  ready ms  usual ms   mesh ms  shapes");
     let tabs = [
         ("Dashboard", Tab::Dashboard, 0),
         ("Target", Tab::Target, 0),
@@ -111,19 +215,58 @@ fn frame_cost() {
         ("AI", Tab::BurpAi, 0),
         ("Discover", Tab::Discover, 0),
     ];
-    for (name, tab, sub) in tabs {
-        app.tab = tab;
-        app.hist.proxy_sub = sub;
-        let first = frame(&mut app).0;
-        for _ in 0..5 {
-            frame(&mut app);
-        }
-        let mut runs: Vec<_> = (0..40).map(|_| frame(&mut app)).collect();
+    for (name, tab, sub) in &tabs {
+        app.tab = *tab;
+        app.hist.proxy_sub = *sub;
+        let (first, mut worst, ready) = settle(&mut app, &ctx);
+        let mut runs: Vec<_> = (0..40).map(|_| frame(&mut app, &ctx)).collect();
         let shapes = runs[0].2;
+        worst = runs.iter().fold(worst, |w, r| w.max(r.0 + r.1));
         runs.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let (build, worst) = (runs[20].0, runs[39].0);
+        let build = runs[20].0;
         runs.sort_by(|a, b| a.1.total_cmp(&b.1));
         let mesh = runs[20].1;
-        println!("{name:20} {first:8.2}  {build:8.2}  {worst:8.2}  {mesh:8.2}  {shapes:6}");
+        println!(
+            "{name:20} {first:8.2}  {worst:8.2}  {ready:8.1}  {build:8.2}  {mesh:8.2}  {shapes:6}"
+        );
+        check(format!("opening {name}"), worst);
     }
+    println!("\nworst frame after    note ms  new row ms   sort ms  filter ms");
+    for (name, tab, sub) in &tabs[..4] {
+        app.tab = *tab;
+        app.hist.proxy_sub = *sub;
+        settle(&mut app, &ctx);
+        app.shared
+            .history
+            .update(77, |e| e.note = Some(format!("seen in {name}")));
+        let note = settle(&mut app, &ctx).1;
+        let mut row = app.shared.history.get(5).unwrap();
+        row.id = app.shared.history.max_id() + 1;
+        app.shared.history.push(row);
+        let row = settle(&mut app, &ctx).1;
+        app.hist.table.sort_col = 3;
+        app.target.table.sort_col = 2;
+        let sort = settle(&mut app, &ctx).1;
+        app.hist.filter.text = "item1".into();
+        app.target.site_filter.text = "item1".into();
+        let filter = settle(&mut app, &ctx).1;
+        println!("{name:20} {note:8.2}  {row:10.2}  {sort:8.2}  {filter:9.2}");
+        for (what, ms) in [
+            ("note", note),
+            ("row", row),
+            ("sort", sort),
+            ("filter", filter),
+        ] {
+            check(format!("{name} after a new {what}"), ms);
+        }
+        app.hist.table.sort_col = usize::MAX;
+        app.target.table.sort_col = usize::MAX;
+        app.hist.filter.text.clear();
+        app.target.site_filter.text.clear();
+    }
+    assert!(
+        slow.is_empty(),
+        "over {BUDGET_MS:.1} ms:\n{}",
+        slow.join("\n")
+    );
 }

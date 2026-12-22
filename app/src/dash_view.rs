@@ -33,7 +33,7 @@ pub struct DashView {
     pub search: String,
     pub items_table: table::TableState,
     /// The Audit items rows as last filtered and sorted, with their key.
-    pub items_rows: (String, std::sync::Arc<Vec<crate::net::HistEntry>>),
+    pub items_rows: (String, std::sync::Arc<Vec<crate::net::HistRow>>),
     /// #1031: the Audit items row whose base request, base response and
     /// insertion points show below the table.
     pub items_sel: Option<u64>,

@@ -1023,7 +1023,11 @@ const BAMBDA_COMPILE: Duration = Duration::from_secs(60);
 /// S-03: run a passive-check Bambda over `rows` and report what it raises
 /// as "Bambda generated issue". A failed run is reported and skipped; it
 /// never stops the proxy or the scan.
-fn bambda_check(shared: &net::Shared, check: &(Program, String), rows: &[net::HistEntry]) {
+fn bambda_check(
+    shared: &net::Shared,
+    check: &(Program, String),
+    rows: &[impl std::borrow::Borrow<net::HistEntry>],
+) {
     if rows.is_empty() {
         return;
     }
@@ -1093,7 +1097,7 @@ impl BambdaPrint {
     }
 
     /// The lines to print for these rows, in order.
-    fn render(&mut self, rows: &[net::HistEntry]) -> Vec<String> {
+    fn render(&mut self, rows: &[impl std::borrow::Borrow<net::HistEntry>]) -> Vec<String> {
         let mut out = Vec::new();
         for chunk in rows.chunks(webprobe_core::bambda::MAX_TABLE_ROWS) {
             let (exchanges, skipped) = webprobe_core::bambda_rows::history_rows(chunk);
@@ -1154,7 +1158,7 @@ impl BambdaPrint {
                     }
                 }
             }
-            for entry in chunk {
+            for entry in chunk.iter().map(|e| e.borrow()) {
                 if keep
                     .as_ref()
                     .is_some_and(|keep| keep.get(&entry.id) == Some(&false))

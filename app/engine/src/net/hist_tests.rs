@@ -78,6 +78,30 @@ fn history_host_omits_default_ports() {
 }
 
 #[test]
+fn history_host_is_agrees_with_history_host() {
+    let mut rows = Vec::new();
+    for host in ["a.test", "a.test.example", "b.test", "[::1]"] {
+        for port in [0, 80, 443, 8080, 808] {
+            for https in [false, true] {
+                let mut e = entry("GET / HTTP/1.1\r\n\r\n", None);
+                (e.host, e.port, e.https) = (host.into(), port, https);
+                rows.push(e);
+            }
+        }
+    }
+    for e in &rows {
+        for origin in rows
+            .iter()
+            .map(history_host)
+            .chain(["".into(), "a.test".into()])
+        {
+            let same = history_host(e) == origin;
+            assert_eq!(history_host_is(e, &origin), same, "{origin}");
+        }
+    }
+}
+
+#[test]
 fn derived_fields_detect_params_extension_title_and_cookies() {
     let e = entry(
         "GET /static/app.JS?v=1 HTTP/1.1\r\nHost: h\r\n\r\n",

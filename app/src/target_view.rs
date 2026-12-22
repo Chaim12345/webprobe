@@ -6,25 +6,21 @@ use crate::*;
 /// Issue markers of the site map.
 pub type IssueMarks = Arc<Vec<site_map::IssueMark>>;
 
-/// The selected node's Contents rows in table order: their places in the
-/// site map contents, and their selection keys (`ui::site_key`).
-#[derive(Default)]
-pub struct SiteRows {
-    pub at: Vec<usize>,
-    pub keys: Vec<u64>,
-}
-
 pub struct TargetView {
     /// Site map filter, and the filtered contents with their tree. The key
     /// is what else they depend on; new traffic is added to them.
     pub site_filter: site_map::SiteFilter,
     pub site_cache: Arc<site_map::SiteContents>,
     pub site_cache_key: String,
+    /// The contents being built for a long history.
+    pub site_build: crate::background_view::Build<site_map::SiteContents>,
     /// The site map's issue markers (host, path, severity rank), as of a
     /// revision of the issue list.
     pub issue_marks: (u64, IssueMarks),
-    pub site_rows: Arc<SiteRows>,
-    pub site_rows_key: String,
+    /// The selected node's Contents rows, and those being made for a long
+    /// history.
+    pub site_rows: Arc<site_rows::SiteRows>,
+    pub site_rows_build: crate::background_view::Build<site_rows::SiteRows>,
     pub site_req_pane: msgpane::PaneState,
     pub site_resp_pane: msgpane::PaneState,
     /// #956: the read-only Inspector beside the site map's Request and
@@ -42,7 +38,7 @@ pub struct TargetView {
     /// Selected site map row as (is_crawl, id).
     pub entry: Option<(bool, u64)>,
     /// #1335: the Contents table's multi-row selection (Ctrl and Shift
-    /// click), keyed by `ui::site_key`; the row menu's commands act on it.
+    /// click), keyed by `site_rows::site_key`; the row menu's commands act on it.
     pub site_multi: table::MultiSelect,
     pub host_sel: Option<String>,
     pub hosts: Vec<String>,
@@ -54,15 +50,28 @@ pub struct TargetView {
     pub map_cache_len: usize,
 }
 
+impl TargetView {
+    /// Another project's site map: nothing of this one stays on screen.
+    pub fn start_over(&mut self) {
+        self.site_build.cancel();
+        self.site_rows_build.cancel();
+        self.site_rows = Default::default();
+        let old = self.site_cache.version;
+        self.site_cache = Arc::new(site_map::SiteContents::in_place_of(old));
+        self.site_cache_key.clear();
+    }
+}
+
 impl Default for TargetView {
     fn default() -> Self {
         TargetView {
             site_filter: site_map::SiteFilter::default(),
             site_cache: Default::default(),
             site_cache_key: String::new(),
+            site_build: Default::default(),
             issue_marks: (u64::MAX, std::sync::Arc::default()),
             site_rows: Default::default(),
-            site_rows_key: String::new(),
+            site_rows_build: Default::default(),
             site_req_pane: msgpane::PaneState::default(),
             site_resp_pane: msgpane::PaneState::default(),
             site_insp: msgpane::InspectorState::default(),

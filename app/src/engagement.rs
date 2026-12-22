@@ -729,7 +729,7 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
     // #1232: "Record an issue" on a site map item, for its latest message
     // with a response (Burp's Target > Site map context menu).
     // Looked up on every frame the menu is open: newest first, no copies.
-    let latest = |rows: &[HistEntry]| {
+    let latest = |rows: &[crate::net::HistRow]| {
         rows.iter()
             .rev()
             .find(|e| {

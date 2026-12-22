@@ -289,10 +289,14 @@ pub fn script_urls(resp: &[u8], page_url: &str) -> Vec<String> {
 }
 
 /// Recon over the captured responses of `origin`, without sending.
-pub fn from_history(entries: &[crate::net::HistEntry], origin: &str) -> Recon {
+pub fn from_history(
+    entries: &[impl std::borrow::Borrow<crate::net::HistEntry>],
+    origin: &str,
+) -> Recon {
     let mut c = Collector::default();
     for e in entries
         .iter()
+        .map(|e| e.borrow())
         .filter(|e| crate::net::history_host(e) == origin)
     {
         if let Some(r) = e.resp_raw.as_ref() {

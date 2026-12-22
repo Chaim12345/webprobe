@@ -1023,6 +1023,9 @@ impl MultiSelect {
 
     /// Drop ids that are no longer visible.
     pub fn retain_visible(&mut self, order: &[u64]) {
+        if self.ids.is_empty() && self.anchor.is_none() {
+            return;
+        }
         let visible: std::collections::BTreeSet<u64> = order.iter().copied().collect();
         self.ids.retain(|id| visible.contains(id));
         if self.anchor.is_some_and(|a| !visible.contains(&a)) {

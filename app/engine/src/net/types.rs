@@ -46,6 +46,7 @@ pub use webprobe_support::dns::{CONNECT_TIMEOUT_MS, DNS_TIMEOUT_MS, READ_TIMEOUT
 
 pub use webprobe_support::io_traits::OPEN_ENDED_RESPONSE_TIMEOUT_MS;
 
+pub use webprobe_session::history::Row as HistRow;
 pub use webprobe_support::hist::HistEntry;
 pub use webprobe_support::hist::HistSource;
 
@@ -243,10 +244,7 @@ fn remember_and_backfill(shared: &Shared, host: &str, ip: &str) {
         return;
     }
     let ip = ip.to_string();
-    shared.history.update_where(
-        |entry| entry.host == host && entry.ip.is_empty(),
-        |entry| entry.ip = ip.clone(),
-    );
+    shared.history.fill_ip(host, &ip);
 }
 
 /// Finished lookups waiting for the next reader of the cache. The

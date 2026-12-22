@@ -603,9 +603,13 @@ pub fn names_in_response(resp: &[u8]) -> Vec<String> {
 
 /// Parameter names already seen on `host` in captured traffic (query keys
 /// and form fields), which Param Miner also tries first.
-pub fn observed_names(entries: &[crate::net::HistEntry], host: &str) -> Vec<String> {
+pub fn observed_names(
+    entries: &[impl std::borrow::Borrow<crate::net::HistEntry>],
+    host: &str,
+) -> Vec<String> {
     let mut out = BTreeSet::new();
-    for e in entries.iter().filter(|e| e.host.eq_ignore_ascii_case(host)) {
+    let entries = entries.iter().map(|e| e.borrow());
+    for e in entries.filter(|e| e.host.eq_ignore_ascii_case(host)) {
         out.extend(existing_names(&e.req_raw, ParamLocation::Query));
         let (head, _) = split_req(&e.req_raw);
         if head

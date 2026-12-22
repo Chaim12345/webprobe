@@ -6,13 +6,20 @@
 //! (`with_rows`, `get`, `snapshot`) and never hold the lock while doing UI or
 //! network work.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use webprobe_support::hist::HistEntry;
 use webprobe_support::sync::Mutex;
 
+/// One entry as the history holds it. A reader keeps the handle, not a copy:
+/// an entry has a dozen strings, and copying them for every row was most of
+/// the time a table took to open. An edit makes a new entry when a reader
+/// still holds the old one, so what a reader holds never changes under it.
+pub type Row = Arc<HistEntry>;
+
 #[derive(Default)]
 pub struct ProxyHistory {
-    rows: Mutex<Vec<HistEntry>>,
+    rows: Mutex<Vec<Row>>,
     /// Largest id ever held (0 when empty), maintained on writes so readers
     /// answer "was anything added?" in O(1) instead of scanning every row.
     max_id: AtomicU64,
@@ -20,6 +27,12 @@ pub struct ProxyHistory {
     /// so a cache keyed on the history also sees edits that keep its
     /// length and newest id (#952 review).
     edits: AtomicU64,
+    /// The same but for a late IP address, which the tables and the site map
+    /// do not show: with it, traffic to a new host made them start over.
+    shown: AtomicU64,
+    /// Bumped when the entries were replaced as a whole or cleared: what
+    /// comes next is another history, whose ids start anew.
+    loads: AtomicU64,
     /// Bumped when a stored response may have gone, come back or changed
     /// (not by a note, a highlight or a late IP address), for an index over
     /// the responses that otherwise only follows new rows.
@@ -38,18 +51,14 @@ pub struct Cursor {
     last_id: u64,
 }
 
-fn tool_rows_in(rows: &[HistEntry]) -> usize {
-    rows.iter().filter(|e| !e.source.is_proxy()).count()
+impl Cursor {
+    fn lines_up(&self, rows: &[Row]) -> bool {
+        self.rows <= rows.len() && (self.rows == 0 || rows[self.rows - 1].id == self.last_id)
+    }
 }
 
-/// Make room for the next row of a full, large table an eighth at a time.
-/// `Vec` doubles, which for a table of rows this size left on average half
-/// a row of unused capacity per row held (#1696).
-fn grow_gently(rows: &mut Vec<HistEntry>) {
-    const LARGE: usize = 4096;
-    if rows.len() == rows.capacity() && rows.len() >= LARGE {
-        rows.reserve_exact(rows.len() / 8);
-    }
+fn tool_rows_in(rows: &[Row]) -> usize {
+    rows.iter().filter(|e| !e.source.is_proxy()).count()
 }
 
 /// Where the entry with `id` is. Proxy threads wait for the lock this runs
@@ -59,7 +68,7 @@ fn grow_gently(rows: &mut Vec<HistEntry>) {
 /// but for a few neighbours (a row is numbered when its exchange starts and
 /// appended when it ends) and restored rows. Only when that misses is the
 /// table walked, newest first.
-pub fn index_of(rows: &[HistEntry], id: u64) -> Option<usize> {
+pub fn index_of(rows: &[Row], id: u64) -> Option<usize> {
     let last = rows.len().checked_sub(1)?;
     if rows[last].id == id {
         return Some(last);
@@ -81,14 +90,13 @@ impl ProxyHistory {
         if !e.source.is_proxy() {
             self.tool_rows.fetch_add(1, Ordering::SeqCst);
         }
-        let mut rows = self.rows.lock();
-        grow_gently(&mut rows);
-        rows.push(e);
+        let e = Arc::new(e);
+        self.rows.lock().push(e);
     }
 
     /// Append several entries (bodies spilled), in order.
     pub fn extend(&self, entries: impl IntoIterator<Item = HistEntry>) {
-        let entries: Vec<HistEntry> = entries.into_iter().map(HistEntry::spilled).collect();
+        let entries: Vec<Row> = entries.into_iter().map(|e| Arc::new(e.spilled())).collect();
         for e in &entries {
             self.max_id.fetch_max(e.id, Ordering::SeqCst);
         }
@@ -99,26 +107,28 @@ impl ProxyHistory {
 
     /// Replace every entry (project load), bodies spilled.
     pub fn replace_all(&self, entries: impl IntoIterator<Item = HistEntry>) {
-        let entries: Vec<HistEntry> = entries.into_iter().map(HistEntry::spilled).collect();
+        let entries: Vec<Row> = entries.into_iter().map(|e| Arc::new(e.spilled())).collect();
         let max = entries.iter().map(|e| e.id).max().unwrap_or(0);
         self.max_id.store(max, Ordering::SeqCst);
         self.tool_rows
             .store(tool_rows_in(&entries), Ordering::SeqCst);
         let mut rows = self.rows.lock();
         *rows = entries;
+        self.loads.fetch_add(1, Ordering::SeqCst);
         self.responses.fetch_add(1, Ordering::SeqCst);
         drop(rows);
-        self.edits.fetch_add(1, Ordering::SeqCst);
+        self.edited();
     }
 
     pub fn clear(&self) {
         let mut rows = self.rows.lock();
         rows.clear();
+        self.loads.fetch_add(1, Ordering::SeqCst);
         self.responses.fetch_add(1, Ordering::SeqCst);
         drop(rows);
         self.tool_rows.store(0, Ordering::SeqCst);
         self.max_id.store(0, Ordering::SeqCst);
-        self.edits.fetch_add(1, Ordering::SeqCst);
+        self.edited();
     }
 
     /// The largest id in the history (0 when empty), maintained on writes.
@@ -133,21 +143,38 @@ impl ProxyHistory {
     pub fn read_new<T>(
         &self,
         at: &mut Cursor,
-        pick: impl FnMut(&HistEntry) -> Option<T>,
+        pick: impl FnMut(&Row) -> Option<T>,
+    ) -> Option<Vec<T>> {
+        self.read_some(at, usize::MAX, pick)
+    }
+
+    /// [`Self::read_new`] for at most `limit` rows, for a reader that must
+    /// not be held up by a long history; [`Self::unread`] says what is left.
+    pub fn read_some<T>(
+        &self,
+        at: &mut Cursor,
+        limit: usize,
+        pick: impl FnMut(&Row) -> Option<T>,
     ) -> Option<Vec<T>> {
         let rows = self.rows.lock();
-        let lines_up =
-            at.rows <= rows.len() && (at.rows == 0 || rows[at.rows - 1].id == at.last_id);
-        if !lines_up {
+        if !at.lines_up(&rows) {
             *at = Cursor::default();
             return None;
         }
-        let new = rows[at.rows..].iter().filter_map(pick).collect();
+        let end = rows.len().min(at.rows.saturating_add(limit));
+        let new = rows[at.rows..end].iter().filter_map(pick).collect();
         *at = Cursor {
-            rows: rows.len(),
-            last_id: rows.last().map_or(0, |e| e.id),
+            rows: end,
+            last_id: rows[..end].last().map_or(0, |e| e.id),
         };
         Some(new)
+    }
+
+    /// How many rows [`Self::read_new`] has yet to read from `at`; `None`
+    /// when the rows before it changed.
+    pub fn unread(&self, at: &Cursor) -> Option<usize> {
+        let rows = self.rows.lock();
+        at.lines_up(&rows).then(|| rows.len() - at.rows)
     }
 
     pub fn len(&self) -> usize {
@@ -170,6 +197,21 @@ impl ProxyHistory {
         self.edits.load(Ordering::SeqCst)
     }
 
+    /// Changes when the history became another one: a project load, a clear.
+    pub fn loads(&self) -> u64 {
+        self.loads.load(Ordering::SeqCst)
+    }
+
+    /// [`Self::edits`] without the late IP addresses.
+    pub fn shown_edits(&self) -> u64 {
+        self.shown.load(Ordering::SeqCst)
+    }
+
+    fn edited(&self) {
+        self.edits.fetch_add(1, Ordering::SeqCst);
+        self.shown.fetch_add(1, Ordering::SeqCst);
+    }
+
     /// (number of entries, id of the newest): changes whenever entries are
     /// added or removed, for caches keyed on the history. In-place edits
     /// are counted by [`Self::edits`].
@@ -187,43 +229,57 @@ impl ProxyHistory {
 
     /// The entry with `id`.
     pub fn get(&self, id: u64) -> Option<HistEntry> {
+        self.row(id).map(Arc::unwrap_or_clone)
+    }
+
+    /// The entry with `id`, as a handle: for a reader that only looks.
+    pub fn row(&self, id: u64) -> Option<Row> {
         let rows = self.rows.lock();
         index_of(&rows, id).map(|i| rows[i].clone())
     }
 
-    /// The newest entry.
-    pub fn last(&self) -> Option<HistEntry> {
-        self.rows.lock().last().cloned()
+    /// Every entry, oldest first, as handles.
+    pub fn rows(&self) -> Vec<Row> {
+        self.rows.lock().clone()
     }
 
-    /// Every entry, oldest first. Cheap: bodies are shared handles.
+    /// The newest entry.
+    pub fn last(&self) -> Option<HistEntry> {
+        self.rows.lock().last().map(|e| HistEntry::clone(e))
+    }
+
+    /// A copy of every entry, oldest first, for a caller that takes them
+    /// over or changes them; [`Self::rows`] is for one that reads.
     pub fn snapshot(&self) -> Vec<HistEntry> {
-        self.rows.lock().clone()
+        self.rows().into_iter().map(Arc::unwrap_or_clone).collect()
     }
 
     /// The entries the proxy recorded, oldest first: every row whose
     /// source is the proxy. Rows a tool's send added (#1666) are left
     /// out, for readers that mean "what was browsed".
     pub fn proxied_snapshot(&self) -> Vec<HistEntry> {
-        self.rows
-            .lock()
-            .iter()
-            .filter(|e| e.source.is_proxy())
-            .cloned()
-            .collect()
+        let rows = self.proxied_rows().into_iter();
+        rows.map(Arc::unwrap_or_clone).collect()
+    }
+
+    /// [`Self::proxied_snapshot`] as handles.
+    pub fn proxied_rows(&self) -> Vec<Row> {
+        let mut rows = self.rows();
+        rows.retain(|e| e.source.is_proxy());
+        rows
     }
 
     /// Read access for the length of `f`. Keep `f` short: proxy threads
     /// wait for this lock to record traffic.
-    pub fn with_rows<R>(&self, f: impl FnOnce(&[HistEntry]) -> R) -> R {
+    pub fn with_rows<R>(&self, f: impl FnOnce(&[Row]) -> R) -> R {
         f(&self.rows.lock())
     }
 
     /// Keep the entries `keep` accepts; returns how many were removed.
-    pub fn retain(&self, keep: impl FnMut(&HistEntry) -> bool) -> usize {
+    pub fn retain(&self, mut keep: impl FnMut(&HistEntry) -> bool) -> usize {
         let mut rows = self.rows.lock();
         let before = rows.len();
-        rows.retain(keep);
+        rows.retain(|e| keep(e));
         let removed = before - rows.len();
         if removed > 0 {
             let max = rows.iter().map(|e| e.id).max().unwrap_or(0);
@@ -236,10 +292,7 @@ impl ProxyHistory {
 
     /// Remove the entries `pick` selects and hand them back with the index
     /// each one had, oldest first, so [`Self::restore`] can undo the removal.
-    pub fn remove_where(
-        &self,
-        mut pick: impl FnMut(&HistEntry) -> bool,
-    ) -> Vec<(usize, HistEntry)> {
+    pub fn remove_where(&self, mut pick: impl FnMut(&HistEntry) -> bool) -> Vec<(usize, Row)> {
         let mut rows = self.rows.lock();
         let mut removed = Vec::new();
         let mut kept = Vec::with_capacity(rows.len());
@@ -256,7 +309,7 @@ impl ProxyHistory {
             self.max_id.store(max, Ordering::SeqCst);
             self.tool_rows.store(tool_rows_in(&rows), Ordering::SeqCst);
             self.responses.fetch_add(1, Ordering::SeqCst);
-            self.edits.fetch_add(1, Ordering::SeqCst);
+            self.edited();
         }
         removed
     }
@@ -266,7 +319,7 @@ impl ProxyHistory {
     /// rows recorded since stay after them. An entry whose id is in use
     /// again (traffic recorded since took it) is left out. Returns how many
     /// were put back.
-    pub fn restore(&self, removed: Vec<(usize, HistEntry)>) -> usize {
+    pub fn restore(&self, removed: Vec<(usize, Row)>) -> usize {
         let mut rows = self.rows.lock();
         let taken: std::collections::HashSet<u64> = rows.iter().map(|e| e.id).collect();
         let mut removed = removed
@@ -291,12 +344,13 @@ impl ProxyHistory {
         if restored > 0 {
             self.tool_rows.store(tool_rows_in(&rows), Ordering::SeqCst);
             self.responses.fetch_add(1, Ordering::SeqCst);
-            self.edits.fetch_add(1, Ordering::SeqCst);
+            self.edited();
         }
         restored
     }
 
-    fn edit(&self, e: &mut HistEntry, f: impl FnOnce(&mut HistEntry)) {
+    fn edit(&self, e: &mut Row, f: impl FnOnce(&mut HistEntry)) {
+        let e = Arc::make_mut(e);
         // The same bytes at the same place: the response was not touched.
         let at = |e: &HistEntry| e.resp_raw.as_ref().map(|b| (b.as_ptr() as usize, b.len()));
         let (before, held) = (at(e), e.resp_raw.clone());
@@ -316,8 +370,23 @@ impl ProxyHistory {
             return false;
         };
         self.edit(&mut rows[i], f);
-        self.edits.fetch_add(1, Ordering::SeqCst);
+        self.edited();
         true
+    }
+
+    /// Give the entries of `host` that have no IP address `ip`, which was
+    /// resolved after they were recorded.
+    pub fn fill_ip(&self, host: &str, ip: &str) {
+        let mut rows = self.rows.lock();
+        let mut n = 0;
+        let late = |e: &&mut Row| e.host == host && e.ip.is_empty();
+        for e in rows.iter_mut().filter(late) {
+            Arc::make_mut(e).ip = ip.to_string();
+            n += 1;
+        }
+        if n > 0 {
+            self.edits.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     /// Change every entry `pick` selects; returns how many.
@@ -333,7 +402,7 @@ impl ProxyHistory {
             n += 1;
         }
         if n > 0 {
-            self.edits.fetch_add(1, Ordering::SeqCst);
+            self.edited();
         }
         n
     }
@@ -552,23 +621,63 @@ mod tests {
         assert_eq!(h.max_id(), 0);
     }
 
-    /// #1696: a large table grows an eighth at a time, not by doubling.
+    /// What a reader holds is the entry as it was: an edit does not reach it.
     #[test]
-    fn a_large_table_does_not_double_its_capacity() {
+    fn an_edit_leaves_the_handles_readers_hold_alone() {
         let h = ProxyHistory::default();
-        for id in 1..=10_000u64 {
-            h.push(HistEntry {
-                id,
-                ..Default::default()
-            });
-        }
-        let (len, cap) = {
-            let rows = h.rows.lock();
-            (rows.len(), rows.capacity())
+        h.push(HistEntry {
+            id: 1,
+            ..Default::default()
+        });
+        let held = h.row(1).unwrap();
+        assert!(h.update(1, |e| e.note = Some("n".into())));
+        assert_eq!(held.note, None);
+        assert_eq!(h.row(1).unwrap().note.as_deref(), Some("n"));
+        assert!(Arc::ptr_eq(&h.rows()[0], &h.row(1).unwrap()));
+    }
+
+    #[test]
+    fn a_late_ip_address_is_an_edit_that_no_table_shows() {
+        let row = |id: u64, host: &str| HistEntry {
+            id,
+            host: host.into(),
+            ..Default::default()
         };
-        assert_eq!(len, 10_000);
-        assert!(cap < len + len / 7, "{cap} slots for {len} rows");
-        assert_eq!(h.get(10_000).map(|e| e.id), Some(10_000));
+        let h = ProxyHistory::default();
+        h.extend([row(1, "a.test"), row(2, "b.test")]);
+        let shown = h.shown_edits();
+        h.fill_ip("a.test", "127.0.0.1");
+        assert_eq!((h.edits(), h.shown_edits()), (1, shown));
+        assert_eq!(h.row(1).unwrap().ip, "127.0.0.1");
+        assert_eq!(h.row(2).unwrap().ip, "");
+        // Nothing left to fill in: not an edit.
+        h.fill_ip("a.test", "127.0.0.2");
+        assert_eq!(h.edits(), 1);
+        h.update(2, |e| e.highlight = Some(1));
+        assert_eq!((h.edits(), h.shown_edits()), (2, shown + 1));
+    }
+
+    #[test]
+    fn a_reader_can_take_a_few_rows_at_a_time() {
+        let h = ProxyHistory::default();
+        h.extend((1..=5).map(|id| HistEntry {
+            id,
+            ..Default::default()
+        }));
+        let mut at = Cursor::default();
+        let mut read = |h: &ProxyHistory| h.read_some(&mut at, 2, |e| Some(e.id));
+        assert_eq!(read(&h), Some(vec![1, 2]));
+        assert_eq!(read(&h), Some(vec![3, 4]));
+        assert_eq!(read(&h), Some(vec![5]));
+        assert_eq!(read(&h), Some(vec![]));
+        assert_eq!(h.unread(&at), Some(0));
+        h.push(HistEntry {
+            id: 6,
+            ..Default::default()
+        });
+        assert_eq!(h.unread(&at), Some(1));
+        h.retain(|e| e.id != 5);
+        assert_eq!(h.unread(&at), None);
     }
 
     /// A lookup finds its row without walking the table when ids rise, and

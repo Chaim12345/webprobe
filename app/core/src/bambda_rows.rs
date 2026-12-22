@@ -13,7 +13,7 @@
 use crate::bambda::{Exchange, MAX_RAW_BATCH_BYTES};
 use crate::history::ProxyHistory;
 use crate::logger::{LogEntry, Logger};
-use crate::net::HistEntry;
+use crate::net::{HistEntry, HistRow};
 use crate::ws_history::{WsEntry, WsHistory};
 
 /// Which rows a snapshot came from. Only used to tell a view whether the run
@@ -64,10 +64,10 @@ pub fn history_row(entry: &HistEntry) -> Option<Exchange> {
 }
 
 /// A slice of history entries as Bambda rows, with the oversized ids.
-pub fn history_rows(entries: &[HistEntry]) -> (Vec<Exchange>, Vec<u64>) {
+pub fn history_rows(entries: &[impl std::borrow::Borrow<HistEntry>]) -> (Vec<Exchange>, Vec<u64>) {
     let mut rows = Vec::with_capacity(entries.len());
     let mut skipped = Vec::new();
-    for entry in entries {
+    for entry in entries.iter().map(|e| e.borrow()) {
         match history_row(entry) {
             Some(row) => rows.push(row),
             None => skipped.push(entry.id),
@@ -238,8 +238,8 @@ pub const SITE_MAP_CRAWL_ID: u64 = 1 << 62;
 /// script's `node.issues()`; they replace the row's notes, which a site
 /// map script has no way to read.
 pub fn site_map_snapshot(
-    history: &[HistEntry],
-    crawl: &[HistEntry],
+    history: &[HistRow],
+    crawl: &[HistRow],
     issues: &[webprobe_support::issues::ScanIssue],
     cap: usize,
 ) -> Snapshot {
@@ -475,8 +475,8 @@ mod tests {
     /// map snapshot keeps them apart.
     #[test]
     fn a_site_map_snapshot_holds_proxy_and_crawl_rows_apart() {
-        let proxy = [history_entry(1, b"GET /a HTTP/1.1\r\n\r\n", None)];
-        let crawl = [history_entry(1, b"GET /b HTTP/1.1\r\n\r\n", None)];
+        let proxy = [history_entry(1, b"GET /a HTTP/1.1\r\n\r\n", None).into()];
+        let crawl = [history_entry(1, b"GET /b HTTP/1.1\r\n\r\n", None).into()];
         let snap = site_map_snapshot(&proxy, &crawl, &[], 10);
         let ids: Vec<u64> = snap.rows.iter().map(|r| r.id).collect();
         assert_eq!(ids, vec![1 | SITE_MAP_CRAWL_ID, 1]);

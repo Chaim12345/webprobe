@@ -115,7 +115,7 @@ fn history_entry(shared: &Shared, path: &str) -> crate::net::HistEntry {
     for _ in 0..1000 {
         if let Some(e) = shared
             .history
-            .with_rows(|rows| rows.iter().find(|e| e.path == path).cloned())
+            .with_rows(|rows| rows.iter().find(|e| e.path == path).map(|e| (**e).clone()))
         {
             return e;
         }

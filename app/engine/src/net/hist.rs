@@ -15,6 +15,25 @@ pub fn history_host(e: &HistEntry) -> String {
     }
 }
 
+/// Whether [`history_host`] of `e` is `origin`, without making it: a table
+/// of one host asks this of every row.
+pub fn history_host_is(e: &HistEntry, origin: &str) -> bool {
+    let (scheme, default) = if e.https {
+        ("https://", 443)
+    } else {
+        ("http://", 80)
+    };
+    let rest = origin.strip_prefix(scheme);
+    let Some(port) = rest.and_then(|r| r.strip_prefix(e.host.as_str())) else {
+        return false;
+    };
+    if e.port == default || e.port == 0 {
+        port.is_empty()
+    } else {
+        (port.strip_prefix(':')).is_some_and(|p| p == e.port.to_string())
+    }
+}
+
 /// Text of the first HTML `<title>` element, or empty when there is none.
 ///
 /// The tags match ASCII case-insensitively (`<TITLE>`, `<Title lang="en">`,
@@ -522,19 +541,10 @@ pub fn split_h_p(authority: &str, fallback: u16) -> (String, u16) {
 /// Burp's MIME family of a history entry's response ("" without one).
 /// (Moved from `mime` in the Stage A split: it is keyed on HistEntry.)
 pub fn burp_mime_of(entry: &HistEntry) -> &'static str {
-    let Some(resp) = &entry.resp_raw else {
+    if entry.resp_raw.is_none() {
         return "";
-    };
-    let code = entry.mime_memo.code_for(resp, || {
-        let parts = webprobe_support::util::parse_http(resp);
-        let types = parts
-            .headers
-            .iter()
-            .filter(|(k, _)| k.eq_ignore_ascii_case("Content-Type"))
-            .map(|(_, v)| v.as_str());
-        webprobe_support::mime::burp_mime_code_all(types, &resp[parts.head_len.min(resp.len())..])
-    });
-    webprobe_support::mime::label(code)
+    }
+    webprobe_support::mime::label(entry.mime_code())
 }
 
 #[cfg(test)]

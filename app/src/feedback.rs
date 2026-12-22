@@ -358,12 +358,20 @@ mod tests {
 
     #[test]
     fn queued_toasts_drain_into_the_app_list() {
-        toast(Level::Success, "queued");
-        let mut t = Toasts::new();
-        let n = drain(&mut t);
-        assert!(n >= 1);
-        assert_eq!(t.len(), n);
-        // Draining again moves nothing.
-        assert_eq!(drain(&mut t), 0);
+        // The queue is the process's: other tests raise notices meanwhile,
+        // and the list keeps the newest few.
+        let shows = |t: &Toasts, text: &str| t.items.iter().any(|i| i.text == text);
+        let moved = (0..50).any(|i| {
+            let text = format!("queued {i}");
+            toast(Level::Success, text.as_str());
+            let mut t = Toasts::new();
+            let n = drain(&mut t);
+            assert_eq!(t.len(), n.min(TOAST_MAX));
+            let mut again = Toasts::new();
+            drain(&mut again);
+            assert!(!shows(&again, &text), "drained twice");
+            shows(&t, &text)
+        });
+        assert!(moved);
     }
 }
