@@ -485,7 +485,7 @@ pub(crate) fn window(app: &mut App, ctx: &egui::Context) -> Option<TabRequest> {
 mod tests {
     use super::*;
 
-    const ANSWER: &str = r#"{"data":{"__schema":{"queryType":{"name":"Query"},"types":[{"kind":"OBJECT","name":"Query","fields":[{"name":"user","args":[{"name":"id","type":{"kind":"NON_NULL","ofType":{"kind":"SCALAR","name":"ID"}}}],"type":{"kind":"SCALAR","name":"String"}}]}]}}}}"#;
+    const ANSWER: &str = r#"{"data":{"__schema":{"queryType":{"name":"Query"},"types":[{"kind":"OBJECT","name":"Query","fields":[{"name":"user","args":[{"name":"id","type":{"kind":"NON_NULL","ofType":{"kind":"SCALAR","name":"ID"}}}],"type":{"kind":"SCALAR","name":"String"}}]}]}}}"#;
 
     fn entry() -> HistEntry {
         HistEntry {
