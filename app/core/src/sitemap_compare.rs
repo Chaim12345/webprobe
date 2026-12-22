@@ -467,19 +467,7 @@ pub fn parse_list(s: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether a request path belongs to the site map branch `branch`: a
-/// folder (ending in `/`, or the root) holds everything under it; an item
-/// holds itself and its query-string variants and sub-paths, not siblings
-/// that merely share a prefix (`/api` is not the branch of `/apiv2`).
-pub fn path_in_branch(path: &str, branch: &str) -> bool {
-    if branch.is_empty() || branch.ends_with('/') {
-        return path.starts_with(branch) || (branch.is_empty() && path.is_empty());
-    }
-    match path.strip_prefix(branch) {
-        Some(rest) => rest.is_empty() || rest.starts_with(['?', '/', '#']),
-        None => false,
-    }
-}
+pub use crate::util::path_in_branch;
 
 #[cfg(test)]
 mod tests {

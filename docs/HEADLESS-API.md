@@ -838,6 +838,9 @@ optional `delay_ms` between them).
 | `api_environment_set` | Create or replace an environment's variables, and make it active. |
 | `api_request_get` | One saved request and the variables in force, secrets masked. |
 | `api_request_send` | Send one saved request to a host named in the call's origins. |
+| `authz_identities_set` | Replace the authorization matrix's identities (name, cookies, headers, headers to remove). |
+| `authz_results` | The authorization matrix's verdicts, or one request and response of it, credentials hidden. |
+| `authz_run` | Send history items or a scope branch again as every identity and with no credential, and compare. In scope only; GET, HEAD and OPTIONS unless state-changing methods are included. |
 | `bcheck_import` | Add a BCheck script to the scanner. Returns Burp's load status and any errors. |
 | `ca_certificate` | The proxy's CA certificate as PEM, for a client or browser to trust. |
 | `collaborator_interactions` | The DNS, HTTP and SMTP interactions seen so far for the given payload ids. |

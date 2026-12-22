@@ -27,6 +27,7 @@ use search_view::SearchView;
 #[cfg(feature = "agent")]
 mod agent_card;
 mod api_workbench_ui;
+mod authz_view;
 mod crawl_live_ui;
 mod dash_view;
 mod event_log_view;
@@ -265,6 +266,7 @@ fn settings_signature(app: &App) -> u64 {
     app.shared.scope.lock().cache_key().hash(&mut h);
     // The API tools change the project's collections without any traffic.
     webprobe_core::api_client::revision(&app.shared).hash(&mut h);
+    webprobe_core::authz::revision(&app.shared).hash(&mut h);
     format!("{:?}", *app.shared.streaming().lock()).hash(&mut h);
     format!(
         "{:?}",

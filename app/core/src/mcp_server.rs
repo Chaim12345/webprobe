@@ -81,8 +81,9 @@ fn negotiated_version(request: &Value) -> &'static str {
 
 /// Annotations for a tool, from what its name says it does.
 pub fn annotations(name: &str) -> Value {
-    const SENDS: [&str; 23] = [
+    const SENDS: [&str; 24] = [
         "api_request_send",
+        "authz_run",
         "scan_start",
         "crawl_start",
         "api_scan_start",
@@ -133,7 +134,8 @@ pub fn annotations(name: &str) -> Value {
         "options_export",
         "ca_certificate",
     ];
-    const READ_NAMES: [&str; 11] = [
+    const READ_NAMES: [&str; 12] = [
+        "authz_results",
         "api_collection_get",
         "api_request_get",
         "sitemap",
