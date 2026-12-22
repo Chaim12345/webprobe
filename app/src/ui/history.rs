@@ -506,7 +506,7 @@ pub(crate) fn confirm_clear_history(app: &mut App, ctx: &egui::Context) -> bool 
 /// A history menu command applied to several selected rows at once.
 /// "Save item": the default file name and the bytes (request, blank line,
 /// response).
-fn saved_item(e: &net::HistEntry) -> (String, Vec<u8>) {
+pub(crate) fn saved_item(e: &net::HistEntry) -> (String, Vec<u8>) {
     let mut bytes = e.req_raw.to_vec();
     bytes.extend_from_slice(b"\r\n\r\n");
     if let Some(r) = &e.resp_raw {
@@ -1154,6 +1154,9 @@ fn proxy_history_with_browser_launcher(
                 if menu_action(ui, "Send to Comparer (response)") {
                     pending_menu = Some((e.clone(), "cmp_resp"));
                 }
+                if menu_action(ui, "Send to Decoder") {
+                    pending_menu = Some((e.clone(), "decoder"));
+                }
                 if menu_action(ui, "Open response in browser") {
                     pending_menu = Some((e.clone(), "show_browser"));
                 }
@@ -1168,9 +1171,16 @@ fn proxy_history_with_browser_launcher(
                     }
                     None => {}
                 }
-                if menu_action(ui, "Request in browser") {
-                    pending_menu = Some((e.clone(), "req_browser"));
-                }
+                // Burp's submenu: the browser's own cookies, or the cookies
+                // the item was sent with.
+                ui.menu_button(RichText::new("Request in browser").size(13.0), |ui| {
+                    if menu_action(ui, "In original session") {
+                        pending_menu = Some((e.clone(), "req_browser_original"));
+                    }
+                    if menu_action(ui, "In current session") {
+                        pending_menu = Some((e.clone(), "req_browser"));
+                    }
+                });
                 if menu_action(ui, "Send to WebProbe AI") {
                     pending_menu = Some((e.clone(), "ai"));
                 }
@@ -1414,6 +1424,12 @@ fn proxy_history_with_browser_launcher(
                     format!("http://webprobe/repeat/{}", e.id),
                 ))
             }
+            "req_browser_original" => {
+                app.hist.browser_url = Some((
+                    "Request in browser (original session)".into(),
+                    format!("http://webprobe/repeat/{}?session=original", e.id),
+                ))
+            }
             "issue_create" | "issue_add" => {
                 let pick = if cmd == "issue_create" {
                     crate::manual_issue_ui::Pick::Create
@@ -1441,6 +1457,7 @@ fn proxy_history_with_browser_launcher(
                 app.search.start(&app.shared);
             }
             "csrf_poc" => app.hist.csrf_poc = Some(csrf_poc_html(&e)),
+            "decoder" => entry_command(app, &e, "decoder", "Proxy"),
             "sequencer" => {
                 app.hist.sel = Some(e.id);
                 app.sequencer.requests.push(net::HistEntry::clone(&e));

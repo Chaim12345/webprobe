@@ -3734,9 +3734,15 @@ fn pipelined_requests_are_separate_exchanges() {
     let seen = Arc::new(webprobe_support::sync::Mutex::new(Vec::<Vec<u8>>::new()));
     let seen_t = seen.clone();
     let t = std::thread::spawn(move || {
+        // Both exchanges come on one connection: the Proxy's keep-alive is
+        // on by default. Closing after each response instead raced with the
+        // pool's idle check: when the close was seen late, the second
+        // request went out on the dead connection and got no response
+        // (docs/specs/h1-replay-safety.md), and this thread then waited for
+        // a second connection for ever.
+        let (mut s, _) = upstream.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         for body in [b"one".as_slice(), b"two".as_slice()] {
-            let (mut s, _) = upstream.accept().unwrap();
-            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let req = read_request(&mut s).unwrap();
             seen_t.lock().push(req);
             s.write_all(
@@ -3819,9 +3825,11 @@ fn pipelined_post_body_does_not_swallow_next_request() {
     let seen = Arc::new(webprobe_support::sync::Mutex::new(Vec::<Vec<u8>>::new()));
     let seen_t = seen.clone();
     let t = std::thread::spawn(move || {
+        // One connection for both exchanges, as in
+        // pipelined_requests_are_separate_exchanges.
+        let (mut s, _) = upstream.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         for _ in 0..2 {
-            let (mut s, _) = upstream.accept().unwrap();
-            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let req = read_request(&mut s).unwrap();
             seen_t.lock().push(req);
             s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")

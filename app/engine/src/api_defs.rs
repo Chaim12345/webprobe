@@ -357,7 +357,7 @@ fn example(doc: &Value, schema: &Value, depth: usize) -> Value {
     }
 }
 
-fn scalar(v: &Value) -> String {
+pub(crate) fn scalar(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         Value::Null => String::new(),

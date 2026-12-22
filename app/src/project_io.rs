@@ -721,6 +721,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             custom: app.sequencer.custom.clone(),
         },
         ca_fingerprint: Some(app.shared.mitm.ca_fingerprint()),
+        api_client: app.proj.api_client.clone(),
         ..project::ProjectData::default()
     }
 }
@@ -1056,6 +1057,7 @@ pub(crate) fn apply_project_with(
             .iter()
             .map(project::ProjectIssue::to_issue)
             .collect();
+        app.proj.api_client = data.api_client.clone();
         // Cross-response passive state belongs to the project it was built in.
         app.shared.passive().clear();
         // Montoya extensions get this project's extensionData().

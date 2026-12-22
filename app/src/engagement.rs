@@ -925,8 +925,47 @@ pub fn site_map_menu(
         copy(ui, app, branch);
         ui.close();
     }
+    // Burp's "Copy links in this host": every link found in the responses
+    // of the host's items (the branch's, for a node below the host).
+    let copy_links = |ui: &mut egui::Ui, app: &crate::App, prefix: &str| {
+        let entries = site_entries(app);
+        let mut links: Vec<String> = in_branch(&entries, origin, prefix)
+            .into_iter()
+            .flat_map(|e| {
+                crate::reqfmt::links_in_response(e)
+                    .lines()
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|l| !l.is_empty())
+            .collect();
+        links.sort();
+        links.dedup();
+        let n = links.len();
+        ui.ctx().copy_text(links.join("\n"));
+        crate::feedback::toast(
+            crate::feedback::Level::Success,
+            webprobe_core::util::plurals(format!("Copied {n} link(s)")),
+        );
+    };
+    if ui
+        .button(if whole_host {
+            "Copy links in this host"
+        } else {
+            "Copy links in this branch"
+        })
+        .clicked()
+    {
+        copy_links(ui, app, branch);
+        ui.close();
+    }
     ui.separator();
     ui.menu_button("Engagement tools", |ui| {
+        // Burp's first entry: the Search window.
+        if ui.button("Search").clicked() {
+            app.search.open = true;
+            ui.close();
+        }
         if ui.button("Find comments").clicked() {
             let rows = find_in_branch(&site_entries(app), origin, branch, false);
             app.eng.find = Some(FindResults {
@@ -1113,7 +1152,11 @@ pub fn site_map_menu(
         ui.close();
     }
     ui.separator();
-    ui.add_enabled(false, egui::Button::new("Site map documentation"));
+    // WebProbe's own guides, as Proxy history's documentation entry opens.
+    if ui.button("Site map documentation").clicked() {
+        app.tab = crate::nav::Tab::Discover;
+        ui.close();
+    }
 }
 
 /// The Find comments / scripts / references results window.
