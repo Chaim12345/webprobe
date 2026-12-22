@@ -1619,7 +1619,10 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     // Logger: replace even an empty saved list, otherwise rows from the
     // previous project survive. Reset body-retention bookkeeping as well.
     {
+        // A new revision, so the Logger view rebuilds its rows.
+        let revision = app.log.logger.revision.wrapping_add(1);
         app.log.logger = crate::logger::Logger::new(app.log.logger.cap);
+        app.log.logger.revision = revision;
         app.log.logger.entries = data
             .logger
             .iter()

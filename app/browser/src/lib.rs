@@ -246,8 +246,7 @@ fn clear_stale_lock(profile: &std::path::Path) {
 /// embedded-browser flags (burp.Zi9a.java:57 passes `--class=burp-browser`
 /// and `--ignore-certificate-errors`, so HTTPS through the proxy's MITM CA
 /// works without installing the CA), `--no-sandbox` when running as root,
-/// and the onboarding page (served at http://webprobe through the proxy) as
-/// start URL.
+/// and `start` as the first tab.
 fn browser_args(port: u16, root: bool, start: &str) -> Vec<String> {
     let mut v = vec![
         format!("--proxy-server=http://127.0.0.1:{port}"),
@@ -273,10 +272,9 @@ fn browser_args(port: u16, root: bool, start: &str) -> Vec<String> {
     if root {
         v.push("--no-sandbox".into());
     }
-    // Burp's embedded browser opens as a chrome-less app window; --app gives
-    // the standalone window the same surface (no tab strip / omnibox), the
-    // closest parity without bundling a private Chromium build.
-    v.push(format!("--app={start}"));
+    // A normal browser window, with its tab strip and address bar, as Burp's
+    // embedded browser has. (An earlier --app window had neither, so there
+    // was nowhere to type a URL.)
     v.push(start.to_string());
     v
 }
@@ -294,13 +292,10 @@ pub fn launch_preconfigured_browser(
 ) -> Result<String, String> {
     let port = webprobe_core::net::browser_listener(shared)?;
     clear_old_profiles(port);
-    // With the proxy's web interface switched off `http://webprobe/` is
-    // sent upstream like any other host, so the window opens blank instead.
-    let start = if webprobe_core::net::incoming_request_edits(shared).disable_web_interface {
-        "about:blank"
-    } else {
-        "http://webprobe/"
-    };
+    // A blank first tab, ready for a URL. Not Chromium's new tab page, which
+    // fetches its own content from the network through the proxy and into
+    // the history. WebProbe's own page stays at http://webprobe/.
+    let start = "about:blank";
     let args = browser_args(port, running_as_root(), start);
     let profile = browser_profile(port);
     let _ = std::fs::create_dir_all(&profile);
@@ -449,8 +444,8 @@ mod tests {
             "{cands:?}"
         );
         // The arguments preconfigure the proxy, use the per-port profile, and
-        // start on the onboarding page served at http://webprobe.
-        let args = browser_args(8080, false, "http://webprobe/");
+        // open a normal window (address bar and tabs) on the start URL.
+        let args = browser_args(8080, false, "about:blank");
         assert_eq!(
             args[0], "--proxy-server=http://127.0.0.1:8080",
             "proxy preconfigured"
@@ -470,7 +465,7 @@ mod tests {
         assert!(args.iter().any(|a| a == "--proxy-bypass-list=<-loopback>"));
         assert!(args.iter().any(|a| a == "--disable-background-networking"));
         assert!(
-            browser_args(8080, true, "http://webprobe/")
+            browser_args(8080, true, "about:blank")
                 .iter()
                 .any(|a| a == "--no-sandbox"),
             "root needs --no-sandbox"
@@ -478,9 +473,10 @@ mod tests {
         // Burp's own embedded-browser flags (burp.Zi9a.java:57).
         assert!(args.iter().any(|a| a == "--class=burp-browser"));
         assert!(args.iter().any(|a| a == "--ignore-certificate-errors"));
+        assert!(args.last().is_some_and(|a| a == "about:blank"), "start URL");
         assert!(
-            args.last().is_some_and(|a| a == "http://webprobe/"),
-            "onboarding start URL"
+            !args.iter().any(|a| a.starts_with("--app")),
+            "an app window has no address bar or tabs"
         );
     }
 

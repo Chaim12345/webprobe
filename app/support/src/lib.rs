@@ -30,6 +30,7 @@ pub mod issues;
 pub mod jwt;
 pub mod logger;
 pub mod math;
+pub mod maven;
 pub mod mime;
 pub mod notice;
 pub mod organizer;

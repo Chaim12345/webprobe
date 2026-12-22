@@ -1124,28 +1124,50 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
             },
         );
     }
-    let mut rows: Vec<crate::logger::LogEntry> = app
-        .log
-        .logger
-        .filter(&app.log.filter)
-        .into_iter()
-        .rev()
-        .filter(|e| task.is_none_or(|t| e.task == t))
-        .filter(|e| app.bambdas.tables.logger.keeps(e.id))
-        .cloned()
-        .collect();
-    table::sort_rows(&mut rows, &app.log.table, |e, col| match col {
-        0 => format!("{:020}", e.id),
-        1 => format!("{:020}", e.ts),
-        2 => e.tool.clone(),
-        3 => e.method.clone(),
-        4 => e.host.clone(),
-        5 => e.path.clone(),
-        6 => e.status.clone(),
-        7 => format!("{:020}", e.resp_len),
-        8 => logger_mime_label(&e.mime),
-        _ => e.note.clone(),
-    });
+    // Filtered and sorted once per change of the log, the filter or the
+    // sort, not on every frame: the copy and the per-row sort keys of a full
+    // log cost several milliseconds a frame.
+    let rows_key = format!(
+        "{}|{}|{}|{:?}|{:?}|{}|{}|{}",
+        app.log.logger.revision,
+        app.log.logger.len(),
+        app.log.logger.next_id,
+        app.log.filter,
+        task,
+        app.bambdas.tables.logger.filter_version(),
+        app.log.table.sort_col,
+        app.log.table.sort_asc,
+    );
+    let rows = match &app.log.rows_cache {
+        Some((key, rows)) if *key == rows_key => std::sync::Arc::clone(rows),
+        _ => {
+            let mut rows: Vec<crate::logger::LogEntry> = app
+                .log
+                .logger
+                .filter(&app.log.filter)
+                .into_iter()
+                .rev()
+                .filter(|e| task.is_none_or(|t| e.task == t))
+                .filter(|e| app.bambdas.tables.logger.keeps(e.id))
+                .cloned()
+                .collect();
+            table::sort_rows(&mut rows, &app.log.table, |e, col| match col {
+                0 => format!("{:020}", e.id),
+                1 => format!("{:020}", e.ts),
+                2 => e.tool.clone(),
+                3 => e.method.clone(),
+                4 => e.host.clone(),
+                5 => e.path.clone(),
+                6 => e.status.clone(),
+                7 => format!("{:020}", e.resp_len),
+                8 => logger_mime_label(&e.mime),
+                _ => e.note.clone(),
+            });
+            let rows = std::sync::Arc::new(rows);
+            app.log.rows_cache = Some((rows_key, std::sync::Arc::clone(&rows)));
+            rows
+        }
+    };
     if rows.is_empty() {
         if !app.log.logger.is_empty() {
             // Filtered out, not empty: the log still holds rows.
@@ -1192,6 +1214,7 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
         .size(egui_extras::Size::remainder())
         .vertical(|mut col| {
             col.cell(|ui| {
+                table::keyboard_select(ui.ctx(), &rows[..], &mut app.log.sel, &mut app.log.table, 20, |e| e.id);
                 let mut st = app.log.table.clone();
                 let mut pick = None;
                 let mut menu: Option<(u64, &'static str)> = None;

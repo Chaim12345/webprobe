@@ -443,6 +443,9 @@ pub struct Logger {
     with_bodies: VecDeque<u64>,
     /// Bytes of message held by the rows in `with_bodies`.
     body_bytes: usize,
+    /// Bumped by every change made through these methods, so a view can
+    /// keep its filtered and sorted rows until the log changes.
+    pub revision: u64,
 }
 
 fn body_len(e: &LogEntry) -> usize {
@@ -482,6 +485,7 @@ impl Logger {
             capture: CaptureFilter::default(),
             with_bodies: VecDeque::new(),
             body_bytes: 0,
+            revision: 0,
         }
     }
 
@@ -501,6 +505,7 @@ impl Logger {
     /// Append `entry`, assigning it a fresh id. Returns that id. The oldest
     /// entry is evicted when the cap is exceeded.
     pub fn push(&mut self, mut entry: LogEntry) -> u64 {
+        self.revision = self.revision.wrapping_add(1);
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         entry.id = id;
@@ -565,6 +570,7 @@ impl Logger {
                     entry.item_uuid = Some(crate::ids::new_item_uuid());
                 }
                 change(entry);
+                self.revision = self.revision.wrapping_add(1);
                 true
             }
             None => false,
@@ -572,6 +578,7 @@ impl Logger {
     }
 
     pub fn clear(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
         self.entries.clear();
         self.with_bodies.clear();
         self.body_bytes = 0;

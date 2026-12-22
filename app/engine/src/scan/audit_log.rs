@@ -14,6 +14,23 @@ crate::net::tool_slot!(
 );
 
 crate::net::tool_slot!(
+    /// Bumped by every change to the Audit log, so the Dashboard can keep
+    /// its filtered and sorted rows until the log changes.
+    AuditLogRev(std::sync::atomic::AtomicU64)
+);
+
+/// The Audit log's change counter (see [`AuditLogRev`]).
+pub fn audit_log_revision(shared: &Shared) -> u64 {
+    let rev: AuditLogRev = shared.tool_state.get_or_insert();
+    rev.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+fn bump(shared: &Shared) {
+    let rev: AuditLogRev = shared.tool_state.get_or_insert();
+    rev.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+crate::net::tool_slot!(
     /// The "#" of the next Audit log row (Burp numbers the items; eviction
     /// does not renumber).
     AuditLogSeq(std::sync::atomic::AtomicU64)
@@ -163,6 +180,10 @@ fn audit_log_note(
             insertion_point: i.insertion_point.clone(),
         });
     }
+    // After the change and under the log's lock: a reader that sees the new
+    // revision then waits for the lock and reads the new rows (#1675).
+    bump(shared);
+    drop(log);
 }
 
 /// The rows, oldest first.
@@ -184,6 +205,7 @@ pub fn audit_log_restore(shared: &Shared, rows: Vec<AuditLogEntry>) {
     let next = rows.iter().map(|r| r.n).max().unwrap_or(0);
     log.extend(rows.into_iter().skip(skip));
     seq.store(next, std::sync::atomic::Ordering::SeqCst);
+    bump(shared);
 }
 
 /// Set the "Comment" of row `n` (Burp's Add comment on an Audit log
@@ -194,6 +216,7 @@ pub fn audit_log_set_comment(shared: &Shared, n: u64, comment: &str) -> bool {
     match log.iter_mut().find(|e| e.n == n) {
         Some(e) => {
             e.comment = comment.trim().to_string();
+            bump(shared);
             true
         }
         None => false,
@@ -203,7 +226,9 @@ pub fn audit_log_set_comment(shared: &Shared, n: u64, comment: &str) -> bool {
 /// Forget the record (the issue list was replaced by another project's).
 pub fn audit_log_clear(shared: &Shared) {
     let log: AuditLog = shared.tool_state.get_or_insert();
-    log.lock().clear();
+    let mut log = log.lock();
+    log.clear();
+    bump(shared);
 }
 
 #[cfg(test)]

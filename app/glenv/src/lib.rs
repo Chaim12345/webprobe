@@ -14,11 +14,22 @@
 //!    weston has no GBM interfaces either, so winit's Wayland-first choice is a
 //!    dead end as well.
 //!
-//! The UI is flat 2-D, so llvmpipe through X11/GLX is more than enough. With no
-//! render node we ask Mesa for software rendering and make winit take X11: winit
-//! 0.30 picks Wayland whenever `WAYLAND_DISPLAY` is set, and the old
+//! With no render node we ask Mesa for software rendering and make winit take
+//! X11: winit 0.30 picks Wayland whenever `WAYLAND_DISPLAY` is set, and the old
 //! `WINIT_UNIX_BACKEND` switch no longer exists. Anything the user set explicitly
 //! wins, and `WEBPROBE_GL=native` skips every edit.
+//!
+//! Software rendering is not enough for a smooth UI, though (measured
+//! 2026-12-21 on WSLg): llvmpipe draws each frame on the CPU and XWayland
+//! copies it to the screen with `XPutImage`, which held Proxy history at about
+//! 15 frames a second while scrolling. WSL2 does have a GPU path: Mesa's d3d12
+//! driver over `/dev/dxg`. It is reachable through EGL on WSLg's Wayland socket
+//! (not through XWayland, which has no DRI3), and Mesa only picks it when
+//! `GALLIUM_DRIVER=d3d12` is set. So when `/dev/dxg` and the d3d12 driver are
+//! there and a Wayland display is set, the window stays on Wayland and Mesa is
+//! pointed at d3d12. WSLg's socket lives in `/mnt/wslg/runtime-dir`; when
+//! `XDG_RUNTIME_DIR` points somewhere without it, it is pointed there. If that
+//! window cannot be created, the software retry below takes over.
 
 /// Environment edits to make before the window is created.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -27,9 +38,35 @@ pub struct Plan {
     pub set: Vec<(&'static str, &'static str)>,
 }
 
+/// What the machine offers, read from `/dev` and the file system by [`apply`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Host {
+    /// A DRM render node (`/dev/dri/renderD*`).
+    pub render_node: bool,
+    /// WSL2's GPU: `/dev/dxg` and Mesa's d3d12 driver.
+    pub wsl_gpu: bool,
+    /// Where the Wayland socket is when `XDG_RUNTIME_DIR` does not hold it
+    /// (WSLg keeps it in [`WSLG_RUNTIME_DIR`]).
+    pub wayland_runtime: Option<&'static str>,
+}
+
+/// WSLg's runtime directory, which holds its Wayland socket.
+pub const WSLG_RUNTIME_DIR: &str = "/mnt/wslg/runtime-dir";
+
 /// Decide the edits. Pure, so the policy is testable without touching the real
 /// process environment or `/dev`.
 pub fn plan(has_render_node: bool, env: impl Fn(&str) -> Option<String>) -> Plan {
+    plan_for(
+        Host {
+            render_node: has_render_node,
+            ..Host::default()
+        },
+        env,
+    )
+}
+
+/// [`plan`] with everything [`Host`] knows about the machine.
+pub fn plan_for(host: Host, env: impl Fn(&str) -> Option<String>) -> Plan {
     let mut plan = Plan::default();
     if env("WEBPROBE_GL").as_deref() == Some("native") {
         return plan;
@@ -41,7 +78,20 @@ pub fn plan(has_render_node: bool, env: impl Fn(&str) -> Option<String>) -> Plan
         plan.unset.push("LIBGL_ALWAYS_INDIRECT");
     }
 
-    if !has_render_node {
+    // WSL2's GPU, through EGL on Wayland (see the module comment). A
+    // render node does not rule it out: some WSL kernels expose one that
+    // Mesa cannot use (it falls through to zink, then to software).
+    if host.wsl_gpu && is_set("WAYLAND_DISPLAY") && env("LIBGL_ALWAYS_SOFTWARE").is_none() {
+        if !is_set("GALLIUM_DRIVER") {
+            plan.set.push(("GALLIUM_DRIVER", "d3d12"));
+        }
+        if let Some(dir) = host.wayland_runtime {
+            plan.set.push(("XDG_RUNTIME_DIR", dir));
+        }
+        return plan;
+    }
+
+    if !host.render_node {
         if !is_set("LIBGL_ALWAYS_SOFTWARE") {
             plan.set.push(("LIBGL_ALWAYS_SOFTWARE", "1"));
         }
@@ -60,7 +110,13 @@ pub fn plan(has_render_node: bool, env: impl Fn(&str) -> Option<String>) -> Plan
 /// Apply the plan to this process. Call first thing in `main`, before any thread
 /// exists: editing the environment is not thread safe.
 pub fn apply() {
-    let plan = plan(has_render_node(), |name| std::env::var(name).ok());
+    let env = |name: &str| std::env::var(name).ok();
+    let host = Host {
+        render_node: has_render_node(),
+        wsl_gpu: has_wsl_gpu(),
+        wayland_runtime: wayland_runtime(&env),
+    };
+    let plan = plan_for(host, env);
     for name in &plan.unset {
         // SAFETY: main calls apply first, before signal setup, workers or window libraries.
         unsafe { std::env::remove_var(name) };
@@ -88,7 +144,13 @@ pub fn software_retry(env: impl Fn(&str) -> Option<String>) -> Option<Plan> {
     {
         return None;
     }
+    // The d3d12 driver this module chose would be used for software
+    // rendering too; llvmpipe is the safe choice for the retry.
+    let chose_d3d12 = env("GALLIUM_DRIVER").as_deref() == Some("d3d12");
     let mut plan = plan(false, env);
+    if chose_d3d12 {
+        plan.unset.push("GALLIUM_DRIVER");
+    }
     plan.set.push(("WEBPROBE_GL_RETRY", "1"));
     Some(plan)
 }
@@ -138,6 +200,40 @@ fn has_render_node() -> bool {
     true
 }
 
+#[cfg(target_os = "linux")]
+fn has_wsl_gpu() -> bool {
+    use std::path::Path;
+    Path::new("/dev/dxg").exists()
+        && [
+            "/usr/lib/x86_64-linux-gnu/dri",
+            "/usr/lib/aarch64-linux-gnu/dri",
+            "/usr/lib64/dri",
+            "/usr/lib/dri",
+        ]
+        .iter()
+        .any(|dir| Path::new(dir).join("d3d12_dri.so").exists())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn has_wsl_gpu() -> bool {
+    false
+}
+
+/// [`WSLG_RUNTIME_DIR`] when the Wayland socket named by `WAYLAND_DISPLAY` is
+/// there and not in `XDG_RUNTIME_DIR`.
+fn wayland_runtime(env: &impl Fn(&str) -> Option<String>) -> Option<&'static str> {
+    use std::path::Path;
+    let display = env("WAYLAND_DISPLAY").filter(|d| !d.is_empty())?;
+    if Path::new(&display).is_absolute() {
+        return None;
+    }
+    let found = |dir: &str| Path::new(dir).join(&display).exists();
+    if env("XDG_RUNTIME_DIR").is_some_and(|dir| found(&dir)) {
+        return None;
+    }
+    found(WSLG_RUNTIME_DIR).then_some(WSLG_RUNTIME_DIR)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -172,6 +268,77 @@ mod tests {
             software_retry(env(&[("WEBPROBE_GL", "native")])).is_none(),
             "user's choice"
         );
+    }
+
+    #[test]
+    fn wsl_gpu_stays_on_wayland_with_d3d12() {
+        let host = Host {
+            wsl_gpu: true,
+            wayland_runtime: Some(WSLG_RUNTIME_DIR),
+            ..Host::default()
+        };
+        let p = plan_for(
+            host,
+            env(&[
+                ("DISPLAY", ":0"),
+                ("WAYLAND_DISPLAY", "wayland-0"),
+                ("LIBGL_ALWAYS_INDIRECT", "1"),
+            ]),
+        );
+        assert_eq!(
+            p.set,
+            vec![
+                ("GALLIUM_DRIVER", "d3d12"),
+                ("XDG_RUNTIME_DIR", WSLG_RUNTIME_DIR)
+            ]
+        );
+        assert_eq!(p.unset, vec!["LIBGL_ALWAYS_INDIRECT"]);
+        // A driver the user chose, or software GL they asked for, wins.
+        let p = plan_for(
+            host,
+            env(&[
+                ("WAYLAND_DISPLAY", "wayland-0"),
+                ("GALLIUM_DRIVER", "llvmpipe"),
+            ]),
+        );
+        assert_eq!(p.set, vec![("XDG_RUNTIME_DIR", WSLG_RUNTIME_DIR)]);
+        let p = plan_for(
+            host,
+            env(&[
+                ("DISPLAY", ":0"),
+                ("WAYLAND_DISPLAY", "wayland-0"),
+                ("LIBGL_ALWAYS_SOFTWARE", "1"),
+            ]),
+        );
+        assert_eq!(p.unset, vec!["WAYLAND_DISPLAY"]);
+        // No Wayland display: the X11 software path as before.
+        let p = plan_for(host, env(&[("DISPLAY", ":0")]));
+        assert_eq!(p.set, vec![("LIBGL_ALWAYS_SOFTWARE", "1")]);
+        // A render node on a WSL kernel does not stop it.
+        let with_node = Host {
+            render_node: true,
+            ..host
+        };
+        let p = plan_for(with_node, env(&[("WAYLAND_DISPLAY", "wayland-0")]));
+        assert_eq!(
+            p.set,
+            vec![
+                ("GALLIUM_DRIVER", "d3d12"),
+                ("XDG_RUNTIME_DIR", WSLG_RUNTIME_DIR)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_retry_leaves_d3d12_for_llvmpipe() {
+        let p = software_retry(env(&[
+            ("DISPLAY", ":0"),
+            ("WAYLAND_DISPLAY", "wayland-0"),
+            ("GALLIUM_DRIVER", "d3d12"),
+        ]))
+        .expect("retry");
+        assert!(p.unset.contains(&"GALLIUM_DRIVER"));
+        assert!(p.unset.contains(&"WAYLAND_DISPLAY"));
     }
 
     #[test]

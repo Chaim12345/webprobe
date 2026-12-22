@@ -359,24 +359,6 @@ pub(crate) fn history_view(
     (rows, false)
 }
 
-pub(crate) fn history_selection_after_arrow(
-    rows: &[net::HistEntry],
-    selected: Option<u64>,
-    up: bool,
-    down: bool,
-) -> Option<u64> {
-    if rows.is_empty() || (!up && !down) {
-        return selected;
-    }
-    let pos = selected.and_then(|id| rows.iter().position(|row| row.id == id));
-    let next = match (pos, down) {
-        (None, _) => 0,
-        (Some(index), true) => (index + 1).min(rows.len() - 1),
-        (Some(index), false) => index.saturating_sub(1),
-    };
-    Some(rows[next].id)
-}
-
 /// #1333: the rows a multi-row "Record an issue" / "Add to issue" acts on,
 /// in table order, and each row's messages for the dialog: the request as
 /// the panes show it, and the response when the row has one.
@@ -820,16 +802,23 @@ fn proxy_history_with_browser_launcher(
         );
     }
 
-    // Burp: Up/Down move the selection when no text field has the keyboard.
-    if !ui.ctx().egui_wants_keyboard_input() && !rows.is_empty() {
-        let (up, down) = ui.input(|i| {
-            (
-                i.key_pressed(egui::Key::ArrowUp),
-                i.key_pressed(egui::Key::ArrowDown),
-            )
-        });
-        if up || down {
-            app.hist.sel = history_selection_after_arrow(&rows, app.hist.sel, up, down);
+    // Burp: Up/Down move the selection when no text field has the keyboard,
+    // Page Up/Down by a page, Home/End to either end; the table scrolls to
+    // keep the selected row in view.
+    if table::keyboard_select(
+        ui.ctx(),
+        &rows,
+        &mut app.hist.sel,
+        &mut app.hist.table,
+        20,
+        |r| r.id,
+    ) {
+        // A keyboard move is a click for the multi-row selection; with
+        // Shift it extends the range from the anchor, as a Shift+click does.
+        if let Some(id) = app.hist.sel {
+            let order: Vec<u64> = rows.iter().map(|r| r.id).collect();
+            let shift = ui.input(|i| i.modifiers.shift);
+            app.hist.multi.click(&order, id, false, shift);
         }
     }
 
@@ -1009,6 +998,13 @@ fn proxy_history_with_browser_launcher(
                 selected = Some(e.id);
                 let m = ui.input(|i| i.modifiers);
                 click = Some((e.id, m.command, m.shift));
+            } else if row.secondary_clicked() && !(multi.ids.len() > 1 && multi.ids.contains(&e.id))
+            {
+                // A right-click selects the row first, as in Burp, so its
+                // messages show while the menu is open; inside a
+                // multi-row selection it keeps the selection.
+                selected = Some(e.id);
+                click = Some((e.id, false, false));
             }
             // History context menu, items and order grounded in the live 52685
             // reference (right-click on a populated history row, 2026-11-15):

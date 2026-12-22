@@ -156,6 +156,11 @@ impl Lookup {
             .unwrap_or_else(|| std::env::temp_dir().join("webprobe"))
     }
 
+    /// Where jars fetched from Maven Central are kept (the maven module).
+    pub fn maven_dir(&self) -> PathBuf {
+        self.data_dir().join("maven")
+    }
+
     /// `$WEBPROBE_BURP_HOME`, then the usual Burp installation directories.
     fn burp_install_dirs(&self) -> Vec<PathBuf> {
         let mut v: Vec<PathBuf> = self.var("WEBPROBE_BURP_HOME").into_iter().collect();
@@ -310,6 +315,34 @@ impl Lookup {
             looked.push(c.join("montoya-api.jar"));
         }
         let explicit = looked.len();
+        // The pinned API WebProbe downloads on first use (the maven module),
+        // newest version first.
+        let mut fetched: Vec<PathBuf> = std::fs::read_dir(self.maven_dir())
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with("montoya-api-") && n.ends_with(".jar"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        fetched.sort_by_key(|p| {
+            std::cmp::Reverse(
+                p.file_stem()
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| s.strip_prefix("montoya-api-"))
+                    .map(|v| {
+                        v.split('.')
+                            .map(|x| x.parse::<u64>().unwrap_or(0))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default(),
+            )
+        });
+        looked.extend(fetched);
         if let Some(h) = self.home() {
             let repo = h.join(".m2/repository/net/portswigger/burp/extensions/montoya-api");
             let mut versions: Vec<PathBuf> = std::fs::read_dir(&repo)
@@ -340,11 +373,7 @@ impl Lookup {
                 looked.push(v.join(format!("montoya-api-{name}.jar")));
             }
         }
-        for d in self.burp_install_dirs() {
-            looked.push(d.join("burpsuite.jar"));
-            looked.push(d.join("burpsuite_pro.jar"));
-            looked.push(d.join("burpsuite_community.jar"));
-        }
+        // A Burp install is not searched: the API comes from Maven Central.
         let existing: Vec<&PathBuf> = looked.iter().filter(|p| p.is_file()).collect();
         // An explicit choice (env var or config jar) stands even when it
         // predates the required entry; only discovery is capability-aware.
@@ -360,9 +389,9 @@ impl Lookup {
                     .or_else(|| existing.first().map(|p| (*p).clone()))
             });
         chosen.ok_or(Missing {
-            what: "a jar with the Montoya API (burpsuite.jar or montoya-api.jar)",
+            what: "a jar with the Montoya API (montoya-api.jar)",
             looked,
-            how: "Java (Montoya) extensions cannot load. Set WEBPROBE_BURP_JAR to burpsuite.jar or to montoya-api.jar from Maven Central (net.portswigger.burp.extensions:montoya-api).",
+            how: "Java (Montoya) extensions cannot load. WebProbe downloads the API from Maven Central when an extension first loads; if that failed, set WEBPROBE_BURP_JAR to montoya-api.jar (net.portswigger.burp.extensions:montoya-api).",
         })
     }
 
@@ -1037,30 +1066,39 @@ mod tests {
     fn montoya_jar_prefers_a_capable_discovered_jar() {
         let home = scratch("montoya-home");
         let burp = scratch("montoya-burp");
+        let data = scratch("montoya-data");
         let stale = home.join(".m2/repository/net/portswigger/burp/extensions/montoya-api/2026.4");
         std::fs::create_dir_all(&stale).unwrap();
         let stale_jar = stale.join("montoya-api-2026.4.jar");
         std::fs::write(&stale_jar, b"PK no execution api here").unwrap();
-        let bundled = burp.join("burpsuite.jar");
         let mut capable = vec![b'P', b'K'];
         capable.extend_from_slice(b"pad");
         capable.extend_from_slice(REQUIRED_API_ENTRY.as_bytes());
-        std::fs::write(&bundled, &capable).unwrap();
-        let lk = Lookup::with_vars([("HOME", home.clone()), ("WEBPROBE_BURP_HOME", burp.clone())]);
+        // A Burp install is not searched, even with a capable jar in it.
+        std::fs::write(burp.join("burpsuite.jar"), &capable).unwrap();
+        let vars = || {
+            [
+                ("HOME", home.clone()),
+                ("WEBPROBE_BURP_HOME", burp.clone()),
+                ("WEBPROBE_DATA_DIR", data.clone()),
+            ]
+        };
+        let lk = Lookup::with_vars(vars());
         assert_eq!(
             lk.montoya_jar().unwrap(),
-            bundled,
-            "capable bundled jar wins over stale .m2 jar"
+            stale_jar,
+            "no capable jar: the first existing candidate stands; Burp's is ignored"
         );
-        // No capable jar anywhere: the first existing candidate stands.
-        std::fs::write(&bundled, b"PK also stale").unwrap();
-        assert_eq!(lk.montoya_jar().unwrap(), stale_jar);
+        // The pinned jar WebProbe downloaded wins over a stale .m2 jar.
+        let maven = data.join("maven");
+        std::fs::create_dir_all(&maven).unwrap();
+        let fetched = maven.join("montoya-api-2026.7.jar");
+        std::fs::write(&fetched, &capable).unwrap();
+        assert_eq!(lk.montoya_jar().unwrap(), fetched);
         // An explicit env choice stands even when it is the stale jar.
-        let lk = Lookup::with_vars([
-            ("HOME", home.clone()),
-            ("WEBPROBE_BURP_HOME", burp.clone()),
-            ("WEBPROBE_BURP_JAR", stale_jar.clone()),
-        ]);
+        let mut with_env = vars().to_vec();
+        with_env.push(("WEBPROBE_BURP_JAR", stale_jar.clone()));
+        let lk = Lookup::with_vars(with_env);
         assert_eq!(lk.montoya_jar().unwrap(), stale_jar);
     }
 

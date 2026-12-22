@@ -118,18 +118,31 @@ impl TeamClient {
             reason,
         };
         let authority = self.authority();
-        let addr = authority
+        let addrs: Vec<std::net::SocketAddr> = authority
             .to_socket_addrs()
-            .ok()
-            .and_then(|mut a| a.next())
-            .ok_or_else(|| {
-                connect_error(
-                    "expected an address such as 127.0.0.1:8722 or https://team.example:8722"
-                        .to_string(),
-                )
-            })?;
-        let stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
-            .map_err(|e| connect_error(e.to_string()))?;
+            .map(Iterator::collect)
+            .unwrap_or_default();
+        if addrs.is_empty() {
+            return Err(connect_error(
+                "expected an address such as 127.0.0.1:8722 or https://team.example:8722"
+                    .to_string(),
+            ));
+        }
+        // Every address the name resolves to, in order: "localhost" is often
+        // ::1 first while the server listens on 127.0.0.1 only.
+        let mut last = None;
+        let mut stream = None;
+        for addr in &addrs {
+            match TcpStream::connect_timeout(addr, CONNECT_TIMEOUT) {
+                Ok(s) => {
+                    stream = Some(s);
+                    break;
+                }
+                Err(e) => last = Some(e),
+            }
+        }
+        let stream =
+            stream.ok_or_else(|| connect_error(last.map(|e| e.to_string()).unwrap_or_default()))?;
         let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
         let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
         if !self.tls() {

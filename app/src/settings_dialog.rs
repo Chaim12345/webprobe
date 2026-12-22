@@ -556,79 +556,43 @@ fn scan_configuration(app: &mut App, ui: &mut Ui) {
     }
 }
 
-/// How many frames in a row a new search is looked for: a dialog's first
-/// frames are sizing passes, and a scroll asked for in one of them is lost.
-const FIND_FRAMES: u8 = 3;
-
-/// The word to look for on the page this frame: the search text, for the
-/// first few frames of each new search or page, so the page is scrolled to
-/// the match when the search changes and left alone afterwards (the user
-/// may scroll away).
-fn search_to_find(ctx: &egui::Context, query: &str, pane: SettingsPane) -> Option<String> {
-    let word = query.trim().to_lowercase();
-    let id = egui::Id::unique("settings_search_found");
-    let last: Option<(String, SettingsPane, u8)> = ctx.data_mut(|d| d.get_temp(id));
-    let frames_left = match last {
-        Some((w, p, left)) if w == word && p == pane => left,
-        _ => FIND_FRAMES,
-    };
-    if frames_left == 0 {
-        return None;
-    }
-    ctx.data_mut(|d| d.insert_temp(id, (word.clone(), pane, frames_left - 1)));
-    (word.chars().count() >= 2).then_some(word)
-}
-
-/// Draw `contents` and say where the first text holding `word` (lower
-/// case) was drawn, also when that is outside what the scroll area shows.
-///
-/// Widgets skip painting what is outside the clip rectangle, so for this
-/// one frame the contents are drawn without one, and each shape is then
-/// given the real clip rectangle back: what reaches the screen is the same.
-pub(crate) fn show_and_find(
-    ui: &mut Ui,
-    word: &str,
-    contents: impl FnOnce(&mut Ui),
-) -> Option<egui::Rect> {
-    let clip = ui.clip_rect();
-    let layer = ui.layer_id();
-    let start = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
-    ui.set_clip_rect(egui::Rect::EVERYTHING);
-    contents(ui);
-    ui.set_clip_rect(clip);
-    ui.ctx().graphics_mut(|g| {
-        let list = g.entry(layer);
-        let end = list.next_idx();
-        let mut found = None;
-        for i in start.0..end.0 {
-            list.mutate_shape(egui::layers::ShapeIdx(i), |shape| {
-                if found.is_none() {
-                    found = text_rect(&shape.shape, word);
-                }
-                shape.clip_rect = shape.clip_rect.intersect(clip);
-            });
-        }
-        found
-    })
-}
-
-/// Where `shape` draws a text that holds `word`, if it does.
-fn text_rect(shape: &egui::Shape, word: &str) -> Option<egui::Rect> {
-    match shape {
-        egui::Shape::Text(text) => text
-            .galley
-            .text()
-            .to_lowercase()
-            .contains(word)
-            .then(|| egui::Rect::from_min_size(text.pos, text.galley.size())),
-        egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| text_rect(s, word)),
-        _ => None,
-    }
-}
-
 /// Where the dialog keeps its search text and scope pill between frames.
 pub(crate) fn state_id() -> egui::Id {
     egui::Id::unique("settings_dialog_state")
+}
+
+/// The search and page the Settings page last scrolled to.
+fn sought_id() -> egui::Id {
+    egui::Id::unique("settings_dialog_sought")
+}
+
+/// Where text containing `needle` (lower case) was painted on `layer`
+/// since paint entry `start`, top to bottom.
+fn text_hits(
+    ctx: &egui::Context,
+    layer: egui::LayerId,
+    start: usize,
+    needle: &str,
+) -> Vec<egui::Rect> {
+    fn walk(shape: &egui::Shape, needle: &str, out: &mut Vec<egui::Rect>) {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text().to_lowercase().contains(needle) => {
+                out.push(t.visual_bounding_rect());
+            }
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, needle, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    ctx.graphics(|g| {
+        if let Some(list) = g.get(layer) {
+            for c in list.all_entries().skip(start) {
+                walk(&c.shape, needle, &mut out);
+            }
+        }
+    });
+    out.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    out
 }
 
 /// QA hook: `WEBPROBE_SETTINGS_SEARCH=<text>` is the search text of the
@@ -649,15 +613,19 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
     if !app.shell.settings_open {
         // However it was closed, the next opening starts fresh: an empty
         // search and the whole tree, as Burp's does (#386).
-        ctx.data_mut(|d| d.remove::<(String, u8)>(state_id()));
+        ctx.data_mut(|d| {
+            d.remove::<(String, u8)>(state_id());
+            d.remove::<String>(sought_id());
+        });
         return;
     }
     let mut open = app.shell.settings_open;
     let mut close = false;
     let state_id = state_id();
-    let (mut query, mut pill): (String, u8) = ctx
-        .data_mut(|d| d.get_temp(state_id))
-        .unwrap_or_else(qa_search);
+    let stored: Option<(String, u8)> = ctx.data_mut(|d| d.get_temp(state_id));
+    // A fresh opening starts each page at its top.
+    let fresh = stored.is_none();
+    let (mut query, mut pill) = stored.unwrap_or_else(qa_search);
     crate::dialog::window("Settings")
         .default_pos(ctx.content_rect().center() - egui::vec2(470.0, 300.0))
         .resizable(true)
@@ -749,21 +717,59 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                         // Both axes scroll and the area keeps the dialog's size,
                         // so a wide page (Tasks) no longer stretches the window
                         // over the whole app and pushes the page list off screen.
-                        // #1673: a new search brings the first control
-                        // that carries the searched word into view.
-                        let find = search_to_find(ui.ctx(), &query, pane);
-                        egui::ScrollArea::both()
-                            .id_salt("settings_page")
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| match find {
-                                None => page(app, ui, pane),
-                                Some(word) => {
-                                    let found = show_and_find(ui, &word, |ui| page(app, ui, pane));
-                                    if let Some(rect) = found {
-                                        ui.scroll_to_rect(rect, Some(egui::Align::Center));
-                                    }
+                        let page_no = PAGES.iter().position(|p| p.pane == pane).unwrap_or(0);
+                        let q = query.trim().to_lowercase();
+                        // Each page keeps its own scroll position, so a page
+                        // opened from the list starts at its top.
+                        let mut area = egui::ScrollArea::both()
+                            .id_salt(("settings_page", page_no))
+                            .auto_shrink([false, false]);
+                        if fresh {
+                            area = area.scroll_offset(egui::Vec2::ZERO);
+                        }
+                        area.show(ui, |ui| {
+                            // #1673: the search brings its first match on the
+                            // page into view and outlines every match.
+                            let key = format!("{q}\u{1}{page_no}");
+                            let seek = !q.is_empty()
+                                && ui.ctx().data(|d| d.get_temp::<String>(sought_id()))
+                                    != Some(key.clone());
+                            if seek {
+                                // Labels off screen paint nothing; this pass
+                                // is measured and then thrown away.
+                                ui.set_clip_rect(egui::Rect::EVERYTHING);
+                            }
+                            let layer = ui.layer_id();
+                            let start = ui
+                                .ctx()
+                                .graphics(|g| g.get(layer).map_or(0, |l| l.all_entries().len()));
+                            page(app, ui, pane);
+                            if q.is_empty() {
+                                ui.ctx().data_mut(|d| d.remove::<String>(sought_id()));
+                                return;
+                            }
+                            let hits = text_hits(ui.ctx(), layer, start, &q);
+                            if seek {
+                                if let Some(first) = hits.first() {
+                                    ui.scroll_to_rect(
+                                        first.expand(24.0),
+                                        Some(egui::Align::Center),
+                                    );
                                 }
-                            });
+                                ui.ctx().data_mut(|d| d.insert_temp(sought_id(), key));
+                                ui.ctx()
+                                    .request_discard("settings search: scroll to the match");
+                            } else {
+                                for r in hits {
+                                    ui.painter().rect_stroke(
+                                        r.expand2(egui::vec2(3.0, 1.0)),
+                                        3.0,
+                                        egui::Stroke::new(1.5, theme::accent()),
+                                        egui::StrokeKind::Outside,
+                                    );
+                                }
+                            }
+                        });
                     }
                 });
             });
@@ -1150,52 +1156,5 @@ mod tests {
         webprobe_core::project::wait_for_saves();
         assert!(!dir.join("failed.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// #1673: the search finds a control that is far below what the page
-    /// shows, and what it draws on the way stays inside the page's area.
-    #[test]
-    fn a_search_finds_a_control_below_the_visible_part_of_the_page() {
-        let ctx = egui::Context::default();
-        let mut found = None;
-        let mut area = egui::Rect::NOTHING;
-        crate::dialog::testing::frame(&ctx, vec![], |ui| {
-            egui::ScrollArea::vertical()
-                .max_height(120.0)
-                .show(ui, |ui| {
-                    area = ui.clip_rect();
-                    found = show_and_find(ui, "theme file", |ui| {
-                        for row in 0..200 {
-                            ui.label(format!("Row {row}"));
-                        }
-                        let _ = ui.button("Theme file");
-                    });
-                    let layer = ui.layer_id();
-                    let outside = ui.ctx().graphics(|g| {
-                        g.get(layer).is_some_and(|list| {
-                            list.all_entries()
-                                .any(|shape| !area.contains_rect(shape.clip_rect))
-                        })
-                    });
-                    assert!(!outside, "nothing may be drawn outside the page's area");
-                });
-        });
-        let rect = found.expect("the button's text is found");
-        assert!(rect.top() > area.bottom(), "{rect:?} is below {area:?}");
-        // The same search and page are not looked for again.
-        let pane = SettingsPane::Appearance;
-        for _ in 0..FIND_FRAMES {
-            assert_eq!(search_to_find(&ctx, " Theme ", pane), Some("theme".into()));
-        }
-        assert_eq!(search_to_find(&ctx, "theme", pane), None);
-        assert_eq!(
-            search_to_find(&ctx, "theme", SettingsPane::Network),
-            Some("theme".into())
-        );
-        assert_eq!(
-            search_to_find(&ctx, "t", pane),
-            None,
-            "one letter is no search"
-        );
     }
 }

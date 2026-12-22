@@ -565,19 +565,42 @@ impl JavaSidecar {
         // bridge is WebProbe's own source, embedded and written out.
         let java =
             webprobe_support::paths::java().map_err(|m| SidecarError::Resource(m.to_string()))?;
-        let api_jar = webprobe_support::paths::montoya_jar()
-            .map_err(|m| SidecarError::Resource(m.to_string()))?;
         if !std::path::Path::new(ext_jar).exists() {
             return Err(SidecarError::JarNotFound(ext_jar.to_string()));
         }
+        let fetch_error = webprobe_support::maven::ensure_extension_apis();
+        let api_jar = webprobe_support::paths::montoya_jar().map_err(|m| {
+            SidecarError::Resource(match &fetch_error {
+                Some(e) => format!("{m} ({e})"),
+                None => m.to_string(),
+            })
+        })?;
         let classes = webprobe_support::paths::montoya_bridge_classes(&java, &api_jar)
             .map_err(SidecarError::Resource)?;
         let mut cmd = Command::new(&java);
+        // The bridge talks to WebProbe in UTF-8 whatever the locale is:
+        // under a C or POSIX locale Java writes "?" for every non-ASCII
+        // character on its standard streams.
+        cmd.arg("-Dstdout.encoding=UTF-8")
+            .arg("-Dstderr.encoding=UTF-8")
+            .arg("-Dfile.encoding=UTF-8");
+        // File names and the arguments of processes an extension starts
+        // follow the locale and no property changes that, so a JVM that
+        // would start with no locale (or C) gets a UTF-8 one.
+        #[cfg(unix)]
+        if locale_is_unset() {
+            cmd.env("LC_ALL", "C.UTF-8");
+        }
         let writable = webprobe_support::sandbox::default_writable();
         if opts.headless {
             cmd.arg("-Djava.awt.headless=true");
         }
-        let cp = sidecar_class_path(&api_jar, &classes, &opts.library_jars)
+        let mut libs = opts.library_jars.clone();
+        let legacy = webprobe_support::maven::LEGACY_EXTENDER_API.cached_path();
+        if legacy.is_file() && !libs.contains(&legacy) {
+            libs.push(legacy);
+        }
+        let cp = sidecar_class_path(&api_jar, &classes, &libs)
             .map_err(|e| SidecarError::ClassPath(e.to_string()))?;
         #[cfg(test)]
         if ext_jar.contains("wp-stage-StandIn") {
@@ -1847,6 +1870,15 @@ pub fn sidecar_class_path(
     )
 }
 
+/// No locale is set for character types, or it is the C one.
+#[cfg(unix)]
+fn locale_is_unset() -> bool {
+    let value = ["LC_ALL", "LC_CTYPE", "LANG"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty()));
+    matches!(value.as_deref(), None | Some("C") | Some("POSIX"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2189,6 +2221,9 @@ mod tests {
         std::env::var_os("WEBPROBE_BURP_LEGACY_JAR")
             .map(std::path::PathBuf::from)
             .into_iter()
+            .chain(Some(
+                webprobe_support::maven::LEGACY_EXTENDER_API.cached_path(),
+            ))
             .chain(webprobe_support::paths::montoya_jar().ok())
             .find(|p| {
                 jar_listing(p)

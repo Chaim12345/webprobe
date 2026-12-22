@@ -1,9 +1,10 @@
 //! R-11: Burp's scan configuration library. Configurations are kept as
 //! Burp's own JSON tree (`crawler` / `scanner` / `description`), so every
 //! key, including ones WebProbe does not know, is stored and exported
-//! unchanged. Burp's 29 built-in configurations are read from the user's
-//! Burp install (`paths::Lookup::burp_scan_configs`: an extracted
-//! `BuiltInConfigs` directory or burpsuite.jar), never copied into WebProbe.
+//! unchanged. The library's read-only built-in configurations are
+//! WebProbe's own (`scan_library_builtin::builtins`); nothing is read
+//! from a Burp install for them. [`load_builtin`] still reads Burp's own
+//! set from a directory or jar the user points at, for comparison tests.
 //!
 //! Combining (burp.Zhw5.Zx / Zibv / Zbqe.Zm): Burp's scan launcher loads a
 //! library configuration onto the settings being edited; each option model

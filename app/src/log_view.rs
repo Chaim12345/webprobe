@@ -21,6 +21,8 @@ pub struct LogView {
     pub table: table::TableState,
     pub req_pane: msgpane::PaneState,
     pub resp_pane: msgpane::PaneState,
+    /// The rows the table shows, keyed by what they were built from.
+    pub rows_cache: Option<(String, std::sync::Arc<Vec<logger::LogEntry>>)>,
 }
 
 impl Default for LogView {
@@ -44,6 +46,7 @@ impl Default for LogView {
             table: table::TableState::sorted(),
             req_pane: msgpane::PaneState::default(),
             resp_pane: msgpane::PaneState::default(),
+            rows_cache: None,
         }
     }
 }

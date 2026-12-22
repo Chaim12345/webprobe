@@ -20,6 +20,11 @@ pub enum DashCard {
     Task(u64),
 }
 
+/// The Audit log tab's rows: entry, Source, Severity.
+pub type AuditRows = std::sync::Arc<Vec<(scan::AuditLogEntry, String, String)>>;
+/// A shared list of scanner issues.
+pub type IssueList = std::sync::Arc<Vec<scan::ScanIssue>>;
+
 pub struct DashView {
     /// Dashboard: selected card (a DashCard), task sub-tab, task
     /// search, New scan dialog, crawl capture switch.
@@ -37,6 +42,10 @@ pub struct DashView {
     /// selected row ("#") and the severity filter (High, Medium, Low,
     /// Information).
     pub audit_table: table::TableState,
+    /// The Audit log tab's rows (row, Source, Severity) and whether the
+    /// card has any rows before the severity filter, keyed by a fingerprint
+    /// of what they were built from.
+    pub audit_rows_cache: Option<(u64, bool, AuditRows)>,
     pub audit_sel: Option<u64>,
     pub audit_sev: [bool; 4],
     /// The selected task's Event log tab (#1336 items 1 and 2).
@@ -69,6 +78,9 @@ pub struct DashView {
     pub scan_lib: scan_library_ui::LibraryState,
     /// Shared table state for the scanner issue list.
     pub scan_table: table::TableState,
+    /// The issue view's rows, keyed by a fingerprint of what they were built
+    /// from (see `ui::scanner::issue_rows`).
+    pub scan_rows_cache: Option<(u64, IssueList, IssueList)>,
     pub scan_sel: Option<u64>,
     /// #1028: the New live task dialog: open, its task, URL scope choice
     /// (0 everything, 1 suite, 2 custom) and custom prefixes.
@@ -102,6 +114,7 @@ impl Default for DashView {
             items_sel: None,
             audit_comment: None,
             audit_table: table::TableState::sorted(),
+            audit_rows_cache: None,
             audit_sel: None,
             audit_sev: [true; 4],
             events: crate::event_log_view::EventLogView::default(),
@@ -119,6 +132,7 @@ impl Default for DashView {
             new_scan_pool_concurrency: webprobe_core::net::DEFAULT_SCAN_CONCURRENCY,
             scan_lib: Default::default(),
             scan_table: table::TableState::sorted(),
+            scan_rows_cache: None,
             scan_sel: None,
             new_live_open: false,
             new_live: crate::live_task_ui::draft(),

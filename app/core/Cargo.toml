@@ -92,7 +92,7 @@ yaml_serde = "0.10.7"
 # Async Phase 1 (issue #42): the engine runtime — scanner/intruder probes
 # as futures on a dedicated tokio thread, a semaphore probe pool and
 # queued-task aborts and cooperative blocking-body cancellation (core/src/rt.rs).
-tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+tokio.workspace = true
 psl = "2"
 ntlmclient = "0.2"
 oxc_parser = { version = "=0.146.0", default-features = false }

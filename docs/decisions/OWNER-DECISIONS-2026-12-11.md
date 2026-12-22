@@ -465,9 +465,17 @@ batch runs). A `.py` added as a Java/Python extension, or given to
 user's Jython JAR, runs the file with its folder and the modules folder on
 `sys.path`, instantiates `BurpExtender` and hands it to the legacy
 `burp.IBurpExtender` shim. Without a JAR the load fails with a message naming
-the setting. WebProbe does not bundle or download Jython. The legacy `burp.*`
+the setting. WebProbe does not bundle or download Jython (superseded
+2026-12-21, below). The legacy `burp.*`
 interfaces must be on the class path, as for legacy Java extensions (a Burp
 JAR as the Montoya JAR, or one in the Java library folder).
+
+**2026-12-21, owner decision in chat:** BApp Store Install for a Python BApp
+downloads Jython when none is set: jython-standalone 2.7.4 from
+Maven Central, checked against the SHA-1 Maven publishes beside it, kept in
+the BApp store folder and saved as the Jython JAR setting. A JAR the user set
+(or `WEBPROBE_JYTHON_JAR`) is used as it is. Adding a `.py` by hand still
+needs the setting. Each step is written to the event log.
 
 Tested with jython-standalone 2.7.4: a Python proxy listener edits and drops
 requests and imports a module from the modules folder. Not tested: Autorize
@@ -543,3 +551,23 @@ takes OpenAPI, SOAP WSDL and Postman collections. Now:
   - Entity-decoded, backslash-decoded, overlong-UTF-8 and invalid-UTF-8 XSS (`/ij/xss/decode/*`), and the null-byte image-name bypass (`/nullbyte/img`, `/nullbyte/gallery`): each needs an encoded or split payload that Burp's reflected XSS check did not send there.
 - **Not checked:** whether Burp 2026.11.3 finds any of them. A Burp 2026.11.3 run on these eight URLs would settle it; if it finds one, the payload it sent is the one to port.
 - **If wanted beyond Burp:** they fit WebProbe's extra checks (off by default, `--extra-checks`), like the gRPC check.
+
+## WebProbe runs without a Burp install (owner decision 2026-12-21)
+
+The owner asked that WebProbe stop loading anything from a local Burp copy
+and carry what it needs itself. Done so far:
+
+- **Scan configuration library:** the read-only built-in entries are
+  WebProbe's own (`engine/src/scan_library_builtin.rs`): crawl strategies,
+  crawl time limits, audit check sets, coverage, accuracy and error-handling
+  presets, each setting only keys WebProbe applies. Burp's 29 files are no
+  longer read from the install.
+- **Montoya API and legacy extender API:** fetched once from Maven Central
+  (montoya-api 2026.7, burp-extender-api 2.3, the same SHA-256 pins as CI)
+  into `<data dir>/maven/` the first time an extension, Bambda or script
+  rule needs them (`support/src/maven.rs`). The lookup no longer searches
+  Burp install directories. `WEBPROBE_BURP_JAR` still wins when set.
+- PortSwigger's own data files (issue texts, wordlists, the JWT secret list)
+  are not committed to this public repository; WebProbe's built-in short
+  lists stay the fallback until WebProbe-written or openly licensed
+  replacements are added.

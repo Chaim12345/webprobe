@@ -77,6 +77,13 @@ jobs:
           # Long-lived branches save the cache; pull requests restore the one
           # their base branch saved (a PR-only cache cannot warm another PR).
           save-if: ${{ github.event_name == 'push' }}
+      # cargo-nextest runs every test binary at once, one process per test,
+      # and stops a hung test (app/.config/nextest.toml) instead of letting
+      # it hold the job until the 45-minute limit.
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
       - name: "Architecture ratchet (ADR 0002): cycles and structural counts only go down"
         run: |
           python3 ../scripts/test-arch-gate.py
@@ -90,7 +97,9 @@ jobs:
       - name: Default features (no mcp) still build the desktop binary
         run: cargo check --locked --bin webprobe
       - name: Execute all workspace tests with the mcp feature, unfiltered
-        run: cargo test --workspace --features mcp --locked
+        run: |
+          cargo nextest run --workspace --features mcp --locked --no-fail-fast
+          cargo test --workspace --features mcp --locked --doc
       # F-26 (#1481): the collaboration feature is opt-in, so the default
       # checks above never build it. Build the desktop with it on and run
       # its own tests; the listing check keeps them from being skipped
@@ -203,8 +212,14 @@ jobs:
           # Long-lived branches save the cache; pull requests restore the one
           # their base branch saved (a PR-only cache cannot warm another PR).
           save-if: ${{ github.event_name == 'push' }}
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
       - name: Build and test the workspace with the agent feature
-        run: cargo test --workspace --features agent,test-ca --locked
+        run: |
+          cargo nextest run --workspace --features agent,test-ca --locked --no-fail-fast
+          cargo test --workspace --features agent,test-ca --locked --doc
       # The same anti-skip guard as the wasmtime host tests above: every
       # named test is cfg'd out without the `agent` feature, so a feature
       # rename or a cfg change that emptied them goes red here instead of
