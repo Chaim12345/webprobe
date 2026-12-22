@@ -44,7 +44,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         ToolSpec::new(
             "authz_run",
-            "Send requests again as every identity and with no credential at all, and compare each answer with the original: bypassed (same answer), enforced (refused) or unclear (different). Give history items or a scope branch URL. Only in-scope requests are sent, and only GET, HEAD and OPTIONS unless include_state_changing is true. Returns the new rows.",
+            "Send requests again as every identity and with no credential at all, and compare each answer with the original: bypassed (same answer), enforced (refused) or unclear (different). Give history items or a scope branch URL. A request is sent only when it is in the project's target scope and in the call's origins, and only GET, HEAD and OPTIONS unless include_state_changing is true. Returns the new rows.",
             schema(
                 json!({
                     "items": {"type": "array", "items": {"type": "integer"}, "description": "proxy history ids"},
@@ -268,8 +268,8 @@ mod tests {
     use crate::net::Shared;
     use std::sync::Arc;
 
-    fn call(shared: &Arc<Shared>, name: &str, args: Value) -> (bool, String) {
-        let out = super::super::catalog::call(shared, 1, "test", "goal", &[], name, args);
+    fn call(shared: &Arc<Shared>, origins: &[String], name: &str, args: Value) -> (bool, String) {
+        let out = super::super::catalog::call(shared, 1, "test", "goal", origins, name, args);
         (
             out["ok"] == true,
             out["content"].as_str().unwrap_or_default().to_string(),
@@ -280,29 +280,38 @@ mod tests {
     fn the_tools_set_run_and_read_the_matrix_without_showing_a_credential() {
         let site = crate::authz::tests::Site::start();
         let shared = crate::authz::tests::shared_for(&site);
+        let origins = [format!("http://127.0.0.1:{}/", site.port)];
         let (ok, text) = call(
             &shared,
+            &origins,
             "authz_identities_set",
             json!({"identities": [{"name": "user", "cookies": "sid=user-session"}]}),
         );
         assert!(ok, "{text}");
         assert!(!text.contains("user-session"), "{text}");
         crate::authz::tests::proxied(&shared, &site, "GET", "/admin", 1);
-        let (ok, text) = call(&shared, "authz_run", json!({"items": [1]}));
+        // As for every tool that sends: the call must name the target.
+        let (ok, text) = call(&shared, &[], "authz_run", json!({"items": [1]}));
+        assert!(ok, "{text}");
+        assert!(text.contains("pass it in origins"), "{text}");
+        assert!(site.seen().is_empty());
+        let (ok, text) = call(&shared, &origins, "authz_run", json!({"items": [1]}));
         assert!(ok, "{text}");
         assert!(
             text.contains("\"without_credential\":\"enforced\""),
             "{text}"
         );
-        let (ok, text) = call(&shared, "authz_results", json!({"verdict": "enforced"}));
+        let enforced = json!({"verdict": "enforced"});
+        let (ok, text) = call(&shared, &origins, "authz_results", enforced);
         assert!(ok, "{text}");
         let found: Value = serde_json::from_str(&text).unwrap();
         let evidence = found["rows"][0]["original"]["evidence"].as_u64().unwrap();
-        let (ok, text) = call(&shared, "authz_results", json!({"evidence": evidence}));
+        let asked = json!({"evidence": evidence});
+        let (ok, text) = call(&shared, &origins, "authz_results", asked);
         assert!(ok, "{text}");
         assert!(!text.contains("admin-session"), "{text}");
-        let url = format!("http://127.0.0.1:{}/", site.port);
-        let (ok, text) = call(&shared, "authz_run", json!({"scope": url, "items": [1]}));
+        let both = json!({"scope": origins[0], "items": [1]});
+        let (ok, text) = call(&shared, &origins, "authz_run", both);
         assert!(!ok, "{text}");
     }
 }
