@@ -88,6 +88,18 @@ impl Default for TableState {
 }
 
 impl TableState {
+    /// The column widths and visibility, for the row cells: the state
+    /// itself is being edited by the header while the rows are drawn.
+    /// Cells drawn against a default state ignored a resized or hidden
+    /// column, and the header moved alone.
+    pub fn view(&self) -> TableState {
+        TableState {
+            widths: self.widths.clone(),
+            hidden: self.hidden.clone(),
+            ..TableState::default()
+        }
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -713,9 +725,6 @@ pub fn cell_w(
     color: Option<eframe::egui::Color32>,
     row_height: f32,
 ) {
-    let rich = RichText::new(text.into())
-        .size(crate::ui_prefs::with(|p| p.tables.font_size))
-        .color(color.unwrap_or_else(theme::ink_dim));
     // Not selectable: a selectable label senses clicks and drags itself, so a
     // click on a cell's text never reached the row (only clicks on the empty
     // part of a row selected it). Burp's table cells are not text-selectable.
@@ -723,13 +732,20 @@ pub fn cell_w(
     // that tooltip only when the laid-out text was really cut, from the
     // label's own layout. Measuring it a second time here doubled the text
     // layout of every visible cell on every frame.
+    // The text is still copyable: a right-click notes the cell and its row
+    // for `copy_menu` ("Copy cell", "Copy row").
+    let text: String = text.into();
+    let cell_rect = ui
+        .allocate_exact_size(egui::vec2(width, row_height), egui::Sense::hover())
+        .0;
+    note_cell(ui, cell_rect, &col.label, &text);
+    let rich = RichText::new(text)
+        .size(crate::ui_prefs::with(|p| p.tables.font_size))
+        .color(color.unwrap_or_else(theme::ink_dim));
     let label = egui::Label::new(rich)
         .truncate()
         .show_tooltip_when_elided(true)
         .selectable(false);
-    let cell_rect = ui
-        .allocate_exact_size(egui::vec2(width, row_height), egui::Sense::hover())
-        .0;
     let rect = cell_rect.shrink2(egui::vec2(5.0, 0.0));
     let layout = if col.align_right {
         egui::Layout::right_to_left(egui::Align::Center)
@@ -738,6 +754,97 @@ pub fn cell_w(
     };
     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
     inner.add(label);
+}
+
+/// The cell and row a right-click landed on, kept for the menu it opens.
+#[derive(Clone, Default)]
+struct Picked {
+    /// The frame of the right-click (a later one starts afresh).
+    frame: u64,
+    column: String,
+    cell: Option<String>,
+    row: Option<String>,
+}
+
+fn picked_id() -> egui::Id {
+    egui::Id::unique("table-picked-cell")
+}
+
+/// The secondary button went down on this frame with the pointer in `rect`.
+fn secondary_pressed_in(ui: &Ui, rect: egui::Rect) -> bool {
+    ui.input(|i| i.pointer.secondary_pressed()) && ui.rect_contains_pointer(rect)
+}
+
+fn note(ui: &Ui, set: impl FnOnce(&mut Picked)) {
+    let frame = ui.ctx().cumulative_frame_nr();
+    ui.data_mut(|d| {
+        let picked = d.get_temp_mut_or_default::<Picked>(picked_id());
+        if picked.frame != frame {
+            *picked = Picked {
+                frame,
+                ..Default::default()
+            };
+        }
+        set(picked);
+    });
+}
+
+/// Note `text` as the cell under a right-click, if one just landed in
+/// `rect`. `cell_w` does this for every cell it draws; a table that paints
+/// its own cells calls it for each of them.
+pub fn note_cell(ui: &Ui, rect: egui::Rect, column: &str, text: &str) {
+    if secondary_pressed_in(ui, rect) {
+        note(ui, |p| {
+            p.column = column.to_owned();
+            p.cell = Some(text.to_owned());
+        });
+    }
+}
+
+/// Note `row` (its cells, tab separated) as the row under a right-click.
+/// The caller has checked that the click is on the row.
+pub fn note_row(ui: &Ui, row: String) {
+    note(ui, |p| p.row = Some(row));
+}
+
+/// `note_row` for a table that paints its own cells: `rect` is the row.
+pub fn note_row_in(ui: &Ui, rect: egui::Rect, row: impl FnOnce() -> String) {
+    if secondary_pressed_in(ui, rect) {
+        note_row(ui, row());
+    }
+}
+
+/// What "Copy cell" and "Copy row" would copy for the last right-click.
+fn picked(ui: &Ui) -> (String, Option<String>, Option<String>) {
+    ui.data(|d| d.get_temp::<Picked>(picked_id()))
+        .map(|p| (p.column, p.cell, p.row))
+        .unwrap_or_default()
+}
+
+/// The copy items of a table row's right-click menu: the cell under the
+/// pointer and the whole row (tab separated, as a spreadsheet pastes it).
+/// Table cells are not text-selectable, so this is how a value is copied.
+pub fn copy_menu(ui: &mut Ui) {
+    let (column, cell, row) = picked(ui);
+    let label = if column.trim().is_empty() {
+        "Copy cell".to_owned()
+    } else {
+        format!("Copy cell ({})", column.trim())
+    };
+    if ui
+        .add_enabled(cell.is_some(), egui::Button::new(label))
+        .clicked()
+    {
+        ui.ctx().copy_text(cell.unwrap_or_default());
+        ui.close();
+    }
+    if ui
+        .add_enabled(row.is_some(), egui::Button::new("Copy row"))
+        .clicked()
+    {
+        ui.ctx().copy_text(row.unwrap_or_default());
+        ui.close();
+    }
 }
 
 /// Draw one row of cells, skipping hidden columns. Callers keep their column
@@ -750,6 +857,14 @@ pub fn cells(
     cells: &[(usize, String, Option<eframe::egui::Color32>)],
 ) {
     ui.spacing_mut().item_spacing.x = 0.0;
+    if secondary_pressed_in(ui, ui.max_rect()) {
+        let row: Vec<&str> = cells
+            .iter()
+            .filter(|(idx, _, _)| state.is_visible(*idx))
+            .map(|(_, text, _)| text.as_str())
+            .collect();
+        note_row(ui, row.join("\t"));
+    }
     for (idx, text, colour) in cells {
         if !state.is_visible(*idx) {
             continue;
@@ -1606,5 +1721,79 @@ mod tests {
             filter_rows(&data, &state, |r| r.2.clone()).len(),
             data.len()
         );
+    }
+
+    /// A right-click notes the cell under it and its row, for "Copy cell"
+    /// and "Copy row"; a hidden column is in neither.
+    #[test]
+    fn a_right_click_notes_its_cell_and_row() {
+        let ctx = egui::Context::default();
+        let cols = [
+            Column::new("Host", 120.0),
+            Column::new("Secret", 80.0),
+            Column::new("Path", 200.0),
+        ];
+        // (`hidden` holds, per column, whether it is shown.)
+        let st = TableState {
+            hidden: vec![true, false, true],
+            ..Default::default()
+        };
+        let rows = ["/a", "/b", "/c"];
+        let found = std::cell::Cell::new(None);
+        let frame = |events: Vec<egui::Event>| {
+            let view = st.view();
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(600.0, 300.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        for (n, path) in rows.iter().enumerate() {
+                            let row = ui
+                                .horizontal(|ui| {
+                                    cells(
+                                        ui,
+                                        &cols,
+                                        &view,
+                                        19.0,
+                                        &[
+                                            (0, format!("host{n}"), None),
+                                            (1, "hidden".into(), None),
+                                            (2, (*path).to_string(), None),
+                                        ],
+                                    );
+                                })
+                                .response;
+                            if n == 1 {
+                                found.set(Some(row.rect));
+                            }
+                        }
+                    });
+                },
+            );
+            out.drop_without_applying_deltas();
+        };
+        frame(Vec::new());
+        let row: egui::Rect = found.get().expect("the second row");
+        // In the Path cell of the second row (the hidden column takes no room).
+        let at = egui::pos2(row.left() + 120.0 + DIVIDER + 30.0, row.center().y);
+        frame(vec![egui::Event::PointerMoved(at)]);
+        frame(vec![egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let got = ctx
+            .data(|d| d.get_temp::<Picked>(picked_id()))
+            .expect("a pick");
+        assert_eq!(got.column, "Path");
+        assert_eq!(got.cell.as_deref(), Some("/b"));
+        assert_eq!(got.row.as_deref(), Some("host1\t/b"));
     }
 }

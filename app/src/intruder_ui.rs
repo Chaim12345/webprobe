@@ -1748,6 +1748,7 @@ pub fn attack_window(
             let sel = w.row_sel;
             let mut pick = None;
             let mut action: Option<(usize, u8)> = None;
+            let view = st.view();
             crate::table::table_body(
                 ui,
                 &format!("intr_results{salt}"),
@@ -1772,15 +1773,7 @@ pub fn attack_window(
                         .map(|(k, v)| (k, v, None))
                         .collect();
                     let resp = ui
-                        .horizontal(|ui| {
-                            crate::table::cells(
-                                ui,
-                                &cols,
-                                &crate::table::TableState::default(),
-                                19.0,
-                                &cells,
-                            )
-                        })
+                        .horizontal(|ui| crate::table::cells(ui, &cols, &view, 19.0, &cells))
                         .response
                         .interact(egui::Sense::click());
                     if resp.clicked() || resp.secondary_clicked() {
@@ -1798,6 +1791,8 @@ pub fn attack_window(
                                 ui.close();
                             }
                         }
+                        ui.separator();
+                        crate::table::copy_menu(ui);
                     });
                 },
             );

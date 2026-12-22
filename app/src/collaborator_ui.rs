@@ -244,13 +244,14 @@ pub fn show(state: &mut CollaboratorState, ui: &mut egui::Ui, shared: &webprobe_
                     _ => i.headline(),
                 });
                 let h = ui.available_height();
+let view = tbl.view();
                 crate::table::table_body(ui, "collab_rows", &cols, &rows, &mut tbl, 19.0, h, &mut |i, ui| {
                     let rr = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), 19.0));
                     if selected == Some(i.id) {
                         ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
                     }
                     let row = ui.horizontal(|ui| {
-                        crate::table::cells(ui, &cols, &crate::table::TableState::default(), 19.0, &[
+                        crate::table::cells(ui, &cols, &view, 19.0, &[
                             (0, i.id.to_string(), None),
                             (1, crate::collaborator::interaction_time(i.at), None),
                             (2, i.kind().label().to_string(), None),
@@ -270,6 +271,7 @@ pub fn show(state: &mut CollaboratorState, ui: &mut egui::Ui, shared: &webprobe_
                     if row.clicked() {
                         selected = Some(i.id);
                     }
+                    row.context_menu(crate::table::copy_menu);
                 });
             });
             col.cell(|ui| {

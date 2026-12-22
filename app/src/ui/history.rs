@@ -236,9 +236,10 @@ pub(crate) fn history_menu_windows(app: &mut App, ctx: &egui::Context) {
             let mut st = app.hist.window_table.clone();
             let mut pick = None;
             let h = ui.available_height();
+let view = st.view();
             table::table_body(ui, "hist_window", &cols, &rows[..], &mut st, 19.0, h, &mut |e, ui| {
                 let row = ui.horizontal(|ui| {
-                    table::cells(ui, &cols, &table::TableState::default(), 19.0, &[
+                    table::cells(ui, &cols, &view, 19.0, &[
                         (0, e.id.to_string(), None),
                         (1, history_host(e), None),
                         (2, e.method.clone(), None),
@@ -250,6 +251,7 @@ pub(crate) fn history_menu_windows(app: &mut App, ctx: &egui::Context) {
                 if row.clicked() {
                     pick = Some(e.id);
                 }
+                row.context_menu(table::copy_menu);
             });
             app.hist.window_table = st;
             if pick.is_some() {
@@ -1150,6 +1152,8 @@ fn proxy_history_with_browser_launcher(
                     editor: None,
                 };
                 crate::ext_menu::submenu(ui, &ext_shared, &ctx, None);
+                ui.separator();
+                crate::table::copy_menu(ui);
             });
         },
         &mut |ui| {

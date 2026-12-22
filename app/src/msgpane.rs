@@ -751,6 +751,102 @@ pub(crate) struct ViewCache {
     render_galley: Option<(RenderParams, std::sync::Arc<egui::Galley>)>,
     /// The Render view's picture; `Some(None)` when it does not decode.
     render_image: Option<Option<egui::TextureHandle>>,
+    /// The selection in the Pretty (true) or Raw view: where the drag
+    /// started and where it is now. It belongs to this message, so it goes
+    /// with the cache.
+    sel: Option<(bool, TextPos, TextPos)>,
+    /// The text view's response on this frame (the right-click menu hangs
+    /// on it).
+    text_response: Option<egui::Response>,
+}
+
+/// A place in a read-only text view: a line and a byte offset into it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct TextPos {
+    line: usize,
+    byte: usize,
+}
+
+/// The selection as (start, end), start first; `None` when it is empty.
+fn ordered(sel: Option<(bool, TextPos, TextPos)>, pretty: bool) -> Option<(TextPos, TextPos)> {
+    let (p, a, b) = sel?;
+    (p == pretty && a != b).then(|| (a.min(b), a.max(b)))
+}
+
+/// The text between `from` and `to`. Lines are joined as the message joins
+/// them: CRLF in the Raw view of a message that uses it, else LF.
+fn selected_text(lines: &[(LineKind, String)], from: TextPos, to: TextPos, crlf: bool) -> String {
+    let brk = if crlf { "\r\n" } else { "\n" };
+    let mut out = String::new();
+    let last = to.line.min(lines.len().saturating_sub(1));
+    for (line, (_, text)) in lines.iter().enumerate().take(last + 1).skip(from.line) {
+        let a = if line == from.line {
+            floor_char(text, from.byte)
+        } else {
+            0
+        };
+        let b = if line == to.line {
+            floor_char(text, to.byte)
+        } else {
+            text.len()
+        };
+        if a < b {
+            out.push_str(&text[a..b]);
+        }
+        if line != to.line {
+            out.push_str(brk);
+        }
+    }
+    out
+}
+
+/// `at` moved back to a character boundary of `text` (and into it).
+fn floor_char(text: &str, at: usize) -> usize {
+    let mut at = at.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+/// The word around byte `at` of `text`: letters, digits and `_`, or else
+/// the one character there.
+fn word_at(text: &str, at: usize) -> (usize, usize) {
+    let at = floor_char(text, at);
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let Some(here) = text[at..]
+        .chars()
+        .next()
+        .or_else(|| text[..at].chars().next_back())
+    else {
+        return (0, 0);
+    };
+    if !is_word(here) {
+        let end = (at + here.len_utf8()).min(text.len());
+        return (floor_char(text, at.min(end)), end);
+    }
+    let start = text[..at]
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| is_word(*c))
+        .last()
+        .map_or(at, |(i, _)| i);
+    let end = at
+        + text[at..]
+            .char_indices()
+            .find(|(_, c)| !is_word(*c))
+            .map_or(text.len() - at, |(i, _)| i);
+    (start, end)
+}
+
+impl ViewCache {
+    /// The selected text of the Pretty or Raw view, if any is selected.
+    /// Built when asked (a copy, a menu), not per frame.
+    fn selection_text(&self, crlf: bool) -> Option<String> {
+        let (pretty, lines) = self.lines.as_ref()?;
+        let (from, to) = ordered(self.sel, *pretty)?;
+        Some(selected_text(lines, from, to, crlf && !*pretty))
+    }
 }
 
 impl std::fmt::Debug for ViewCache {
@@ -764,6 +860,8 @@ impl std::fmt::Debug for ViewCache {
 impl ViewCache {
     fn new(key: MsgKey) -> Self {
         Self {
+            sel: None,
+            text_response: None,
             key,
             lines: None,
             rows: None,
@@ -1383,14 +1481,139 @@ fn text_view(
     };
     let suffix = if st.show_np { NP_SUFFIX } else { "" };
     let total_rows = rows.rows();
-    let (rect, _) = ui.allocate_exact_size(
+    // At least as tall as the pane, so a drag or a right-click below a
+    // short message still lands on the view.
+    // (The room left in view, from the clip rectangle: inside a scroll
+    // area the available height is unbounded.)
+    let pane_room = (ui.clip_rect().bottom() - ui.cursor().top()).clamp(0.0, 4000.0);
+    let (rect, response) = ui.allocate_exact_size(
         egui::vec2(
             gutter + 6.0 + rows.width.max(text_w),
-            total_rows as f32 * row_h,
+            (total_rows as f32 * row_h).max(pane_room),
         ),
-        egui::Sense::hover(),
+        egui::Sense::click_and_drag(),
     );
     let text_left = rect.left() + gutter + 6.0;
+    // The place in the text under a point of the view.
+    let place = |at: egui::Pos2| -> TextPos {
+        if total_rows == 0 {
+            return TextPos::default();
+        }
+        let row = (((at.y - rect.top()) / row_h).floor().max(0.0) as usize).min(total_rows - 1);
+        let x = at.x - text_left;
+        let (line, seg) = if st.wrap {
+            (rows.line_of_seg(row), row)
+        } else {
+            let all = rows.segs(row);
+            let inside = rows.seg_x[all.clone()].partition_point(|sx| *sx <= x);
+            (row, all.start + inside.saturating_sub(1))
+        };
+        let text = &lines[line].1;
+        let (a, b) = rows.seg_bytes(line, seg, text.len() + suffix.len());
+        let (a, b) = (a.min(text.len()), b.min(text.len()));
+        let seg_x = rows.seg_x.get(seg).copied().unwrap_or(0.0);
+        let piece = &text[floor_char(text, a)..floor_char(text, b)];
+        let galley =
+            ui.painter()
+                .layout_no_wrap(piece.to_owned(), font.clone(), Color32::PLACEHOLDER);
+        let chars: usize = galley
+            .cursor_from_pos(egui::vec2(x - seg_x, 0.0))
+            .index
+            .into();
+        TextPos {
+            line,
+            byte: floor_char(text, a) + byte_at(piece, chars),
+        }
+    };
+    let pointer = response.interact_pointer_pos();
+    // The press, not the start of the drag: a drag starts a few points
+    // later, and the selection starts where the button went down.
+    let pressed = response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed());
+    let primary = egui::PointerButton::Primary;
+    if pressed {
+        response.request_focus();
+    }
+    if response.triple_clicked() {
+        if let Some(at) = pointer.map(&place) {
+            let end = lines[at.line].1.len();
+            cache.sel = Some((
+                pretty,
+                TextPos {
+                    line: at.line,
+                    byte: 0,
+                },
+                TextPos {
+                    line: at.line,
+                    byte: end,
+                },
+            ));
+        }
+    } else if response.double_clicked() {
+        if let Some(at) = pointer.map(&place) {
+            let (a, b) = word_at(&lines[at.line].1, at.byte);
+            cache.sel = Some((
+                pretty,
+                TextPos {
+                    line: at.line,
+                    byte: a,
+                },
+                TextPos {
+                    line: at.line,
+                    byte: b,
+                },
+            ));
+        }
+    } else if pressed {
+        if let Some(at) = pointer.map(&place) {
+            let anchor = match cache.sel {
+                // Shift extends from where the selection started.
+                Some((p, anchor, _)) if p == pretty && ui.input(|i| i.modifiers.shift) => anchor,
+                _ => at,
+            };
+            cache.sel = Some((pretty, anchor, at));
+        }
+    } else if response.dragged_by(primary)
+        && let Some(at) = pointer
+    {
+        let anchor = match cache.sel {
+            Some((p, anchor, _)) if p == pretty => anchor,
+            _ => place(at),
+        };
+        cache.sel = Some((pretty, anchor, place(at)));
+        // Dragging past an edge scrolls the text along.
+        if !ui.clip_rect().contains(at) {
+            ui.scroll_to_rect(
+                egui::Rect::from_center_size(at, egui::vec2(2.0, row_h)),
+                None,
+            );
+        }
+    }
+    if response.has_focus() {
+        let (all, copy) = ui.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::COMMAND, egui::Key::A),
+                i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
+            )
+        });
+        if all && let Some(last) = lines.len().checked_sub(1) {
+            cache.sel = Some((
+                pretty,
+                TextPos::default(),
+                TextPos {
+                    line: last,
+                    byte: lines[last].1.len(),
+                },
+            ));
+        }
+        if copy && let Some(text) = cache.selection_text(bytes.windows(2).any(|w| w == b"\r\n")) {
+            ui.ctx().copy_text(text);
+        }
+    }
+    let selection = ordered(cache.sel, pretty);
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+    }
+    cache.text_response = Some(response);
     let highlights = hits.as_ref().map_or(0, |h| h.total());
     let cur_line = hits.as_ref().and_then(|h| h.line_of(st.cur));
 
@@ -1520,11 +1743,43 @@ fn text_view(
             st.work.jobs += 1;
             st.work.job_bytes += seg_text.len();
             let x = rows.seg_x.get(seg).copied().unwrap_or(0.0);
-            painter.galley(
-                egui::pos2(text_left + x, top),
-                painter.layout_job(job),
-                ec.text,
-            );
+            let galley = painter.layout_job(job);
+            // The selected part of this piece, behind its text.
+            if let Some((from, to)) = selection
+                && from.line <= line
+                && line <= to.line
+            {
+                let s = if line == from.line { from.byte } else { 0 };
+                // A selection that runs on past the line covers its break.
+                let (e, past) = if line == to.line {
+                    (to.byte, false)
+                } else {
+                    (shown_len, true)
+                };
+                let (s, e) = (s.max(a), e.min(b));
+                if s < e || (past && e == b && s <= e) {
+                    let x_of = |byte: usize| {
+                        let chars = seg_text[..floor_char(&seg_text, byte - a)].chars().count();
+                        galley
+                            .pos_from_cursor(egui::text::CCursor::new(chars))
+                            .min
+                            .x
+                    };
+                    let (x0, mut x1) = (x_of(s), x_of(e.max(s)));
+                    if past && e == b {
+                        x1 += advance * 0.6;
+                    }
+                    painter.rect_filled(
+                        egui::Rect::from_min_max(
+                            egui::pos2(text_left + x + x0, top),
+                            egui::pos2(text_left + x + x1, top + row_h),
+                        ),
+                        0.0,
+                        ui.visuals().selection.bg_fill,
+                    );
+                }
+            }
+            painter.galley(egui::pos2(text_left + x, top), galley, ec.text);
         }
     }
     // Beside the lines only (#1704): the pane's own rectangle also holds
@@ -1748,8 +2003,10 @@ pub fn message_pane(
 }
 
 /// `message_pane` with a right-click menu on the message (Burp's message
-/// editor menu, burp.Zgmp). The menu gets no selection: a read-only pane
-/// keeps none.
+/// editor menu, burp.Zgmp). The Pretty and Raw views keep a selection
+/// (drag, double-click, Shift+click, Ctrl+A), copy it with Ctrl+C, and
+/// their menu starts with Copy, Copy all and Select all; the caller's
+/// items follow and get the selected text.
 #[expect(
     clippy::too_many_arguments,
     reason = "message_pane's arguments plus the menu, as editable_pane_ex"
@@ -1957,15 +2214,61 @@ pub fn message_pane_ex(
                     v => highlights = text_view(ui, st, &mut cache, bytes, v == 0, &font),
                     }
                 });
-            st.cache = Some(cache);
-            if let Some(menu) = menu.as_mut() {
-                ui.interact(
-                    scroll.inner_rect,
-                    ui.scope_id().with((id, "message-menu")),
-                    egui::Sense::click(),
-                )
-                .context_menu(|ui| menu(ui, None));
+            // The right-click menu: Copy and Select all in the text views,
+            // then the caller's items (which get the selected text).
+            let crlf = bytes.windows(2).any(|w| w == b"\r\n");
+            match (st.view < 2).then(|| cache.text_response.take()).flatten() {
+                Some(text) => {
+                    let mut select_all = false;
+                    text.context_menu(|ui| {
+                        let selected = cache.selection_text(crlf);
+                        if ui
+                            .add_enabled(selected.is_some(), egui::Button::new("Copy"))
+                            .clicked()
+                        {
+                            ui.ctx().copy_text(selected.clone().unwrap_or_default());
+                            ui.close();
+                        }
+                        if ui.button("Copy all").clicked() {
+                            ui.ctx()
+                                .copy_text(String::from_utf8_lossy(bytes).into_owned());
+                            ui.close();
+                        }
+                        if ui.button("Select all").clicked() {
+                            select_all = true;
+                            ui.close();
+                        }
+                        if let Some(menu) = menu.as_mut() {
+                            ui.separator();
+                            menu(ui, selected);
+                        }
+                    });
+                    if select_all
+                        && let Some((pretty, lines)) = &cache.lines
+                        && let Some(last) = lines.len().checked_sub(1)
+                    {
+                        cache.sel = Some((
+                            *pretty,
+                            TextPos::default(),
+                            TextPos {
+                                line: last,
+                                byte: lines[last].1.len(),
+                            },
+                        ));
+                    }
+                }
+                None => {
+                    if let Some(menu) = menu.as_mut() {
+                        ui.interact(
+                            scroll.inner_rect,
+                            ui.scope_id().with((id, "message-menu")),
+                            egui::Sense::click(),
+                        )
+                        .context_menu(|ui| menu(ui, None));
+                    }
+                }
             }
+            st.cache = Some(cache);
             ui.add_space((body_bottom - ui.cursor().top()).max(0.0));
             search_row(ui, id, st, highlights);
         },
@@ -3804,5 +4107,90 @@ mod tests {
             "i1693 rss {:7.1} MiB after the 1 KB response again",
             rss_mib()
         );
+    }
+
+    /// Text in the Raw view can be selected and copied: a drag across two
+    /// lines, a double-click on a word, Ctrl+A.
+    #[test]
+    fn raw_text_can_be_selected_and_copied() {
+        let msg = b"HTTP/1.1 200 OK\r\nX-Token: abc_123 tail\r\n\r\nbody".to_vec();
+        let ctx = egui::Context::default();
+        let mut st = PaneState {
+            view: 1,
+            wrap: false,
+            show_np: false,
+            ..Default::default()
+        };
+        let (texts, _) = pane_frame_with(&ctx, &msg, &mut st, Vec::new());
+        let rect_of = |needle: &str| {
+            texts
+                .iter()
+                .find(|(t, _)| t == needle)
+                .unwrap_or_else(|| panic!("{needle} is painted: {texts:?}"))
+                .1
+        };
+        let (first, second) = (rect_of("HTTP/1.1 200 OK"), rect_of("X-Token: abc_123 tail"));
+        let cell = first.width() / 15.0;
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // From before "200" on line 1 to after "X-Token" on line 2.
+        let from = egui::pos2(first.left() + cell * 9.0, first.center().y);
+        let to = egui::pos2(second.left() + cell * 7.0, second.center().y);
+        for events in [
+            vec![egui::Event::PointerMoved(from)],
+            vec![button(from, true)],
+            vec![egui::Event::PointerMoved(to)],
+            vec![button(to, false)],
+            Vec::new(),
+        ] {
+            pane_frame_with(&ctx, &msg, &mut st, events);
+        }
+        let (_, copied) = pane_frame_with(&ctx, &msg, &mut st, vec![egui::Event::Copy]);
+        assert_eq!(copied, ["200 OK\r\nX-Token"]);
+
+        // Ctrl+A, then copy: the whole message.
+        let all = egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        let raw = |events: Vec<egui::Event>| events;
+        pane_frame_with(&ctx, &msg, &mut st, raw(vec![all]));
+        let (_, copied) = pane_frame_with(&ctx, &msg, &mut st, vec![egui::Event::Copy]);
+        assert_eq!(copied, [String::from_utf8(msg.clone()).unwrap()]);
+    }
+
+    #[test]
+    fn words_and_selected_text() {
+        assert_eq!(word_at("X-Token: abc_123 tail", 11), (9, 16));
+        assert_eq!(word_at("X-Token: abc_123 tail", 7), (7, 8));
+        assert_eq!(word_at("", 0), (0, 0));
+        assert_eq!(word_at("h\u{e9}llo x", 2), (0, 6));
+        let lines = vec![
+            (LineKind::First, "GET / HTTP/1.1".to_string()),
+            (LineKind::Header, "Host: a".to_string()),
+        ];
+        let p = |line, byte| TextPos { line, byte };
+        assert_eq!(
+            selected_text(&lines, p(0, 4), p(1, 4), true),
+            "/ HTTP/1.1\r\nHost"
+        );
+        assert_eq!(
+            selected_text(&lines, p(0, 4), p(1, 4), false),
+            "/ HTTP/1.1\nHost"
+        );
+        assert_eq!(selected_text(&lines, p(1, 0), p(1, 99), true), "Host: a");
+        assert_eq!(
+            ordered(Some((true, p(1, 2), p(0, 3))), true),
+            Some((p(0, 3), p(1, 2)))
+        );
+        assert_eq!(ordered(Some((true, p(1, 2), p(1, 2))), true), None);
+        assert_eq!(ordered(Some((false, p(0, 0), p(1, 2))), true), None);
     }
 }

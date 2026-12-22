@@ -607,7 +607,9 @@ pub(crate) fn scanner_of(
                 if let Some(a) = crate::issue_view::issue_menu(ui, iss) {
                     issue_action = Some((iss.id, a));
                 }
-            });
+            ui.separator();
+crate::table::copy_menu(ui);
+});
         });
         if rows.is_empty() {
             if issues.is_empty() && filter_default {

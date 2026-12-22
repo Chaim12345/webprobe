@@ -225,6 +225,7 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                 let mut pick = None;
                 let sel = app.sequencer.req_sel;
                 ui.allocate_ui(egui::vec2(500.0, 150.0), |ui| {
+                    let view = st.view();
                     crate::table::table_body(
                         ui,
                         "seq_reqs",
@@ -246,7 +247,7 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                                     crate::table::cells(
                                         ui,
                                         &cols,
-                                        &crate::table::TableState::default(),
+                                        &view,
                                         19.0,
                                         &[
                                             (0, (i + 1).to_string(), None),
@@ -260,6 +261,7 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                             if row.clicked() {
                                 pick = Some(*i);
                             }
+                            row.context_menu(crate::table::copy_menu);
                         },
                     );
                 });
