@@ -1812,6 +1812,8 @@ impl State {
         use webprobe_core::burp_config::{RepeaterFollow, RepeaterOptions};
         RepeaterOptions {
             allow_http2_alpn_override: self.h2_alpn_override,
+            enable_http1_keep_alive: self.reuse_h1,
+            enable_http2_connection_reuse: self.reuse_h2,
             enforce_protocol_in_redirections: self.enforce_protocol_in_redirections,
             follow_redirections: match self.follow {
                 FollowMode::Never => RepeaterFollow::Never,
@@ -1839,6 +1841,8 @@ impl State {
         self.normalize_line_endings = options.normalize_line_endings;
         self.process_cookies = options.process_cookies_in_redirections;
         self.h2_strip_connection = options.strip_connection_header_over_http2;
+        self.reuse_h1 = options.enable_http1_keep_alive;
+        self.reuse_h2 = options.enable_http2_connection_reuse;
     }
 }
 
@@ -6054,6 +6058,8 @@ mod protocol_tests {
             h2_strip_connection: false,
             normalize_line_endings: false,
             enforce_protocol_in_redirections: true,
+            reuse_h1: true,
+            reuse_h2: false,
             ..Default::default()
         };
         let snapshot = state.options_snapshot();
@@ -6061,6 +6067,8 @@ mod protocol_tests {
             snapshot,
             RepeaterOptions {
                 allow_http2_alpn_override: true,
+                enable_http1_keep_alive: true,
+                enable_http2_connection_reuse: false,
                 enforce_protocol_in_redirections: true,
                 follow_redirections: RepeaterFollow::InScope,
                 normalize_line_endings: false,
@@ -6075,6 +6083,7 @@ mod protocol_tests {
         assert!(fresh.process_cookies && fresh.h2_alpn_override);
         assert!(!fresh.h2_strip_connection && !fresh.normalize_line_endings);
         assert!(fresh.enforce_protocol_in_redirections);
+        assert!(fresh.reuse_h1 && !fresh.reuse_h2);
         // And the snapshot of the restored state is the same snapshot.
         assert_eq!(fresh.options_snapshot(), snapshot);
     }

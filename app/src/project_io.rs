@@ -674,6 +674,8 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             h2_alpn_override: app.rops.h2_alpn_override,
             normalize_line_endings: app.rops.normalize_line_endings,
             enforce_protocol_in_redirections: app.rops.enforce_protocol_in_redirections,
+            reuse_h1: app.rops.reuse_h1,
+            reuse_h2: app.rops.reuse_h2,
         }),
         // Issue #508: the display filters and the Organizer / Comparer view.
         // The Organizer status menu stays in egui's memory (issue #271).
@@ -719,7 +721,9 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             selector: app.sequencer.selector.clone(),
             field: app.sequencer.field.clone(),
             custom: app.sequencer.custom.clone(),
+            keep_abnormal_length: !app.sequencer.ignore_abnormal,
         },
+        tool_settings: webprobe_core::tool_settings::get(&app.shared),
         ca_fingerprint: Some(app.shared.mitm.ca_fingerprint()),
         api_client: (*webprobe_core::api_client::current(&app.shared)).clone(),
         ..project::ProjectData::default()
@@ -904,6 +908,9 @@ pub(crate) fn apply_project_with(
     content: bool,
     history: Option<Vec<net::HistEntry>>,
 ) {
+    // A scope that arrives with a project or a settings file is not the
+    // user's first entry.
+    app.shell.scope_had_entry = None;
     // Another project's messages must not stay held for this one, and what
     // it was running must not keep sending into this one.
     if content {
@@ -1052,6 +1059,8 @@ pub(crate) fn apply_project_with(
             webprobe_core::send_group::from_project(&data.repeater_groups, &fresh, || {
                 app.shared.rep.new_tab_id()
             });
+        // Restored tabs keep the groups the file gave them.
+        app.repeater.groups.seen_tab = None;
         *app.shared.issues.lock() = data
             .issues
             .iter()
@@ -1407,6 +1416,8 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         app.rops.h2_alpn_override = o.h2_alpn_override;
         app.rops.normalize_line_endings = o.normalize_line_endings;
         app.rops.enforce_protocol_in_redirections = o.enforce_protocol_in_redirections;
+        app.rops.reuse_h1 = o.reuse_h1;
+        app.rops.reuse_h2 = o.reuse_h2;
     } else {
         app.repeater.update_cl = true;
         app.rops.follow = crate::repeater_ops::FollowMode::default();
@@ -1414,6 +1425,8 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         app.rops.h2_alpn_override = false;
         app.rops.normalize_line_endings = true;
         app.rops.enforce_protocol_in_redirections = false;
+        app.rops.reuse_h1 = false;
+        app.rops.reuse_h2 = true;
     }
     // #1253: "Behavior when closing result windows" is a setting too; older
     // files and Restore defaults carry none (Burp's defaults: ask).
@@ -1517,6 +1530,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     }
     app.sequencer.field = seq.field.clone();
     app.sequencer.custom = seq.custom.clone();
+    app.sequencer.ignore_abnormal = !seq.keep_abnormal_length;
     // Intruder (#663: every tab) and Decoder buffers.
     for v in app.intr.tabs.parked.iter_mut().flatten() {
         v.stop_attack();

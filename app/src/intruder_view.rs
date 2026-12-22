@@ -102,7 +102,35 @@ impl IntruderView {
     /// tab's title (Montoya `sendToIntruder(request, tabName)`); None
     /// numbers it. Returns its index.
     pub fn new_tab(&mut self, name: Option<String>) -> usize {
+        let (from, collapsed) = crate::ui_prefs::with(|p| {
+            (p.tools.intruder_new_tab, p.tools.intruder_panel_collapsed)
+        });
+        self.new_tab_from(name, from, collapsed)
+    }
+
+    /// [`new_tab`](Self::new_tab) with Settings > Intruder's "New tab
+    /// configuration" and side panel choice given.
+    pub fn new_tab_from(
+        &mut self,
+        name: Option<String>,
+        from: crate::ui_prefs::NewIntruderTab,
+        panel_collapsed: bool,
+    ) -> usize {
+        use crate::ui_prefs::NewIntruderTab;
         self.ensure_tabs();
+        let source = match from {
+            NewIntruderTab::Default => None,
+            NewIntruderTab::CopyFirst => Some(0),
+            NewIntruderTab::CopyLast => Some(self.tabs.names.len() - 1),
+        };
+        let copied = source.and_then(|at| {
+            let view = if at == self.tabs.active {
+                Some(&*self)
+            } else {
+                self.tabs.parked.get(at).and_then(|v| v.as_deref())
+            };
+            view.map(IntruderView::configuration)
+        });
         let mut tabs = std::mem::take(&mut self.tabs);
         let name = name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| {
             let n = tabs.next_no.to_string();
@@ -115,7 +143,39 @@ impl IntruderView {
         tabs.parked.push(None);
         tabs.active = tabs.names.len() - 1;
         self.tabs = tabs;
+        if let Some(config) = copied {
+            self.take_configuration(config);
+        }
+        if panel_collapsed {
+            self.dock = 3;
+        }
         self.tabs.active
+    }
+
+    /// The tab's attack configuration: attack type, payloads and settings,
+    /// without its request, target or results.
+    fn configuration(&self) -> IntruderView {
+        let mut out = IntruderView {
+            attack: self.attack,
+            sets: self.sets.clone(),
+            sources: self.sources.clone(),
+            ext_proc: self.ext_proc.clone(),
+            rules: self.rules.clone(),
+            update_host: self.update_host,
+            ..IntruderView::default()
+        };
+        out.x.settings = self.x.settings.clone();
+        out
+    }
+
+    fn take_configuration(&mut self, config: IntruderView) {
+        self.attack = config.attack;
+        self.sets = config.sets;
+        self.sources = config.sources;
+        self.ext_proc = config.ext_proc;
+        self.rules = config.rules;
+        self.update_host = config.update_host;
+        self.x.settings = config.x.settings;
     }
 
     /// A tab Send to Intruder fills: the current one while it is still
@@ -278,5 +338,34 @@ impl Default for IntruderView {
             rules: Vec::new(),
             tabs: IntruderTabs::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod new_tab_tests {
+    use super::*;
+    use crate::ui_prefs::NewIntruderTab;
+
+    /// "New tab configuration": default, the first tab's or the last tab's.
+    #[test]
+    fn a_new_tab_takes_the_configuration_the_setting_names() {
+        let mut view = IntruderView {
+            attack: intruder::AttackType::Pitchfork,
+            sets: vec!["first".into()],
+            req: "GET / HTTP/1.1".into(),
+            ..IntruderView::default()
+        };
+        view.new_tab_from(None, NewIntruderTab::Default, false);
+        assert_eq!(view.attack, intruder::AttackType::Sniper);
+        view.attack = intruder::AttackType::ClusterBomb;
+        view.sets = vec!["last".into()];
+        view.new_tab_from(None, NewIntruderTab::CopyFirst, false);
+        assert_eq!(view.attack, intruder::AttackType::Pitchfork);
+        assert_eq!(view.sets, ["first"]);
+        assert!(view.req.is_empty(), "the request is not copied");
+        view.switch_tab(1);
+        view.new_tab_from(None, NewIntruderTab::CopyLast, true);
+        assert_eq!(view.attack, intruder::AttackType::Pitchfork);
+        assert_eq!(view.dock, 3);
     }
 }

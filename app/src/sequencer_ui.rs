@@ -8,8 +8,6 @@ use crate::net;
 use crate::theme::{self};
 use crate::tools::hint;
 
-const SEQUENCER_MAX_LENGTH_DEVIATION: usize = 5; // ProjectDefaults.json sequencer.live_capture
-
 // ================= Sequencer =================
 
 fn extract_token(response: &[u8], mode: usize, selector: &str) -> Option<Vec<u8>> {
@@ -46,10 +44,10 @@ fn add_sequencer_sample(app: &mut App, sample: Vec<u8>) {
         && let Some(first) = app.sequencer.samples.first()
     {
         let deviation = sample.len().abs_diff(first.len());
-        if deviation > SEQUENCER_MAX_LENGTH_DEVIATION {
-            app.sequencer.status = format!(
-                "ignored token with length deviation {deviation} (> {SEQUENCER_MAX_LENGTH_DEVIATION})"
-            );
+        let allowed = webprobe_core::tool_settings::get(&app.shared).max_length_deviation;
+        if deviation > allowed {
+            app.sequencer.status =
+                format!("ignored token with length deviation {deviation} (> {allowed})");
             return;
         }
     }
@@ -630,29 +628,12 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                         .collect();
                     app.sequencer.report = Some(analysis::analyze_sequence(&tokens));
                 }
-                ui.label(
-                    RichText::new(format!(
-                        "{} tokens",
-                        app.sequencer
-                            .manual
-                            .lines()
-                            .filter(|l| !l.trim().is_empty())
-                            .count()
-                    ))
-                    .size(12.5)
-                    .color(theme::ink_dim()),
-                );
+                crate::tool_pages::manual_load_summary(ui, &app.sequencer.manual);
             });
         }
         _ => {
             section(ui, "Token handling", "Settings applied to captured tokens.");
-            ui.horizontal(|ui| {
-                ui.add_space(28.0);
-                ui.checkbox(
-                    &mut app.sequencer.ignore_abnormal,
-                    "Ignore tokens whose length deviates by more than 5 characters",
-                );
-            });
+            crate::tool_pages::sequencer_live_capture(app, ui);
             analysis_settings(ui, &mut app.sequencer.settings);
         }
     }
@@ -810,50 +791,132 @@ fn start_live_capture(app: &mut App, e: net::HistEntry) {
     let shared = app.shared.clone();
     // Burp captures at most 20,000 tokens; fewer when the user asks.
     let limit = app.sequencer.capture_limit.clamp(100, 20_000);
-    webprobe_core::util::spawn_contained("tools", move || {
+    let settings = webprobe_core::tool_settings::get(&shared);
+    let throttle = std::time::Duration::from_millis(settings.capture_throttle_ms);
+    let threads = settings.capture_threads.max(1);
+    let run = std::sync::Arc::new(CaptureRun {
+        shared,
+        host: h,
+        port: p,
+        https,
+        request: req,
+        mode,
+        selector,
+        limit,
+        throttle,
+        next_start: crate::sync::Mutex::new(std::time::Instant::now()),
+        tokens: Default::default(),
+        misses: Default::default(),
+        left: std::sync::atomic::AtomicUsize::new(threads),
+        why: Default::default(),
+        buf,
+        stop,
+        pause,
+        counts,
+        outcome,
+    });
+    for _ in 0..threads {
+        let run = run.clone();
+        webprobe_core::util::spawn_contained("tools", move || run.work());
+    }
+}
+
+/// What the threads of one live capture share.
+struct CaptureRun {
+    shared: std::sync::Arc<net::Shared>,
+    host: String,
+    port: u16,
+    https: bool,
+    request: Vec<u8>,
+    mode: usize,
+    selector: String,
+    limit: usize,
+    /// "Throttle between requests": the least time between two starts.
+    throttle: std::time::Duration,
+    next_start: crate::sync::Mutex<std::time::Instant>,
+    tokens: std::sync::atomic::AtomicUsize,
+    /// Responses in a row without a token.
+    misses: std::sync::atomic::AtomicUsize,
+    /// Threads still running; the last one publishes the outcome.
+    left: std::sync::atomic::AtomicUsize,
+    /// Why the first thread to stop did.
+    why: crate::sync::Mutex<Option<String>>,
+    buf: std::sync::Arc<crate::sync::Mutex<Vec<Vec<u8>>>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pause: PauseGate,
+    counts: std::sync::Arc<(
+        std::sync::atomic::AtomicUsize,
+        std::sync::atomic::AtomicUsize,
+    )>,
+    outcome: std::sync::Arc<crate::sync::Mutex<Option<String>>>,
+}
+
+impl CaptureRun {
+    fn work(&self) {
+        use std::sync::atomic::Ordering::SeqCst;
         let _tool = net::tool_scope("Sequencer");
-        let mut n = 0;
-        let mut misses = 0;
-        let outcome_msg = loop {
-            if stop.load(std::sync::atomic::Ordering::SeqCst) {
-                break format!("live capture stopped ({n} tokens)");
+        let why = self.collect();
+        self.why.lock().get_or_insert(why);
+        self.stop.store(true, SeqCst);
+        if self.left.fetch_sub(1, SeqCst) == 1 {
+            *self.outcome.lock() = self.why.lock().take();
+        }
+    }
+
+    /// Send and take tokens until something ends the capture; says what.
+    fn collect(&self) -> String {
+        use std::sync::atomic::Ordering::SeqCst;
+        let taken = || self.tokens.load(SeqCst).min(self.limit);
+        loop {
+            self.pause.wait_while_paused(&self.stop);
+            if self.stop.load(SeqCst) {
+                return format!("live capture stopped ({} tokens)", taken());
             }
-            if n >= limit {
-                break format!("live capture stopped: token limit reached ({n} tokens)");
+            if taken() >= self.limit {
+                return format!("live capture stopped: token limit reached ({} tokens)", taken());
             }
-            pause.wait_while_paused(&stop);
-            if stop.load(std::sync::atomic::Ordering::SeqCst) {
-                break format!("live capture stopped ({n} tokens)");
+            if !self.throttle.is_zero() {
+                let at = {
+                    let mut next = self.next_start.lock();
+                    let at = (*next).max(std::time::Instant::now());
+                    *next = at + self.throttle;
+                    at
+                };
+                self.pause.wait_until(at, &self.stop);
+                if self.stop.load(SeqCst) {
+                    continue;
+                }
             }
-            let up = if https {
-                net::send_tls_raw(&shared, &h, p, &req)
+            let up = if self.https {
+                net::send_tls_raw(&self.shared, &self.host, self.port, &self.request)
             } else {
-                net::send_raw(&shared, &h, p, &req)
+                net::send_raw(&self.shared, &self.host, self.port, &self.request)
             };
             if let Some(err) = &up.error {
-                counts.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                break format!("live capture stopped: request failed ({err})");
+                self.counts.1.fetch_add(1, SeqCst);
+                return format!("live capture stopped: request failed ({err})");
             }
             // Requests count successful sends; a failed send is an error,
             // not another request (#593).
-            counts.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            if let Some(t) = up.resp.and_then(|r| extract_token(&r, mode, &selector)) {
-                buf.lock().push(t);
-                n += 1;
-                misses = 0;
-            } else {
+            self.counts.0.fetch_add(1, SeqCst);
+            if let Some(t) = up
+                .resp
+                .and_then(|r| extract_token(&r, self.mode, &self.selector))
+            {
+                // A thread past the limit adds nothing.
+                if self.tokens.fetch_add(1, SeqCst) < self.limit {
+                    self.buf.lock().push(t);
+                }
+                self.misses.store(0, SeqCst);
+            } else if self.misses.fetch_add(1, SeqCst) + 1 >= 20 {
                 // A token location that never matches must not hammer the
                 // target: give up after 20 consecutive misses.
-                misses += 1;
-                if misses >= 20 {
-                    shared.log("Sequencer live capture stopped: token not found in the responses");
-                    break "live capture stopped: token not found in the responses".to_string();
-                }
+                self.shared
+                    .log("Sequencer live capture stopped: token not found in the responses");
+                return "live capture stopped: token not found in the responses".to_string();
             }
-        };
-        *outcome.lock() = Some(outcome_msg);
-        stop.store(true, std::sync::atomic::Ordering::SeqCst);
-    });
+        }
+    }
 }
 
 /// The tokens as a text file: one per line, bytes as captured.
@@ -887,6 +950,27 @@ impl PauseGate {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = paused;
         self.0.1.notify_all();
+    }
+
+    /// Block until `at`, or until `stop` is set.
+    pub fn wait_until(&self, at: std::time::Instant, stop: &std::sync::atomic::AtomicBool) {
+        let mut paused = self
+            .0
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            let left = at.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() || stop.load(std::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
+            paused = self
+                .0
+                .1
+                .wait_timeout(paused, left.min(std::time::Duration::from_millis(200)))
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
     }
 
     /// Block while paused. Returns when resumed or when `stop` is set (the
@@ -985,6 +1069,14 @@ mod seq_tests {
         });
 
         let mut app = App::new(net::Shared::in_memory());
+        // One thread, so the sends are in order.
+        webprobe_core::tool_settings::set(
+            &app.shared,
+            webprobe_core::tool_settings::ToolSettings {
+                capture_threads: 1,
+                ..Default::default()
+            },
+        );
         app.sequencer.loc = 2;
         app.sequencer.custom = "token=([a-z0-9]+)".into();
         let entry = net::HistEntry {
@@ -998,18 +1090,107 @@ mod seq_tests {
         };
         start_live_capture(&mut app, entry);
         let counts = app.sequencer.live_counts.clone().unwrap();
-        let outcome = app.sequencer.live_outcome.clone().unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while outcome.lock().is_none() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        assert!(outcome.lock().is_some(), "capture thread did not finish");
+        wait_for_outcome(&app);
         assert_eq!(counts.1.load(Ordering::SeqCst), 1, "errors");
         assert_eq!(
             counts.0.load(Ordering::SeqCst),
             3,
             "requests must count successful sends, not attempts"
         );
+    }
+
+    fn wait_for_outcome(app: &App) {
+        let outcome = app.sequencer.live_outcome.clone().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while outcome.lock().is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(outcome.lock().is_some(), "capture thread did not finish");
+    }
+
+    /// Settings > Sequencer: the thread count sends that many requests at
+    /// once, and the throttle spaces their starts.
+    #[test]
+    fn live_capture_uses_the_threads_and_the_throttle_set() {
+        use std::io::{Read, Write};
+        let run = |threads: usize, throttle: u64| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let (accepted_tx, accepted_rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                for stream in listener.incoming().take(3) {
+                    let _ = accepted_tx.send(stream.unwrap());
+                }
+            });
+            let answering = std::thread::spawn(move || {
+                // Held until `threads` requests wait together.
+                let mut together = 0;
+                let mut held = Vec::new();
+                for _ in 0..3 {
+                    let Ok(s) = accepted_rx.recv_timeout(std::time::Duration::from_secs(2)) else {
+                        break;
+                    };
+                    held.push(s);
+                    if held.len() >= threads {
+                        together = together.max(held.len());
+                        for mut s in held.drain(..) {
+                            let mut buf = [0u8; 4096];
+                            let _ = s.read(&mut buf);
+                            let _ = s.write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\ntoken=abc",
+                            );
+                        }
+                    }
+                }
+                together
+            });
+            let mut app = App::new(net::Shared::in_memory());
+            webprobe_core::tool_settings::set(
+                &app.shared,
+                webprobe_core::tool_settings::ToolSettings {
+                    capture_threads: threads,
+                    capture_throttle_ms: throttle,
+                    ..Default::default()
+                },
+            );
+            app.sequencer.loc = 2;
+            app.sequencer.custom = "token=([a-z0-9]+)".into();
+            let entry = net::HistEntry {
+                host: "127.0.0.1".into(),
+                port,
+                req_raw: format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+                    .into_bytes()
+                    .into(),
+                ..Default::default()
+            };
+            let started = std::time::Instant::now();
+            start_live_capture(&mut app, entry);
+            wait_for_outcome(&app);
+            (answering.join().unwrap(), started.elapsed())
+        };
+        assert_eq!(run(3, 0).0, 3, "three requests in flight at once");
+        let (_, elapsed) = run(1, 150);
+        // Three answered and one refused: starts 150 ms apart.
+        assert!(elapsed >= std::time::Duration::from_millis(400), "{elapsed:?}");
+    }
+
+    /// "Ignore tokens whose length deviates by" N characters.
+    #[test]
+    fn the_length_deviation_set_decides_which_tokens_are_ignored() {
+        let mut app = App::new(net::Shared::in_memory());
+        webprobe_core::tool_settings::set(
+            &app.shared,
+            webprobe_core::tool_settings::ToolSettings {
+                max_length_deviation: 1,
+                ..Default::default()
+            },
+        );
+        app.sequencer.ignore_abnormal = true;
+        app.sequencer.samples.clear();
+        for token in ["abcd", "abcde", "abcdef"] {
+            add_sequencer_sample(&mut app, token.as_bytes().to_vec());
+        }
+        assert_eq!(app.sequencer.samples.len(), 2);
     }
 
     #[test]

@@ -178,6 +178,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     {
         run_shortcut(app, idx);
     }
+    // What the Settings pages' choices watch for, once a frame.
+    crate::tool_pages::frame(app, ctx);
     settings_window(app, ctx);
     crate::ui::menus::project_window(app, ctx);
     crate::ui::menus::burp_items_window(app, ctx);

@@ -240,14 +240,17 @@ impl RepeaterFollow {
 /// Burp's project options `repeater` section, modelled as a snapshot the
 /// desktop UI fills from its Repeater state (the state itself lives in the
 /// app crate, which this crate cannot reach; #805). Only the keys WebProbe
-/// acts on are modelled — Burp's `enable_http1_keep_alive`,
-/// `enable_http2_connection_reuse`, `streaming_response_timeout_millis`,
+/// acts on are modelled — Burp's `streaming_response_timeout_millis`,
 /// `unpack_gzip_deflate` and `update_content_length` have no counterpart
 /// here and are noted as unsupported on import. Defaults match a live
 /// Burp export.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RepeaterOptions {
     pub allow_http2_alpn_override: bool,
+    /// `enable_http1_keep_alive`: HTTP/1 connection reuse.
+    pub enable_http1_keep_alive: bool,
+    /// `enable_http2_connection_reuse`.
+    pub enable_http2_connection_reuse: bool,
     pub enforce_protocol_in_redirections: bool,
     pub follow_redirections: RepeaterFollow,
     pub normalize_line_endings: bool,
@@ -259,6 +262,8 @@ impl Default for RepeaterOptions {
     fn default() -> Self {
         Self {
             allow_http2_alpn_override: false,
+            enable_http1_keep_alive: false,
+            enable_http2_connection_reuse: true,
             enforce_protocol_in_redirections: false,
             follow_redirections: RepeaterFollow::Never,
             normalize_line_endings: true,
@@ -454,6 +459,14 @@ pub fn add_repeater_options(options: &mut Value, repeater: &RepeaterOptions) {
                 Value::Bool(repeater.allow_http2_alpn_override),
             ),
             (
+                "enable_http1_keep_alive",
+                Value::Bool(repeater.enable_http1_keep_alive),
+            ),
+            (
+                "enable_http2_connection_reuse",
+                Value::Bool(repeater.enable_http2_connection_reuse),
+            ),
+            (
                 "enforce_protocol_in_redirections",
                 Value::Bool(repeater.enforce_protocol_in_redirections),
             ),
@@ -501,6 +514,10 @@ pub fn apply_repeater_options(
         if !matches!(
             key.as_str(),
             "allow_http2_alpn_override"
+                // Read by `tool_settings::apply_options`.
+                | "default_tab_group"
+                | "enable_http1_keep_alive"
+                | "enable_http2_connection_reuse"
                 | "enforce_protocol_in_redirections"
                 | "follow_redirections"
                 | "normalize_line_endings"
@@ -524,6 +541,14 @@ pub fn apply_repeater_options(
         (
             "allow_http2_alpn_override",
             &mut repeater.allow_http2_alpn_override,
+        ),
+        (
+            "enable_http1_keep_alive",
+            &mut repeater.enable_http1_keep_alive,
+        ),
+        (
+            "enable_http2_connection_reuse",
+            &mut repeater.enable_http2_connection_reuse,
         ),
         (
             "enforce_protocol_in_redirections",
@@ -1297,6 +1322,11 @@ pub fn apply_proxy_message_options(
             if m.any() { "on" } else { "off" }
         ));
     }
+    let mut tools = crate::tool_settings::get(shared);
+    if crate::tool_settings::apply_options(json, &mut tools, notes) {
+        crate::tool_settings::set(shared, tools);
+        applied.push("tool settings".to_string());
+    }
     let switches = proxy_switches_from_options(json, notes);
     if let Some(v) = switches.match_replace_in_scope_only {
         crate::net::set_mr_in_scope_only(shared, v);
@@ -1325,6 +1355,8 @@ pub fn apply_proxy_message_options(
         || switches.unpack_responses.is_some()
         || switches.unpack_requests.is_some()
         || switches.disable_web_interface.is_some()
+        || switches.set_connection_header.is_some()
+        || switches.tls_auto_add.is_some()
     {
         let mut edits = crate::net::incoming_request_edits(shared);
         switches.apply_more(&mut edits);
@@ -1557,6 +1589,10 @@ pub struct ProxySwitches {
     pub unpack_requests: Option<bool>,
     /// `proxy.miscellaneous.disable_web_interface`
     pub disable_web_interface: Option<bool>,
+    /// `proxy.miscellaneous.set_connection_header_on_requests`
+    pub set_connection_header: Option<bool>,
+    /// `proxy.ssl_pass_through.automatically_add_entries_on_client_ssl_negotiation_failure`
+    pub tls_auto_add: Option<bool>,
 }
 
 impl ProxySwitches {
@@ -1586,6 +1622,12 @@ impl ProxySwitches {
         if let Some(v) = self.disable_web_interface {
             edits.disable_web_interface = v;
         }
+        if let Some(v) = self.set_connection_header {
+            edits.set_connection_header_on_requests = v;
+        }
+        if let Some(v) = self.tls_auto_add {
+            edits.tls_pass_through_auto_add = v;
+        }
     }
 }
 
@@ -1597,6 +1639,8 @@ const HTTP10_TO_CLIENT: &str = "use_http_10_in_responses_to_client";
 const UNPACK_RESPONSES: &str = "unpack_gzip_deflate_in_responses";
 const UNPACK_REQUESTS: &str = "unpack_gzip_deflate_in_requests";
 const DISABLE_WEB_INTERFACE: &str = "disable_web_interface";
+const SET_CONNECTION_HEADER: &str = "set_connection_header_on_requests";
+const TLS_AUTO_ADD: &str = "automatically_add_entries_on_client_ssl_negotiation_failure";
 
 const PROXY_KEEP_ALIVE: &str = "use_http1_keep_alive";
 
@@ -1628,6 +1672,8 @@ pub fn proxy_switches_in_force(shared: &Shared) -> ProxySwitches {
         unpack_responses: Some(edits.unpack_responses),
         unpack_requests: Some(edits.unpack_requests),
         disable_web_interface: Some(edits.disable_web_interface),
+        set_connection_header: Some(edits.set_connection_header_on_requests),
+        tls_auto_add: Some(edits.tls_pass_through_auto_add),
     }
 }
 
@@ -1668,6 +1714,7 @@ pub fn add_proxy_switches(options: &mut Value, switches: ProxySwitches) {
         (UNPACK_RESPONSES, switches.unpack_responses),
         (UNPACK_REQUESTS, switches.unpack_requests),
         (DISABLE_WEB_INTERFACE, switches.disable_web_interface),
+        (SET_CONNECTION_HEADER, switches.set_connection_header),
     ] {
         let Some(v) = value else { continue };
         let misc = p
@@ -1689,9 +1736,10 @@ fn read_switch(path: &str, value: &Value, slot: &mut Option<bool>, notes: &mut V
 /// Writes Burp's `proxy.ssl_pass_through` from WebProbe's TLS pass through
 /// host list. A host becomes an anchored regex, as Burp's "Paste URL"
 /// writes it; `*.example.com` (one label) becomes `^[^.]+\.example\.com$`.
-/// The two switches WebProbe does not model are written with Burp's
-/// defaults.
-pub fn add_tls_pass_through_options(options: &mut Value, hosts: &[String]) {
+/// `auto_add` is "Automatically add entries on client TLS negotiation
+/// failure"; the switch WebProbe does not model is written with Burp's
+/// default.
+pub fn add_tls_pass_through_options(options: &mut Value, hosts: &[String], auto_add: bool) {
     let Some(root) = options.as_object_mut() else {
         return;
     };
@@ -1715,7 +1763,7 @@ pub fn add_tls_pass_through_options(options: &mut Value, hosts: &[String]) {
         "ssl_pass_through".into(),
         json!({
             "apply_to_out_of_scope_items": false,
-            "automatically_add_entries_on_client_ssl_negotiation_failure": false,
+            "automatically_add_entries_on_client_ssl_negotiation_failure": auto_add,
             "rules": rules
         }),
     );
@@ -1760,18 +1808,15 @@ pub fn tls_pass_through_from_options(json: &Value, notes: &mut Vec<String>) -> O
         }
         None => return None,
     };
-    for (key, wanted) in [
-        (
-            "automatically_add_entries_on_client_ssl_negotiation_failure",
-            true,
-        ),
-        ("apply_to_out_of_scope_items", true),
-    ] {
-        if section.get(key).and_then(Value::as_bool) == Some(wanted) {
-            notes.push(format!(
-                "proxy.ssl_pass_through.{key} is not supported; ignored"
-            ));
-        }
+    if section
+        .get("apply_to_out_of_scope_items")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        notes.push(
+            "proxy.ssl_pass_through.apply_to_out_of_scope_items is not supported; ignored"
+                .to_string(),
+        );
     }
     let mut hosts = Vec::new();
     for (i, rule) in rules.iter().enumerate() {
@@ -1813,8 +1858,8 @@ pub fn tls_pass_through_from_options(json: &Value, notes: &mut Vec<String>) -> O
 }
 
 /// Writes Burp's `sequencer` section from the Sequencer's token handling
-/// and analysis options. The live-capture settings WebProbe does not
-/// offer are written with Burp's defaults.
+/// and analysis options. The live-capture numbers are written with Burp's
+/// defaults here and replaced by `tool_settings::add_options`.
 pub fn add_sequencer_options(
     options: &mut Value,
     settings: &webprobe_support::seq_bits::Settings,
@@ -1914,19 +1959,6 @@ pub fn apply_sequencer_options(
             )),
         }
     }
-    for (key, default) in [
-        ("max_length_deviation", 5),
-        ("num_threads", 5),
-        ("throttle", 0),
-    ] {
-        if let Some(v) = section.pointer(&format!("/live_capture/{key}"))
-            && v.as_i64() != Some(default)
-        {
-            notes.push(format!(
-                "sequencer.live_capture.{key} is not supported; ignored"
-            ));
-        }
-    }
     true
 }
 
@@ -1959,6 +1991,17 @@ pub fn proxy_switches_from_options(json: &Value, notes: &mut Vec<String>) -> Pro
             notes,
         );
     }
+    if let Some(v) = proxy
+        .get("ssl_pass_through")
+        .and_then(|s| s.get(TLS_AUTO_ADD))
+    {
+        read_switch(
+            "ssl_pass_through.automatically_add_entries_on_client_ssl_negotiation_failure",
+            v,
+            &mut out.tls_auto_add,
+            notes,
+        );
+    }
     match proxy.get("miscellaneous") {
         None => {}
         Some(Value::Object(misc)) => {
@@ -1977,6 +2020,7 @@ pub fn proxy_switches_from_options(json: &Value, notes: &mut Vec<String>) -> Pro
                     UNPACK_RESPONSES => Some(&mut out.unpack_responses),
                     UNPACK_REQUESTS => Some(&mut out.unpack_requests),
                     DISABLE_WEB_INTERFACE => Some(&mut out.disable_web_interface),
+                    SET_CONNECTION_HEADER => Some(&mut out.set_connection_header),
                     _ => None,
                 };
                 if let Some(slot) = slot {
@@ -3732,7 +3776,7 @@ mod tls_pass_through_tests {
     fn hosts_round_trip_through_burp_rules() {
         let hosts = vec!["bank.example".to_string(), "*.pinned.example".to_string()];
         let mut out = json!({});
-        add_tls_pass_through_options(&mut out, &hosts);
+        add_tls_pass_through_options(&mut out, &hosts, false);
         let rules = &out["proxy"]["ssl_pass_through"]["rules"];
         assert_eq!(rules[0]["host"], "^bank\\.example$");
         assert_eq!(rules[1]["host"], "^[^.]+\\.pinned\\.example$");
@@ -3826,7 +3870,8 @@ mod sequencer_option_tests {
             !settings.spectral && settings.count && settings.base64_decode && settings.pad_at_end
         );
         assert_eq!(settings.pad_byte, b'0');
-        assert_eq!(notes.len(), 3, "{notes:?}");
+        // The live capture numbers are `tool_settings`' to read.
+        assert_eq!(notes.len(), 2, "{notes:?}");
         assert!(!apply_sequencer_options(
             &json!({}),
             &mut settings,
@@ -5067,6 +5112,8 @@ mod keep_alive_setting_tests {
         // exported tree matches Burp's top-level `repeater` section.
         let want = RepeaterOptions {
             allow_http2_alpn_override: true,
+            enable_http1_keep_alive: true,
+            enable_http2_connection_reuse: false,
             enforce_protocol_in_redirections: true,
             follow_redirections: RepeaterFollow::OnSite,
             normalize_line_endings: false,
@@ -5111,6 +5158,8 @@ mod keep_alive_setting_tests {
             got,
             RepeaterOptions {
                 allow_http2_alpn_override: true,
+                enable_http1_keep_alive: true,
+                enable_http2_connection_reuse: false,
                 enforce_protocol_in_redirections: true,
                 follow_redirections: RepeaterFollow::Always,
                 normalize_line_endings: false,
@@ -5119,8 +5168,6 @@ mod keep_alive_setting_tests {
             }
         );
         for key in [
-            "enable_http1_keep_alive",
-            "enable_http2_connection_reuse",
             "streaming_response_timeout_millis",
             "unpack_gzip_deflate",
             "update_content_length",
@@ -5462,6 +5509,37 @@ mod intercept_rule_tests {
         assert!(edits.suppress_error_messages);
         assert!(shared.intercept.rules.lock().rules().is_empty());
         assert!(shared.intercept.response_rules.lock().rules().enabled);
+    }
+
+    #[test]
+    fn the_connection_header_and_tls_auto_add_switches_round_trip_and_apply() {
+        let shared = crate::net::Shared::in_memory();
+        crate::net::set_incoming_request_edits(
+            &shared,
+            crate::net::IncomingRequestEdits {
+                set_connection_header_on_requests: false,
+                tls_pass_through_auto_add: true,
+                ..Default::default()
+            },
+        );
+        let mut tree = json!({});
+        add_tls_pass_through_options(&mut tree, &[], true);
+        add_proxy_switches(&mut tree, proxy_switches_in_force(&shared));
+        assert_eq!(
+            tree["proxy"]["miscellaneous"]["set_connection_header_on_requests"],
+            false
+        );
+        assert_eq!(
+            tree["proxy"]["ssl_pass_through"]["automatically_add_entries_on_client_ssl_negotiation_failure"],
+            true
+        );
+        let fresh = crate::net::Shared::in_memory();
+        let mut notes = Vec::new();
+        apply_proxy_message_options(&tree, &fresh, &mut notes);
+        let edits = crate::net::incoming_request_edits(&fresh);
+        assert!(!edits.set_connection_header_on_requests);
+        assert!(edits.tls_pass_through_auto_add);
+        assert!(notes.is_empty(), "{notes:?}");
     }
 
     #[test]

@@ -573,7 +573,7 @@ pub fn response_rules_and_pass_through(app: &mut App, ui: &mut Ui) {
         );
         ui.checkbox(
             &mut m.connection_close_on_responses,
-            "Set \"Connection: close\" on responses",
+            "Set response header \"Connection: close\"",
         );
         ui.checkbox(
             &mut m.disable_logging,
@@ -598,7 +598,7 @@ pub fn response_rules_and_pass_through(app: &mut App, ui: &mut Ui) {
             &mut m.http10_to_client,
             "Use HTTP/1.0 in responses to client",
         );
-        ui.checkbox(&mut m.unpack_requests, "Unpack gzip / deflate in requests");
+        ui.checkbox(&mut m.unpack_requests, "Unpack compressed requests");
         ui.checkbox(
             &mut m.intercept_requests,
             "Intercept requests based on the request interception rules",
@@ -620,7 +620,14 @@ pub fn response_rules_and_pass_through(app: &mut App, ui: &mut Ui) {
         );
         ui.checkbox(
             &mut m.unpack_responses,
-            "Unpack gzip / deflate in responses",
+            "Unpack compressed responses",
+        );
+        ui.checkbox(
+            &mut m.set_connection_header_on_requests,
+            "Set \"Connection\" header on incoming requests when using HTTP/1",
+        )
+        .on_hover_text(
+            "Off, the request goes to the server with the Connection header the client sent.",
         );
         ui.checkbox(&mut m.disable_web_interface, "Disable web interface at http://webprobe")
             .on_hover_text("The proxy stops answering http://webprobe itself: the setup page, the CA certificate download, the show-in-browser links and the embedded browser's start page stop working.");
@@ -634,6 +641,18 @@ pub fn response_rules_and_pass_through(app: &mut App, ui: &mut Ui) {
     }
     ui.add_space(8.0);
     heading(ui, "TLS pass through");
+    {
+        let mut m = crate::net::incoming_request_edits(&app.shared);
+        if ui
+            .checkbox(
+                &mut m.tls_pass_through_auto_add,
+                "Automatically add entries on client TLS negotiation failure",
+            )
+            .changed()
+        {
+            crate::net::set_incoming_request_edits(&app.shared, m);
+        }
+    }
     ui.label(RichText::new("TLS connections to these hosts are tunnelled without interception (one per line; *.example.com matches subdomains).").size(12.5).color(theme::ink_dim()));
     let mut text = app.shared.egress.tls_bypass.lock().join("\n");
     if ui
