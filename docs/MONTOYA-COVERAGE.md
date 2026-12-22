@@ -5,9 +5,10 @@ Burp extensions (`.jar`, Montoya API) run in a sidecar JVM (`app/sidecar/*.java`
 `UnsupportedOperationException("<Interface>.<method> is not supported by WebProbe")` and is logged
 once in the extension's Errors pane.
 
-Requirements: a JDK 17 or later, and the Montoya API jar, which the user supplies (found in `~/.m2`,
-a Burp install, or `WEBPROBE_BURP_JAR`). Its POM names the Burp Suite Professional Licence Agreement,
-so WebProbe does not ship it.
+Requirements: a JDK 17 or later (an installed one, or the pinned Temurin 21 that WebProbe downloads
+when the user asks: Extensions > Extensions settings, or `WEBPROBE_FETCH_JAVA=1`), and the Montoya
+API jar (`WEBPROBE_BURP_JAR`, or else fetched from Maven Central on first use). Its POM names the Burp
+Suite Professional Licence Agreement, so WebProbe does not ship it.
 
 The nightly store load test (the four verified BApps plus ten more, pinned and sandboxed) is
 `docs/BAPP-REGISTRY.md` (roadmap F-23).

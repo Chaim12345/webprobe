@@ -82,6 +82,10 @@ pub use webprobe_support::{
     intercept_rules, jwt, logger, maven, mime, notice, organizer, paths, sandbox, seq_bits,
     streaming, sync, tls, util,
 };
+pub use webprobe_support::{
+    body, charset, compare, diagnostics, dns, graphql_ws, grpc, hash_list, intercept_rules, jdk, jwt,
+    logger, maven, mime, notice, organizer, paths, sandbox, seq_bits, streaming, sync, tls, util,
+};
 // Phase 1 crate split: analysis logic (analysis, rules) and the Burp audit
 // checks live in the webprobe-analysis crate downstream of support.
 // Re-exported so `webprobe_core::<module>` paths are unchanged.

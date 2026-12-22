@@ -563,11 +563,12 @@ impl JavaSidecar {
     ) -> Result<JavaSidecar, SidecarError> {
         // The Montoya API classes come from the jar the resolver finds; the
         // bridge is WebProbe's own source, embedded and written out.
-        let java =
-            webprobe_support::paths::java().map_err(|m| SidecarError::Resource(m.to_string()))?;
         if !std::path::Path::new(ext_jar).exists() {
             return Err(SidecarError::JarNotFound(ext_jar.to_string()));
         }
+        // After the jar check: a wrong path never starts a Java download.
+        let java = webprobe_support::jdk::java_fetching()
+            .map_err(|e| SidecarError::Resource(e.to_string()))?;
         let fetch_error = webprobe_support::maven::ensure_extension_apis();
         let api_jar = webprobe_support::paths::montoya_jar().map_err(|m| {
             SidecarError::Resource(match &fetch_error {

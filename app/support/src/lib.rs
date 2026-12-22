@@ -28,6 +28,8 @@ pub mod insertion;
 pub mod intercept_rules;
 pub mod io_traits;
 pub mod issues;
+pub mod jdk;
+pub mod jdk_pins;
 pub mod jwt;
 pub mod logger;
 pub mod math;

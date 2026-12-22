@@ -277,7 +277,7 @@ fn run(
 }
 
 fn compile(choice: &Choice, cancelled: Arc<AtomicBool>) -> Result<Program, String> {
-    let java = webprobe_core::paths::java().map_err(|e| e.to_string())?;
+    let java = webprobe_core::jdk::java_fetching().map_err(|e| e.to_string())?;
     let api = webprobe_core::maven::montoya_jar_fetching().map_err(|e| e.to_string())?;
     Program::compile_cancellable(
         &java,

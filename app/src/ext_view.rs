@@ -17,6 +17,8 @@ pub struct ExtView {
     pub loading: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Set when a load from the Add dialog succeeded (closes the dialog).
     pub add_done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Extensions settings: the Java download is running.
+    pub java_downloading: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Add dialog: where output and errors go, and auto-reload (#1002).
     pub add_routing: webprobe_core::ext_store::OutputRouting,
     pub add_auto_reload: bool,
@@ -75,6 +77,7 @@ impl Default for ExtView {
             add_kind: webprobe_core::ext_store::Kind::Process,
             loading: Default::default(),
             add_done: Default::default(),
+            java_downloading: Default::default(),
             add_routing: Default::default(),
             add_auto_reload: false,
             add_result: Default::default(),
