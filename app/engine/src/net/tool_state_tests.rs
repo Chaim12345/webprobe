@@ -366,3 +366,146 @@ fn a_scanner_exchange_records_its_task() {
     assert_eq!((log[1].tool, log[1].task), ("Intruder", 0));
     assert_eq!(shared.scan.sends_of(7), 1);
 }
+
+/// #1666: with the setting on (the default) a Scanner send is also an HTTP
+/// history row with the Scanner as its source, the crawl's send one with
+/// the Crawler, and another tool's send is not listed. The Logger's tool
+/// exchange log has each send once either way.
+#[test]
+fn scanner_and_crawler_sends_are_listed_in_history_with_their_source() {
+    use webprobe_support::hist::HistSource;
+    let shared = Shared::in_memory();
+    assert!(incoming_request_edits(&shared).tool_requests_in_history);
+    let resp: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: a=b; Path=/\r\n\r\n<title>Page</title>";
+    let mut ctx = SendContext::capture();
+    ctx.tool = Some("Scanner");
+    log_tool_exchange(
+        &shared,
+        &ctx,
+        "lab.test",
+        8443,
+        true,
+        b"GET /a.php?x=1 HTTP/1.1\r\nHost: lab.test\r\n\r\n",
+        &up(Some(resp)),
+    );
+    let crawl = ctx.clone().listed_as(HistSource::Crawler);
+    log_tool_exchange(
+        &shared,
+        &crawl,
+        "lab.test",
+        80,
+        false,
+        b"GET /b HTTP/1.1\r\nHost: lab.test\r\n\r\n",
+        &up(None),
+    );
+    ctx.tool = Some("Repeater");
+    log_tool_exchange(
+        &shared,
+        &ctx,
+        "lab.test",
+        80,
+        false,
+        b"GET /c HTTP/1.1\r\nHost: lab.test\r\n\r\n",
+        &up(Some(resp)),
+    );
+    // A context's own source does not list another tool's send.
+    let repeater_as_crawler = ctx.clone().listed_as(HistSource::Crawler);
+    log_tool_exchange(
+        &shared,
+        &repeater_as_crawler,
+        "lab.test",
+        80,
+        false,
+        b"GET /d HTTP/1.1\r\nHost: lab.test\r\n\r\n",
+        &up(Some(resp)),
+    );
+
+    let rows = shared.history.snapshot();
+    assert_eq!(
+        rows.len(),
+        2,
+        "the Scanner's and the crawl's, not Repeater's"
+    );
+    let scan = &rows[0];
+    assert_eq!(scan.source, HistSource::Scanner);
+    assert_eq!(
+        (
+            scan.method.as_str(),
+            scan.host.as_str(),
+            scan.port,
+            scan.https
+        ),
+        ("GET", "lab.test", 8443, true)
+    );
+    assert_eq!(
+        (scan.path.as_str(), scan.status.as_str(), scan.resp_len),
+        ("/a.php?x=1", "200", resp.len())
+    );
+    assert_eq!(scan.resp_raw.as_deref(), Some(resp));
+    assert!(scan.params && scan.extension == "php");
+    assert_eq!(
+        (scan.title.as_str(), scan.cookies.as_str()),
+        ("Page", "a=b")
+    );
+    // The row is only stored: not audited, no diff count.
+    assert!(!scan.audited && scan.diffs == 0 && scan.listener_port == 0);
+    let crawled = &rows[1];
+    assert_eq!(crawled.source, HistSource::Crawler);
+    assert_eq!((crawled.path.as_str(), crawled.status.as_str()), ("/b", ""));
+    assert!(crawled.resp_raw.is_none());
+    // Ids come from the history's own counter, so each row can be read.
+    assert!(scan.id != crawled.id && scan.id > 0 && crawled.id > 0);
+    assert_eq!(shared.history.get(crawled.id).unwrap().path, "/b");
+    assert_eq!((shared.history.len(), shared.history.proxied_len()), (2, 0));
+    // Each send is one tool exchange for the Logger.
+    assert_eq!(shared.ui_events.tool_exchanges().len(), 4);
+}
+
+/// #1666: with the setting off a Scanner send is logged for the Logger
+/// and nothing is added to history.
+#[test]
+fn scanner_sends_stay_out_of_history_when_the_setting_is_off() {
+    let shared = Shared::in_memory();
+    let mut edits = incoming_request_edits(&shared);
+    edits.tool_requests_in_history = false;
+    set_incoming_request_edits(&shared, edits);
+    let mut ctx = SendContext::capture();
+    ctx.tool = Some("Scanner");
+    let req = b"GET / HTTP/1.1\r\nHost: lab.test\r\n\r\n";
+    let resp: &[u8] = b"HTTP/1.1 200 OK\r\n\r\nok";
+    log_tool_exchange(&shared, &ctx, "lab.test", 80, false, req, &up(Some(resp)));
+    let crawl = ctx
+        .clone()
+        .listed_as(webprobe_support::hist::HistSource::Crawler);
+    log_tool_exchange(&shared, &crawl, "lab.test", 80, false, req, &up(Some(resp)));
+    assert!(shared.history.is_empty());
+    assert_eq!(shared.ui_events.tool_exchanges().len(), 2);
+    // On again, the next send is listed.
+    edits.tool_requests_in_history = true;
+    set_incoming_request_edits(&shared, edits);
+    log_tool_exchange(&shared, &ctx, "lab.test", 80, false, req, &up(Some(resp)));
+    assert_eq!(shared.history.len(), 1);
+}
+
+/// #1666: a fenced task run (its project was replaced) adds no history
+/// row to the opened project, as it adds no Logger row.
+#[test]
+fn a_fenced_runs_scanner_send_adds_no_history_row() {
+    let shared = Shared::in_memory();
+    let run = Arc::new(webprobe_scan_state::scan_run::TaskRun::default());
+    run.fenced.store(true, Ordering::SeqCst);
+    let mut ctx = SendContext::capture();
+    ctx.tool = Some("Scanner");
+    ctx.task_run = Some(TaskRunRef(run));
+    log_tool_exchange(
+        &shared,
+        &ctx,
+        "lab.test",
+        80,
+        false,
+        b"GET / HTTP/1.1\r\n\r\n",
+        &up(Some(b"HTTP/1.1 200 OK\r\n\r\n")),
+    );
+    assert!(shared.history.is_empty());
+    assert!(shared.ui_events.tool_exchanges().is_empty());
+}

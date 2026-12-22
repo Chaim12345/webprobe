@@ -7,6 +7,9 @@ use super::*;
 pub enum UpstreamConn {
     Plain(TcpStream),
     Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
+    /// #1709: TLS through the legacy connector (see `legacy_tls`).
+    #[cfg(feature = "legacy-tls")]
+    Legacy(Box<openssl::ssl::SslStream<TcpStream>>),
 }
 
 impl Read for UpstreamConn {
@@ -14,6 +17,8 @@ impl Read for UpstreamConn {
         match self {
             UpstreamConn::Plain(s) => s.read(buf),
             UpstreamConn::Tls(s) => s.read(buf),
+            #[cfg(feature = "legacy-tls")]
+            UpstreamConn::Legacy(s) => s.read(buf),
         }
     }
 }
@@ -23,12 +28,16 @@ impl Write for UpstreamConn {
         match self {
             UpstreamConn::Plain(s) => s.write(buf),
             UpstreamConn::Tls(s) => s.write(buf),
+            #[cfg(feature = "legacy-tls")]
+            UpstreamConn::Legacy(s) => s.write(buf),
         }
     }
     fn flush(&mut self) -> std::io::Result<()> {
         match self {
             UpstreamConn::Plain(s) => s.flush(),
             UpstreamConn::Tls(s) => s.flush(),
+            #[cfg(feature = "legacy-tls")]
+            UpstreamConn::Legacy(s) => s.flush(),
         }
     }
 }
@@ -40,13 +49,28 @@ impl ResponseRead for UpstreamConn {
             UpstreamConn::Tls(s) => s
                 .get_ref()
                 .set_read_timeout(webprobe_support::dns::socket_timeout(ms)),
+            #[cfg(feature = "legacy-tls")]
+            UpstreamConn::Legacy(s) => s
+                .get_ref()
+                .set_read_timeout(webprobe_support::dns::socket_timeout(ms)),
         }
     }
     fn quick_ack(&self) {
         match self {
             UpstreamConn::Plain(s) => webprobe_support::io_traits::quick_ack(s),
             UpstreamConn::Tls(s) => webprobe_support::io_traits::quick_ack(s.get_ref()),
+            #[cfg(feature = "legacy-tls")]
+            UpstreamConn::Legacy(s) => webprobe_support::io_traits::quick_ack(s.get_ref()),
         }
+    }
+}
+
+impl webprobe_support::io_traits::ProxyIo for UpstreamConn {
+    fn set_nonblocking_io(&self, nonblocking: bool) -> std::io::Result<()> {
+        self.tcp().set_nonblocking(nonblocking)
+    }
+    fn socket(&self) -> Option<&TcpStream> {
+        Some(self.tcp())
     }
 }
 
@@ -68,6 +92,8 @@ impl UpstreamConn {
         match self {
             UpstreamConn::Plain(s) => s,
             UpstreamConn::Tls(s) => &s.sock,
+            #[cfg(feature = "legacy-tls")]
+            UpstreamConn::Legacy(s) => s.get_ref(),
         }
     }
 
@@ -90,6 +116,13 @@ impl UpstreamConn {
                 let _ = tls.sock.set_nonblocking(true);
                 let idle = matches!(tls.read(&mut b), Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock);
                 let _ = tls.sock.set_nonblocking(false);
+                idle
+            }
+            #[cfg(feature = "legacy-tls")]
+            UpstreamConn::Legacy(tls) => {
+                let _ = tls.get_ref().set_nonblocking(true);
+                let idle = matches!(tls.read(&mut b), Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock);
+                let _ = tls.get_ref().set_nonblocking(false);
                 idle
             }
         }

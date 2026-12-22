@@ -8,6 +8,7 @@
 // one Burp JSON file each) and the project's entries (saved in the project
 // file).
 
+use crate::dialog::WindowExt as _;
 use std::sync::atomic::Ordering;
 
 use eframe::egui::{self, RichText, Ui};
@@ -406,7 +407,7 @@ pub fn library_page(app: &mut App, ui: &mut Ui) {
                             let r = ui.label(if na.is_empty() {
                                 String::new()
                             } else {
-                                format!("{} setting(s)", na.len())
+                                webprobe_core::util::plurals(format!("{} setting(s)", na.len()))
                             });
                             if !na.is_empty() {
                                 r.on_hover_text(na.join("\n"));
@@ -482,12 +483,10 @@ fn edit_window(app: &mut App, ctx: &egui::Context) {
     };
     let mut open = true;
     let mut done: Option<bool> = None;
-    egui::Window::new("Scan configuration")
+    crate::dialog::window("Scan configuration")
         .default_pos(theme::window_pos(ctx))
         .default_width(640.0)
-        .open(&mut open)
-        .collapsible(false)
-        .show(ctx, |ui| {
+        .show_dialog(ctx, &mut open, |ui| {
             ui.horizontal(|ui| {
                 ui.label("Name");
                 ui.add(egui::TextEdit::singleline(&mut ed.name).desired_width(320.0));
@@ -522,10 +521,10 @@ fn edit_window(app: &mut App, ctx: &egui::Context) {
             };
             let na = lib::not_applied(&[&probe]);
             if !na.is_empty() {
-                egui::CollapsingHeader::new(format!(
+                egui::CollapsingHeader::new(webprobe_core::util::plurals(format!(
                     "{} setting(s) kept but not applied by WebProbe",
                     na.len()
-                ))
+                )))
                 .id_salt("na")
                 .show(ui, |ui| {
                     for l in &na {
@@ -675,13 +674,16 @@ pub fn launch_picker(app: &mut App, ui: &mut Ui) {
         .collect();
     let na = lib::not_applied(&chosen);
     if !na.is_empty() {
-        egui::CollapsingHeader::new(format!("{} setting(s) not applied by WebProbe", na.len()))
-            .id_salt("launch_na")
-            .show(ui, |ui| {
-                for l in &na {
-                    ui.label(RichText::new(l).size(11.5).color(theme::ink_faint()));
-                }
-            });
+        egui::CollapsingHeader::new(webprobe_core::util::plurals(format!(
+            "{} setting(s) not applied by WebProbe",
+            na.len()
+        )))
+        .id_salt("launch_na")
+        .show(ui, |ui| {
+            for l in &na {
+                ui.label(RichText::new(l).size(11.5).color(theme::ink_faint()));
+            }
+        });
     }
 }
 
@@ -721,6 +723,26 @@ pub fn launch_settings(app: &App) -> (webprobe_core::tasks::TaskScanSettings, Ve
 mod tests {
     use super::*;
     use webprobe_core::net;
+
+    /// #1698: Escape closes the configuration editor and saves nothing.
+    #[test]
+    fn escape_closes_the_configuration_editor() {
+        let mut app = App::new(net::Shared::in_memory());
+        let ctx = egui::Context::default();
+        let (config, speed, accuracy) = current(&app);
+        app.dash.scan_lib.editing = Some(Editing {
+            source: Source::User,
+            original: None,
+            name: "escape test".into(),
+            tree: serde_json::json!({}),
+            start: webprobe_core::scan_config::config_to_tree(&config, speed, accuracy),
+            config,
+            speed,
+            accuracy,
+        });
+        crate::dialog::testing::frames_then_escape(&ctx, |ui| edit_window(&mut app, ui.ctx()));
+        assert!(app.dash.scan_lib.editing.is_none());
+    }
 
     /// One frame of the New scan dialog's library picker with `events`;
     /// every text shape drawn and where.

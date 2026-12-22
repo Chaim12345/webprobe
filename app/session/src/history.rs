@@ -6,7 +6,7 @@
 //! (`with_rows`, `get`, `snapshot`) and never hold the lock while doing UI or
 //! network work.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use webprobe_support::hist::HistEntry;
 use webprobe_support::sync::Mutex;
 
@@ -20,6 +20,24 @@ pub struct ProxyHistory {
     /// so a cache keyed on the history also sees edits that keep its
     /// length and newest id (#952 review).
     edits: AtomicU64,
+    /// How many rows are not proxy traffic (a tool's send listed in
+    /// history, #1666), so [`Self::proxied_len`] is O(1). A row's source
+    /// never changes once it is stored.
+    tool_rows: AtomicUsize,
+}
+
+fn tool_rows_in(rows: &[HistEntry]) -> usize {
+    rows.iter().filter(|e| !e.source.is_proxy()).count()
+}
+
+/// Make room for the next row of a full, large table an eighth at a time.
+/// `Vec` doubles, which for a table of rows this size left on average half
+/// a row of unused capacity per row held (#1696).
+fn grow_gently(rows: &mut Vec<HistEntry>) {
+    const LARGE: usize = 4096;
+    if rows.len() == rows.capacity() && rows.len() >= LARGE {
+        rows.reserve_exact(rows.len() / 8);
+    }
 }
 
 impl ProxyHistory {
@@ -27,7 +45,12 @@ impl ProxyHistory {
     pub fn push(&self, e: HistEntry) {
         let e = e.spilled();
         self.max_id.fetch_max(e.id, Ordering::SeqCst);
-        self.rows.lock().push(e);
+        if !e.source.is_proxy() {
+            self.tool_rows.fetch_add(1, Ordering::SeqCst);
+        }
+        let mut rows = self.rows.lock();
+        grow_gently(&mut rows);
+        rows.push(e);
     }
 
     /// Append several entries (bodies spilled), in order.
@@ -36,6 +59,8 @@ impl ProxyHistory {
         for e in &entries {
             self.max_id.fetch_max(e.id, Ordering::SeqCst);
         }
+        self.tool_rows
+            .fetch_add(tool_rows_in(&entries), Ordering::SeqCst);
         self.rows.lock().extend(entries);
     }
 
@@ -44,12 +69,15 @@ impl ProxyHistory {
         let entries: Vec<HistEntry> = entries.into_iter().map(HistEntry::spilled).collect();
         let max = entries.iter().map(|e| e.id).max().unwrap_or(0);
         self.max_id.store(max, Ordering::SeqCst);
+        self.tool_rows
+            .store(tool_rows_in(&entries), Ordering::SeqCst);
         *self.rows.lock() = entries;
         self.edits.fetch_add(1, Ordering::SeqCst);
     }
 
     pub fn clear(&self) {
         self.rows.lock().clear();
+        self.tool_rows.store(0, Ordering::SeqCst);
         self.max_id.store(0, Ordering::SeqCst);
         self.edits.fetch_add(1, Ordering::SeqCst);
     }
@@ -87,6 +115,13 @@ impl ProxyHistory {
         self.len() == 0
     }
 
+    /// How many entries are proxy traffic (see [`Self::proxied_snapshot`]).
+    pub fn proxied_len(&self) -> usize {
+        let rows = self.rows.lock();
+        rows.len()
+            .saturating_sub(self.tool_rows.load(Ordering::SeqCst))
+    }
+
     /// (number of entries, id of the newest): changes whenever entries are
     /// added or removed, for caches keyed on the history.
     pub fn edits(&self) -> u64 {
@@ -119,6 +154,18 @@ impl ProxyHistory {
         self.rows.lock().clone()
     }
 
+    /// The entries the proxy recorded, oldest first: every row whose
+    /// source is the proxy. Rows a tool's send added (#1666) are left
+    /// out, for readers that mean "what was browsed".
+    pub fn proxied_snapshot(&self) -> Vec<HistEntry> {
+        self.rows
+            .lock()
+            .iter()
+            .filter(|e| e.source.is_proxy())
+            .cloned()
+            .collect()
+    }
+
     /// Read access for the length of `f`. Keep `f` short: proxy threads
     /// wait for this lock to record traffic.
     pub fn with_rows<R>(&self, f: impl FnOnce(&[HistEntry]) -> R) -> R {
@@ -134,8 +181,69 @@ impl ProxyHistory {
         if removed > 0 {
             let max = rows.iter().map(|e| e.id).max().unwrap_or(0);
             self.max_id.store(max, Ordering::SeqCst);
+            self.tool_rows.store(tool_rows_in(&rows), Ordering::SeqCst);
         }
         removed
+    }
+
+    /// Remove the entries `pick` selects and hand them back with the index
+    /// each one had, oldest first, so [`Self::restore`] can undo the removal.
+    pub fn remove_where(
+        &self,
+        mut pick: impl FnMut(&HistEntry) -> bool,
+    ) -> Vec<(usize, HistEntry)> {
+        let mut rows = self.rows.lock();
+        let mut removed = Vec::new();
+        let mut kept = Vec::with_capacity(rows.len());
+        for (i, e) in std::mem::take(&mut *rows).into_iter().enumerate() {
+            if pick(&e) {
+                removed.push((i, e));
+            } else {
+                kept.push(e);
+            }
+        }
+        *rows = kept;
+        if !removed.is_empty() {
+            let max = rows.iter().map(|e| e.id).max().unwrap_or(0);
+            self.max_id.store(max, Ordering::SeqCst);
+            self.tool_rows.store(tool_rows_in(&rows), Ordering::SeqCst);
+            self.edits.fetch_add(1, Ordering::SeqCst);
+        }
+        removed
+    }
+
+    /// Put back what [`Self::remove_where`] returned: each entry returns to
+    /// the index it had, with its id, so the rows are in their old order;
+    /// rows recorded since stay after them. An entry whose id is in use
+    /// again (traffic recorded since took it) is left out. Returns how many
+    /// were put back.
+    pub fn restore(&self, removed: Vec<(usize, HistEntry)>) -> usize {
+        let mut rows = self.rows.lock();
+        let taken: std::collections::HashSet<u64> = rows.iter().map(|e| e.id).collect();
+        let mut removed = removed
+            .into_iter()
+            .filter(|(_, e)| !taken.contains(&e.id))
+            .peekable();
+        let mut current = std::mem::take(&mut *rows).into_iter().peekable();
+        let mut out = Vec::with_capacity(current.len() + removed.size_hint().0);
+        let mut restored = 0;
+        loop {
+            let due = removed.peek().is_some_and(|(i, _)| *i <= out.len());
+            if due || current.peek().is_none() {
+                let Some((_, e)) = removed.next() else { break };
+                self.max_id.fetch_max(e.id, Ordering::SeqCst);
+                out.push(e);
+                restored += 1;
+            } else if let Some(e) = current.next() {
+                out.push(e);
+            }
+        }
+        *rows = out;
+        if restored > 0 {
+            self.tool_rows.store(tool_rows_in(&rows), Ordering::SeqCst);
+            self.edits.fetch_add(1, Ordering::SeqCst);
+        }
+        restored
     }
 
     /// Change the entry with `id` in place (notes, highlight); false when
@@ -174,6 +282,38 @@ impl ProxyHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1666: rows a tool's send added are counted apart, through every
+    /// write, so readers of proxy traffic can leave them out cheaply.
+    #[test]
+    fn proxied_rows_are_counted_and_listed_apart_from_tool_rows() {
+        use webprobe_support::hist::HistSource;
+        let row = |id: u64, source: HistSource| HistEntry {
+            id,
+            source,
+            ..Default::default()
+        };
+        let h = ProxyHistory::default();
+        h.push(row(1, HistSource::Proxy));
+        h.push(row(2, HistSource::Scanner));
+        h.extend([row(3, HistSource::Crawler), row(4, HistSource::Proxy)]);
+        assert_eq!((h.len(), h.proxied_len()), (4, 2));
+        let ids = |rows: Vec<HistEntry>| rows.iter().map(|e| e.id).collect::<Vec<_>>();
+        assert_eq!(ids(h.proxied_snapshot()), [1, 4]);
+        assert_eq!(ids(h.snapshot()), [1, 2, 3, 4]);
+
+        let removed = h.remove_where(|e| e.id == 2);
+        assert_eq!((h.len(), h.proxied_len()), (3, 2));
+        assert_eq!(h.restore(removed), 1);
+        assert_eq!((h.len(), h.proxied_len()), (4, 2));
+        assert_eq!(h.retain(|e| e.id != 3), 1);
+        assert_eq!((h.len(), h.proxied_len()), (3, 2));
+
+        h.replace_all([row(9, HistSource::Scanner)]);
+        assert_eq!((h.len(), h.proxied_len()), (1, 0));
+        h.clear();
+        assert_eq!((h.len(), h.proxied_len()), (0, 0));
+    }
 
     #[test]
     fn in_place_edits_are_counted() {
@@ -230,6 +370,37 @@ mod tests {
         assert_eq!((h.len(), h.last().map(|e| e.id)), (1, Some(7)));
         h.clear();
         assert!(h.is_empty());
+    }
+
+    #[test]
+    fn removed_rows_are_restored_in_place_with_their_ids() {
+        let h = ProxyHistory::default();
+        for id in 1..=6 {
+            h.push(HistEntry {
+                id,
+                ..Default::default()
+            });
+        }
+        let ids = |h: &ProxyHistory| h.with_rows(|r| r.iter().map(|e| e.id).collect::<Vec<_>>());
+        let removed = h.remove_where(|e| matches!(e.id, 2 | 3 | 6));
+        assert_eq!(ids(&h), [1, 4, 5]);
+        assert_eq!(h.max_id(), 5);
+        // Traffic recorded after the delete stays after the restored rows.
+        h.push(HistEntry {
+            id: 7,
+            ..Default::default()
+        });
+        assert_eq!(h.restore(removed), 3);
+        assert_eq!(ids(&h), [1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(h.max_id(), 7);
+        // An id taken again since the delete is not restored over.
+        let removed = h.remove_where(|e| e.id == 7);
+        h.push(HistEntry {
+            id: 7,
+            ..Default::default()
+        });
+        assert_eq!(h.restore(removed), 0);
+        assert_eq!(ids(&h), [1, 2, 3, 4, 5, 6, 7]);
     }
 
     #[test]
@@ -344,5 +515,24 @@ mod tests {
         let incremental = t0.elapsed();
         copied += rows.len();
         eprintln!("100k rows: old two-pass scan {scan:?}, rows_since {incremental:?} ({copied})");
+    }
+
+    /// #1696: a large table grows an eighth at a time, not by doubling.
+    #[test]
+    fn a_large_table_does_not_double_its_capacity() {
+        let h = ProxyHistory::default();
+        for id in 1..=10_000u64 {
+            h.push(HistEntry {
+                id,
+                ..Default::default()
+            });
+        }
+        let (len, cap) = {
+            let rows = h.rows.lock();
+            (rows.len(), rows.capacity())
+        };
+        assert_eq!(len, 10_000);
+        assert!(cap < len + len / 7, "{cap} slots for {len} rows");
+        assert_eq!(h.get(10_000).map(|e| e.id), Some(10_000));
     }
 }

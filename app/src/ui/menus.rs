@@ -4,6 +4,7 @@
 // Repeater menu burp.Zcu0, Help menu burp.Zup4, Project menu burp.Zpn_.
 // Items WebProbe has no backend for are shown disabled.
 
+use crate::dialog::WindowExt as _;
 use eframe::egui::{self, RichText, Ui};
 
 use crate::App;
@@ -61,7 +62,7 @@ pub fn project_window(app: &mut App, ctx: &egui::Context) {
     if !open {
         return;
     }
-    egui::Window::new("Project file").default_pos(crate::theme::window_pos(ctx)).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+    crate::dialog::window("Project file").default_pos(crate::theme::window_pos(ctx)).resizable(false).show_dialog(ctx, &mut open, |ui| {
         ui.label(RichText::new("Save the project to a file, or load (import) a project file into this session.").size(12.5).color(theme::ink_dim()));
         ui.add_space(4.0);
         crate::project_io::project_controls(app, ui);
@@ -85,7 +86,7 @@ pub fn burp_items_window(app: &mut App, ctx: &egui::Context) {
     let path_id = egui::Id::unique("burp_items_import_path");
     let mut path: String = ctx.data_mut(|d| d.get_temp(path_id)).unwrap_or_default();
     let mut done = false;
-    egui::Window::new("Import Burp items").default_pos(crate::theme::window_pos(ctx)).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+    crate::dialog::window("Import Burp items").default_pos(crate::theme::window_pos(ctx)).resizable(false).show_dialog(ctx, &mut open, |ui| {
         ui.label(RichText::new("A file written by Burp's Save items (Proxy history or Target site map, XML). Its requests and responses are added to Proxy history.").size(12.5).color(theme::ink_dim()));
         ui.add_space(4.0);
         crate::file_chooser::path_field(ui, "burp_items_import", &mut path, "/path/to/items.xml", 420.0, crate::file_chooser::Mode::Open);
@@ -98,7 +99,7 @@ pub fn burp_items_window(app: &mut App, ctx: &egui::Context) {
             {
                 Ok(items) => {
                     let n = webprobe_core::burp_items::import_into_history(&app.shared, items);
-                    feedback::toast(Level::Success, format!("{} imported into Proxy history", crate::feedback::items(n)));
+                    feedback::toast(Level::Success, webprobe_core::util::plurals(format!("{n} item(s) imported into Proxy history")));
                     done = true;
                 }
                 Err(e) => feedback::toast(Level::Error, format!("{file}: {e}")),
@@ -410,7 +411,10 @@ pub fn repeater_menu(app: &mut App, ui: &mut Ui) {
 }
 
 pub fn help_menu(app: &mut App, ui: &mut Ui) {
-    off(ui, "WebProbe documentation");
+    if ui.button("WebProbe documentation").clicked() {
+        crate::help_guides::open(ui.ctx(), 0);
+        ui.close();
+    }
     if ui.button("Getting started").clicked() {
         app.shell.onboarding_hidden = false;
         app.tab = Tab::Dashboard;

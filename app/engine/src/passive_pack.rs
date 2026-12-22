@@ -179,8 +179,14 @@ fn split_pairs(s: &str, sep: char, kind: PKind, out: &mut Vec<Param>) {
 
 /// The request's parameters (burp.Zw2_.Zk): query string, URL-encoded
 /// body, cookies, then the JSON / XML / multipart values the insertion
-/// point parser finds.
+/// point parser finds. Built once per exchange (#1695: eight checks read
+/// them, and each used to parse the request and build its insertion points
+/// again); every caller gets its own copy.
 pub fn request_params(cx: &PassiveCtx) -> Vec<Param> {
+    cx.params.get_or_init(|| build_request_params(cx)).clone()
+}
+
+fn build_request_params(cx: &PassiveCtx) -> Vec<Param> {
     let mut out = Vec::new();
     if let Some((_, q)) = cx.e.path.split_once('?') {
         split_pairs(q.split('#').next().unwrap_or(""), '&', PKind::Url, &mut out);
@@ -199,7 +205,14 @@ pub fn request_params(cx: &PassiveCtx) -> Vec<Param> {
         }
     }
     let text = String::from_utf8_lossy(req);
-    for p in super::insertion::audit_points(&text, &crate::scan_config::ScanConfig::default()) {
+    // `cx.req` is the parse of the same request: `audit_points` reads only
+    // the target and the headers of it, which are the same text whether
+    // the bytes or their lossy text were parsed.
+    for p in super::insertion::audit_points_parsed(
+        &text,
+        &cx.req,
+        &crate::scan_config::ScanConfig::default(),
+    ) {
         let other = p.parent.is_none()
             && matches!(
                 p.kind,
@@ -2071,7 +2084,8 @@ fn html_browsers_text(t: &mut String, all: u8, html: u8, path: &str) {
 /// the URL path" sentences cannot occur here.
 pub fn content_type_misstated(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
     let c = CH_CT_MISSTATED;
-    let Some(m) = misstated_type(cx.resp, &cx.e.path) else {
+    let Some(m) = crate::scan::passive_library::misstated_type_parsed(cx.resp, &cx.p, &cx.e.path)
+    else {
         return;
     };
     let (all, html) = (m.browsers, m.html_browsers);

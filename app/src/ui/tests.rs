@@ -364,6 +364,7 @@ mod suite {
 
     fn entry(id: u64, host: &str) -> HistEntry {
         HistEntry {
+            mime_memo: Default::default(),
             id,
             ts: 0,
             item_uuid: None,
@@ -389,6 +390,7 @@ mod suite {
             listener_port: 0,
             ip: String::new(),
             diffs: 0,
+            source: Default::default(),
             timing: None,
         }
     }
@@ -541,7 +543,7 @@ mod suite {
     fn history_sorts_by_the_bambda_custom_column() {
         let history: Vec<_> = (1..=3).map(|id| entry(id, "example.test")).collect();
         let mut state = TableState::new();
-        state.sort_col = 18; // the custom column is appended after the 18 built-in ones
+        state.sort_col = 19; // the custom column is appended after the 19 built-in ones
         state.sort_asc = true;
         let custom = |e: &crate::net::HistEntry| match e.id {
             1 => "c".to_string(),
@@ -1147,11 +1149,15 @@ mod logger_menu_tests {
             "visible before scrolling: {:?}",
             button_y(&texts)
         );
-        // Wheel down over the page: the action comes into view.
-        for _ in 0..6 {
+        // Wheel down over the page until the action comes into view (it
+        // is not the last thing on the page, so stop when it shows).
+        for _ in 0..24 {
+            if button_y(&texts).is_some_and(|y| y < 400.0) {
+                break;
+            }
             let wheel = egui::Event::MouseWheel {
                 unit: egui::MouseWheelUnit::Point,
-                delta: egui::vec2(0.0, -200.0),
+                delta: egui::vec2(0.0, -60.0),
                 modifiers: egui::Modifiers::NONE,
                 phase: egui::TouchPhase::Move,
                 source: egui::MouseWheelSource::Unknown,
@@ -1251,6 +1257,26 @@ mod logger_menu_tests {
         app.shell.settings_open = false;
         run(&mut app, &ctx);
         assert_eq!(stored(&ctx), None);
+        app.shell.settings_open = true;
+        run(&mut app, &ctx);
+        assert_eq!(stored(&ctx), Some((String::new(), 0)));
+        // #1670: closed with Escape and opened again before any frame saw
+        // it closed (the gear is drawn before the window): fresh as well.
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                crate::settings_dialog::state_id(),
+                ("theme".to_string(), 0u8),
+            )
+        });
+        run(&mut app, &ctx);
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            events: crate::dialog::testing::key(egui::Key::Escape),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| crate::settings_dialog::window(&mut app, ui.ctx()));
+        out.drop_without_applying_deltas();
+        assert!(!app.shell.settings_open, "Escape closes Settings");
         app.shell.settings_open = true;
         run(&mut app, &ctx);
         assert_eq!(stored(&ctx), Some((String::new(), 0)));
@@ -3035,5 +3061,1294 @@ fn the_customize_list_paints_every_section() {
         "Reset all customizations",
     ] {
         assert!(texts.iter().any(|t| t == want), "{want} painted: {texts:?}");
+    }
+}
+
+/// #1668: a raised toast is painted.
+#[cfg(test)]
+mod toast_paint_tests {
+    use super::*;
+    use eframe::egui;
+
+    fn painted_text(shapes: &[egui::epaint::ClippedShape]) -> String {
+        fn walk(s: &egui::Shape, out: &mut String) {
+            match s {
+                egui::Shape::Text(t) => {
+                    out.push_str(t.galley.text());
+                    out.push('\n');
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = String::new();
+        for s in shapes {
+            walk(&s.shape, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn a_raised_toast_is_painted_over_the_app() {
+        let mut app = App::new(net::Shared::in_memory());
+        let ctx = egui::Context::default();
+        crate::theme::apply_current(&ctx);
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1440.0, 900.0));
+        app.shell
+            .toasts
+            .push(crate::feedback::Level::Success, "Sent to Organizer");
+        let mut text = String::new();
+        for _ in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| {
+                show(&mut app, ui);
+                app.shell.toasts.show(ui.ctx());
+            });
+            text = painted_text(&out.shapes);
+            out.drop_without_applying_deltas();
+        }
+        assert!(text.contains("Sent to Organizer"), "toast not painted");
+    }
+}
+
+/// #1704: display helpers.
+#[cfg(test)]
+mod display_defect_tests {
+    #[test]
+    fn the_logger_mime_cell_is_a_short_label() {
+        use crate::ui::views::logger_mime_label as label;
+        assert_eq!(label("application/json; charset=utf-8"), "JSON");
+        assert_eq!(label("text/html"), "HTML");
+        // As in HTTP history, any other application type reads "app".
+        assert_eq!(label("application/x-made-up; v=1"), "app");
+        // A type with no label loses only its parameters.
+        assert_eq!(label("weird/thing; v=1"), "weird/thing");
+        assert_eq!(label(""), "");
+    }
+
+    #[test]
+    fn byte_sizes_read_with_units() {
+        use crate::feedback::byte_size;
+        assert_eq!(byte_size(0), "0 bytes");
+        assert_eq!(byte_size(1), "1 byte");
+        assert_eq!(byte_size(1023), "1023 bytes");
+        assert_eq!(byte_size(1_048_576), "1.0 MB");
+        assert_eq!(byte_size(3_266_822), "3.1 MB");
+    }
+}
+
+/// #1700: clear-all buttons ask first, and a history delete can be undone.
+#[cfg(test)]
+mod confirm_and_undo_tests {
+    use super::*;
+    use eframe::egui;
+
+    /// Where each painted text starts.
+    fn painted(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Pos2)> {
+        fn walk(s: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+            match s {
+                egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.pos)),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for s in shapes {
+            walk(&s.shape, &mut out);
+        }
+        out
+    }
+
+    /// One frame of the Clear issues button; returns what was painted.
+    fn frame(
+        ctx: &egui::Context,
+        app: &mut App,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Pos2)> {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(1000.0, 700.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| super::scanner::clear_issues_button(app, ui));
+        let texts = painted(&out.shapes);
+        out.drop_without_applying_deltas();
+        texts
+    }
+
+    fn click_at(pos: egui::Pos2) -> [Vec<egui::Event>; 2] {
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        [
+            vec![egui::Event::PointerMoved(pos), button(true)],
+            vec![button(false)],
+        ]
+    }
+
+    fn key(key: egui::Key) -> Vec<egui::Event> {
+        vec![egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]
+    }
+
+    /// Click the Clear issues button and draw the frames that open the
+    /// dialog; returns the last frame's texts.
+    fn click_clear_issues(ctx: &egui::Context, app: &mut App) -> Vec<(String, egui::Pos2)> {
+        let texts = frame(ctx, app, vec![]);
+        let pos = texts
+            .iter()
+            .find(|(t, _)| t == "Clear issues")
+            .map(|(_, p)| *p + egui::vec2(4.0, 4.0))
+            .expect("the Clear issues button is painted");
+        for events in click_at(pos) {
+            frame(ctx, app, events);
+        }
+        // A window is laid out in its first frame and painted from the next.
+        frame(ctx, app, vec![]);
+        frame(ctx, app, vec![])
+    }
+
+    #[test]
+    fn clear_issues_does_nothing_until_confirmed() {
+        let mut app = App::new(net::Shared::in_memory());
+        let ctx = egui::Context::default();
+        crate::theme::apply_current(&ctx);
+        let issue = |id: u64| crate::scan::ScanIssue {
+            id,
+            name: format!("issue {id}"),
+            ..Default::default()
+        };
+        *app.shared.issues.lock() = vec![issue(1), issue(2)];
+        let count = |app: &App| app.shared.issues.lock().len();
+
+        // The click opens the question and removes nothing.
+        let texts = click_clear_issues(&ctx, &mut app);
+        assert_eq!(count(&app), 2, "the click alone clears nothing");
+        assert!(
+            texts.iter().any(|(t, _)| t == "Remove 2 issues?"),
+            "the question names the count: {texts:?}"
+        );
+        // More frames without an answer: still nothing.
+        frame(&ctx, &mut app, vec![]);
+        assert_eq!(count(&app), 2);
+
+        // Escape cancels: the issues stay and the dialog is gone.
+        frame(&ctx, &mut app, key(egui::Key::Escape));
+        let texts = frame(&ctx, &mut app, vec![]);
+        assert_eq!(count(&app), 2, "Escape keeps the issues");
+        assert!(!texts.iter().any(|(t, _)| t.starts_with("Remove ")));
+        // Enter with no dialog open does nothing.
+        frame(&ctx, &mut app, key(egui::Key::Enter));
+        assert_eq!(count(&app), 2);
+
+        // Asked again with one issue left, the question is singular.
+        app.shared.issues.lock().truncate(1);
+        let texts = click_clear_issues(&ctx, &mut app);
+        assert!(
+            texts.iter().any(|(t, _)| t == "Remove 1 issue?"),
+            "{texts:?}"
+        );
+        assert_eq!(count(&app), 1);
+        // Enter confirms.
+        frame(&ctx, &mut app, key(egui::Key::Enter));
+        assert_eq!(count(&app), 0, "Enter clears the issues");
+    }
+
+    fn history_ids(app: &App) -> Vec<u64> {
+        app.shared
+            .history
+            .with_rows(|rows| rows.iter().map(|e| e.id).collect())
+    }
+
+    fn app_with_history(n: u64) -> App {
+        let app = App::new(net::Shared::in_memory());
+        for id in 1..=n {
+            app.shared.history.push(net::HistEntry {
+                id,
+                host: format!("h{id}.test"),
+                note: Some(format!("note {id}")),
+                ..Default::default()
+            });
+        }
+        app
+    }
+
+    #[test]
+    fn undo_restores_deleted_history_rows_in_place() {
+        let mut app = app_with_history(6);
+        let entries: Vec<net::HistEntry> = [2u64, 3, 5]
+            .iter()
+            .filter_map(|id| app.shared.history.get(*id))
+            .collect();
+        super::history::bulk_history_command(&mut app, &entries, "delete");
+        assert_eq!(history_ids(&app), [1, 4, 6]);
+        assert_eq!(app.shell.toasts.len(), 1, "the delete raises one toast");
+        // Nothing comes back until Undo is pressed.
+        super::history::poll_history_undo(&mut app);
+        assert_eq!(history_ids(&app), [1, 4, 6]);
+        // Traffic recorded meanwhile stays after the restored rows.
+        app.shared.history.push(net::HistEntry {
+            id: 7,
+            ..Default::default()
+        });
+
+        assert!(app.shell.toasts.press_action("undo_history_delete"));
+        super::history::poll_history_undo(&mut app);
+        assert_eq!(history_ids(&app), [1, 2, 3, 4, 5, 6, 7]);
+        let back = app.shared.history.get(3).expect("row 3 is back");
+        assert_eq!(back.host, "h3.test");
+        assert_eq!(back.note.as_deref(), Some("note 3"));
+        // The Undo is spent: its toast is gone and a second poll adds nothing.
+        assert!(!app.shell.toasts.press_action("undo_history_delete"));
+        super::history::poll_history_undo(&mut app);
+        assert_eq!(history_ids(&app), [1, 2, 3, 4, 5, 6, 7]);
+    }
+
+    #[test]
+    fn the_delete_toast_offers_undo_and_an_expired_one_restores_nothing() {
+        let mut app = app_with_history(3);
+        assert_eq!(super::history::delete_history_rows(&mut app, &[2]), 1);
+
+        // The toast is painted with its Undo button.
+        let ctx = egui::Context::default();
+        crate::theme::apply_current(&ctx);
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(1000.0, 700.0),
+                )),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| app.shell.toasts.show(ui.ctx()));
+            texts = painted(&out.shapes);
+            out.drop_without_applying_deltas();
+        }
+        assert!(
+            texts.iter().any(|(t, _)| t == "Deleted 1 item"),
+            "{texts:?}"
+        );
+        assert!(texts.iter().any(|(t, _)| t == "Undo"), "{texts:?}");
+
+        // Once the toast has expired there is nothing to undo.
+        app.shell.toasts.tick(
+            std::time::Instant::now()
+                + crate::feedback::ACTION_TTL
+                + std::time::Duration::from_secs(3600),
+        );
+        assert!(!app.shell.toasts.press_action("undo_history_delete"));
+        super::history::poll_history_undo(&mut app);
+        assert_eq!(history_ids(&app), [1, 3]);
+    }
+
+    #[test]
+    fn clear_history_asks_first() {
+        let mut app = app_with_history(3);
+        let ctx = egui::Context::default();
+        crate::theme::apply_current(&ctx);
+        let run = |app: &mut App, events: Vec<egui::Event>, ask: bool| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(1000.0, 700.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut cleared = false;
+            let out = ctx.run_ui(raw, |ui| {
+                if ask {
+                    crate::confirm::open(ui.ctx(), egui::Id::unique("confirm_clear_history"));
+                }
+                cleared = super::history::confirm_clear_history(app, ui.ctx());
+            });
+            let texts = painted(&out.shapes);
+            out.drop_without_applying_deltas();
+            (cleared, texts)
+        };
+        assert!(!run(&mut app, vec![], true).0);
+        // A window is laid out in its first frame and painted from the next.
+        assert!(!run(&mut app, vec![], false).0);
+        let (cleared, texts) = run(&mut app, vec![], false);
+        assert!(!cleared);
+        assert!(
+            texts.iter().any(|(t, _)| t == "Remove 3 history items?"),
+            "{texts:?}"
+        );
+        assert_eq!(history_ids(&app), [1, 2, 3]);
+        assert!(run(&mut app, key(egui::Key::Enter), false).0);
+        assert!(history_ids(&app).is_empty());
+    }
+}
+
+/// #1706: the Search tool's results table, message panes and worker.
+#[cfg(test)]
+mod search_tool_tests {
+    use crate::App;
+    use crate::net;
+    use eframe::egui;
+
+    fn seeded() -> App {
+        let app = App::new(net::Shared::in_memory());
+        for (id, host, body) in [
+            (1u64, "a.example", "nothing here"),
+            (2, "b.example", "needle-in-body"),
+        ] {
+            app.shared.history.push(net::HistEntry {
+                id,
+                method: "GET".into(),
+                host: host.into(),
+                port: 443,
+                https: true,
+                path: format!("/item{id}"),
+                status: "200".into(),
+                req_raw: format!(
+                    "GET /item{id} HTTP/1.1\r\nHost: {host}\r\nX-Pane-Proof: only-in-request-{id}\r\n\r\n"
+                )
+                .into_bytes()
+                .into(),
+                resp_raw: Some(format!("HTTP/1.1 200 OK\r\n\r\n{body}").into_bytes().into()),
+                ..Default::default()
+            });
+        }
+        app
+    }
+
+    /// Run the started search to its end and take its results, as frames
+    /// would; the join makes the test independent of timing.
+    fn finish(app: &mut App) {
+        app.search.job.as_mut().expect("a search is running").wait();
+        app.search.poll();
+        assert!(!app.search.is_running());
+    }
+
+    fn frame(
+        app: &mut App,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(1400.0, 900.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| super::search_view(app, ui));
+        });
+        let mut texts = Vec::new();
+        for cs in &out.shapes {
+            if let egui::epaint::Shape::Text(t) = &cs.shape {
+                texts.push((t.galley.text().to_string(), t.visual_bounding_rect()));
+            }
+        }
+        out.drop_without_applying_deltas();
+        texts
+    }
+
+    /// Real frames: the hit is a table row; a click selects it and the
+    /// panes below show its request and response.
+    #[test]
+    fn a_hit_row_can_be_selected_and_the_panes_show_its_message() {
+        let mut app = seeded();
+        app.search.query = "needle-in-body".into();
+        app.search.start(&app.shared);
+        finish(&mut app);
+        assert_eq!(app.search.results.len(), 1);
+
+        let ctx = egui::Context::default();
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            texts = frame(&mut app, &ctx, Vec::new());
+        }
+        let has = |texts: &[(String, egui::Rect)], what: &str| {
+            texts.iter().any(|(t, _)| t.contains(what))
+        };
+        for header in [
+            "Tool", "Host", "Method", "URL", "Status", "Length", "Excerpt",
+        ] {
+            assert!(texts.iter().any(|(t, _)| t == header), "column {header}");
+        }
+        assert!(has(&texts, "1 result in 3 items"), "{texts:?}");
+        assert!(!has(&texts, "only-in-request-2"), "no pane before a click");
+        let at = texts
+            .iter()
+            .find(|(t, _)| t == "https://b.example/item2")
+            .map(|(_, r)| r.center())
+            .expect("the hit's URL cell");
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+        frame(&mut app, &ctx, vec![button(true)]);
+        frame(&mut app, &ctx, vec![button(false)]);
+        assert_eq!(app.search.sel, Some(0), "the click selected the row");
+        for _ in 0..2 {
+            texts = frame(&mut app, &ctx, Vec::new());
+        }
+        assert!(has(&texts, "only-in-request-2"), "request pane: {texts:?}");
+        assert!(
+            texts
+                .iter()
+                .filter(|(t, _)| t.contains("needle-in-body"))
+                .count()
+                >= 2,
+            "the excerpt cell and the response pane: {texts:?}"
+        );
+    }
+
+    /// The row menu's commands run on the hit's message, through the
+    /// Logger's command code.
+    #[test]
+    fn a_hit_is_sent_to_the_other_tools() {
+        let mut app = seeded();
+        app.search.query = "needle-in-body".into();
+        app.search.start(&app.shared);
+        finish(&mut app);
+        let tabs = app.shared.repeaters.lock().len();
+        super::search_command(&mut app, 0, "repeater");
+        let reps = app.shared.repeaters.lock();
+        assert_eq!(reps.len(), tabs + 1);
+        assert!(reps.last().unwrap().request.starts_with("GET /item2 "));
+        assert_eq!(reps.last().unwrap().host, "b.example");
+        drop(reps);
+        assert!(app.tab == crate::ui::Tab::Repeater);
+        super::search_command(&mut app, 0, "organizer");
+        assert_eq!(app.shared.organizer().lock().len(), 1);
+        super::search_command(&mut app, 0, "cmp_resp");
+        assert!(
+            app.comparer
+                .items
+                .last()
+                .unwrap()
+                .ends_with("needle-in-body")
+        );
+    }
+
+    /// The search does not run on the UI thread: with the history locked
+    /// by this thread, starting returns, a frame's poll returns, and the
+    /// search has looked at nothing; Cancel then ends it. The lock orders
+    /// the threads, so there is nothing to wait for.
+    #[test]
+    fn a_search_over_a_large_history_runs_off_the_ui_thread_and_cancels() {
+        let mut app = App::new(net::Shared::in_memory());
+        app.shared
+            .history
+            .extend((1..=20_000u64).map(|i| net::HistEntry {
+                id: i,
+                host: "big.example".into(),
+                path: format!("/{i}"),
+                req_raw: b"GET / HTTP/1.1\r\n\r\n".to_vec().into(),
+                resp_raw: Some(b"HTTP/1.1 200 OK\r\n\r\nsame".to_vec().into()),
+                ..Default::default()
+            }));
+        app.search.query = "same".into();
+        let shared = app.shared.clone();
+        shared.history.with_rows(|rows| {
+            assert_eq!(rows.len(), 20_000);
+            app.search.start(&app.shared);
+            app.search.poll();
+            assert!(
+                app.search.is_running(),
+                "start returned; the search has not run"
+            );
+            assert!(app.search.results.is_empty());
+            assert_eq!(app.search.progress.0, 0);
+            assert!(super::search_status(&app).starts_with("Searching"));
+            app.search.cancel();
+        });
+        let ui_thread = std::thread::current().id();
+        let job = app.search.job.as_mut().unwrap();
+        job.wait();
+        assert!(job.thread().is_some_and(|t| t != ui_thread));
+        app.search.poll();
+        let summary = app.search.summary.expect("the search ended");
+        assert!(summary.cancelled && summary.searched <= 1, "{summary:?}");
+        assert!(super::search_status(&app).starts_with("Cancelled"));
+    }
+
+    /// A bad regular expression is reported and starts nothing; sorting a
+    /// finished search orders the rows without touching the results.
+    #[test]
+    fn errors_are_shown_and_a_column_sorts_the_rows() {
+        let mut app = seeded();
+        app.search.query = "(".into();
+        app.search.opts.regex = true;
+        app.search.start(&app.shared);
+        assert!(!app.search.is_running());
+        assert!(super::search_status(&app).starts_with("Invalid regular expression"));
+
+        app.search.query = "HTTP/1.1".into();
+        app.search.opts.regex = false;
+        app.search.opts.tools =
+            webprobe_core::search::SearchTools::only(webprobe_core::search::SearchSource::Proxy);
+        app.search.start(&app.shared);
+        finish(&mut app);
+        assert_eq!(app.search.results.len(), 2);
+        app.search.table.sort_col = 2;
+        app.search.table.sort_asc = false;
+        let ctx = egui::Context::default();
+        frame(&mut app, &ctx, Vec::new());
+        assert_eq!(app.search.order, [1, 0], "host descending");
+        assert_eq!(app.search.results[0].id, 1);
+    }
+}
+
+/// #1703: no user-facing message says "(s)".
+#[cfg(test)]
+mod plural_wording_tests {
+    /// Every "(s)" in the app's sources sits inside a `plurals(...)` call,
+    /// which turns it into the singular or the plural by its count.
+    #[test]
+    fn no_message_is_left_with_a_bracketed_s() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut stack = vec![root];
+        let mut bad = Vec::new();
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).expect("src is readable") {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                if !name.ends_with(".rs") || name.ends_with("tests.rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).expect("source");
+                let mut from = 0;
+                while let Some(at) = text[from..].find("(s)") {
+                    let at = from + at;
+                    from = at + 3;
+                    let line_start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+                    let line = &text[line_start..];
+                    let line = &line[..line.find('\n').unwrap_or(line.len())];
+                    let code = line.trim_start();
+                    // Comments, pattern bindings such as `Some(s)`, and the
+                    // "http(s)" spelling are not messages.
+                    if code.starts_with("//")
+                        || !line.contains('"')
+                        || text[..at].ends_with("http")
+                        || text[..at].ends_with("Some")
+                        || text[..at].ends_with("Ok")
+                        || text[..at].ends_with("to_string")
+                    {
+                        continue;
+                    }
+                    // Code such as `summary_line(s))`, not a message.
+                    if text[at + 3..].starts_with(')') {
+                        continue;
+                    }
+                    // The call the marker is in must be plurals(): it opens
+                    // a few lines above at most.
+                    let mut window = at.saturating_sub(500);
+                    while !text.is_char_boundary(window) {
+                        window += 1;
+                    }
+                    if !text[window..at].contains("plurals(") {
+                        let line_no = text[..at].matches('\n').count() + 1;
+                        bad.push(format!("{}:{line_no}", path.display()));
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "\"(s)\" outside plurals(): {bad:#?}");
+    }
+}
+
+/// #1698: every dialog closes on Escape, one window per key press, and
+/// none of them folds to a title bar.
+#[cfg(test)]
+mod dialog_key_tests {
+    use crate::App;
+    use crate::net;
+    use crate::ui::Tab;
+    use eframe::egui;
+
+    fn frame(ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>) {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(1400.0, 900.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| {
+            super::show(app, ui);
+            // Drawn by the frame loop in main.rs, after the tabs.
+            crate::intruder_history::show(app, ui.ctx());
+            crate::extensions_ui::show_ai_consent(app, ui.ctx());
+        });
+        out.drop_without_applying_deltas();
+    }
+
+    /// An app whose project is never written: closing Settings saves the
+    /// project, which a test must not do in the working directory.
+    fn new_app() -> App {
+        let mut app = App::new(net::Shared::in_memory());
+        app.proj.load_failed = true;
+        app
+    }
+
+    fn escape() -> Vec<egui::Event> {
+        vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]
+    }
+
+    /// One dialog: the tab it is drawn in, how it is opened and how to
+    /// tell that it is open.
+    struct Case {
+        name: &'static str,
+        tab: Tab,
+        open: Open,
+        is_open: IsOpen,
+    }
+
+    type Open = Box<dyn Fn(&mut App, &egui::Context)>;
+    type IsOpen = Box<dyn Fn(&App, &egui::Context) -> bool>;
+
+    fn case(
+        name: &'static str,
+        tab: Tab,
+        open: impl Fn(&mut App, &egui::Context) + 'static,
+        is_open: impl Fn(&App, &egui::Context) -> bool + 'static,
+    ) -> Case {
+        Case {
+            name,
+            tab,
+            open: Box::new(open),
+            is_open: Box::new(is_open),
+        }
+    }
+
+    fn flag(ctx: &egui::Context, id: egui::Id) -> bool {
+        ctx.data_mut(|d| d.get_temp::<bool>(id)).unwrap_or(false)
+    }
+
+    fn repeater_tab(app: &mut App) {
+        if app.shared.repeaters.lock().is_empty() {
+            app.shared
+                .repeaters
+                .lock()
+                .push(crate::repeater_groups::new_tab(
+                    1,
+                    "h.test",
+                    80,
+                    false,
+                    "GET / HTTP/1.1\r\nHost: h.test\r\n\r\n".into(),
+                ));
+        }
+    }
+
+    /// A finished attack of one result.
+    fn finished_run() -> std::sync::Arc<crate::intruder_run::RunState> {
+        crate::intruder_run::RunState::restored(
+            crate::intruder::Template::parse("GET /?p=§1§ HTTP/1.1\r\nHost: h.test\r\n\r\n")
+                .unwrap(),
+            crate::intruder::AttackType::Sniper,
+            ("h.test".into(), 80, false),
+            Default::default(),
+            vec![crate::intruder_run::ResultRow {
+                number: 1,
+                payloads: vec![Some("p1".into())],
+                status: "200".into(),
+                length: 10,
+                request: b"GET /?p=p1 HTTP/1.1\r\n\r\n".to_vec(),
+                response: Some(b"HTTP/1.1 200 OK\r\n\r\nok".to_vec()),
+                ..Default::default()
+            }],
+        )
+    }
+
+    fn cases() -> Vec<Case> {
+        let mut v = vec![
+            case(
+                "Settings",
+                Tab::Dashboard,
+                |a, _| a.shell.settings_open = true,
+                |a, _| a.shell.settings_open,
+            ),
+            case(
+                "Project file",
+                Tab::Dashboard,
+                |_, c| {
+                    c.data_mut(|d| d.insert_temp(super::menus::project_window_id(), true));
+                },
+                |_, c| flag(c, super::menus::project_window_id()),
+            ),
+            case(
+                "Import Burp items",
+                Tab::Dashboard,
+                |_, c| {
+                    c.data_mut(|d| d.insert_temp(super::menus::burp_items_window_id(), true));
+                },
+                |_, c| flag(c, super::menus::burp_items_window_id()),
+            ),
+            case(
+                "Save attack config",
+                Tab::Dashboard,
+                |_, c| crate::intruder_ui::attack_config::open(c, true, false),
+                |_, c| {
+                    use crate::intruder_ui::attack_config::{Dialog, dialog_id};
+                    c.data_mut(|d| d.get_temp::<Option<Dialog>>(dialog_id()))
+                        .flatten()
+                        .is_some()
+                },
+            ),
+            case(
+                "Project (the start window)",
+                Tab::Dashboard,
+                |a, _| a.proj.chooser.open = true,
+                |a, _| a.proj.chooser.open,
+            ),
+            case(
+                "Event log",
+                Tab::Dashboard,
+                |a, _| a.shell.event_log_open = true,
+                |a, _| a.shell.event_log_open,
+            ),
+            case(
+                "Search",
+                Tab::Dashboard,
+                |a, _| a.search.open = true,
+                |a, _| a.search.open,
+            ),
+            case(
+                "Show in browser",
+                Tab::Dashboard,
+                |a, _| a.hist.browser_url = Some(("Show in browser".into(), "http://x/".into())),
+                |a, _| a.hist.browser_url.is_some(),
+            ),
+            case(
+                "CSRF PoC generator",
+                Tab::Dashboard,
+                |a, _| a.hist.csrf_poc = Some("<html></html>".into()),
+                |a, _| a.hist.csrf_poc.is_some(),
+            ),
+            case(
+                "HTTP history",
+                Tab::Dashboard,
+                |a, _| a.hist.window_open = true,
+                |a, _| a.hist.window_open,
+            ),
+            case(
+                "Report issues",
+                Tab::Dashboard,
+                |a, _| a.eng.report.open = true,
+                |a, _| a.eng.report.open,
+            ),
+            case(
+                "Find results",
+                Tab::Dashboard,
+                |a, _| {
+                    a.eng.find = Some(crate::engagement::FindResults {
+                        title: "Find comments".into(),
+                        column: "Comment",
+                        rows: vec![("http://h.test/".into(), "a comment".into())],
+                        sel: None,
+                    })
+                },
+                |a, _| a.eng.find.is_some(),
+            ),
+            case(
+                "Discover content",
+                Tab::Dashboard,
+                |a, _| a.eng.discovery.open = true,
+                |a, _| a.eng.discovery.open,
+            ),
+            case(
+                "Compare site maps",
+                Tab::Dashboard,
+                |a, _| a.eng.compare.open = true,
+                |a, _| a.eng.compare.open,
+            ),
+            case(
+                "Create an issue",
+                Tab::Dashboard,
+                |a, _| {
+                    assert!(a.eng.manual_issue.open_multi(
+                        crate::manual_issue_ui::Pick::Create,
+                        "x.test",
+                        443,
+                        true,
+                        &[(b"GET / HTTP/1.1\r\nHost: x.test\r\n\r\n".as_slice(), None)],
+                    ))
+                },
+                |a, _| a.eng.manual_issue.create.is_some(),
+            ),
+            case(
+                "Add to an issue",
+                Tab::Dashboard,
+                |a, _| {
+                    assert!(a.eng.manual_issue.open_multi(
+                        crate::manual_issue_ui::Pick::AddTo,
+                        "x.test",
+                        443,
+                        true,
+                        &[(b"GET / HTTP/1.1\r\nHost: x.test\r\n\r\n".as_slice(), None)],
+                    ))
+                },
+                |a, _| a.eng.manual_issue.add_is_open(),
+            ),
+            case(
+                "WebProbe AI",
+                Tab::Dashboard,
+                |a, _| {
+                    let (tx, _rx) = std::sync::mpsc::channel();
+                    a.ext
+                        .ai_consent
+                        .pending
+                        .lock()
+                        .unwrap()
+                        .push_back(("ext".into(), tx));
+                },
+                |a, _| !a.ext.ai_consent.pending.lock().unwrap().is_empty(),
+            ),
+            case(
+                "New live task",
+                Tab::Dashboard,
+                |a, _| a.dash.new_live_open = true,
+                |a, _| a.dash.new_live_open,
+            ),
+            case(
+                "New scan",
+                Tab::Dashboard,
+                |a, _| a.dash.new_scan_open = true,
+                |a, _| a.dash.new_scan_open,
+            ),
+            case(
+                "Add comment",
+                Tab::Dashboard,
+                |a, _| a.dash.audit_comment = Some((1, String::new())),
+                |a, _| a.dash.audit_comment.is_some(),
+            ),
+            case(
+                "Save attack? (closing an attack)",
+                Tab::Dashboard,
+                |a, _| {
+                    a.intr.x.run = Some(finished_run());
+                    a.dash.attacks.pending = Some(crate::intruder_history::PendingClose {
+                        target: crate::intruder_history::CloseTarget::Tab(a.intr.active_tab()),
+                        prompt: crate::intruder_history::Prompt::SaveAttack { can_save: false },
+                        dont_ask: false,
+                    })
+                },
+                |a, _| a.dash.attacks.pending.is_some(),
+            ),
+            case(
+                "Intruder attack results",
+                Tab::Intruder,
+                |a, _| {
+                    a.intr.req = "GET /?p=§1§ HTTP/1.1\r\nHost: h.test\r\n\r\n".into();
+                    a.intr.target = "http://h.test".into();
+                    a.intr.x.run = Some(finished_run());
+                    a.intr.win.open = true;
+                },
+                // Closing it asks "Save attack?" first: the close was asked
+                // for once that question is up.
+                |a, _| a.intr.win.open && a.dash.attacks.pending.is_none(),
+            ),
+            case(
+                "Create Repeater tab group",
+                Tab::Repeater,
+                |a, _| {
+                    repeater_tab(a);
+                    let tab = a.shared.repeaters.lock()[0].id;
+                    a.repeater.groups.dialog = Some(crate::repeater_groups::GroupDialog {
+                        group: None,
+                        tab,
+                        name: String::new(),
+                        colour: 0,
+                    });
+                },
+                |a, _| a.repeater.groups.dialog.is_some(),
+            ),
+            case(
+                "Configure target details",
+                Tab::Repeater,
+                |a, _| {
+                    repeater_tab(a);
+                    super::repeater::open_target_dialog(a, false);
+                },
+                |a, _| a.repeater.target_dialog.is_some(),
+            ),
+            case(
+                "New WebSocket tab",
+                Tab::Repeater,
+                |a, _| {
+                    repeater_tab(a);
+                    a.rops.new_ws_url = Some("wss://".into());
+                },
+                |a, _| a.rops.new_ws_url.is_some(),
+            ),
+            case(
+                "Rename collection",
+                Tab::Organizer,
+                |a, _| a.org.rename_modal = Some(a.org.coll),
+                |a, _| a.org.rename_modal.is_some(),
+            ),
+            case(
+                "Share collection",
+                Tab::Organizer,
+                |a, _| {
+                    let id = a.shared.organizer().lock().add_collection("to share");
+                    a.org.share_modal = Some(id);
+                },
+                |a, _| a.org.share_modal.is_some(),
+            ),
+            case(
+                "Load extension",
+                Tab::Extensions,
+                |a, _| a.ext.add_open = true,
+                |a, _| a.ext.add_open,
+            ),
+            case(
+                "Compare result",
+                Tab::Comparer,
+                |a, _| {
+                    a.comparer.result = Some(crate::compare::compare(
+                        b"one two",
+                        b"one three",
+                        crate::compare::Unit::Words,
+                    ));
+                    a.comparer.window = Some((0, 1, false));
+                },
+                |a, _| a.comparer.window.is_some(),
+            ),
+        ];
+        #[cfg(feature = "agent")]
+        v.push(case(
+            "New agent task",
+            Tab::Dashboard,
+            |a, _| a.dash.new_agent_open = true,
+            |a, _| a.dash.new_agent_open,
+        ));
+        v
+    }
+
+    #[test]
+    fn escape_closes_every_dialog() {
+        let mut failed = Vec::new();
+        for c in cases() {
+            let mut app = new_app();
+            let ctx = egui::Context::default();
+            crate::theme::apply_current(&ctx);
+            app.tab = c.tab;
+            frame(&ctx, &mut app, vec![]);
+            (c.open)(&mut app, &ctx);
+            for _ in 0..3 {
+                frame(&ctx, &mut app, vec![]);
+            }
+            if !(c.is_open)(&app, &ctx) {
+                failed.push(format!("{}: did not open", c.name));
+                continue;
+            }
+            frame(&ctx, &mut app, escape());
+            frame(&ctx, &mut app, vec![]);
+            if (c.is_open)(&app, &ctx) {
+                failed.push(format!("{}: still open after Escape", c.name));
+            }
+        }
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    /// "Edit target" is drawn under a held message only: on its own here.
+    #[test]
+    fn escape_closes_the_intercept_target_dialog() {
+        let mut app = new_app();
+        let ctx = egui::Context::default();
+        app.icpt.target_open = true;
+        crate::dialog::testing::frame(&ctx, vec![], |ui| {
+            super::proxy::edit_target_window(&mut app, ui)
+        });
+        assert!(app.icpt.target_open);
+        crate::dialog::testing::frames_then_escape(&ctx, |ui| {
+            super::proxy::edit_target_window(&mut app, ui)
+        });
+        assert!(!app.icpt.target_open);
+    }
+
+    /// Two dialogs open: the first Escape closes the one in front, the
+    /// second the one under it.
+    #[test]
+    fn one_escape_closes_one_dialog() {
+        let mut app = new_app();
+        let ctx = egui::Context::default();
+        app.shell.settings_open = true;
+        frame(&ctx, &mut app, vec![]);
+        frame(&ctx, &mut app, vec![]);
+        // Opened later: in front of Settings, though drawn before it.
+        app.shell.event_log_open = true;
+        frame(&ctx, &mut app, vec![]);
+        frame(&ctx, &mut app, vec![]);
+        frame(&ctx, &mut app, escape());
+        assert!(app.shell.settings_open && !app.shell.event_log_open);
+        frame(&ctx, &mut app, escape());
+        assert!(!app.shell.settings_open);
+    }
+
+    /// The command palette is drawn over the windows: Escape closes it and
+    /// leaves the dialog under it open.
+    #[test]
+    fn escape_closes_the_palette_before_a_dialog() {
+        let mut app = new_app();
+        let ctx = egui::Context::default();
+        app.shell.settings_open = true;
+        app.shell.palette.open = true;
+        frame(&ctx, &mut app, vec![]);
+        frame(&ctx, &mut app, vec![]);
+        frame(&ctx, &mut app, escape());
+        assert!(!app.shell.palette.open);
+        assert!(
+            app.shell.settings_open,
+            "Settings stays for the next Escape"
+        );
+        frame(&ctx, &mut app, vec![]);
+        frame(&ctx, &mut app, escape());
+        assert!(!app.shell.settings_open);
+    }
+
+    /// Settings has no collapse triangle: a double click on its title bar,
+    /// which folds a collapsible window, leaves it as it is.
+    #[test]
+    fn settings_is_not_collapsible() {
+        let mut app = new_app();
+        let ctx = egui::Context::default();
+        app.shell.settings_open = true;
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        // The only window open: the top one.
+        let layer = ctx.top_layer_id().expect("the Settings window is shown");
+        let rect = ctx
+            .memory(|m| m.area_rect(layer.id))
+            .expect("the Settings window is laid out");
+        // Where the triangle of a collapsible window is, and the title bar.
+        let triangle = rect.left_top() + egui::vec2(14.0, 14.0);
+        let bar = rect.center_top() + egui::vec2(0.0, 14.0);
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for pos in [triangle, bar, bar] {
+            frame(&ctx, &mut app, vec![egui::Event::PointerMoved(pos)]);
+            frame(&ctx, &mut app, vec![press(pos, true)]);
+            frame(&ctx, &mut app, vec![press(pos, false)]);
+        }
+        frame(&ctx, &mut app, vec![]);
+        let state =
+            egui::collapsing_header::CollapsingState::load(&ctx, layer.id.with("collapsing"));
+        assert!(
+            state.is_none_or(|s| s.is_open()),
+            "Settings folded to its title bar"
+        );
+        assert!(app.shell.settings_open);
+    }
+}
+
+/// #1705: Intruder's tabs are drawn as Repeater's are, with a close cross.
+#[cfg(test)]
+mod intruder_tab_strip_tests {
+    use super::*;
+
+    #[test]
+    fn each_intruder_tab_has_a_close_cross_and_the_cross_closes_it() {
+        let mut app = App::new(net::Shared::in_memory());
+        app.intr.new_tab(None);
+        app.intr.new_tab(None);
+        let tabs = app.intr.tab_names().len();
+        assert!(tabs >= 3);
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 300.0));
+        let frame = |events: Vec<egui::Event>, app: &mut App| {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut crosses = Vec::new();
+            let out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    crate::ui::intruder_tab::intruder_tab_strip(app, ui)
+                });
+            });
+            for cs in &out.shapes {
+                if let egui::epaint::Shape::Text(t) = &cs.shape
+                    && t.galley.text() == crate::repeater_ops::CLOSE_CROSS
+                {
+                    crosses.push(t.visual_bounding_rect().center());
+                }
+            }
+            out.drop_without_applying_deltas();
+            crosses
+        };
+        frame(Vec::new(), &mut app);
+        let crosses = frame(Vec::new(), &mut app);
+        assert_eq!(crosses.len(), tabs, "one cross per tab");
+        let at = crosses[0];
+        frame(vec![egui::Event::PointerMoved(at)], &mut app);
+        for pressed in [true, false] {
+            frame(
+                vec![egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                &mut app,
+            );
+        }
+        assert_eq!(app.intr.tab_names().len(), tabs - 1, "the first tab closed");
+    }
+}
+
+/// #1700: Comparer's Clear asks first.
+#[cfg(test)]
+mod comparer_clear_tests {
+    use super::*;
+    use crate::dialog::testing::{frame, key};
+
+    #[test]
+    fn clearing_the_comparer_needs_a_yes() {
+        let mut app = App::new(net::Shared::in_memory());
+        app.comparer.push_bytes(b"one");
+        app.comparer.push_bytes(b"two");
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("confirm_clear_comparer");
+        let draw = |events: Vec<egui::Event>, app: &mut App| {
+            frame(&ctx, events, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| crate::ui::views::comparer(app, ui));
+            });
+        };
+        draw(Vec::new(), &mut app);
+        crate::confirm::open(&ctx, id);
+        draw(Vec::new(), &mut app);
+        draw(key(egui::Key::Escape), &mut app);
+        draw(Vec::new(), &mut app);
+        assert_eq!(app.comparer.items.len(), 2, "Escape keeps the items");
+        crate::confirm::open(&ctx, id);
+        draw(Vec::new(), &mut app);
+        draw(key(egui::Key::Enter), &mut app);
+        assert!(app.comparer.items.is_empty(), "Enter clears them");
+    }
+}
+
+/// #1705: the Logger's filter strip says what the view filter narrows to.
+#[cfg(test)]
+mod logger_filter_strip {
+    use crate::logger::LogQuery;
+    use crate::ui::views::logger_view_summary;
+
+    #[test]
+    fn the_summary_names_each_view_filter_that_is_set() {
+        assert_eq!(
+            logger_view_summary(&LogQuery::default()),
+            "Showing all items"
+        );
+        let q = LogQuery {
+            tool: Some("Proxy".into()),
+            status_class: Some(4),
+            mime: " json ".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            logger_view_summary(&q),
+            "Showing only Proxy; status 4xx; MIME type containing \"json\""
+        );
+        let q = LogQuery {
+            status_class: Some(5),
+            ..Default::default()
+        };
+        assert_eq!(logger_view_summary(&q), "Status 5xx");
+    }
+}
+
+/// #1666: the Source column (18, after "Diff count") sorts by the source's
+/// name; the Bambda custom column keeps the last place after it.
+#[test]
+fn history_source_column_sorts_by_the_source_name() {
+    let row = |source: net::HistSource| net::HistEntry {
+        source,
+        ..Default::default()
+    };
+    let key = |source| history_sort_key(&row(source), 18, None);
+    assert_eq!(key(net::HistSource::Proxy), "Proxy");
+    assert_eq!(key(net::HistSource::Scanner), "Scanner");
+    assert_eq!(key(net::HistSource::Crawler), "Crawler");
+    let custom = |_: &net::HistEntry| "custom".to_string();
+    assert_eq!(
+        history_sort_key(&row(net::HistSource::Scanner), 19, Some(&custom)),
+        "custom"
+    );
+}
+
+/// #1694: the history filter does not parse a response again once its MIME
+/// type is on the row, and a replaced response is worked out afresh.
+#[cfg(test)]
+mod history_mime_memo {
+    use webprobe_core::net;
+
+    fn row(content_type: &str, body: &str) -> net::HistEntry {
+        net::HistEntry {
+            id: 1,
+            resp_raw: Some(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .into(),
+            ),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_mime_type_is_kept_on_the_row_and_follows_a_replaced_response() {
+        let mut e = row("application/json", "{\"a\":1}");
+        assert_eq!(net::burp_mime_of(&e), "JSON");
+        // Kept: a clone carries it, and asking again gives the same.
+        let copy = e.clone();
+        assert_eq!(net::burp_mime_of(&copy), "JSON");
+        // The response moved to the on-disk store is the same response.
+        let stored = e.clone().spilled();
+        assert_eq!(net::burp_mime_of(&stored), "JSON");
+        // A different response on the same row is worked out again, also
+        // when it is exactly as long as the one before.
+        e.resp_raw = row("text/css        ", "a{b:c} ").resp_raw;
+        assert_eq!(
+            e.resp_raw.as_ref().map(|r| r.len()),
+            copy.resp_raw.as_ref().map(|r| r.len())
+        );
+        assert_eq!(net::burp_mime_of(&e), "CSS");
+        e.resp_raw = None;
+        assert_eq!(net::burp_mime_of(&e), "");
     }
 }

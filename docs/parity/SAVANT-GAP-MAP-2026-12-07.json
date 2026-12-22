@@ -1050,8 +1050,8 @@
     {
      "name": "Search tool",
      "status": "PARTIAL",
-     "evidence": "tools.rs:1434",
-     "gap": ""
+     "evidence": "engine/src/search.rs; src/ui/search.rs",
+     "gap": "Searches Proxy history, Repeater tabs, Scanner issues and WebSocket messages; not Target, Intruder or Sequencer items; no Dynamic update"
     }
    ]
   },

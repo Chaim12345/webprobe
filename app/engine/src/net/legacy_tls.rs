@@ -1,0 +1,329 @@
+//! #1709: upstream connections to servers that speak only TLS 1.0/1.1 or
+//! old cipher suites.
+//!
+//! The usual connector speaks TLS 1.3 and 1.2 and will not add older
+//! protocols, so a host the user lists under Settings > Network > TLS >
+//! Legacy TLS hosts is reached through a second connector, a vendored
+//! OpenSSL, when the build has the `legacy-tls` feature. It offers TLS 1.0
+//! to 1.2 with every cipher suite that library was built with, at security
+//! level 0, without ALPN (so HTTP/1.1) and without checking the server's
+//! certificate. It is used for those hosts only; the default is unchanged.
+
+use super::*;
+
+/// Whether this build has the legacy connector.
+pub const AVAILABLE: bool = cfg!(feature = "legacy-tls");
+
+/// `host` is one the user listed as a legacy TLS host.
+pub fn wanted(shared: &Shared, host: &str) -> bool {
+    super::tls_client::legacy_tls_host(shared, host)
+}
+
+/// What to add to a failed handshake's error when the server looks like
+/// one that needs the legacy connector; empty otherwise.
+pub fn hint(error: &str, host: &str) -> String {
+    let e = error.to_ascii_lowercase();
+    let old_server = [
+        "protocolversion",
+        "protocol version",
+        "handshakefailure",
+        "handshake failure",
+        "peer is incompatible",
+        "peerincompatible",
+        "insufficientsecurity",
+    ]
+    .iter()
+    .any(|m| e.contains(m));
+    if !old_server {
+        return String::new();
+    }
+    if AVAILABLE {
+        format!(
+            ". The server may speak only TLS 1.0/1.1 or old cipher suites: add {host} under Settings > Network > TLS > Legacy TLS hosts"
+        )
+    } else {
+        ". The server may speak only TLS 1.0/1.1 or old cipher suites, which this build cannot (it was built without the legacy-tls feature)".to_string()
+    }
+}
+
+/// The TLS connection to a legacy host over `tcp`.
+#[cfg(feature = "legacy-tls")]
+pub fn connect(
+    shared: &Shared,
+    tcp: TcpStream,
+    host: &str,
+    server_name: &str,
+) -> Result<UpstreamConn, NetError> {
+    use openssl::ssl::{SslConnector, SslMethod, SslOptions, SslVerifyMode, SslVersion};
+    if super::tls_client::tls_negotiation(shared).enforce_upstream_trust {
+        return Err(NetError::Upstream(format!(
+            "{host} is a legacy TLS host, and legacy TLS connections do not verify the server's certificate: turn off \"Verify upstream server certificates\" or take {host} off the legacy list"
+        )));
+    }
+    let config =
+        |e: openssl::error::ErrorStack| NetError::Upstream(format!("configure legacy TLS: {e}"));
+    let mut builder = SslConnector::builder(SslMethod::tls_client()).map_err(config)?;
+    builder
+        .set_min_proto_version(Some(SslVersion::TLS1))
+        .map_err(config)?;
+    builder
+        .set_max_proto_version(Some(SslVersion::TLS1_2))
+        .map_err(config)?;
+    builder.set_cipher_list("ALL:@SECLEVEL=0").map_err(config)?;
+    builder.set_verify(SslVerifyMode::NONE);
+    // Servers this old often predate RFC 5746 (SSL_OP_LEGACY_SERVER_CONNECT,
+    // which the binding does not name).
+    builder.set_options(SslOptions::from_bits_retain(0x4));
+    let mut settings = builder.build().configure().map_err(config)?;
+    settings.set_verify_hostname(false);
+    let is_ip = server_name.parse::<std::net::IpAddr>().is_ok();
+    settings.set_use_server_name_indication(!is_ip);
+    let stream = settings
+        .connect(server_name, tcp)
+        .map_err(|e| NetError::Upstream(format!("legacy TLS handshake with {host}: {e}")))?;
+    Ok(UpstreamConn::Legacy(Box::new(stream)))
+}
+
+/// Without the feature a listed host cannot be reached at all: say why,
+/// and do not fall back to the connector that is known not to work.
+#[cfg(not(feature = "legacy-tls"))]
+pub fn connect(
+    _shared: &Shared,
+    _tcp: TcpStream,
+    host: &str,
+    _server_name: &str,
+) -> Result<UpstreamConn, NetError> {
+    Err(NetError::Upstream(format!(
+        "{host} is listed as a legacy TLS host, but this build has no legacy TLS support (build with --features legacy-tls)"
+    )))
+}
+
+/// The protocol and cipher suite a legacy connection agreed on, as
+/// "TLSv1 AES128-SHA".
+#[cfg(feature = "legacy-tls")]
+pub fn negotiated(conn: &UpstreamConn) -> Option<String> {
+    match conn {
+        UpstreamConn::Legacy(s) => Some(format!(
+            "{} {}",
+            s.ssl().version_str(),
+            s.ssl().current_cipher().map_or("", |c| c.name())
+        )),
+        _ => None,
+    }
+}
+
+/// A local HTTPS server that accepts TLS 1.0 only, for this crate's tests
+/// and the tests of crates that build on it: it answers `connections`
+/// connections with a small page and records the protocol of each. Returns
+/// its port and that record.
+#[cfg(feature = "legacy-tls")]
+#[doc(hidden)]
+pub fn tls10_only_server(
+    connections: usize,
+) -> (
+    u16,
+    std::sync::Arc<webprobe_support::sync::Mutex<Vec<String>>>,
+) {
+    tls10_only_server_with(connections, |tls| {
+        let mut buf = [0u8; 2048];
+        let _ = tls.read(&mut buf);
+        let _ =
+            tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+    })
+}
+
+/// [`tls10_only_server`] with what each connection does after its
+/// handshake.
+#[cfg(feature = "legacy-tls")]
+#[doc(hidden)]
+pub fn tls10_only_server_with(
+    connections: usize,
+    serve: impl Fn(&mut openssl::ssl::SslStream<TcpStream>) + Send + 'static,
+) -> (
+    u16,
+    std::sync::Arc<webprobe_support::sync::Mutex<Vec<String>>>,
+) {
+    use openssl::ssl::{SslAcceptor, SslMethod, SslVersion};
+    let key = openssl::pkey::PKey::from_rsa(openssl::rsa::Rsa::generate(2048).unwrap()).unwrap();
+    let mut name = openssl::x509::X509NameBuilder::new().unwrap();
+    name.append_entry_by_text("CN", "localhost").unwrap();
+    let name = name.build();
+    let mut cert = openssl::x509::X509::builder().unwrap();
+    cert.set_version(2).unwrap();
+    cert.set_subject_name(&name).unwrap();
+    cert.set_issuer_name(&name).unwrap();
+    cert.set_pubkey(&key).unwrap();
+    cert.set_not_before(&openssl::asn1::Asn1Time::days_from_now(0).unwrap())
+        .unwrap();
+    cert.set_not_after(&openssl::asn1::Asn1Time::days_from_now(2).unwrap())
+        .unwrap();
+    cert.sign(&key, openssl::hash::MessageDigest::sha256())
+        .unwrap();
+    let cert = cert.build();
+    let mut acceptor = SslAcceptor::mozilla_intermediate(SslMethod::tls_server()).unwrap();
+    acceptor
+        .set_min_proto_version(Some(SslVersion::TLS1))
+        .unwrap();
+    acceptor
+        .set_max_proto_version(Some(SslVersion::TLS1))
+        .unwrap();
+    acceptor.set_cipher_list("ALL:@SECLEVEL=0").unwrap();
+    acceptor.set_private_key(&key).unwrap();
+    acceptor.set_certificate(&cert).unwrap();
+    let acceptor = acceptor.build();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let versions = std::sync::Arc::new(webprobe_support::sync::Mutex::new(Vec::new()));
+    let seen = versions.clone();
+    let _ = webprobe_support::util::try_spawn_named("legacy-tls-test-server", move || {
+        for tcp in listener.incoming().take(connections).flatten() {
+            let Ok(mut tls) = acceptor.accept(tcp) else {
+                continue;
+            };
+            seen.lock().push(tls.ssl().version_str().to_string());
+            serve(&mut tls);
+            let _ = tls.shutdown();
+        }
+    });
+    (port, versions)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_hint_names_the_setting_only_for_old_server_failures() {
+        let h = hint("write: received fatal alert: ProtocolVersion", "old.test");
+        assert!(h.contains("TLS 1.0/1.1"), "{h}");
+        if AVAILABLE {
+            assert!(
+                h.contains("old.test") && h.contains("Legacy TLS hosts"),
+                "{h}"
+            );
+        }
+        assert_eq!(hint("connection refused", "old.test"), "");
+    }
+
+    #[test]
+    fn only_listed_hosts_are_wanted() {
+        let shared = Shared::in_memory();
+        assert!(!wanted(&shared, "old.test"));
+        let settings = webprobe_support::tls::TlsNegotiation {
+            legacy_tls_hosts: vec!["old.test".into(), "*.plant.example".into()],
+            ..Default::default()
+        };
+        set_tls_negotiation(&shared, settings).unwrap();
+        assert!(wanted(&shared, "OLD.test"));
+        assert!(wanted(&shared, "plc7.plant.example"));
+        assert!(!wanted(&shared, "plant.example"));
+        assert!(!wanted(&shared, "new.test"));
+    }
+
+    /// A WebSocket through the proxy to a listed legacy host: the upgrade
+    /// and the server's frame reach the client.
+    #[cfg(feature = "legacy-tls")]
+    #[test]
+    fn a_websocket_to_a_listed_legacy_host_is_relayed() {
+        let (port, versions) = tls10_only_server_with(1, |tls| {
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                if tls.read(&mut byte).unwrap_or(0) == 0 {
+                    return;
+                }
+                head.push(byte[0]);
+            }
+            let _ = tls.write_all(
+                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: x\r\n\r\n\x81\x02hi\x88\x00",
+            );
+            let _ = tls.flush();
+            // Like a real server, stay until the other side goes: the
+            // relay has to end the upstream side once the client has left.
+            let _ = tls.read(&mut byte);
+        });
+        let shared = std::sync::Arc::new(Shared::in_memory());
+        set_tls_negotiation(
+            &shared,
+            webprobe_support::tls::TlsNegotiation {
+                legacy_tls_hosts: vec!["localhost".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut browser = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut client, _) = listener.accept().unwrap();
+        let proxy = shared.clone();
+        let relay = webprobe_support::util::try_spawn_named("legacy-ws-test-relay", move || {
+            let req = format!(
+                "GET /ws HTTP/1.1\r\nHost: localhost:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+            );
+            handle_tls_websocket(&proxy, &mut client, req.into_bytes(), "localhost".into(), port);
+        })
+        .unwrap();
+        browser
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        let mut got = Vec::new();
+        let mut buf = [0u8; 512];
+        while !got.ends_with(b"\x81\x02hi\x88\x00") {
+            match browser.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => got.extend_from_slice(&buf[..n]),
+            }
+        }
+        let text = String::from_utf8_lossy(&got);
+        assert!(text.starts_with("HTTP/1.1 101"), "{text}");
+        assert!(got.ends_with(b"\x81\x02hi\x88\x00"), "{text}");
+        assert_eq!(versions.lock().as_slice(), ["TLSv1"]);
+        // The client leaves; the server is still there. The relay ends
+        // and lets go of the upstream connection.
+        drop(browser);
+        let _ = relay.join();
+    }
+
+    /// A server that accepts TLS 1.0 only: unreachable by default with an
+    /// error that names the setting, reachable once the host is listed.
+    #[cfg(feature = "legacy-tls")]
+    #[test]
+    fn a_tls_1_0_only_server_is_reached_once_its_host_is_listed() {
+        let (port, versions) = tls10_only_server(3);
+        let shared = Shared::in_memory();
+        let req = b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+        // Not listed: the usual connector cannot agree a protocol.
+        let up = send_tls_raw(&shared, "localhost", port, req);
+        assert!(up.resp.is_none(), "TLS 1.0 only: not reachable by default");
+        let error = up.error.unwrap_or_default();
+        assert!(error.contains("Legacy TLS hosts"), "{error}");
+        // Listed: the request goes through, over TLS 1.0.
+        set_tls_negotiation(
+            &shared,
+            webprobe_support::tls::TlsNegotiation {
+                legacy_tls_hosts: vec!["localhost".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let up = send_tls_raw(&shared, "localhost", port, req);
+        let resp = up
+            .resp
+            .unwrap_or_else(|| panic!("no response: {:?}", up.error));
+        assert!(resp.ends_with(b"ok"), "{}", String::from_utf8_lossy(&resp));
+        assert_eq!(up.protocol, "HTTP/1.1");
+        assert_eq!(versions.lock().as_slice(), ["TLSv1"]);
+        // With certificate checking on, a legacy host is refused, not
+        // connected to unchecked.
+        let _ = restore_tls_negotiation(
+            &shared,
+            webprobe_support::tls::TlsNegotiation {
+                legacy_tls_hosts: vec!["localhost".into()],
+                enforce_upstream_trust: true,
+                ..Default::default()
+            },
+        );
+        let up = send_tls_raw(&shared, "localhost", port, req);
+        assert!(up.resp.is_none());
+        assert!(up.error.unwrap_or_default().contains("do not verify"));
+    }
+}

@@ -2,6 +2,7 @@
 // promoted to pub(crate) where siblings across the split need access.
 
 use super::*;
+use crate::dialog::WindowExt as _;
 
 /// The two-sided editor and the exact line diff live in `analysis_ui`; this only
 /// supplies the selected history entry for its "selected request/response" buttons.
@@ -57,6 +58,11 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                     let mut pick = None;
                     let mut rows: Vec<(usize, String)> =
                         items.iter().cloned().enumerate().collect();
+                    // #1703: an empty list says how to fill it.
+                    st.empty_message = Some(
+                        "No items yet. Paste or load one, or send it here from another tool (Send to Comparer)."
+                            .into(),
+                    );
                     table::sort_rows(&mut rows, &st, |r, col| match col {
                         0 => format!("{:020}", r.0),
                         1 => format!("{:020}", lens.get(r.0).copied().unwrap_or(0)),
@@ -172,7 +178,14 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                     app.comparer.sel1 = None;
                     app.comparer.sel2 = None;
                 }
+                let clear_id = egui::Id::unique("confirm_clear_comparer");
                 if b(ui, "Clear") {
+                    crate::confirm::open(ui.ctx(), clear_id);
+                }
+                let n = app.comparer.items.len();
+                if crate::confirm::show(ui.ctx(), clear_id, || {
+                    crate::confirm::Confirm::remove("Clear Comparer", n, "item", "items")
+                }) {
                     app.comparer.clear();
                     app.comparer.sel1 = None;
                     app.comparer.sel2 = None;
@@ -252,11 +265,12 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                 "differences"
             }
         );
-        egui::Window::new(title.clone())
+        // A comparison's result, kept open beside the work: a floating
+        // panel.
+        crate::dialog::panel(title.clone())
             .default_pos(crate::theme::window_pos(ui.ctx()))
-            .open(&mut open)
             .default_size(egui::vec2(1000.0, 620.0))
-            .show(ui.ctx(), |ui| {
+            .show_panel(ui.ctx(), &mut open, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Key:").size(12.5));
                     for (name, col) in [
@@ -736,12 +750,18 @@ pub(crate) fn organizer_item_action(app: &mut App, ctx: &egui::Context, id: u64,
         "export_csv" => {
             let path: String = ctx
                 .data_mut(|d| d.get_temp(egui::Id::unique("organizer_item_export_path")))
-                .unwrap_or_else(|| "webprobe-organizer-item.csv".into());
+                .unwrap_or_else(|| crate::save_dir::default_path("webprobe-organizer-item.csv"));
             match export_organizer_item(&item, &path) {
-                Ok(()) => feedback::toast(
-                    feedback::Level::Success,
-                    format!("Exported the item to {}", path.trim()),
-                ),
+                Ok(()) => {
+                    crate::save_dir::remember(path.trim());
+                    feedback::toast(
+                        feedback::Level::Success,
+                        format!(
+                            "Exported the item to {}",
+                            crate::save_dir::full_path(path.trim())
+                        ),
+                    );
+                }
                 Err(e) => feedback::toast(feedback::Level::Error, format!("Export failed: {e}")),
             }
         }
@@ -786,171 +806,155 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
 /// The Logger's capture filter settings (Burp's "Capture filter" window):
 /// which exchanges become rows at all. Changes apply to traffic from now on;
 /// rows already captured stay.
-fn capture_filter_menu(ui: &mut Ui, f: &mut crate::logger::CaptureFilter) {
-    egui::menu::MenuButton::new("Capture filter")
-        .config(
-            egui::menu::MenuConfig::new()
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
-        )
-        .ui(ui, |ui| {
-            ui.set_min_width(300.0);
-            ui.checkbox(&mut f.capture_enabled, "Apply the capture filter");
-            ui.add_enabled_ui(f.capture_enabled, |ui| {
-                ui.separator();
-                ui.label(RichText::new("By request type").strong());
-                let t = &mut f.by_request_type;
-                ui.checkbox(
-                    &mut t.capture_only_in_scope_items,
-                    "Capture only in-scope items",
-                );
-                ui.checkbox(
-                    &mut t.capture_only_parameterized_requests,
-                    "Capture only parameterized requests",
-                );
-                ui.checkbox(
-                    &mut t.discard_items_without_responses,
-                    "Discard items without responses",
-                );
-                ui.separator();
-                ui.label(RichText::new("By MIME type").strong());
-                let m = &mut f.by_mime_type;
-                ui.horizontal_wrapped(|ui| {
-                    ui.checkbox(&mut m.capture_html, "HTML");
-                    ui.checkbox(&mut m.capture_script, "Script");
-                    ui.checkbox(&mut m.capture_xml, "XML");
-                    ui.checkbox(&mut m.capture_css, "CSS");
-                    ui.checkbox(&mut m.capture_other_text, "Other text");
-                    ui.checkbox(&mut m.capture_images, "Images");
-                    ui.checkbox(&mut m.capture_flash, "Flash");
-                    ui.checkbox(&mut m.capture_other_binary, "Other binary");
-                });
-                ui.separator();
-                ui.label(RichText::new("By status code").strong());
-                let s = &mut f.by_status_code;
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut s.capture_2xx, "2xx");
-                    ui.checkbox(&mut s.capture_3xx, "3xx");
-                    ui.checkbox(&mut s.capture_4xx, "4xx");
-                    ui.checkbox(&mut s.capture_5xx, "5xx");
-                });
-                ui.separator();
-                ui.label(RichText::new("By tool").strong());
-                ui.horizontal_wrapped(|ui| {
-                    for tool in [
-                        "Proxy",
-                        "Repeater",
-                        "Intruder",
-                        "Scanner",
-                        "Sequencer",
-                        "Target",
-                        "Session",
-                        "Extensions",
-                    ] {
-                        let at = f
-                            .by_tool
-                            .dropped
-                            .iter()
-                            .position(|t| t.trim().eq_ignore_ascii_case(tool));
-                        let mut captured = at.is_none();
-                        if ui.checkbox(&mut captured, tool).changed() {
-                            match at {
-                                Some(i) => {
-                                    f.by_tool.dropped.remove(i);
-                                }
-                                None => f.by_tool.dropped.push(tool.to_string()),
-                            }
+fn capture_filter_body(ui: &mut Ui, f: &mut crate::logger::CaptureFilter) {
+    ui.set_min_width(300.0);
+    ui.checkbox(&mut f.capture_enabled, "Apply the capture filter");
+    ui.add_enabled_ui(f.capture_enabled, |ui| {
+        ui.separator();
+        ui.label(RichText::new("By request type").strong());
+        let t = &mut f.by_request_type;
+        ui.checkbox(
+            &mut t.capture_only_in_scope_items,
+            "Capture only in-scope items",
+        );
+        ui.checkbox(
+            &mut t.capture_only_parameterized_requests,
+            "Capture only parameterized requests",
+        );
+        ui.checkbox(
+            &mut t.discard_items_without_responses,
+            "Discard items without responses",
+        );
+        ui.separator();
+        ui.label(RichText::new("By MIME type").strong());
+        let m = &mut f.by_mime_type;
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut m.capture_html, "HTML");
+            ui.checkbox(&mut m.capture_script, "Script");
+            ui.checkbox(&mut m.capture_xml, "XML");
+            ui.checkbox(&mut m.capture_css, "CSS");
+            ui.checkbox(&mut m.capture_other_text, "Other text");
+            ui.checkbox(&mut m.capture_images, "Images");
+            ui.checkbox(&mut m.capture_flash, "Flash");
+            ui.checkbox(&mut m.capture_other_binary, "Other binary");
+        });
+        ui.separator();
+        ui.label(RichText::new("By status code").strong());
+        let s = &mut f.by_status_code;
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut s.capture_2xx, "2xx");
+            ui.checkbox(&mut s.capture_3xx, "3xx");
+            ui.checkbox(&mut s.capture_4xx, "4xx");
+            ui.checkbox(&mut s.capture_5xx, "5xx");
+        });
+        ui.separator();
+        ui.label(RichText::new("By tool").strong());
+        ui.horizontal_wrapped(|ui| {
+            for tool in [
+                "Proxy",
+                "Repeater",
+                "Intruder",
+                "Scanner",
+                "Sequencer",
+                "Target",
+                "Session",
+                "Extensions",
+            ] {
+                let at = f
+                    .by_tool
+                    .dropped
+                    .iter()
+                    .position(|t| t.trim().eq_ignore_ascii_case(tool));
+                let mut captured = at.is_none();
+                if ui.checkbox(&mut captured, tool).changed() {
+                    match at {
+                        Some(i) => {
+                            f.by_tool.dropped.remove(i);
                         }
+                        None => f.by_tool.dropped.push(tool.to_string()),
                     }
-                });
-                ui.separator();
-                ui.label(RichText::new("By search term").strong());
-                let q = &mut f.by_search;
-                ui.add(
-                    egui::TextEdit::singleline(&mut q.term)
-                        .hint_text("Capture only items containing")
-                        .desired_width(280.0),
-                );
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut q.regex, "Regex");
-                    ui.checkbox(&mut q.case_sensitive, "Case sensitive");
-                    ui.checkbox(&mut q.negative_search, "Negative search");
-                });
-            });
-            ui.separator();
-            if ui.button("Restore defaults").clicked() {
-                *f = crate::logger::CaptureFilter::default();
+                }
             }
         });
+        ui.separator();
+        ui.label(RichText::new("By search term").strong());
+        let q = &mut f.by_search;
+        ui.add(
+            egui::TextEdit::singleline(&mut q.term)
+                .hint_text("Capture only items containing")
+                .desired_width(280.0),
+        );
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut q.regex, "Regex");
+            ui.checkbox(&mut q.case_sensitive, "Case sensitive");
+            ui.checkbox(&mut q.negative_search, "Negative search");
+        });
+    });
+    ui.separator();
+    if ui.button("Restore defaults").clicked() {
+        *f = crate::logger::CaptureFilter::default();
+    }
 }
 
-/// The Logger, or with `task` a scan task's own Logger on the Dashboard:
-/// only the rows that task's Scanner sent, as Burp scopes it.
-pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
-    // Burp's Logger (live 52685): a capture-filter bar with the "Logging on"
-    // switch, then the log table and the message panes.
-    ui.horizontal(|ui| {
-        let w = (ui.available_width() - 760.0).max(120.0);
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 20.0), egui::Sense::hover());
-        ui.painter().rect(
-            rect,
-            2.0,
-            theme::header_bg(),
-            egui::Stroke::new(1.0, theme::line()),
-            egui::StrokeKind::Outside,
-        );
-        ui.painter().with_clip_rect(rect.shrink(2.0)).text(
-            egui::pos2(rect.left() + 8.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            format!(
-                "{}  Capture filter: {}",
-                theme::icon::FUNNEL,
-                app.log.logger.capture_filter_text()
-            ),
-            egui::FontId::proportional(12.5),
-            theme::ink_dim(),
-        );
-        ui.add_space(8.0);
-        ui.add(
-            egui::TextEdit::singleline(&mut app.log.filter.text)
-                .hint_text("Search")
-                .desired_width(180.0),
-        );
-        ui.add_space(6.0);
-        // View filters the engine already has (#270): tool, status class, MIME.
-        let mut tools: Vec<String> = app
-            .log
-            .logger
-            .filter(&crate::logger::LogQuery::default())
-            .into_iter()
-            .map(|e| e.tool.clone())
-            .collect();
-        tools.sort();
-        tools.dedup();
-        egui::ComboBox::from_id_salt("log_tool")
-            .width(90.0)
-            .selected_text(
-                app.log
-                    .filter
-                    .tool
-                    .clone()
-                    .unwrap_or_else(|| "All tools".into()),
-            )
-            .show_ui(ui, |ui| {
+/// The Logger filter strip's words for the view filter: what the table is
+/// narrowed to, or that it shows everything.
+pub(crate) fn logger_view_summary(q: &crate::logger::LogQuery) -> String {
+    let mut parts = Vec::new();
+    if let Some(tool) = &q.tool {
+        parts.push(format!("showing only {tool}"));
+    }
+    if let Some(class) = q.status_class {
+        parts.push(format!("status {class}xx"));
+    }
+    if !q.mime.trim().is_empty() {
+        parts.push(format!("MIME type containing \"{}\"", q.mime.trim()));
+    }
+    if parts.is_empty() {
+        "Showing all items".into()
+    } else {
+        let mut text = parts.join("; ");
+        if let Some(first) = text.get_mut(0..1) {
+            first.make_ascii_uppercase();
+        }
+        text
+    }
+}
+
+/// What the Logger's filter strip opens: the view filter (which captured
+/// rows the table shows) beside the capture filter.
+fn logger_filter_popup(app: &mut App, ui: &mut Ui) {
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            ui.set_min_width(240.0);
+            ui.label(RichText::new("View filter").strong());
+            ui.label(
+                RichText::new("Which captured rows the table shows.")
+                    .size(12.0)
+                    .color(theme::ink_dim()),
+            );
+            ui.add_space(4.0);
+            ui.label("Tool");
+            let mut tools: Vec<String> = app
+                .log
+                .logger
+                .filter(&crate::logger::LogQuery::default())
+                .into_iter()
+                .map(|e| e.tool.clone())
+                .collect();
+            tools.sort();
+            tools.dedup();
+            ui.horizontal_wrapped(|ui| {
+                ui.set_max_width(240.0);
                 ui.selectable_value(&mut app.log.filter.tool, None, "All tools");
                 for t in tools {
                     ui.selectable_value(&mut app.log.filter.tool, Some(t.clone()), t);
                 }
             });
-        egui::ComboBox::from_id_salt("log_status")
-            .width(70.0)
-            .selected_text(
-                app.log
-                    .filter
-                    .status_class
-                    .map_or("Any status".to_string(), |c| format!("{c}xx")),
-            )
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut app.log.filter.status_class, None, "Any status");
+            ui.add_space(4.0);
+            ui.label("Status code");
+            ui.horizontal_wrapped(|ui| {
+                ui.set_max_width(240.0);
+                ui.selectable_value(&mut app.log.filter.status_class, None, "Any");
                 for c in 1..=5u8 {
                     ui.selectable_value(
                         &mut app.log.filter.status_class,
@@ -959,24 +963,82 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                     );
                 }
             });
+            ui.add_space(4.0);
+            ui.label("MIME type contains");
+            ui.add(
+                egui::TextEdit::singleline(&mut app.log.filter.mime)
+                    .hint_text("for example json")
+                    .desired_width(160.0),
+            );
+            ui.add_space(6.0);
+            if ui.button("Show all").clicked() {
+                app.log.filter.tool = None;
+                app.log.filter.status_class = None;
+                app.log.filter.mime.clear();
+            }
+        });
+        ui.separator();
+        ui.vertical(|ui| {
+            ui.label(RichText::new("Capture filter").strong());
+            ui.label(
+                RichText::new("Which exchanges become rows, from now on.")
+                    .size(12.0)
+                    .color(theme::ink_dim()),
+            );
+            ui.add_space(4.0);
+            capture_filter_body(ui, &mut app.log.logger.capture);
+        });
+    });
+}
+
+/// The Logger, or with `task` a scan task's own Logger on the Dashboard:
+/// only the rows that task's Scanner sent, as Burp scopes it.
+pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
+    // Burp's Logger (live 52685): a capture-filter bar with the "Logging on"
+    // switch, then the log table and the message panes.
+    ui.horizontal_wrapped(|ui| {
+        // One strip for both filters, the pattern HTTP history and the
+        // site map use (#1705): the summary, and a click opens the settings.
+        let w = (ui.available_width() - 420.0).max(120.0);
+        let label = format!(
+            "\u{25BD}  Filter settings: {} | Capture: {}",
+            logger_view_summary(&app.log.filter),
+            app.log.logger.capture_filter_text()
+        );
+        let strip = crate::history_filter::filter_strip(
+            ui,
+            w,
+            &label,
+            "Change what the Logger shows and what it captures",
+        );
+        egui::Popup::menu(&strip)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| logger_filter_popup(app, ui));
+        ui.add_space(8.0);
         ui.add(
-            egui::TextEdit::singleline(&mut app.log.filter.mime)
-                .hint_text("MIME")
-                .desired_width(70.0),
+            egui::TextEdit::singleline(&mut app.log.filter.text)
+                .hint_text("Search")
+                .desired_width(180.0),
         );
         ui.add_space(6.0);
-        capture_filter_menu(ui, &mut app.log.logger.capture);
         ui.add(crate::history_filter::toggle(&mut app.log.on));
         ui.label(
             RichText::new("Logging on")
                 .size(12.5)
                 .color(theme::ink_dim()),
         );
+        let clear_log_id = egui::Id::unique("confirm_clear_log");
         if ui
             .add(egui::Button::new(RichText::new(theme::icon::TRASH).size(14.0)).frame(false))
             .on_hover_text("Clear log")
             .clicked()
         {
+            crate::confirm::open(ui.ctx(), clear_log_id);
+        }
+        let logged = app.log.logger.len();
+        if crate::confirm::show(ui.ctx(), clear_log_id, || {
+            crate::confirm::Confirm::remove("Clear log", logged, "log entry", "log entries")
+        }) {
             app.log.logger.clear();
             app.log.sel = None;
         }
@@ -987,9 +1049,7 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
             ))
             .ui(ui, |ui| {
                 if app.eng.log_export_path.is_empty() {
-                    app.eng.log_export_path = std::env::current_dir()
-                        .map(|d| d.join("webprobe-logger.csv").display().to_string())
-                        .unwrap_or_else(|_| "webprobe-logger.csv".into());
+                    app.eng.log_export_path = crate::save_dir::default_path("webprobe-logger.csv");
                 }
                 ui.label("Save to");
                 crate::file_chooser::path_field(
@@ -1017,14 +1077,17 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                         .collect();
                     let csv = crate::logger::to_csv(&rows, history_time);
                     match std::fs::write(&app.eng.log_export_path, csv) {
-                        Ok(()) => feedback::toast(
-                            feedback::Level::Success,
-                            format!(
-                                "Exported {} row(s) to {}",
-                                rows.len(),
-                                app.eng.log_export_path
-                            ),
-                        ),
+                        Ok(()) => {
+                            crate::save_dir::remember(&app.eng.log_export_path);
+                            feedback::toast(
+                                feedback::Level::Success,
+                                webprobe_core::util::plurals(format!(
+                                    "Exported {} row(s) to {}",
+                                    rows.len(),
+                                    crate::save_dir::full_path(&app.eng.log_export_path)
+                                )),
+                            );
+                        }
                         Err(e) => {
                             feedback::toast(feedback::Level::Error, format!("Export failed: {e}"))
                         }
@@ -1097,7 +1160,7 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                 5 => e.path.clone(),
                 6 => e.status.clone(),
                 7 => format!("{:020}", e.resp_len),
-                8 => e.mime.clone(),
+                8 => logger_mime_label(&e.mime),
                 _ => e.note.clone(),
             });
             let rows = std::sync::Arc::new(rows);
@@ -1203,7 +1266,7 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                                     (5, e.path.clone(), ink),
                                     (6, e.status.clone(), ink),
                                     (7, e.resp_len.to_string(), ink),
-                                    (8, e.mime.clone(), ink),
+                                    (8, logger_mime_label(&e.mime), ink),
                                     (
                                         9,
                                         if team_rows.is_active() {
@@ -1365,6 +1428,8 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                     None => (None, None, None),
                 };
                 let resp = logger_response(&hist_resp, &tool_resp);
+                // #1693: a stored history body is known without reading it.
+                app.log.resp_pane.stable = hist_resp.as_ref().and_then(|b| b.stored_identity());
                 if row.as_ref().is_some_and(|r| r.truncated) {
                     // #1206: the stored message was cut at the capture cap.
                     ui.label(
@@ -1653,9 +1718,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                         egui::menu::MenuButton::new("Export").config(egui::menu::MenuConfig::new().close_behavior(crate::file_chooser::close_behavior(ui.ctx(), &["organizer_export"]))).ui(ui, |ui| {
                             let path_id = egui::Id::unique("org_export_path");
                             let mut path = ui.data_mut(|d| d.get_temp::<String>(path_id)).unwrap_or_else(|| {
-                                std::env::current_dir()
-                                    .map(|d| d.join("webprobe-organizer.csv").display().to_string())
-                                    .unwrap_or_else(|_| "webprobe-organizer.csv".into())
+                                crate::save_dir::default_path("webprobe-organizer.csv")
                             });
                             ui.label("Save to");
                             crate::file_chooser::path_field(ui, "organizer_export", &mut path, "webprobe-organizer.csv", 350.0, crate::file_chooser::Mode::Save);
@@ -1675,7 +1738,10 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                     .collect();
                                 let csv = crate::organizer::to_csv(&shown, history_time);
                                 match std::fs::write(&path, csv) {
-                                    Ok(()) => feedback::toast(feedback::Level::Success, format!("Exported {} to {path}", crate::feedback::items(shown.len()))),
+                                    Ok(()) => {
+                                        crate::save_dir::remember(&path);
+                                        feedback::toast(feedback::Level::Success, webprobe_core::util::plurals(format!("Exported {} item(s) to {}", shown.len(), crate::save_dir::full_path(&path))));
+                                    }
                                     Err(e) => feedback::toast(feedback::Level::Error, format!("Export failed: {e}")),
                                 }
                                 ui.close();
@@ -1912,9 +1978,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                             .ui(ui, |ui| {
                                                 let pid = egui::Id::unique("organizer_item_export_path");
                                                 let mut path: String = ui.data_mut(|d| d.get_temp(pid)).unwrap_or_else(|| {
-                                                    std::env::current_dir()
-                                                        .map(|d| d.join("webprobe-organizer-item.csv").display().to_string())
-                                                        .unwrap_or_else(|_| "webprobe-organizer-item.csv".into())
+                                                    crate::save_dir::default_path("webprobe-organizer-item.csv")
                                                 });
                                                 ui.label("Save to");
                                                 crate::file_chooser::path_field(ui, "organizer_item_export", &mut path, "webprobe-organizer-item.csv", 320.0, crate::file_chooser::Mode::Save);
@@ -2132,12 +2196,10 @@ fn organizer_modals(app: &mut App, ctx: &egui::Context) {
         let mut open = true;
         let mut cancel = false;
         let mut done = false;
-        egui::Window::new("Rename collection")
+        let (_, enter) = crate::dialog::window("Rename collection")
             .default_pos(crate::theme::window_pos(ctx))
-            .open(&mut open)
-            .collapsible(false)
             .resizable(false)
-            .show(ctx, |ui| {
+            .show_dialog_enter(ctx, &mut open, |ui| {
                 ui.label(
                     RichText::new("Enter the new collection name.")
                         .size(12.5)
@@ -2169,42 +2231,30 @@ fn organizer_modals(app: &mut App, ctx: &egui::Context) {
                     done = true;
                 }
             });
+        // Enter with the keyboard outside the name field: Rename, the
+        // default button.
+        if enter && open && !cancel && !done {
+            let buf = app.org.rename_buf.clone();
+            app.shared.organizer().lock().rename_collection(id, &buf);
+            done = true;
+        }
         if !open || cancel || done {
             app.org.rename_modal = None;
         }
     }
     if let Some(id) = app.org.delete_modal {
-        let mut open = true;
-        let mut cancel = false;
-        let mut done = false;
-        egui::Window::new("Delete collection")
-            .default_pos(crate::theme::window_pos(ctx))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.label(
-                    RichText::new("Are you sure you want to delete this collection?")
-                        .size(12.5)
-                        .color(theme::ink()),
-                );
-                ui.label(
-                    RichText::new("Its items move to the Inbox.")
-                        .size(12.5)
-                        .color(theme::ink_dim()),
-                );
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Delete").clicked() {
-                            done = true;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            cancel = true;
-                        }
-                    });
-                });
-            });
+        // The shared confirmation dialog (#1700): Enter deletes, Escape
+        // cancels.
+        let answer = crate::confirm::dialog(
+            ctx,
+            &crate::confirm::Confirm {
+                title: "Delete collection".into(),
+                question: "Are you sure you want to delete this collection?".into(),
+                detail: "Its items move to the Inbox.".into(),
+                action: "Delete".into(),
+            },
+        );
+        let done = answer == Some(true);
         if done {
             // The collection goes; its items move to the Inbox (D-CEO-02),
             // they are not deleted.
@@ -2214,7 +2264,7 @@ fn organizer_modals(app: &mut App, ctx: &egui::Context) {
                 app.org.sel = None;
             }
         }
-        if !open || cancel || done {
+        if answer.is_some() {
             app.org.delete_modal = None;
         }
     }
@@ -2252,12 +2302,10 @@ fn organizer_modals(app: &mut App, ctx: &egui::Context) {
             return;
         };
         let mut open = true;
-        egui::Window::new("Share collection")
+        crate::dialog::window("Share collection")
             .default_pos(crate::theme::window_pos(ctx))
-            .open(&mut open)
-            .collapsible(false)
             .default_size(egui::vec2(420.0, 320.0))
-            .show(ctx, |ui| {
+            .show_dialog(ctx, &mut open, |ui| {
                 ui.label(
                     RichText::new(SHARE_COLLECTION_NOTE)
                         .size(12.5)
@@ -2520,4 +2568,20 @@ mod organizer_column_tests {
         };
         assert!(k(9) < k(10));
     }
+}
+
+/// The Logger's MIME type cell (#1704): the short label HTTP history shows
+/// (JSON, HTML, script) for a Content-Type it knows, else the media type
+/// without its parameters. The filter still matches the full header value.
+pub(crate) fn logger_mime_label(content_type: &str) -> String {
+    let label = webprobe_core::mime::burp_mime(content_type, b"");
+    if !label.is_empty() {
+        return label.to_string();
+    }
+    content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_string()
 }

@@ -117,6 +117,15 @@ pub(crate) fn open_conn(
     if !https {
         return Ok(UpstreamConn::Plain(tcp));
     }
+    if net::legacy_tls::wanted(shared, host) {
+        // #1709: a host listed as speaking only old TLS has no HTTP/2.
+        if http2 {
+            return Err(ConnectError::NoHttp2);
+        }
+        let server = net::effective_server_name_with(host, sni);
+        return net::legacy_tls::connect(shared, tcp, host, &server)
+            .map_err(|e| ConnectError::Handshake(e.to_string()));
+    }
     let mut cfg = (*net::tls_client_config_base(shared, host)).clone();
     cfg.alpn_protocols = vec![if http2 {
         b"h2".to_vec()
@@ -212,4 +221,41 @@ pub fn hooked(shared: &Shared, item: &GroupItem) -> Result<(Vec<u8>, Option<Vec<
     let req = net::session_request(shared, &ctx, item.port, item.https, req)?;
     let hooked = (req.as_ref() != item.request.as_slice()).then(|| req.to_vec());
     Ok((req.into_owned(), hooked))
+}
+
+#[cfg(all(test, feature = "legacy-tls"))]
+mod legacy_tls_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    /// #1709: a send-in-parallel group reaches a listed legacy TLS host
+    /// over HTTP/1.1, and is told there is no HTTP/2 there.
+    #[test]
+    fn a_group_connection_to_a_legacy_host_uses_the_legacy_connector() {
+        let (port, versions) = net::legacy_tls::tls10_only_server(3);
+        let shared = Shared::in_memory();
+        assert!(matches!(
+            open_conn(&shared, "localhost", port, true, false, None),
+            Err(ConnectError::Handshake(_))
+        ));
+        net::set_tls_negotiation(
+            &shared,
+            webprobe_support::tls::TlsNegotiation {
+                legacy_tls_hosts: vec!["localhost".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            open_conn(&shared, "localhost", port, true, true, None),
+            Err(ConnectError::NoHttp2)
+        ));
+        let mut conn = open_conn(&shared, "localhost", port, true, false, None).unwrap();
+        conn.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut resp = Vec::new();
+        let _ = conn.read_to_end(&mut resp);
+        assert!(resp.ends_with(b"ok"), "{}", String::from_utf8_lossy(&resp));
+        assert_eq!(versions.lock().last().map(String::as_str), Some("TLSv1"));
+    }
 }

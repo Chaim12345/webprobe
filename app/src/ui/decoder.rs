@@ -11,6 +11,7 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
     let stages = 1 + app.decoder.chain.len();
     let mut apply: Option<(usize, Op)> = None;
     let mut clear: Option<usize> = None;
+    // #1674: a stage was typed in this frame.
     let mut edited = false;
     egui::ScrollArea::vertical().id_salt("decoder_stages").auto_shrink([false, false]).show(ui, |ui| {
         for k in 0..stages {
@@ -26,18 +27,18 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
                     if hex {
                         let buf = app.decoder.hex_edit.entry(k).or_insert_with(|| hex_pairs(bytes));
                         if ui.add(egui::TextEdit::multiline(buf).font(egui::TextStyle::Monospace).desired_rows(6).desired_width(w - 8.0).frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))).changed()
-                            && let Some(parsed) = parse_hex_pairs(buf)
                         {
-                            *bytes = parsed;
-                            // The error was about the old bytes (#1674).
                             edited = true;
+                            if let Some(parsed) = parse_hex_pairs(buf) {
+                                *bytes = parsed;
+                            }
                         }
                     } else {
                         app.decoder.hex_edit.remove(&k);
                         let mut text = String::from_utf8_lossy(bytes).into_owned();
                         if ui.add(egui::TextEdit::multiline(&mut text).font(egui::TextStyle::Monospace).desired_rows(6).desired_width(w - 8.0).frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))).changed() {
-                            *bytes = text.into_bytes();
                             edited = true;
+                            *bytes = text.into_bytes();
                         }
                     }
                 });
@@ -81,13 +82,19 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
         }
     });
     if edited {
-        app.decoder.error.clear();
+        input_edited(&mut app.decoder);
     }
     if let Some(k) = clear {
         clear_stage(&mut app.decoder, k);
     } else if let Some((k, op)) = apply {
         push_stage(&mut app.decoder, k, op);
     }
+}
+
+/// A stage's text was edited: the message of the last failed transform was
+/// about what the stage held before, so it goes (#1674).
+pub(crate) fn input_edited(state: &mut crate::tool_state::DecoderState) {
+    state.error.clear();
 }
 
 /// Drop a decoder stage. Stage 0 clears the input and the whole chain.
@@ -212,6 +219,9 @@ mod tests {
         assert!(state.chain.is_empty(), "hello is not base64");
         assert!(!state.error.is_empty());
         assert_eq!(state.input, b"hello");
+        // #1674: the message was about the old input; an edit removes it.
+        input_edited(&mut state);
+        assert!(state.error.is_empty());
     }
 
     /// #958 acceptance: Base64 "oA==" decodes to the byte a0 (shown as

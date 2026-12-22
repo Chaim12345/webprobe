@@ -51,10 +51,10 @@ fn scan_takes_include_and_exclude_url_lists() {
     );
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
-        err.contains("added 2 include rule(s), 0 already there, 1 line(s) not URLs"),
+        err.contains("added 2 include rules, 0 already there, 1 line not URLs"),
         "{err}"
     );
-    assert!(err.contains("added 1 exclude rule(s)"), "{err}");
+    assert!(err.contains("added 1 exclude rule,"), "{err}");
     assert!(err.contains("advanced scope control is on"), "{err}");
     let _ = std::fs::remove_dir_all(&data);
 }

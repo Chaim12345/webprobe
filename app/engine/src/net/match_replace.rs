@@ -67,7 +67,9 @@ pub fn append_cookie(raw: &[u8], name: &str, value: &str) -> Vec<u8> {
 }
 
 pub fn latest_cookie(shared: &Shared, name: &str) -> Option<String> {
-    let history = shared.history.snapshot();
+    // Proxied rows only: a cookie a Scanner request was answered with is
+    // not the browser's session (#1666).
+    let history = shared.history.proxied_snapshot();
     for entry in history.iter().rev() {
         let Some(resp) = &entry.resp_raw else {
             continue;
@@ -207,6 +209,10 @@ pub struct IncomingRequestEdits {
     /// the "show in browser" links) itself; such a request goes on like
     /// any other.
     pub disable_web_interface: bool,
+    /// WebProbe's own switch (#1666, on): requests the Scanner and its
+    /// crawl send are also listed in HTTP history, each with its source.
+    /// Absent from a project saved before it existed, which loads as on.
+    pub tool_requests_in_history: bool,
 }
 
 /// Where the head of an edited message ends: the offset of its blank
@@ -463,6 +469,7 @@ impl Default for IncomingRequestEdits {
             update_request_length: true,
             update_response_length: true,
             disable_web_interface: false,
+            tool_requests_in_history: true,
         }
     }
 }

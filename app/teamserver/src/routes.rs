@@ -133,7 +133,9 @@ fn upload(request: &IncomingRequest, state: &ServerState, account: &str) -> Resp
             return Response::json_error(400, &format!("body is not a project document: {e}"));
         }
     };
-    // Serializes the meta/audit write against concurrent imports.
+    // Serializes the meta/audit write against concurrent imports. The
+    // store also takes the project's file lock around every audit append,
+    // which is what orders this process against `webprobe-server member`.
     let _guard = state.projects.lock();
     match store::create_project(&state.data_dir, account, data) {
         Ok((project_id, summary)) => Response::json(

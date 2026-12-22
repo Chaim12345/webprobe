@@ -533,6 +533,9 @@ pub struct UiPrefs {
     pub toasts: Toasts,
     pub editor: Editor,
     pub tables: Tables,
+    /// The folder a save or export last went to (#1702): where the next
+    /// one starts. Absolute; see `save_dir`.
+    pub last_save_dir: Option<String>,
 }
 
 impl Default for UiPrefs {
@@ -561,6 +564,7 @@ impl Default for UiPrefs {
             toasts: Toasts::default(),
             editor: Editor::default(),
             tables: Tables::default(),
+            last_save_dir: None,
         }
     }
 }
@@ -714,6 +718,9 @@ fn sanitized(mut p: UiPrefs) -> UiPrefs {
         .retain(|s| STATUS_ITEMS.contains(&s.as_str()));
     p.hidden_status.sort();
     p.hidden_status.dedup();
+    p.last_save_dir = p
+        .last_save_dir
+        .filter(|d| std::path::Path::new(d).is_absolute());
     p
 }
 
@@ -752,6 +759,19 @@ pub fn save() -> std::io::Result<()> {
     }
     let text = serde_json::to_string_pretty(&get()).unwrap_or_default();
     std::fs::write(path, text)
+}
+
+/// Record the folder a save last went to and save the file. Only this
+/// field is touched, under the lock, so a save finishing on a worker
+/// thread does not put back an older copy of the other settings.
+pub fn set_last_save_dir(dir: String) {
+    slot()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .last_save_dir = Some(dir);
+    if let Err(e) = save() {
+        tracing::warn!(error = %e, "could not save the last used folder");
+    }
 }
 
 /// Apply `change` to the current customizations and save them.
@@ -911,6 +931,7 @@ mod tests {
                 time_format: TimeFormat::Iso,
                 ..Default::default()
             },
+            last_save_dir: Some("/home/u/exports".into()),
         };
         let json = serde_json::to_string(&p).expect("json");
         assert!(json.contains("\"#2288EE\""), "{json}");

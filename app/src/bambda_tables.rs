@@ -500,10 +500,10 @@ fn summary(ui: &mut Ui, apply: &TableApply, current: Stamp) {
         if !line.is_empty() {
             line.push_str("   ");
         }
-        line.push_str(&format!(
+        line.push_str(&webprobe_core::util::plurals(format!(
             "{noun} \"{}\": {} row(s) evaluated",
             applied.label, applied.rows
-        ));
+        )));
         if applied.kind == Kind::Filter {
             line.push_str(&format!(", {} hidden", applied.hidden()));
         }
@@ -511,7 +511,10 @@ fn summary(ui: &mut Ui, apply: &TableApply, current: Stamp) {
             line.push_str(&format!(", {} oversized skipped", applied.skipped));
         }
         if applied.row_errors > 0 {
-            line.push_str(&format!(", {} row error(s)", applied.row_errors));
+            line.push_str(&webprobe_core::util::plurals(format!(
+                ", {} row error(s)",
+                applied.row_errors
+            )));
         }
     }
     if !line.is_empty() {
@@ -529,9 +532,9 @@ fn summary(ui: &mut Ui, apply: &TableApply, current: Stamp) {
         if applied.stamp != current {
             let newer = current.rows.saturating_sub(applied.stamp.rows);
             ui.label(
-                RichText::new(format!(
+                RichText::new(webprobe_core::util::plurals(format!(
                     "{newer} row(s) changed since this run; Apply again to include them",
-                ))
+                )))
                 .size(12.0)
                 .color(crate::theme::ink_hint()),
             );

@@ -3,6 +3,7 @@ pub use crate::nav::SettingsPane;
 // promoted to pub(crate) where siblings across the split need access.
 
 use super::*;
+use crate::dialog::WindowExt as _;
 
 pub(crate) fn settings_window(app: &mut App, ctx: &egui::Context) {
     // Report, Find results, Discover content and crash-recovery windows
@@ -186,11 +187,11 @@ pub(crate) fn event_log_window(app: &mut App, ctx: &egui::Context) {
         return;
     }
     let mut open = true;
-    egui::Window::new("Event log")
+    // A log kept open beside the work: a floating panel.
+    crate::dialog::panel("Event log")
         .default_pos(crate::theme::window_pos(ctx))
-        .open(&mut open)
         .default_size(egui::vec2(820.0, 380.0))
-        .show(ctx, |ui| {
+        .show_panel(ctx, &mut open, |ui| {
             let events = crate::net::event_log_rows(&app.shared);
             event_log_table(ui, "event_log", events, &mut app.shell.event_log);
         });
@@ -205,11 +206,11 @@ pub(crate) fn search_window(app: &mut App, ctx: &egui::Context) {
         return;
     }
     let mut open = true;
-    egui::Window::new("Search")
+    // A tool window kept open beside the work: a floating panel.
+    crate::dialog::panel("Search")
         .default_pos(crate::theme::window_pos(ctx))
-        .open(&mut open)
         .default_size(egui::vec2(820.0, 520.0))
-        .show(ctx, |ui| crate::tools::search(app, ui));
+        .show_panel(ctx, &mut open, |ui| search_view(app, ui));
     if !open {
         app.search.open = false;
     }

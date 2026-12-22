@@ -22,6 +22,10 @@ keychain = ["dep:keyring"]
 agent = []
 # F-26 (#1317): team-server item identity at capture.
 f26 = ["webprobe-support/f26"]
+# #1709: a second upstream TLS connector (vendored OpenSSL) for servers
+# that speak only TLS 1.0/1.1 or old cipher suites. Off by default; used
+# only for the hosts the user lists.
+legacy-tls = ["dep:openssl"]
 
 [dependencies]
 webprobe-bambda = { path = "../bambda" }
@@ -56,6 +60,7 @@ rand.workspace = true
 rusqlite.workspace = true
 regex.workspace = true
 rustls.workspace = true
+openssl = { version = "0.10", features = ["vendored"], optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror = "2"

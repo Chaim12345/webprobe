@@ -59,12 +59,30 @@ pub struct Toast {
     pub text: String,
     pub level: Level,
     pub created: Instant,
+    /// The one button of a toast that offers something ("Undo").
+    action: Option<ToastAction>,
+}
+
+/// How long a toast with an action stays at least: its button is the only
+/// way to the action, so it outlasts a short notification time.
+pub const ACTION_TTL: Duration = Duration::from_secs(10);
+
+/// A toast's action button and what its owner gets back when it is pressed.
+struct ToastAction {
+    label: String,
+    /// Names the owner: [`Toasts::take_action`] asks by this key.
+    key: &'static str,
+    /// Whatever the owner needs to act (the rows an Undo puts back). Dropped
+    /// with the toast when nobody presses the button.
+    payload: Box<dyn std::any::Any>,
 }
 
 /// Owned toast list; lives on the app.
 #[derive(Default)]
 pub struct Toasts {
     items: Vec<Toast>,
+    /// Actions whose button was pressed, until their owner takes them.
+    pressed: Vec<(&'static str, Box<dyn std::any::Any>)>,
 }
 
 impl Toasts {
@@ -77,10 +95,36 @@ impl Toasts {
         if level != Level::Error && !crate::ui_prefs::with(|p| p.toasts.enabled) {
             return;
         }
+        self.push_toast(level, text.into(), None);
+    }
+
+    /// A toast with one action button (`label`, e.g. "Undo"). Pressing it
+    /// closes the toast and hands `payload` to whoever calls
+    /// [`Self::take_action`] with the same `key`; a toast that expires or is
+    /// dismissed drops its payload. Shown even with notifications off: the
+    /// button is the only way to the action.
+    pub fn push_action<T: 'static>(
+        &mut self,
+        level: Level,
+        text: impl Into<String>,
+        label: impl Into<String>,
+        key: &'static str,
+        payload: T,
+    ) {
+        let action = ToastAction {
+            label: label.into(),
+            key,
+            payload: Box::new(payload),
+        };
+        self.push_toast(level, text.into(), Some(action));
+    }
+
+    fn push_toast(&mut self, level: Level, text: String, action: Option<ToastAction>) {
         self.items.push(Toast {
-            text: text.into(),
+            text,
             level,
             created: Instant::now(),
+            action,
         });
         let max = toast_max();
         while self.items.len() > max {
@@ -88,10 +132,48 @@ impl Toasts {
         }
     }
 
+    /// The payload of a pressed action button pushed with `key` (oldest
+    /// first), once. `None` while no such button was pressed.
+    pub fn take_action<T: 'static>(&mut self, key: &'static str) -> Option<T> {
+        let i = self
+            .pressed
+            .iter()
+            .position(|(k, payload)| *k == key && payload.is::<T>())?;
+        let (_, payload) = self.pressed.remove(i);
+        payload.downcast::<T>().ok().map(|b| *b)
+    }
+
+    /// Press the action button of the newest toast pushed with `key`, as a
+    /// click on it does. False when there is none.
+    pub fn press_action(&mut self, key: &'static str) -> bool {
+        let Some(i) = self
+            .items
+            .iter()
+            .rposition(|t| t.action.as_ref().is_some_and(|a| a.key == key))
+        else {
+            return false;
+        };
+        self.press(i);
+        true
+    }
+
+    fn press(&mut self, i: usize) {
+        if let Some(a) = self.items.remove(i).action {
+            self.pressed.push((a.key, a.payload));
+        }
+    }
+
     /// Drop expired toasts. Called once per frame.
     pub fn tick(&mut self, now: Instant) {
         let ttl = toast_ttl();
-        self.items.retain(|t| now.duration_since(t.created) < ttl);
+        self.items.retain(|t| {
+            let ttl = if t.action.is_some() {
+                ttl.max(ACTION_TTL)
+            } else {
+                ttl
+            };
+            now.duration_since(t.created) < ttl
+        });
     }
 
     pub fn len(&self) -> usize {
@@ -107,6 +189,7 @@ impl Toasts {
             return;
         }
         let mut dismiss = None;
+        let mut press = None;
         // The corner the user chose (Settings > Appearance).
         let (align, offset) = match crate::ui_prefs::with(|p| p.toasts.corner) {
             crate::ui_prefs::Corner::TopLeft => (egui::Align2::LEFT_TOP, egui::vec2(16.0, 84.0)),
@@ -133,6 +216,11 @@ impl Toasts {
                                         .size(12.0)
                                         .color(level_colour(t.level)),
                                 );
+                                if let Some(a) = &t.action
+                                    && ui.small_button(a.label.as_str()).clicked()
+                                {
+                                    press = Some(i);
+                                }
                                 if ui.small_button("\u{00D7}").clicked() {
                                     dismiss = Some(i);
                                 }
@@ -140,7 +228,9 @@ impl Toasts {
                         });
                 }
             });
-        if let Some(i) = dismiss {
+        if let Some(i) = press {
+            self.press(i);
+        } else if let Some(i) = dismiss {
             self.items.remove(i);
         }
     }
@@ -154,6 +244,23 @@ pub fn drain(toasts: &mut Toasts) -> usize {
         toasts.push(level, text);
     }
     n
+}
+
+/// A byte count for people: "512 bytes", "4.2 KB", "3.1 MB", "1.5 GB".
+pub fn byte_size(bytes: usize) -> String {
+    const KB: f64 = 1024.0;
+    let b = bytes as f64;
+    if bytes == 1 {
+        "1 byte".to_string()
+    } else if b < KB {
+        format!("{bytes} bytes")
+    } else if b < KB * KB {
+        format!("{:.1} KB", b / KB)
+    } else if b < KB * KB * KB {
+        format!("{:.1} MB", b / (KB * KB))
+    } else {
+        format!("{:.1} GB", b / (KB * KB * KB))
+    }
 }
 
 /// A progress row: bar, "done/total" label and an optional cancel button.
@@ -210,6 +317,43 @@ mod tests {
         assert_eq!(t.len(), 2);
         t.tick(Instant::now() + TOAST_TTL + Duration::from_millis(1));
         assert!(t.is_empty());
+    }
+
+    #[test]
+    fn a_pressed_action_hands_its_payload_to_its_owner_once() {
+        let mut t = Toasts::new();
+        t.push_action(
+            Level::Success,
+            "Deleted 2 items",
+            "Undo",
+            "undo_a",
+            vec![1u64, 2],
+        );
+        t.push_action(Level::Success, "Other", "Undo", "undo_b", 7u8);
+        assert_eq!(t.len(), 2);
+        // Nothing to take until the button is pressed.
+        assert_eq!(t.take_action::<Vec<u64>>("undo_a"), None);
+        assert!(t.press_action("undo_a"));
+        assert_eq!(t.len(), 1, "the pressed toast closes");
+        // Only the owner's key and type get it, and only once.
+        assert_eq!(t.take_action::<u8>("undo_b"), None);
+        assert_eq!(t.take_action::<Vec<u64>>("undo_a"), Some(vec![1, 2]));
+        assert_eq!(t.take_action::<Vec<u64>>("undo_a"), None);
+        assert!(!t.press_action("undo_a"));
+    }
+
+    #[test]
+    fn an_action_toast_outlasts_a_plain_one_and_then_drops_its_payload() {
+        let mut t = Toasts::new();
+        t.push(Level::Info, "plain");
+        t.push_action(Level::Info, "with action", "Undo", "undo_a", 1u8);
+        let now = Instant::now();
+        t.tick(now + TOAST_TTL + Duration::from_millis(1));
+        assert_eq!(t.len(), 1, "the action toast is still up");
+        t.tick(now + ACTION_TTL + Duration::from_secs(1));
+        assert!(t.is_empty());
+        assert!(!t.press_action("undo_a"));
+        assert_eq!(t.take_action::<u8>("undo_a"), None);
     }
 
     #[test]

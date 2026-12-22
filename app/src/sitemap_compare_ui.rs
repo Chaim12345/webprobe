@@ -5,6 +5,7 @@
 //! webprobe_core::sitemap_compare; loading and re-requesting run on a
 //! background thread.
 
+use crate::dialog::WindowExt as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use webprobe_core::sync::Mutex;
@@ -339,15 +340,14 @@ pub fn window(app: &mut crate::App, ctx: &egui::Context) {
         (_, 3) => "Site map comparison".to_string(),
         _ => format!("Compare site maps - step {} of 3", st.step + 1),
     };
-    egui::Window::new(title)
+    crate::dialog::window(title)
         // Wizard and results are separate windows, each with its own size.
         .id(egui::Id::unique(("sitemap_compare", st.step == 3)))
         .default_pos(theme::window_pos(ctx))
-        .open(&mut open)
         .resizable(true)
         .default_width(if st.step == 3 { 1100.0 } else { 640.0 })
         .default_height(if st.step == 3 { 640.0 } else { 420.0 })
-        .show(ctx, |ui| match st.step {
+        .show_dialog(ctx, &mut open, |ui| match st.step {
             0 => {
                 ui.label(RichText::new("Choose the two site maps. Site map 2 can be site map 1 requested again in another session context: configure session handling rules for the Target tool first.").size(12.5).color(theme::ink_dim()));
                 ui.add_space(6.0);

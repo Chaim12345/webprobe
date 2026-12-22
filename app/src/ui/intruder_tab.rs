@@ -39,6 +39,7 @@ pub(crate) fn intruder_tab_strip(app: &mut App, ui: &mut Ui) {
     let mut close = None;
     let mut rename_done = None;
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
         for (i, name) in names.iter().enumerate() {
             if let Some((at, text)) = renaming.as_mut()
                 && *at == i
@@ -50,25 +51,69 @@ pub(crate) fn intruder_tab_strip(app: &mut App, ui: &mut Ui) {
                 }
                 continue;
             }
-            let r = ui.selectable_label(i == active, name);
-            if r.clicked() {
-                switch = Some(i);
-            }
-            if r.double_clicked() {
-                renaming = Some((i, name.clone()));
-            }
-            r.context_menu(|ui| {
-                if ui.button("Rename tab").clicked() {
-                    renaming = Some((i, name.clone()));
-                    ui.close();
-                }
-                if ui.button("Close tab").clicked() {
-                    close = Some(i);
-                    ui.close();
-                }
-            });
+            // The same tab as Repeater's (#1705): a framed label with a
+            // close cross, filled when it is the one shown.
+            let sel = i == active;
+            egui::Frame::NONE
+                .fill(if sel {
+                    theme::surface()
+                } else {
+                    theme::chrome()
+                })
+                .stroke(egui::Stroke::new(1.0_f32, theme::line()))
+                .inner_margin(egui::Margin::symmetric(8, 3))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let r = ui.add(
+                            egui::Label::new(
+                                RichText::new(name.as_str()).size(12.5).color(theme::ink()),
+                            )
+                            .sense(egui::Sense::click()),
+                        );
+                        r.widget_info(|| {
+                            egui::WidgetInfo::selected(egui::accesskit::Role::Tab, true, sel, name)
+                        });
+                        if r.clicked() {
+                            switch = Some(i);
+                        }
+                        if r.double_clicked() {
+                            renaming = Some((i, name.clone()));
+                        }
+                        r.on_hover_text("Double-click to rename")
+                            .context_menu(|ui| {
+                                if ui.button("Rename tab").clicked() {
+                                    renaming = Some((i, name.clone()));
+                                    ui.close();
+                                }
+                                if ui.button("Close tab").clicked() {
+                                    close = Some(i);
+                                    ui.close();
+                                }
+                            });
+                        let cross = if sel { theme::ink() } else { theme::ink_dim() };
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(crate::repeater_ops::CLOSE_CROSS)
+                                        .size(crate::repeater_ops::CLOSE_CROSS_SIZE)
+                                        .color(cross),
+                                )
+                                .frame(false)
+                                .min_size(egui::vec2(18.0, 18.0)),
+                            )
+                            .on_hover_text("Close tab")
+                            .clicked()
+                        {
+                            close = Some(i);
+                        }
+                    });
+                });
         }
-        if ui.button("+").on_hover_text("New Intruder tab").clicked() {
+        if ui
+            .button(RichText::new("+").size(14.0))
+            .on_hover_text("New Intruder tab")
+            .clicked()
+        {
             app.intr.new_tab(None);
         }
     });

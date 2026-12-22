@@ -1,4 +1,5 @@
 // Repeater and message-editor operations (E-02, E-03, E-04, E-06, P-06,
+use crate::dialog::WindowExt as _;
 pub(crate) use crate::repeater_groups::{CloseWhich, ClosedTab, close_tabs, new_tab};
 pub(crate) use crate::reqfmt::is_http2;
 #[cfg(test)]
@@ -2081,10 +2082,10 @@ fn new_ws_dialog(app: &mut crate::App, ctx: &egui::Context) {
     };
     let mut keep = true;
     let mut ok = false;
-    egui::Window::new("New WebSocket tab")
-        .collapsible(false)
+    let mut open = true;
+    let (_, enter) = crate::dialog::window("New WebSocket tab")
         .resizable(false)
-        .show(ctx, |ui| {
+        .show_dialog_enter(ctx, &mut open, |ui| {
             ui.label("WebSocket URL (ws:// or wss://)");
             let r = ui.add(egui::TextEdit::singleline(&mut url).desired_width(320.0));
             let valid = ws_target(&url).is_some();
@@ -2099,13 +2100,17 @@ fn new_ws_dialog(app: &mut crate::App, ctx: &egui::Context) {
                 }
             });
         });
+    // Enter with the keyboard outside the field: OK, the default button.
+    if enter && open && keep && ws_target(&url).is_some() {
+        ok = true;
+    }
     if ok {
         match open_ws_tab(&app.shared, &url) {
             Ok(i) => app.repeater.sel = i,
             Err(e) => crate::feedback::toast(crate::feedback::Level::Error, e),
         }
         app.shared.wake();
-    } else if keep {
+    } else if keep && open {
         app.rops.new_ws_url = Some(url);
     }
 }
@@ -2481,7 +2486,10 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 let issues = crate::scan::passive_check_for(&app.shared, &e);
                 let n = issues.len();
                 crate::scan::add_passive_issues(&app.shared, issues);
-                toast(Level::Info, format!("Passive scan done: {n} issue(s)"));
+                toast(
+                    Level::Info,
+                    webprobe_core::util::plurals(format!("Passive scan done: {n} issue(s)")),
+                );
             }
         }
         RepAction::ToSequencer => {
@@ -2607,10 +2615,6 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
             }
         }
         RepAction::SaveItem => {
-            let dir = std::env::current_dir()
-                .map(|d| d.join("saved-items"))
-                .unwrap_or_else(|_| "saved-items".into());
-            let _ = std::fs::create_dir_all(&dir);
             let id = app
                 .shared
                 .repeaters
@@ -2618,14 +2622,12 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 .get(app.repeater.sel)
                 .map(|t| t.id)
                 .unwrap_or(0);
-            let path = dir.join(format!("repeater-{id}-{}.http", util::now_secs()));
+            let name = format!("repeater-{id}-{}.http", util::now_secs());
             let mut bytes = req.into_bytes();
             bytes.extend_from_slice(b"\r\n\r\n");
             bytes.extend_from_slice(resp_text.as_bytes());
-            match std::fs::write(&path, bytes) {
-                Ok(()) => toast(Level::Success, format!("Saved to {}", path.display())),
-                Err(err) => toast(Level::Error, format!("Save failed: {err}")),
-            }
+            // #1702: ask where; nothing is written until a path is chosen.
+            crate::save_as::ask(vec![(name, bytes)]);
         }
         RepAction::ActiveScan | RepAction::ToIntruder | RepAction::ToRepeater => return false,
     }

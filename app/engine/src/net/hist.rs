@@ -277,6 +277,8 @@ pub fn record_entry_verbatim(
         listener_port,
         ip: String::new(),
         diffs: 0,
+        source: Default::default(),
+        mime_memo: Default::default(),
     };
     let mut e = e;
     annotate(&mut e, ann);
@@ -316,6 +318,9 @@ pub fn record_entry_verbatim(
     let tracker: DiffTrackerSlot = shared.tool_state.get_or_insert();
     e.diffs = tracker.lock().diff(&loc, diff_attrs(&e));
     e.audited = shared.scan_cfg.enabled.load(Ordering::SeqCst) && e.path != "/favicon.ico";
+    // Worked out here, once, so the history table's filter and MIME column
+    // find it on the row instead of parsing the response on the UI thread.
+    burp_mime_of(&e);
     shared.push_history(e.clone());
     crate::traffic_log::record(
         shared,
@@ -520,48 +525,16 @@ pub fn burp_mime_of(entry: &HistEntry) -> &'static str {
     let Some(resp) = &entry.resp_raw else {
         return "";
     };
-    let bytes: &[u8] = resp;
-    let key = mime_key(bytes);
-    if let Some(label) = MIME_LABELS.lock().get(&key).copied() {
-        return label;
-    }
-    let label = burp_mime_uncached(bytes);
-    let mut labels = MIME_LABELS.lock();
-    if labels.len() >= MIME_LABELS_MAX {
-        labels.clear();
-    }
-    labels.insert(key, label);
-    label
-}
-
-/// Working a label out parses the response and sniffs its whole body. Tables
-/// ask for it for every visible row on every frame (Proxy history, the site
-/// map, the dashboard), and redoing it each time held the UI at a few frames
-/// a second, so labels are remembered per response.
-type MimeLabels = std::collections::HashMap<(usize, usize, u64), &'static str>;
-static MIME_LABELS: std::sync::LazyLock<webprobe_support::sync::Mutex<MimeLabels>> =
-    std::sync::LazyLock::new(Default::default);
-const MIME_LABELS_MAX: usize = 200_000;
-
-/// A response's identity for [`MIME_LABELS`]: where its bytes are, how many
-/// there are, and a hash of the first and last 256 bytes, so a new response
-/// that reuses a freed buffer of the same length is not taken for the old one.
-fn mime_key(bytes: &[u8]) -> (usize, usize, u64) {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    bytes[..bytes.len().min(256)].hash(&mut h);
-    bytes[bytes.len().saturating_sub(256)..].hash(&mut h);
-    (bytes.as_ptr() as usize, bytes.len(), h.finish())
-}
-
-fn burp_mime_uncached(resp: &[u8]) -> &'static str {
-    let parts = webprobe_support::util::parse_http(resp);
-    let types = parts
-        .headers
-        .iter()
-        .filter(|(k, _)| k.eq_ignore_ascii_case("Content-Type"))
-        .map(|(_, v)| v.as_str());
-    webprobe_support::mime::burp_mime_all(types, &resp[parts.head_len.min(resp.len())..])
+    let code = entry.mime_memo.code_for(resp, || {
+        let parts = webprobe_support::util::parse_http(resp);
+        let types = parts
+            .headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("Content-Type"))
+            .map(|(_, v)| v.as_str());
+        webprobe_support::mime::burp_mime_code_all(types, &resp[parts.head_len.min(resp.len())..])
+    });
+    webprobe_support::mime::label(code)
 }
 
 #[cfg(test)]

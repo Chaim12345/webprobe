@@ -4,6 +4,7 @@
 //! "Direction", "Match:", "Replace:", "Comment:", and "Regex match"
 //! tooltip. Each list offers the scopes of its own side (`MrScope::for_side`).
 
+use crate::dialog::WindowExt as _;
 use eframe::egui;
 
 use crate::rules::{MrRule, MrScope, RuleEdit, apply_rules, edit_rules};
@@ -432,13 +433,11 @@ fn rule_dialog(ctx: &egui::Context, id: egui::Id, rules: &mut Vec<MrRule>) {
     };
     let mut keep = true;
     let mut close = false;
-    egui::Window::new(title)
+    crate::dialog::window(title)
         .id(id.with("window"))
-        .open(&mut keep)
-        .collapsible(false)
         .resizable(true)
         .default_width(620.0)
-        .show(ctx, |ui| {
+        .show_dialog(ctx, &mut keep, |ui| {
             ui.horizontal(|row| {
                 let script = d.draft.script.is_some();
                 if row.selectable_label(!script, "Settings mode").clicked() && script {
@@ -565,6 +564,23 @@ fn rule_dialog(ctx: &egui::Context, id: egui::Id, rules: &mut Vec<MrRule>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1698: Escape closes the rule dialog and adds no rule.
+    #[test]
+    fn escape_closes_the_rule_dialog() {
+        let ctx = egui::Context::default();
+        let id = egui::Id::unique("rule_dialog_escape_test");
+        let mut rules: Vec<MrRule> = Vec::new();
+        ctx.data_mut(|m| m.insert_temp(id, RuleDialog::add(true)));
+        let open = |ctx: &egui::Context| ctx.data(|m| m.get_temp::<RuleDialog>(id)).is_some();
+        crate::dialog::testing::frame(&ctx, vec![], |ui| rule_dialog(ui.ctx(), id, &mut rules));
+        assert!(open(&ctx));
+        crate::dialog::testing::frames_then_escape(&ctx, |ui| {
+            rule_dialog(ui.ctx(), id, &mut rules)
+        });
+        assert!(!open(&ctx));
+        assert!(rules.is_empty());
+    }
 
     #[test]
     fn the_test_pane_shows_the_rewritten_request() {

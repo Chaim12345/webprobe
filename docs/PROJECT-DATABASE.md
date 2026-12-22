@@ -8,6 +8,12 @@ FILE.wpdb`, and the `project_save` / `project_open` tools. On load the
 format is read from the file itself, so a database opens whatever it is
 named.
 
+The desktop app's own project (the one it keeps in its data directory when
+no file is named) is a database, `webprobe-project.wpdb`, unless a
+`webprobe-project.json` from an earlier version is already there; that one
+keeps being used. A project named in the start window is a `.wpdb` file
+unless "Store a project named here as a single .burp file" is ticked.
+
 ## When to use it
 
 | | JSON (`.burp`, any other name) | Database (`.wpdb`) |

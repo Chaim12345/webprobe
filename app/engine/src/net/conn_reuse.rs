@@ -277,7 +277,7 @@ pub fn send_inner(
     } else {
         set_connection(&routed, "close")
     };
-    let key = (host.to_string(), port, format!("{config:?}"), 0);
+    let key = (host.to_string(), port, config.clone(), 0);
     let pooled = if keep_alive {
         shared.egress.pool.lock().take(&key)
     } else {
@@ -511,7 +511,7 @@ pub fn send_tls_raw_with(
 /// proxy with its settings), the TLS policy (shared upstream config
 /// identity, or the matching client-certificate rule), and the sender's
 /// protocol choice (ALPN override) all discriminate.
-pub type H2PoolKey = (String, u16, String, u64, Option<bool>);
+pub type H2PoolKey = (String, u16, UpstreamConfig, u64, Option<bool>);
 use webprobe_upstream::upstream::UpstreamConfig;
 
 /// Derive the pool key from one captured effective-policy snapshot: the
@@ -528,7 +528,7 @@ pub fn h2_pool_key(
     (
         host.to_string(),
         port,
-        format!("{config:?}"),
+        config.clone(),
         policy.key_identity(),
         want_h2,
     )
@@ -646,7 +646,7 @@ pub fn send_tls_inner(
     let key = (
         host.to_string(),
         port,
-        format!("{config:?}"),
+        config.clone(),
         policy.key_identity(),
     );
     // A pooled HTTP/2 connection answers on its next odd stream. Pooling is
@@ -722,14 +722,19 @@ pub fn send_tls_inner(
                 webprobe_support::dns::read_timeout_ms_for(ctx.task_timeouts),
             ))
             .ok();
-            let name = rustls::pki_types::ServerName::try_from(
-                super::sni::effective_server_name_with(host, ctx.sni.as_deref()),
-            )
-            .map_err(|e| format!("invalid upstream TLS name {host}: {e}"))?;
-            let conn =
-                rustls::ClientConnection::new(policy.config_with_choice(ctx_choice(ctx)), name)
-                    .map_err(|e| format!("configure upstream TLS: {e}"))?;
-            UpstreamConn::Tls(Box::new(rustls::StreamOwned::new(conn, tcp)))
+            let server_name = super::sni::effective_server_name_with(host, ctx.sni.as_deref());
+            if super::legacy_tls::wanted(shared, host) {
+                // #1709: a host the user listed as speaking only old TLS.
+                super::legacy_tls::connect(shared, tcp, host, &server_name)
+                    .map_err(|e| e.to_string())?
+            } else {
+                let name = rustls::pki_types::ServerName::try_from(server_name)
+                    .map_err(|e| format!("invalid upstream TLS name {host}: {e}"))?;
+                let conn =
+                    rustls::ClientConnection::new(policy.config_with_choice(ctx_choice(ctx)), name)
+                        .map_err(|e| format!("configure upstream TLS: {e}"))?;
+                UpstreamConn::Tls(Box::new(rustls::StreamOwned::new(conn, tcp)))
+            }
         }
     };
     // A stopped scan can cut this send short (AR-06).
@@ -822,7 +827,16 @@ pub fn send_tls_inner(
     scanner_send_admission(shared)?;
     let mut conn = SendConn::for_send(&mut stream, ctx)
         .map_err(|e| format!("response timeout not applied: {e}"))?;
-    let (result, reusable, timing) = exchange(&mut conn, &req, sink)?;
+    let (result, reusable, timing) = exchange(&mut conn, &req, sink).map_err(|e| {
+        // A fresh connection that failed in the handshake may be a server
+        // too old for this connector (#1709): say where to list it.
+        let hint = if reused {
+            String::new()
+        } else {
+            super::legacy_tls::hint(&e, host)
+        };
+        format!("{e}{hint}")
+    })?;
     if keep_alive && reusable && !custom_sni && response_headers_allow_reuse(&result) {
         restore_read_timeout(&stream, ctx);
         shared.egress.tls_pool.lock().put(key, stream);
@@ -1274,7 +1288,7 @@ pub fn send_h2_probe(
             let _ = tls.conn.complete_io(&mut tls.sock);
             tls.conn.alpn_protocol() == Some(b"h2".as_slice())
         }
-        UpstreamConn::Plain(_) => false,
+        _ => false,
     };
     if !alpn_h2 {
         return H2Probe {

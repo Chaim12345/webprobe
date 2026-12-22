@@ -2,6 +2,7 @@
 // promoted to pub(crate) where siblings across the split need access.
 
 use super::*;
+use crate::dialog::WindowExt as _;
 
 /// Discover: WebProbe's own learning page (Burp's Discover tab slot). It
 /// scrolls, so the checklist and its buttons stay reachable in a short
@@ -49,7 +50,12 @@ fn discover_body(app: &mut App, ui: &mut Ui) {
                 (
                     theme::icon::BOOK_OPEN,
                     "Documentation",
-                    "Burp Suite desktop documentation (opens the browser)",
+                    "WebProbe's own guides: customizing, headless runs, team server",
+                ),
+                (
+                    theme::icon::BOOK_OPEN,
+                    "Burp Suite documentation",
+                    "For the tools WebProbe shares with Burp (opens the browser)",
                 ),
                 (
                     theme::icon::KEYBOARD,
@@ -79,14 +85,15 @@ fn discover_body(app: &mut App, ui: &mut Ui) {
         },
     );
     match picked {
-        Some(0) => ui.ctx().open_url(egui::OpenUrl::new_tab(
+        Some(0) => crate::help_guides::open(ui.ctx(), 0),
+        Some(1) => ui.ctx().open_url(egui::OpenUrl::new_tab(
             "https://portswigger.net/burp/documentation/desktop",
         )),
-        Some(1) => {
+        Some(2) => {
             app.shell.settings_help = crate::ui::SettingsPane::Hotkeys;
             app.shell.settings_open = true;
         }
-        Some(2) => {
+        Some(3) => {
             app.shell.palette.open = true;
             app.shell.palette.query.clear();
             app.shell.palette.sel = 0;
@@ -629,13 +636,13 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                     sel @ crate::dash_view::DashCard::Task(_) => {
                         task_title = card_task(sel)
                             .map(|t| {
-                                format!(
+                                webprobe_core::util::plurals(format!(
                                     "{}. {} \u{2014} {}, {} issue(s)",
                                     t.id + 2,
                                     t.name,
                                     t.state.label(),
                                     t.issues_found
-                                )
+                                ))
                             })
                             .unwrap_or_default();
                         task_title.as_str()
@@ -848,11 +855,9 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
     audit_comment_dialog(app, ui.ctx());
     if app.dash.new_scan_open {
         let mut open = true;
-        egui::Window::new("New scan").default_pos(crate::theme::window_pos(ui.ctx()))
-            .open(&mut open)
-            .collapsible(false)
+        crate::dialog::window("New scan").default_pos(crate::theme::window_pos(ui.ctx()))
             .default_width(560.0)
-            .show(ui.ctx(), |ui| {
+            .show_dialog(ui.ctx(), &mut open, |ui| {
                 ui.label(RichText::new("Scan details").strong().size(14.0));
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -967,12 +972,10 @@ fn new_agent_dialog(app: &mut App, ui: &mut Ui) {
     }
     let mut open = true;
     let mut started = false;
-    egui::Window::new("New agent task")
+    crate::dialog::window("New agent task")
         .default_pos(crate::theme::window_pos(ui.ctx()))
-        .open(&mut open)
-        .collapsible(false)
         .default_width(560.0)
-        .show(ui.ctx(), |ui| {
+        .show_dialog(ui.ctx(), &mut open, |ui| {
             ui.label(RichText::new("Goal").size(12.5).color(theme::ink()));
             ui.add(
                 egui::TextEdit::multiline(&mut app.dash.new_agent_goal)
@@ -1267,7 +1270,6 @@ fn task_side_cards(app: &mut App, ui: &mut Ui) {
                 });
         },
     );
-    let total = app.shared.history.len();
     // #1428: the selected task's own run (tasks run side by side); other
     // cards read the shared one.
     let run = match app.dash.task {
@@ -1281,12 +1283,17 @@ fn task_side_cards(app: &mut App, ui: &mut Ui) {
         app.shared.scan.is_busy(),
     );
     let msgs = app.shared.conn.messages.load(Ordering::SeqCst);
-    let (audited, net_errors) = {
+    // The live tasks' numbers are about proxied traffic: a Scanner or
+    // crawl request listed in history (#1666) is not one of their items.
+    let (total, audited, net_errors) = {
         app.shared.history.with_rows(|h| {
-            (
-                h.iter().filter(|e| e.audited).count(),
-                h.iter().filter(|e| e.resp_raw.is_none()).count(),
-            )
+            let mut counts = (0usize, 0usize, 0usize);
+            for e in h.iter().filter(|e| e.source.is_proxy()) {
+                counts.0 += 1;
+                counts.1 += usize::from(e.audited);
+                counts.2 += usize::from(e.resp_raw.is_none());
+            }
+            counts
         })
     };
     // #578: progress belongs to the selected card. A queued
@@ -1829,12 +1836,10 @@ fn audit_comment_dialog(app: &mut App, ctx: &egui::Context) {
     };
     let mut open = true;
     let mut done = None;
-    egui::Window::new("Add comment")
+    let (_, enter) = crate::dialog::window("Add comment")
         .default_pos(crate::theme::window_pos(ctx))
-        .open(&mut open)
-        .collapsible(false)
         .resizable(false)
-        .show(ctx, |ui| {
+        .show_dialog_enter(ctx, &mut open, |ui| {
             ui.label(
                 RichText::new(format!("Comment for Audit log item {n}"))
                     .size(12.5)
@@ -1853,6 +1858,10 @@ fn audit_comment_dialog(app: &mut App, ctx: &egui::Context) {
                 }
             });
         });
+    // Enter with the keyboard outside the field: OK, the default button.
+    if enter && open && done.is_none() {
+        done = Some(true);
+    }
     match done {
         Some(true) => {
             crate::scan::audit_log_set_comment(&app.shared, n, &text);
@@ -1944,6 +1953,11 @@ fn audit_points_text(record: Option<&webprobe_core::scan::audit_record::AuditRec
 /// Whether history row `e` belongs on card `card`. A removed task (its card
 /// still selected) has no rows: it must not fall back to the live audit set.
 fn card_row_matches(card: crate::dash_view::DashCard, rows: &TaskRows, e: &net::HistEntry) -> bool {
+    // #1666: a task's items are proxied rows; the requests a scan sent,
+    // when they are listed in history too, are not items of any card.
+    if !e.source.is_proxy() {
+        return false;
+    }
     match (card, rows) {
         (crate::dash_view::DashCard::Crawl, _) => true,
         (crate::dash_view::DashCard::Audit | crate::dash_view::DashCard::Direct, _) => e.audited,
@@ -2035,7 +2049,7 @@ pub(crate) fn start_api_scan(
         crate::tasks::set_config_name(&shared, id, Some(label));
         toast(
             Level::Success,
-            format!("API scan of {file}: {n} operation(s) queued"),
+            webprobe_core::util::plurals(format!("API scan of {file}: {n} operation(s) queued")),
         );
     });
     true
@@ -2178,15 +2192,21 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
             &mut app.target.site_filter.hide_unrequested,
             "Hide unrequested items",
         );
-        let hidden =
-            app.target.site_filter.rules != webprobe_core::project::SiteFilterRules::show_all();
-        ui.menu_button(
-            if hidden {
-                "Filter settings (hiding some items)"
-            } else {
-                "Filter settings"
-            },
-            |ui| {
+        // The same strip as HTTP history's (#1705), with what is hidden
+        // spelled out; it opens the settings below it.
+        let label = format!(
+            "\u{25BD}  Filter settings: {}",
+            site_filter_summary(&app.target.site_filter.rules)
+        );
+        let strip = crate::history_filter::filter_strip(
+            ui,
+            ui.available_width(),
+            &label,
+            "Change what the site map shows",
+        );
+        egui::Popup::menu(&strip)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
                 let r = &mut app.target.site_filter.rules;
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
@@ -2243,8 +2263,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                         }
                     });
                 });
-            },
-        );
+            });
     });
     // The filter's script mode: a saved site map Bambda (`node`, a
     // `SiteMapNode`), applied to the proxy and crawl items.
@@ -2268,7 +2287,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
             stamp,
             || {
                 webprobe_core::bambda_rows::site_map_snapshot(
-                    &shared.history.snapshot(),
+                    &shared.history.proxied_snapshot(),
                     &shared.crawl.items.snapshot(),
                     &shared.issues.lock(),
                     webprobe_core::bambda::MAX_TABLE_ROWS,
@@ -2280,7 +2299,12 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
 
     // The site contents are rebuilt only when the history, the crawl, the
     // scope or the filter changed, not on every frame.
-    let (hist_len, crawl_len) = (app.shared.history.len(), app.shared.crawl.items.len());
+    // Proxied rows: a scan's requests listed in history (#1666) are not
+    // site map contents, so they do not rebuild it either.
+    let (hist_len, crawl_len) = (
+        app.shared.history.proxied_len(),
+        app.shared.crawl.items.len(),
+    );
     // Edits in place (a note, #952 review) keep the length: count them too.
     let edits = (app.shared.history.edits(), app.shared.crawl.items.edits());
     let scope_key = app.shared.scope.lock().cache_key();
@@ -2296,7 +2320,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
         let mut all: Vec<(bool, net::HistEntry)> = app
             .shared
             .history
-            .snapshot()
+            .proxied_snapshot()
             .into_iter()
             .map(|e| (false, e))
             .collect();
@@ -2491,7 +2515,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                         let dot = |ui: &mut Ui| {
                             if let Some(rank) = worst {
                                 let sev = ["high", "medium", "low", "info"][rank.min(3)];
-                                ui.label(RichText::new("\u{25cf}").size(10.0).color(scan_sev_color(sev))).on_hover_text(format!("{} issue(s) here", crate::report::SEVERITIES[rank.min(3)]));
+                                ui.label(RichText::new("\u{25cf}").size(10.0).color(scan_sev_color(sev))).on_hover_text(webprobe_core::util::plurals(format!("{} issue(s) here", crate::report::SEVERITIES[rank.min(3)])));
                             }
                         };
                         if node.children.is_empty() {
@@ -2507,7 +2531,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                             });
                         } else {
                             let id = ui.make_persistent_id(("site", origin, &full));
-                            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, depth == 0)
+                            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
                                 .show_header(ui, |ui| {
                                     let r = ui.selectable_label(sel, text);
                                     dot(ui);
@@ -2654,6 +2678,10 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                         col.cell(|ui| {
                             let e = app.target.entry.and_then(|key| find_site_entry(entries, crawl_flags, key).cloned());
                             let (req, resp) = site_messages(e.as_ref());
+                            // #1693: stored bodies are known by their place in
+                            // the store; the panes need not fingerprint them.
+                            app.target.site_req_pane.stable = e.as_ref().and_then(|e| e.req_raw.stored_identity());
+                            app.target.site_resp_pane.stable = resp.as_ref().and_then(|b| b.stored_identity());
                             let h = ui.available_height().max(full_h * 0.5);
                             // #956: Burp's Inspector sits beside Request and
                             // Response; the dock on the right collapses it,
@@ -3264,6 +3292,102 @@ mod new_scan_tests {
         assert_eq!(
             d.new_scan_pool_concurrency,
             webprobe_core::net::DEFAULT_SCAN_CONCURRENCY
+        );
+    }
+}
+
+/// What the site map's filter hides, in the words of Burp's filter strip:
+/// "Showing all items", or the parts joined with "; ".
+pub(crate) fn site_filter_summary(r: &webprobe_core::project::SiteFilterRules) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if r.only_parameterized {
+        parts.push("showing only parameterized requests".into());
+    }
+    if r.hide_not_found {
+        parts.push("hiding not found items".into());
+    }
+    let mime: Vec<&str> = [
+        (r.show_html, "HTML"),
+        (r.show_script, "script"),
+        (r.show_xml, "XML"),
+        (r.show_css, "CSS"),
+        (r.show_other_text, "other text"),
+        (r.show_images, "image"),
+        (r.show_flash, "Flash"),
+        (r.show_other_binary, "general binary"),
+    ]
+    .iter()
+    .filter(|(shown, _)| !shown)
+    .map(|(_, name)| *name)
+    .collect();
+    if !mime.is_empty() {
+        parts.push(format!("hiding {} content", join_and(&mime)));
+    }
+    let status: Vec<&str> = ["2xx", "3xx", "4xx", "5xx"]
+        .iter()
+        .zip(r.show_status)
+        .filter(|(_, shown)| !shown)
+        .map(|(name, _)| *name)
+        .collect();
+    if !status.is_empty() {
+        parts.push(format!("hiding {} responses", join_and(&status)));
+    }
+    if r.hide_specific && !r.hide_items.trim().is_empty() {
+        parts.push("hiding specific extensions".into());
+    }
+    if r.only_commented {
+        parts.push("showing only commented items".into());
+    }
+    if r.only_highlighted {
+        parts.push("showing only highlighted items".into());
+    }
+    if r.hide_empty_folders {
+        parts.push("hiding empty folders".into());
+    }
+    if parts.is_empty() {
+        return "Showing all items".to_string();
+    }
+    let mut text = parts.join("; ");
+    if let Some(first) = text.get_mut(0..1) {
+        first.make_ascii_uppercase();
+    }
+    text
+}
+
+/// "a", "a and b", "a, b and c".
+fn join_and(items: &[&str]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+#[cfg(test)]
+mod site_filter_summary_tests {
+    use super::site_filter_summary;
+    use webprobe_core::project::SiteFilterRules;
+
+    #[test]
+    fn the_strip_says_what_the_site_map_filter_hides() {
+        let mut all = SiteFilterRules::show_all();
+        all.hide_empty_folders = false;
+        assert_eq!(site_filter_summary(&all), "Showing all items");
+        let mut r = all.clone();
+        r.hide_not_found = true;
+        r.show_css = false;
+        r.show_images = false;
+        r.show_other_binary = false;
+        r.show_status[2] = false;
+        r.hide_empty_folders = true;
+        assert_eq!(
+            site_filter_summary(&r),
+            "Hiding not found items; hiding CSS, image and general binary content; hiding 4xx responses; hiding empty folders"
+        );
+        // The defaults hide something, and the strip says so.
+        assert_ne!(
+            site_filter_summary(&SiteFilterRules::default()),
+            "Showing all items"
         );
     }
 }

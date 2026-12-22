@@ -89,3 +89,26 @@ fn wake_without_a_waker_is_a_no_op() {
         "no waker: window unclaimed"
     );
 }
+
+/// #1692: a front end that shows no traffic is not woken for each stored
+/// exchange, and other events still wake it.
+#[test]
+fn stored_exchanges_wake_only_a_front_end_that_shows_traffic() {
+    let (shared, calls) = counted();
+    shared.wakeup.traffic_unseen.store(true, Ordering::Relaxed);
+    shared.push_history(HistEntry::default());
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "no redraw per exchange");
+    assert_eq!(shared.history.len(), 1, "the exchange is still stored");
+    assert_eq!(shared.conn.messages.load(Ordering::SeqCst), 1);
+    // Anything else (here: an explicit wake) still gets through.
+    shared.wake();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    let (shared, calls) = counted();
+    shared.push_history(HistEntry::default());
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "the default wakes as before"
+    );
+}

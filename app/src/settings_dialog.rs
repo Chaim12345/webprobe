@@ -7,6 +7,7 @@
 // as a user setting (kept with the installation) or a project setting (kept
 // in the project file), which is what the pills filter on.
 
+use crate::dialog::WindowExt as _;
 use eframe::egui::{self, RichText, Ui};
 
 use crate::App;
@@ -185,11 +186,22 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
     if let Some(section) = section {
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Asked first (#1700): one click must not undo a page of
+                // settings.
+                let confirm_id = egui::Id::unique("confirm_restore_page_defaults");
                 if ui
                     .small_button("Restore defaults")
                     .on_hover_text("Put the settings on this page back to their defaults")
                     .clicked()
                 {
+                    crate::confirm::open(ui.ctx(), confirm_id);
+                }
+                if crate::confirm::show(ui.ctx(), confirm_id, || crate::confirm::Confirm {
+                    title: "Restore defaults".to_string(),
+                    question: "Put the settings on this page back to their defaults?".to_string(),
+                    detail: "The settings on the other pages stay as they are.".to_string(),
+                    action: "Restore".to_string(),
+                }) {
                     // #698 c: never drop an unrecoverable key silently.
                     match crate::project_io::reset_keeping_client_keys(app, |app| {
                         snapshot(app).and_then(|current| {
@@ -203,7 +215,7 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
                             if n > 0 {
                                 crate::feedback::toast(
                                     crate::feedback::Level::Warn,
-                                    format!("Restore defaults kept {n} client certificate private key(s): they have no file to come back from."),
+                                    webprobe_core::util::plurals(format!("Restore defaults kept {n} client certificate private key(s): they have no file to come back from.")),
                                 );
                             }
                             crate::feedback::toast(
@@ -220,6 +232,7 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
             });
         });
     }
+    restore_all_confirmation(app, ui.ctx());
     match pane {
         SettingsPane::Appearance => crate::tools::appearance_options(ui),
         SettingsPane::Hotkeys => crate::shortcuts::settings_panel(app, ui),
@@ -407,9 +420,12 @@ fn predefined_lists_panel(ui: &mut Ui, dir: &mut String) {
     let found = webprobe_core::paths::payload_list_names(std::path::Path::new(dir.trim()));
     if !dir.trim().is_empty() {
         ui.label(
-            RichText::new(format!("{} list(s) found", found.len()))
-                .size(12.5)
-                .color(theme::ink_dim()),
+            RichText::new(webprobe_core::util::plurals(format!(
+                "{} list(s) found",
+                found.len()
+            )))
+            .size(12.5)
+            .color(theme::ink_dim()),
         );
     }
 }
@@ -487,6 +503,27 @@ fn manage_menu(app: &mut App, ui: &mut Ui) {
     }
     ui.separator();
     if ui.button("Restore defaults").clicked() {
+        crate::confirm::open(ui.ctx(), restore_all_id());
+        ui.close();
+    }
+    ui.data_mut(|d| d.insert_temp(path_id, path));
+}
+
+fn restore_all_id() -> egui::Id {
+    egui::Id::unique("confirm_restore_all_defaults")
+}
+
+/// The question behind Manage settings > Restore defaults (#1700), asked
+/// from the dialog itself: the menu that opened it has closed by then.
+fn restore_all_confirmation(app: &mut App, ctx: &egui::Context) {
+    use crate::feedback::{Level, toast};
+    if crate::confirm::show(ctx, restore_all_id(), || crate::confirm::Confirm {
+        title: "Restore defaults".to_string(),
+        question: "Put every setting back to its default?".to_string(),
+        detail: "Project and user settings on all pages are reset. History and issues are kept."
+            .to_string(),
+        action: "Restore".to_string(),
+    }) {
         match crate::project_io::reset_keeping_client_keys(app, |app| {
             snapshot(app)
                 .and_then(|current| install(app, &crate::project::with_default_settings(&current)))
@@ -495,18 +532,16 @@ fn manage_menu(app: &mut App, ui: &mut Ui) {
                 if n > 0 {
                     toast(
                         Level::Warn,
-                        format!(
+                        webprobe_core::util::plurals(format!(
                             "Restore defaults kept {n} client certificate private key(s): they have no file to come back from."
-                        ),
+                        )),
                     );
                 }
                 toast(Level::Success, "Settings restored to their defaults")
             }
             Err(e) => toast(Level::Error, format!("Could not restore defaults: {e}")),
         }
-        ui.close();
     }
-    ui.data_mut(|d| d.insert_temp(path_id, path));
 }
 
 /// Burp's scan configuration: insertion point types and the audit checks.
@@ -560,6 +595,20 @@ fn text_hits(
     out
 }
 
+/// QA hook: `WEBPROBE_SETTINGS_SEARCH=<text>` is the search text of the
+/// first Settings window of the run (used by the screenshot checks, with
+/// `WEBPROBE_SETTINGS`).
+fn qa_search() -> (String, u8) {
+    static TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if TAKEN.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return Default::default();
+    }
+    (
+        std::env::var("WEBPROBE_SETTINGS_SEARCH").unwrap_or_default(),
+        0,
+    )
+}
+
 pub fn window(app: &mut App, ctx: &egui::Context) {
     if !app.shell.settings_open {
         // However it was closed, the next opening starts fresh: an empty
@@ -576,14 +625,13 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
     let stored: Option<(String, u8)> = ctx.data_mut(|d| d.get_temp(state_id));
     // A fresh opening starts each page at its top.
     let fresh = stored.is_none();
-    let (mut query, mut pill) = stored.unwrap_or_default();
-    egui::Window::new("Settings")
-        .open(&mut open)
+    let (mut query, mut pill) = stored.unwrap_or_else(qa_search);
+    crate::dialog::window("Settings")
         .default_pos(ctx.content_rect().center() - egui::vec2(470.0, 300.0))
         .resizable(true)
         .default_width(940.0)
         .default_height(600.0)
-        .show(ctx, |ui| {
+        .show_dialog(ctx, &mut open, |ui| {
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut query)
@@ -726,10 +774,15 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 });
             });
         });
-    ctx.data_mut(|d| d.insert_temp(state_id, (query, pill)));
     if !open || close {
+        // #1670: forgotten in the frame that closes it. The check at the top
+        // alone misses a close and a reopening that reach the app in one
+        // frame (the gear is drawn before this window is).
+        ctx.data_mut(|d| d.remove::<(String, u8)>(state_id));
         app.shell.settings_open = false;
         checkpoint_settings(app);
+    } else {
+        ctx.data_mut(|d| d.insert_temp(state_id, (query, pill)));
     }
 }
 
@@ -1103,5 +1156,4 @@ mod tests {
         webprobe_core::project::wait_for_saves();
         assert!(!dir.join("failed.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+    }}

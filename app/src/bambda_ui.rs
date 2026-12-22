@@ -148,9 +148,9 @@ impl State {
                 if let Some(note) = job.note {
                     self.status = note;
                 } else if let Some(n) = job.reported {
-                    self.status = format!(
+                    self.status = webprobe_core::util::plurals(format!(
                         "The check raised {n} issue(s) on the previewed exchanges; new ones are in the issue list as \"Bambda generated issue\"."
-                    );
+                    ));
                 }
                 self.preview.complete(job.label, job.result);
                 self.pending = None;
@@ -221,7 +221,7 @@ impl State {
                             Vec::new(),
                             0,
                             Some(raised),
-                            Some(format!(
+                            Some(webprobe_core::util::plurals(format!(
                                 "Test run against {} {}{}: {} insertion point(s), {} request(s) sent, {raised} issue(s) raised{}",
                                 entry.method,
                                 entry.host,
@@ -233,7 +233,7 @@ impl State {
                                 } else {
                                     "."
                                 }
-                            )),
+                            ))),
                         ));
                     }
                     let program = Program::compile_cancellable(

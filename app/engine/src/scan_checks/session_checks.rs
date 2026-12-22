@@ -368,7 +368,10 @@ impl RequestCheck for SessionManagement {
             .unwrap_or_default();
         cx.shared.history.with_rows(|rows| {
             for e in rows {
-                if e.host == cx.entry.host
+                // Pages that were browsed, not the scan's own requests
+                // listed in history (#1666).
+                if e.source.is_proxy()
+                    && e.host == cx.entry.host
                     && e.method == "GET"
                     && e.path.starts_with(&dir)
                     && !e.path[dir.len()..].contains('/')

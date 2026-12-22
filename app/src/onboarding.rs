@@ -65,8 +65,12 @@ pub fn checks(app: &App) -> Vec<Check> {
         .listen
         .running
         .load(std::sync::atomic::Ordering::SeqCst);
-    let history: Vec<net::HistEntry> = app.shared.history.snapshot();
-    let https = real_https_count(&history);
+    // Counted in place: copying the whole history every frame made the
+    // Discover tab slower as the history grew.
+    let (https, real) = app
+        .shared
+        .history
+        .with_rows(|rows| (real_https_count(rows), real_count(rows)));
     let waiting = app.shared.count_waiting();
 
     vec![
@@ -84,7 +88,10 @@ pub fn checks(app: &App) -> Vec<Check> {
             // The proxy cannot see whether a browser warned before the user
             // clicked through, so this only claims what it observed.
             detail: if https > 0 {
-                format!("{https} HTTPS exchange(s) intercepted and decrypted")
+                format!(
+                    "{https} HTTPS exchange{} intercepted and decrypted",
+                    if https == 1 { "" } else { "s" }
+                )
             } else {
                 "visit http://webprobe through the proxy, then trust the CA".into()
             },
@@ -92,12 +99,12 @@ pub fn checks(app: &App) -> Vec<Check> {
         },
         Check {
             label: "Traffic is flowing".into(),
-            detail: if real_count(&history) == 0 {
-                "no requests seen yet".into()
-            } else {
-                format!("{} request(s) in history", real_count(&history))
+            detail: match real {
+                0 => "no requests seen yet".into(),
+                1 => "1 request in history".into(),
+                n => format!("{n} requests in history"),
             },
-            done: real_count(&history) > 0,
+            done: real > 0,
         },
         Check {
             label: "Intercept holds messages".into(),
@@ -170,13 +177,13 @@ pub fn panel(app: &mut App, ui: &mut Ui) -> bool {
     for check in &checks {
         ui.horizontal(|ui| {
             let (mark, colour) = if check.done {
-                ("OK", crate::theme::good())
+                (theme::icon::CHECK_CIRCLE, crate::theme::good())
             } else {
-                ("--", theme::ink_faint())
+                (theme::icon::CIRCLE, theme::ink_faint())
             };
             ui.add_sized(
                 [26.0, 18.0],
-                egui::Label::new(RichText::new(mark).monospace().size(12.0).color(colour)),
+                egui::Label::new(RichText::new(mark).size(15.0).color(colour)),
             );
             ui.vertical(|ui| {
                 ui.label(

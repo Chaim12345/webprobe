@@ -37,6 +37,13 @@
 //!         (blank lines and # comments skipped), as the Scope tab's Load
 //!         does (#953). Advanced scope control is then on for the run.
 //!
+//!         --scanner-history on|off (proxy and scan): whether the requests
+//!         the Scanner and its crawl send are also listed in HTTP history,
+//!         each with its source ("scanner" or "crawler"). Without the
+//!         option the opened project's setting applies; it is on in a new
+//!         project. The setting in force is saved with --project. In proxy
+//!         mode only proxied exchanges are printed either way.
+//!
 //!         --export-ca DIR (proxy and scan): write the CA certificate as
 //!         webprobe-ca.pem and webprobe-ca.der into DIR before the run, as
 //!         Discover and Proxy settings do (#1038).
@@ -128,7 +135,7 @@ use webprobe_core::decoder_ops;
 use webprobe_core::{burp_config, net, project, rest_api, scan, scan_config, scan_library};
 use webprobe_report::report;
 
-const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--keep-alive] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--stored-dom] [--reset-mailbox URL] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--keep-alive] scan [URL...] [--request FILE]... [--https] [--api-definition FILE]... [--api-base URL] [--api-workspace FILE] [--api-env FILE]... [--api-var NAME=VALUE]... [--api-var-env NAME=ENVVAR]... [--api-list] [--api-fail-on-test] [--burp-items FILE]... [--static-js] [--static-js-seconds N] [--stored-dom] [--reset-mailbox URL] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--extra-checks] [--disable-check ID[,ID...]]... [--list-checks] [--parallel-timing] [--discover-content] [--discover-params] [--extended-crawl] [--crawl-engine auto|chromium|obscura|lightpanda] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]... [--report FILE.html|FILE.xml|FILE.sarif] [--junit FILE] [--check-stats FILE.json] [--fail-on high|medium|low|info] [--baseline PROJECT] [--diff-report FILE.html] [--project FILE]\n  webprobe-headless [--config-file FILE]... discover URL [--wordlist FILE]... [--dir-wordlist FILE]... [--extensions LIST] [--threads N] [--depth N] [--no-recurse] [--files-only | --dirs-only] [--no-variants] [--max-requests N (0 = none, the default)] [--rate-limit N/s] [--time-limit SECONDS] [--head] [--no-extract-links] [--one-request-per-word] [--match-status LIST] [--hide-status LIST] [--hide-length LIST] [--json] [--client-cert ...]... [--export-ca DIR]\n  webprobe-headless [--config-file FILE]... params (URL | --request FILE [--https]) [--location query|body|json|header] [--wordlist FILE]... [--batch N] [--threads N] [--max-requests N] [--no-cache-buster] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... ports HOST|URL [--ports LIST|top|top100|all] [--concurrency N] [--timeout-ms N] [--no-identify] [--json | --urls] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... vhosts URL [--domain DOMAIN] [--wordlist FILE]... [--threads N] [--max-requests N] [--hide-status LIST] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... tech URL... [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... jsrecon URL... [--no-scripts] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... fuzz (-u URL | --request FILE [--https]) -w FILE... [-X METHOD] [-H 'Name: value']... [-d DATA] [-t N] [--rate N] [--max-requests N] [--mc LIST] [--fc LIST] [--fs LIST] [--fw LIST] [--fl LIST] [--mr REGEX] [--fr REGEX] [--ac] [--json]   (FUZZ marks the spots)\n  webprobe-headless [--config-file FILE]... bypass URL [-H 'Name: value']... [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... subdomains DOMAIN [--wordlist FILE]... [--threads N] [--no-probe] [--no-resolve] [--alive] [--json]   (sends DOMAIN to Cert Spotter and crt.sh)\n  webprobe-headless [--config-file FILE]... recon DOMAIN|URL [--no-subdomains] [--discover] [--max-hosts N] [--discover-max-requests N] [--threads N] [--json] [--client-cert ...]...   (a domain is sent to Cert Spotter and crt.sh)\n  webprobe-headless tools [--api URL [--key KEY | --key-env NAME]]\n  webprobe-headless tool NAME [JSON] [--origins URL]... [--project NAME] [--api URL [--key KEY | --key-env NAME]]\n  webprobe-headless api [--port N] [--key KEY | --key-env NAME] [--insecure] [--proxy-port N] [--project FILE] [--allow-extension-load]\n  webprobe-headless openapi [--server URL]\n  webprobe-headless mcp [--allow-extension-load]\n  webprobe-headless --version | --help";
+const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--keep-alive] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--stored-dom] [--reset-mailbox URL] [--scan-concurrency N] [--scanner-history on|off] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--keep-alive] scan [URL...] [--request FILE]... [--https] [--api-definition FILE]... [--api-base URL] [--api-workspace FILE] [--api-env FILE]... [--api-var NAME=VALUE]... [--api-var-env NAME=ENVVAR]... [--api-list] [--api-fail-on-test] [--burp-items FILE]... [--static-js] [--static-js-seconds N] [--stored-dom] [--reset-mailbox URL] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--extra-checks] [--disable-check ID[,ID...]]... [--list-checks] [--parallel-timing] [--discover-content] [--discover-params] [--extended-crawl] [--crawl-engine auto|chromium|obscura|lightpanda] [--scan-concurrency N] [--scanner-history on|off] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]... [--report FILE.html|FILE.xml|FILE.sarif] [--junit FILE] [--check-stats FILE.json] [--fail-on high|medium|low|info] [--baseline PROJECT] [--diff-report FILE.html] [--project FILE]\n  webprobe-headless [--config-file FILE]... discover URL [--wordlist FILE]... [--dir-wordlist FILE]... [--extensions LIST] [--threads N] [--depth N] [--no-recurse] [--files-only | --dirs-only] [--no-variants] [--max-requests N (0 = none, the default)] [--rate-limit N/s] [--time-limit SECONDS] [--head] [--no-extract-links] [--one-request-per-word] [--match-status LIST] [--hide-status LIST] [--hide-length LIST] [--json] [--client-cert ...]... [--export-ca DIR]\n  webprobe-headless [--config-file FILE]... params (URL | --request FILE [--https]) [--location query|body|json|header] [--wordlist FILE]... [--batch N] [--threads N] [--max-requests N] [--no-cache-buster] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... ports HOST|URL [--ports LIST|top|top100|all] [--concurrency N] [--timeout-ms N] [--no-identify] [--json | --urls] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... vhosts URL [--domain DOMAIN] [--wordlist FILE]... [--threads N] [--max-requests N] [--hide-status LIST] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... tech URL... [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... jsrecon URL... [--no-scripts] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... fuzz (-u URL | --request FILE [--https]) -w FILE... [-X METHOD] [-H 'Name: value']... [-d DATA] [-t N] [--rate N] [--max-requests N] [--mc LIST] [--fc LIST] [--fs LIST] [--fw LIST] [--fl LIST] [--mr REGEX] [--fr REGEX] [--ac] [--json]   (FUZZ marks the spots)\n  webprobe-headless [--config-file FILE]... bypass URL [-H 'Name: value']... [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... subdomains DOMAIN [--wordlist FILE]... [--threads N] [--no-probe] [--no-resolve] [--alive] [--json]   (sends DOMAIN to Cert Spotter and crt.sh)\n  webprobe-headless [--config-file FILE]... recon DOMAIN|URL [--no-subdomains] [--discover] [--max-hosts N] [--discover-max-requests N] [--threads N] [--json] [--client-cert ...]...   (a domain is sent to Cert Spotter and crt.sh)\n  webprobe-headless tools [--api URL [--key KEY | --key-env NAME]]\n  webprobe-headless tool NAME [JSON] [--origins URL]... [--project NAME] [--api URL [--key KEY | --key-env NAME]]\n  webprobe-headless api [--port N] [--key KEY | --key-env NAME] [--insecure] [--proxy-port N] [--project FILE] [--allow-extension-load]\n  webprobe-headless openapi [--server URL]\n  webprobe-headless mcp [--allow-extension-load]\n  webprobe-headless --version | --help";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");
@@ -450,6 +457,26 @@ fn take_scan_concurrency(args: &mut Vec<String>) -> Option<usize> {
     }
 }
 
+/// `--scanner-history on|off` (#1666): whether the Scanner's and its crawl's
+/// requests are also listed in HTTP history for this run. Absent, the
+/// opened project's setting applies (on for a new one).
+fn take_scanner_history(args: &mut Vec<String>) -> Option<bool> {
+    match take_opt(args, "--scanner-history")?.as_str() {
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => usage_because("--scanner-history takes on or off"),
+    }
+}
+
+/// Put `--scanner-history` in force, over the project's setting.
+fn apply_scanner_history(shared: &net::Shared, choice: Option<bool>) {
+    if let Some(on) = choice {
+        let mut edits = net::incoming_request_edits(shared);
+        edits.tool_requests_in_history = on;
+        net::set_incoming_request_edits(shared, edits);
+    }
+}
+
 /// #964: the extensions a run asks for, and how long to wait for them.
 struct ExtensionArgs {
     request: webprobe_core::ext_store::HeadlessExtensions,
@@ -677,7 +704,18 @@ fn api_definition_requests(
         match webprobe_core::api_workbench::load_definition(&text, base, ws) {
             Ok((ops, merged)) => {
                 let on = webprobe_core::api_workbench::enabled(&ops, &merged).count();
-                eprintln!("{path}: {on} of {} operation(s) to audit", ops.len());
+                eprintln!(
+                    "{}",
+                    webprobe_core::util::plurals(format!(
+                        "{path}: {on} of {} operation(s) to audit",
+                        ops.len()
+                    ))
+                );
+                for op in &ops {
+                    for note in &op.notes {
+                        eprintln!("{path}: {}: {note}", op.name);
+                    }
+                }
                 out.push((path.clone(), ops, merged));
             }
             Err(e) => {
@@ -823,11 +861,14 @@ fn apply_scope_lists(shared: &net::Shared, lists: &ScopeLists) {
         });
         let out = shared.scope.lock().import_url_list(&text, include);
         eprintln!(
-            "scope: {path}: added {} {} rule(s), {} already there, {} line(s) not URLs",
-            out.added,
-            if include { "include" } else { "exclude" },
-            out.present,
-            out.bad
+            "{}",
+            webprobe_core::util::plurals(format!(
+                "scope: {path}: added {} {} rule(s), {} already there, {} line(s) not URLs",
+                out.added,
+                if include { "include" } else { "exclude" },
+                out.present,
+                out.bad
+            ))
         );
     }
     if any {
@@ -942,9 +983,12 @@ fn open_project_with(
                 eprintln!("{warning}");
             }
             eprintln!(
-                "opened {path}: {} exchange(s), {} issue(s)",
-                data.history.len(),
-                data.issues.len()
+                "{}",
+                webprobe_core::util::plurals(format!(
+                    "opened {path}: {} exchange(s), {} issue(s)",
+                    data.history.len(),
+                    data.issues.len()
+                ))
             );
             Some(data)
         }
@@ -982,8 +1026,11 @@ fn bambda_check(shared: &net::Shared, check: &(Program, String), rows: &[net::Hi
         Ok(report) => {
             if report.row_errors > 0 || report.skipped > 0 {
                 eprintln!(
-                    "bambda check {name}: {} exchange(s) threw or returned no AuditResult, {} too large to check",
-                    report.row_errors, report.skipped
+                    "{}",
+                    webprobe_core::util::plurals(format!(
+                        "bambda check {name}: {} exchange(s) threw or returned no AuditResult, {} too large to check",
+                        report.row_errors, report.skipped
+                    ))
                 );
             }
             scan::add_passive_issues(shared, report.issues);
@@ -1053,8 +1100,11 @@ impl BambdaPrint {
                     Ok(outcome) => {
                         if outcome.row_errors > 0 {
                             eprintln!(
-                                "bambda filter {name}: {} row(s) threw; those rows are printed",
-                                outcome.row_errors
+                                "{}",
+                                webprobe_core::util::plurals(format!(
+                                    "bambda filter {name}: {} row(s) threw; those rows are printed",
+                                    outcome.row_errors
+                                ))
                             );
                         }
                         keep = Some(
@@ -1076,7 +1126,13 @@ impl BambdaPrint {
                 match program.apply(Kind::Column, &exchanges, BAMBDA_BATCH) {
                     Ok(outcome) => {
                         if outcome.row_errors > 0 {
-                            eprintln!("bambda column {name}: {} row error(s)", outcome.row_errors);
+                            eprintln!(
+                                "{}",
+                                webprobe_core::util::plurals(format!(
+                                    "bambda column {name}: {} row error(s)",
+                                    outcome.row_errors
+                                ))
+                            );
                         }
                         cells = Some(
                             outcome
@@ -1176,6 +1232,7 @@ fn proxy(mut args: Vec<String>) {
     let bambda_column = take_opt(&mut args, "--bambda-column");
     let bambda_check_file = take_opt(&mut args, "--bambda-check");
     let scan_concurrency = take_scan_concurrency(&mut args);
+    let scanner_history = take_scanner_history(&mut args);
     let static_js = take_static_js(&mut args);
     let client_certs = take_client_certs(&mut args);
     let export_ca_dir = take_opt(&mut args, "--export-ca");
@@ -1239,6 +1296,7 @@ fn proxy(mut args: Vec<String>) {
     static_js.apply(&shared);
     webprobe_core::scan_config::apply_http_options(&shared, &http);
     apply_config_message_options(&shared, &flags);
+    apply_scanner_history(&shared, scanner_history);
     // A --config-file's target.scope replaces the project's scope.
     if let Some(scope) = config_scope.clone() {
         *shared.scope.lock() = scope;
@@ -1354,11 +1412,15 @@ fn proxy(mut args: Vec<String>) {
             // busy proxy slower the longer it ran. Rows removed meanwhile
             // (nothing in a headless run does that) are not printed twice.
             let (rows, total, last_id, resynced) = shared.history.rows_since(printed, printed_id);
-            let fresh: Vec<_> = if resynced {
+            let mut fresh: Vec<_> = if resynced {
                 rows.into_iter().skip(printed).collect()
             } else {
                 rows
             };
+            // #1666: the lines are the proxied exchanges, and the custom
+            // passive check runs on them; a Scanner or crawl request that
+            // is also listed in history is neither printed nor checked.
+            fresh.retain(|row| row.source.is_proxy());
             (printed, printed_id) = (total, last_id);
             for row in printer.render(&fresh) {
                 println!("{row}");
@@ -1392,8 +1454,11 @@ fn proxy(mut args: Vec<String>) {
     if let Some(path) = project_file {
         match save_project(&shared, &path, opened) {
             Ok(()) => eprintln!(
-                "saved {printed} exchange(s) and {} issue(s) to {path}",
-                issues.len()
+                "{}",
+                webprobe_core::util::plurals(format!(
+                    "saved {printed} exchange(s) and {} issue(s) to {path}",
+                    issues.len()
+                ))
             ),
             Err(e) => {
                 eprintln!("could not save {path}: {e}");
@@ -1656,6 +1721,7 @@ fn scan_urls(mut args: Vec<String>) {
         .unwrap_or(10);
     let bambda_check_file = take_opt(&mut args, "--bambda-check");
     let scan_concurrency = take_scan_concurrency(&mut args);
+    let scanner_history = take_scanner_history(&mut args);
     // AR-02: keep the scan as a project the desktop app can open.
     let project_file = take_opt(&mut args, "--project");
     // S-04: static JavaScript analysis (off unless asked for).
@@ -1772,7 +1838,10 @@ fn scan_urls(mut args: Vec<String>) {
                 eprintln!("{path}: {e}");
                 std::process::exit(1);
             });
-            eprintln!("{path}: {} item(s) to audit", items.len());
+            eprintln!(
+                "{}",
+                webprobe_core::util::plurals(format!("{path}: {} item(s) to audit", items.len()))
+            );
             items
         })
         .collect();
@@ -1863,6 +1932,7 @@ fn scan_urls(mut args: Vec<String>) {
     // too, not only in proxy mode.
     webprobe_core::scan_config::apply_http_options(&shared, &http);
     apply_config_message_options(&shared, &flags);
+    apply_scanner_history(&shared, scanner_history);
     // A --config-file's target.scope replaces the project's scope.
     if let Some(scope) = config_scope.clone() {
         *shared.scope.lock() = scope;
@@ -1916,7 +1986,12 @@ fn scan_urls(mut args: Vec<String>) {
     // are loaded before it starts.
     let active_checks = webprobe_core::bambda_active::load_enabled(&shared);
     if active_checks > 0 {
-        eprintln!("{active_checks} Bambda active scan check(s) loaded");
+        eprintln!(
+            "{}",
+            webprobe_core::util::plurals(format!(
+                "{active_checks} Bambda active scan check(s) loaded"
+            ))
+        );
     }
     let pump = pick_collaborator(collaborator, &collab_args, opened.as_ref())
         .map(|choice| start_collaborator(&shared, &choice, collab_timing(opened.as_ref())));
@@ -1976,7 +2051,9 @@ fn scan_urls(mut args: Vec<String>) {
     shared.scan.wait_idle(None);
     // S-03: the custom passive check sees every exchange the scan recorded.
     if let Some(check) = BambdaPrint::load(bambda_check_file.as_deref(), Kind::PassiveCheck) {
-        let mut seen = shared.history.snapshot();
+        // The proxied rows of an opened project and the scan's items; not
+        // the scan's own requests listed in history (#1666).
+        let mut seen = shared.history.proxied_snapshot();
         seen.extend(shared.crawl.items.snapshot());
         bambda_check(&shared, &check, &seen);
     }
@@ -1990,9 +2067,12 @@ fn scan_urls(mut args: Vec<String>) {
         println!("{}", issue_json(i));
     }
     eprintln!(
-        "{} issue(s) in {:.1} s",
-        found.len(),
-        started.elapsed().as_secs_f32()
+        "{}",
+        webprobe_core::util::plurals(format!(
+            "{} issue(s) in {:.1} s",
+            found.len(),
+            started.elapsed().as_secs_f32()
+        ))
     );
     // Roadmap F-24: with --baseline, compare against that project's stored
     // issues by the engine's merge key (name, host, path, pervasive id).
@@ -2046,7 +2126,7 @@ fn scan_urls(mut args: Vec<String>) {
             ..Default::default()
         };
         let mut known: Vec<net::HistEntry> = shared.crawl.items.snapshot();
-        known.extend(shared.history.snapshot().iter().cloned());
+        known.extend(shared.history.proxied_snapshot());
         let chosen = report::select_issues(&issues, &options);
         let kb = report::KnowledgeBase::discover_checked().unwrap_or_else(|missing| {
             eprintln!("{missing}");
@@ -2055,7 +2135,13 @@ fn scan_urls(mut args: Vec<String>) {
         let items = report::build_report_issues(&chosen, &known, &kb);
         let text = webprobe_report::render(&items, &options, webprobe_core::util::now_secs());
         match std::fs::write(&path, text) {
-            Ok(()) => eprintln!("report of {} issue(s) written to {path}", items.len()),
+            Ok(()) => eprintln!(
+                "{}",
+                webprobe_core::util::plurals(format!(
+                    "report of {} issue(s) written to {path}",
+                    items.len()
+                ))
+            ),
             Err(e) => {
                 eprintln!("could not write {path}: {e}");
                 std::process::exit(1);
@@ -2080,7 +2166,7 @@ fn scan_urls(mut args: Vec<String>) {
         // A fresh selection with default options: JUnit has no per-format
         // choices, and --report's options stay its own.
         let mut known: Vec<net::HistEntry> = shared.crawl.items.snapshot();
-        known.extend(shared.history.snapshot().iter().cloned());
+        known.extend(shared.history.proxied_snapshot());
         let chosen = report::select_issues(&issues, &report::ReportOptions::default());
         let kb = report::KnowledgeBase::discover_checked().unwrap_or_else(|missing| {
             eprintln!("{missing}");
@@ -2093,7 +2179,13 @@ fn scan_urls(mut args: Vec<String>) {
             &api_test_cases,
         );
         match std::fs::write(&path, text) {
-            Ok(()) => eprintln!("JUnit report of {} issue(s) written to {path}", items.len()),
+            Ok(()) => eprintln!(
+                "{}",
+                webprobe_core::util::plurals(format!(
+                    "JUnit report of {} issue(s) written to {path}",
+                    items.len()
+                ))
+            ),
             Err(e) => {
                 eprintln!("could not write {path}: {e}");
                 std::process::exit(1);
@@ -2103,7 +2195,12 @@ fn scan_urls(mut args: Vec<String>) {
     // The threshold gate runs last, after every artifact is written, so a
     // CI run keeps its reports on a breach.
     if api_fail_on_test && api_tests_failed > 0 {
-        eprintln!("--api-fail-on-test: {api_tests_failed} API test(s) failed");
+        eprintln!(
+            "{}",
+            webprobe_core::util::plurals(format!(
+                "--api-fail-on-test: {api_tests_failed} API test(s) failed"
+            ))
+        );
         std::process::exit(5);
     }
     if let Some(threshold) = fail_on {
@@ -2121,8 +2218,11 @@ fn scan_urls(mut args: Vec<String>) {
         };
         if breaches > 0 {
             eprintln!(
-                "--fail-on {}: {breaches} {scope}issue(s) at or above it",
-                report::SEVERITIES[threshold].to_ascii_lowercase()
+                "{}",
+                webprobe_core::util::plurals(format!(
+                    "--fail-on {}: {breaches} {scope}issue(s) at or above it",
+                    report::SEVERITIES[threshold].to_ascii_lowercase()
+                ))
             );
             std::process::exit(4);
         }
@@ -2305,14 +2405,17 @@ fn subdomains_cmd(mut args: Vec<String>) {
                 }
             }
             eprintln!(
-                "webprobe-headless: subdomains: {} name(s), {} resolving, {} serving HTTP, in {:.1}s",
-                done.found.len(),
-                done.found
-                    .iter()
-                    .filter(|s| !s.addresses.is_empty())
-                    .count(),
-                done.found.iter().filter(|s| s.url.is_some()).count(),
-                start.elapsed().as_secs_f64()
+                "{}",
+                webprobe_core::util::plurals(format!(
+                    "webprobe-headless: subdomains: {} name(s), {} resolving, {} serving HTTP, in {:.1}s",
+                    done.found.len(),
+                    done.found
+                        .iter()
+                        .filter(|s| !s.addresses.is_empty())
+                        .count(),
+                    done.found.iter().filter(|s| s.url.is_some()).count(),
+                    start.elapsed().as_secs_f64()
+                ))
             );
         }
         Err(e) => {
@@ -2401,15 +2504,18 @@ fn recon_cmd(mut args: Vec<String>) {
         }
     }
     eprintln!(
-        "webprobe-headless: recon: {} subdomain(s), {} live site(s) examined{}, in {:.1}s",
-        r.subdomains.len(),
-        r.hosts.len(),
-        if r.over_limit > 0 {
-            format!(" ({} more over --max-hosts)", r.over_limit)
-        } else {
-            String::new()
-        },
-        start.elapsed().as_secs_f64()
+        "{}",
+        webprobe_core::util::plurals(format!(
+            "webprobe-headless: recon: {} subdomain(s), {} live site(s) examined{}, in {:.1}s",
+            r.subdomains.len(),
+            r.hosts.len(),
+            if r.over_limit > 0 {
+                format!(" ({} more over --max-hosts)", r.over_limit)
+            } else {
+                String::new()
+            },
+            start.elapsed().as_secs_f64()
+        ))
     );
     if r.hosts.is_empty() {
         std::process::exit(1);
@@ -2453,10 +2559,13 @@ fn bypass_cmd(mut args: Vec<String>) {
                 }
             }
             eprintln!(
-                "webprobe-headless: bypass: {} bypass(es) of a {} from {} request(s)",
-                done.found.len(),
-                done.baseline_status,
-                done.sent
+                "{}",
+                webprobe_core::util::plurals(format!(
+                    "webprobe-headless: bypass: {} bypass(es) of a {} from {} request(s)",
+                    done.found.len(),
+                    done.baseline_status,
+                    done.sent
+                ))
             );
         }
         Err(e) => {
@@ -2581,11 +2690,14 @@ fn fuzz_cmd(mut args: Vec<String>) {
                 }
             }
             eprintln!(
-                "webprobe-headless: fuzz: {} result(s) from {} request(s) in {:.1}s{}",
-                done.hits.len(),
-                done.sent,
-                start.elapsed().as_secs_f64(),
-                done.stopped.map(|r| format!(" ({r})")).unwrap_or_default()
+                "{}",
+                webprobe_core::util::plurals(format!(
+                    "webprobe-headless: fuzz: {} result(s) from {} request(s) in {:.1}s{}",
+                    done.hits.len(),
+                    done.sent,
+                    start.elapsed().as_secs_f64(),
+                    done.stopped.map(|r| format!(" ({r})")).unwrap_or_default()
+                ))
             );
         }
         Err(e) => {
@@ -2646,10 +2758,13 @@ fn jsrecon_cmd(mut args: Vec<String>) {
         }
     }
     eprintln!(
-        "webprobe-headless: jsrecon: {} endpoint(s), {} secret(s) from {} response(s)",
-        r.endpoints.len(),
-        r.secrets.len(),
-        fetched
+        "{}",
+        webprobe_core::util::plurals(format!(
+            "webprobe-headless: jsrecon: {} endpoint(s), {} secret(s) from {} response(s)",
+            r.endpoints.len(),
+            r.secrets.len(),
+            fetched
+        ))
     );
 }
 
@@ -2699,10 +2814,13 @@ fn tech_cmd(mut args: Vec<String>) {
         }
     }
     eprintln!(
-        "webprobe-headless: tech: {} technolog{} on {} page(s)",
-        found.len(),
-        if found.len() == 1 { "y" } else { "ies" },
-        pages.len()
+        "{}",
+        webprobe_core::util::plurals(format!(
+            "webprobe-headless: tech: {} technolog{} on {} page(s)",
+            found.len(),
+            if found.len() == 1 { "y" } else { "ies" },
+            pages.len()
+        ))
     );
     if pages.is_empty() {
         std::process::exit(1);
@@ -2791,11 +2909,14 @@ fn vhosts_cmd(mut args: Vec<String>) {
                 }
             }
             eprintln!(
-                "webprobe-headless: vhosts: {} host(s) from {} request(s) in {:.1}s{}",
-                done.found.len(),
-                done.sent,
-                start.elapsed().as_secs_f64(),
-                done.stopped.map(|r| format!(" ({r})")).unwrap_or_default()
+                "{}",
+                webprobe_core::util::plurals(format!(
+                    "webprobe-headless: vhosts: {} host(s) from {} request(s) in {:.1}s{}",
+                    done.found.len(),
+                    done.sent,
+                    start.elapsed().as_secs_f64(),
+                    done.stopped.map(|r| format!(" ({r})")).unwrap_or_default()
+                ))
             );
         }
         Err(e) => {
@@ -2970,11 +3091,14 @@ fn params_cmd(mut args: Vec<String>) {
                 }
             }
             eprintln!(
-                "webprobe-headless: params: {} name(s) from {} request(s) in {:.1}s{}",
-                done.hits.len(),
-                done.sent,
-                start.elapsed().as_secs_f64(),
-                done.stopped.map(|r| format!(" ({r})")).unwrap_or_default()
+                "{}",
+                webprobe_core::util::plurals(format!(
+                    "webprobe-headless: params: {} name(s) from {} request(s) in {:.1}s{}",
+                    done.hits.len(),
+                    done.sent,
+                    start.elapsed().as_secs_f64(),
+                    done.stopped.map(|r| format!(" ({r})")).unwrap_or_default()
+                ))
             );
         }
         Err(e) => {
@@ -3133,11 +3257,14 @@ fn discover_cmd(mut args: Vec<String>) {
     match result {
         Ok(done) => {
             eprintln!(
-                "webprobe-headless: discover: {} result(s) from {} request(s) in {:.1}s{}",
-                done.found.len(),
-                done.sent,
-                start.elapsed().as_secs_f64(),
-                done.stopped.map(|r| format!(" ({r})")).unwrap_or_default()
+                "{}",
+                webprobe_core::util::plurals(format!(
+                    "webprobe-headless: discover: {} result(s) from {} request(s) in {:.1}s{}",
+                    done.found.len(),
+                    done.sent,
+                    start.elapsed().as_secs_f64(),
+                    done.stopped.map(|r| format!(" ({r})")).unwrap_or_default()
+                ))
             );
         }
         Err(e) => {

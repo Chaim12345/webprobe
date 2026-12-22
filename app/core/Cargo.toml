@@ -24,6 +24,8 @@ keychain = ["webprobe-engine/keychain"]
 agent = ["webprobe-engine/agent"]
 # F-26 (#1317): forwards the engine's team-server item identity.
 f26 = ["webprobe-engine/f26"]
+# #1709: forwards the engine's legacy TLS connector.
+legacy-tls = ["webprobe-engine/legacy-tls"]
 
 [dependencies]
 # S-04: resolving a <script src> against its page.

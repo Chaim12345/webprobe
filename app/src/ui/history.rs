@@ -2,6 +2,7 @@
 // promoted to pub(crate) where siblings across the split need access.
 
 use super::*;
+use crate::dialog::WindowExt as _;
 
 /// The history view cache key: the filter, sort and Bambda versions, plus the
 /// scope only while "in scope only" is on (#914). The scope snapshot is the
@@ -152,7 +153,7 @@ pub(crate) fn csrf_poc_html(e: &net::HistEntry) -> String {
 pub(crate) fn history_menu_windows(app: &mut App, ctx: &egui::Context) {
     if let Some((title, url)) = app.hist.browser_url.clone() {
         let mut open = true;
-        egui::Window::new(title).default_pos(crate::theme::window_pos(ctx)).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+        crate::dialog::window(title).default_pos(crate::theme::window_pos(ctx)).resizable(false).show_dialog(ctx, &mut open, |ui| {
             ui.label("To show this item in your browser, copy the URL below and paste it into a browser that is configured to use WebProbe as its proxy.");
             if webprobe_core::net::incoming_request_edits(&app.shared).disable_web_interface {
                 ui.colored_label(
@@ -178,11 +179,10 @@ pub(crate) fn history_menu_windows(app: &mut App, ctx: &egui::Context) {
     }
     if let Some(html) = app.hist.csrf_poc.clone() {
         let mut open = true;
-        egui::Window::new("CSRF PoC generator")
+        crate::dialog::window("CSRF PoC generator")
             .default_pos(crate::theme::window_pos(ctx))
-            .open(&mut open)
             .default_size(egui::vec2(640.0, 420.0))
-            .show(ctx, |ui| {
+            .show_dialog(ctx, &mut open, |ui| {
                 ui.label(RichText::new("CSRF HTML:").strong());
                 let mut h = html.clone();
                 ui.add(
@@ -206,7 +206,9 @@ pub(crate) fn history_menu_windows(app: &mut App, ctx: &egui::Context) {
     }
     if app.hist.window_open {
         let mut open = true;
-        egui::Window::new("HTTP history").default_pos(crate::theme::window_pos(ctx)).open(&mut open).default_size(egui::vec2(900.0, 420.0)).show(ctx, |ui| {
+        // The history in its own window, kept open beside the work: a
+        // floating panel.
+        crate::dialog::panel("HTTP history").default_pos(crate::theme::window_pos(ctx)).default_size(egui::vec2(900.0, 420.0)).show_panel(ctx, &mut open, |ui| {
             ui.add(egui::TextEdit::singleline(&mut app.hist.window_filter).hint_text("Search").desired_width(260.0));
             let q = app.hist.window_filter.to_ascii_lowercase();
             // Rebuilt only when the history or the filter changes: filtering
@@ -336,6 +338,7 @@ pub(crate) fn history_sort_key(
         15 => format!("{:020}", e.ts),
         16 => format!("{:05}", e.listener_port),
         17 => format!("{:010}", e.diffs),
+        18 => e.source.label().to_string(),
         _ => custom.map_or_else(String::new, |text| text(e)),
     }
 }
@@ -384,7 +387,90 @@ pub(crate) fn issue_dialog_entries(
     (entries, messages)
 }
 
+/// Names the toast action that undoes a history delete.
+const UNDO_HISTORY_DELETE: &str = "undo_history_delete";
+
+/// The rows a history delete removed, each with the index it had. The
+/// delete's toast holds them while it offers Undo (#1700).
+struct DeletedHistory(Vec<(usize, net::HistEntry)>);
+
+/// Delete the history rows with these ids and offer Undo in the toast.
+/// Returns how many rows went.
+pub(crate) fn delete_history_rows(app: &mut App, ids: &[u64]) -> usize {
+    let ids: std::collections::HashSet<u64> = ids.iter().copied().collect();
+    let removed = app.shared.history.remove_where(|h| ids.contains(&h.id));
+    let n = removed.len();
+    if n == 0 {
+        return 0;
+    }
+    app.hist.cache_key.clear();
+    app.shell.toasts.push_action(
+        feedback::Level::Success,
+        webprobe_core::util::plurals(format!("Deleted {n} item(s)")),
+        "Undo",
+        UNDO_HISTORY_DELETE,
+        DeletedHistory(removed),
+    );
+    n
+}
+
+/// Put back the rows of a history delete whose toast's Undo was pressed:
+/// same ids, same places. Called every frame, whichever tab is shown.
+pub(crate) fn poll_history_undo(app: &mut App) {
+    while let Some(DeletedHistory(removed)) = app.shell.toasts.take_action(UNDO_HISTORY_DELETE) {
+        let n = removed.len();
+        let restored = app.shared.history.restore(removed);
+        app.hist.cache_key.clear();
+        if restored == n {
+            feedback::toast(
+                feedback::Level::Success,
+                webprobe_core::util::plurals(format!("Restored {restored} item(s)")),
+            );
+        } else {
+            // An id is taken again when traffic was recorded under it since.
+            feedback::toast(
+                feedback::Level::Warn,
+                webprobe_core::util::plurals(format!(
+                    "Restored {restored} of {n} item(s): the other ids are in use again"
+                )),
+            );
+        }
+    }
+}
+
+fn clear_history_id() -> egui::Id {
+    egui::Id::unique("confirm_clear_history")
+}
+
+/// The Clear history confirmation (#1700): draws the dialog while it is
+/// open and clears on confirm. True when the history was cleared.
+pub(crate) fn confirm_clear_history(app: &mut App, ctx: &egui::Context) -> bool {
+    let n = app.shared.history.len();
+    let confirmed = crate::confirm::show(ctx, clear_history_id(), || {
+        crate::confirm::Confirm::remove("Clear history", n, "history item", "history items")
+    });
+    if confirmed {
+        app.shared.history.clear();
+        // #1329 r3: the crawl's record holds history ids; a cleared
+        // history reuses them.
+        app.shared.crawl.clear_captured();
+        app.hist.cache_key.clear();
+    }
+    confirmed
+}
+
 /// A history menu command applied to several selected rows at once.
+/// "Save item": the default file name and the bytes (request, blank line,
+/// response).
+fn saved_item(e: &net::HistEntry) -> (String, Vec<u8>) {
+    let mut bytes = e.req_raw.to_vec();
+    bytes.extend_from_slice(b"\r\n\r\n");
+    if let Some(r) = &e.resp_raw {
+        bytes.extend_from_slice(r);
+    }
+    (format!("item-{}.http", e.id), bytes)
+}
+
 pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cmd: &str) {
     let n = entries.len();
     let ids: Vec<u64> = entries.iter().map(|e| e.id).collect();
@@ -407,14 +493,17 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
             }
             feedback::toast(
                 feedback::Level::Success,
-                format!("Added {} host(s) to target scope", added.len()),
+                webprobe_core::util::plurals(format!(
+                    "Added {} host(s) to target scope",
+                    added.len()
+                )),
             );
         }
         "scan" => {
             crate::scan::audit_entries(app.shared.clone(), entries.to_vec());
             feedback::toast(
                 feedback::Level::Info,
-                format!("Active scan of {} started", crate::feedback::items(n)),
+                webprobe_core::util::plurals(format!("Active scan of {n} item(s) started")),
             );
         }
         "passive" => {
@@ -426,7 +515,7 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
             }
             feedback::toast(
                 feedback::Level::Success,
-                format!("Passive scan of {} done", crate::feedback::items(n)),
+                webprobe_core::util::plurals(format!("Passive scan of {n} item(s) done")),
             );
         }
         "repeater" => {
@@ -460,7 +549,7 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
             }
             feedback::toast(
                 feedback::Level::Success,
-                format!("Sent {} to Organizer", crate::feedback::items(n)),
+                webprobe_core::util::plurals(format!("Sent {n} item(s) to Organizer")),
             );
         }
         "cmp_req" | "cmp_resp" => {
@@ -477,37 +566,11 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
             app.tab = Tab::Comparer;
         }
         "delete" => {
-            app.shared.history.retain(|h| !ids.contains(&h.id));
-            app.hist.cache_key.clear();
-            feedback::toast(
-                feedback::Level::Success,
-                format!("Deleted {}", crate::feedback::items(n)),
-            );
+            delete_history_rows(app, &ids);
         }
         "save_item" => {
-            let dir = std::env::current_dir()
-                .map(|d| d.join("saved-items"))
-                .unwrap_or_else(|_| "saved-items".into());
-            let _ = std::fs::create_dir_all(&dir);
-            let mut saved = 0;
-            for e in entries {
-                let mut bytes = e.req_raw.to_vec();
-                bytes.extend_from_slice(b"\r\n\r\n");
-                if let Some(r) = &e.resp_raw {
-                    bytes.extend_from_slice(r);
-                }
-                if std::fs::write(dir.join(format!("item-{}.http", e.id)), bytes).is_ok() {
-                    saved += 1;
-                }
-            }
-            feedback::toast(
-                feedback::Level::Success,
-                format!(
-                    "Saved {} to {}",
-                    crate::feedback::items(saved),
-                    dir.display()
-                ),
-            );
+            // #1702: ask where; nothing is written until a path is chosen.
+            crate::save_as::ask(entries.iter().map(saved_item).collect());
         }
         hl if hl.starts_with("hl_") => {
             let k = HIGHLIGHT_CMDS
@@ -690,24 +753,29 @@ fn proxy_history_with_browser_launcher(
     // Burp's HTTP history columns, in Burp's order (live 52685 window).
     let mut columns = vec![
         table::Column::new("#", 54.0),
-        table::Column::new("Host", 150.0),
+        // #1704: Host and Length fit their usual content (a full host name,
+        // an eight-digit length); the columns that are mostly empty give
+        // the room.
+        table::Column::new("Host", 200.0),
         table::Column::new("Method", 56.0),
         table::Column::new("URL", 190.0),
         table::Column::new("Params", 54.0),
-        table::Column::new("Edited", 54.0),
+        table::Column::new("Edited", 50.0),
         table::Column::new("Status code", 80.0),
-        table::Column::new("Length", 54.0),
+        table::Column::new("Length", 76.0),
         table::Column::new("MIME type", 66.0),
         table::Column::new("Extension", 66.0),
-        table::Column::new("Title", 110.0),
-        table::Column::new("Notes", 70.0),
+        table::Column::new("Title", 96.0),
+        table::Column::new("Notes", 60.0),
         table::Column::new("TLS", 38.0),
-        table::Column::new("IP", 96.0),
-        table::Column::new("Cookies", 90.0),
+        table::Column::new("IP", 90.0),
+        table::Column::new("Cookies", 64.0),
         table::Column::new("Time", 140.0),
         table::Column::new("Listener port", 84.0),
         // "Diff count", Proxy history (build 52685 burp.Zxwu.java:56); off by default.
         table::Column::new("Diff count", 64.0),
+        // #1666: the tool the row came from (Proxy, Scanner, Crawler).
+        table::Column::new("Source", 64.0),
     ];
     // The Bambda custom column is last, like a Burp "Add column" column, and
     // `history_view` sorts it by the text the script returned.
@@ -913,6 +981,7 @@ fn proxy_history_with_browser_launcher(
                         (15, crate::timefmt::display_time(e.ts), ink),
                         (16, e.listener_port.to_string(), ink),
                         (17, e.diffs.to_string(), ink),
+                        (18, e.source.label().to_string(), ink),
                     ];
                     if let Some(index) = bambda_column {
                         cells.push((
@@ -1266,29 +1335,13 @@ fn proxy_history_with_browser_launcher(
             "hist_window" => app.hist.window_open = true,
             "docs" => app.tab = Tab::Discover,
             "save_item" => {
-                let dir = std::env::current_dir()
-                    .map(|d| d.join("saved-items"))
-                    .unwrap_or_else(|_| "saved-items".into());
-                let _ = std::fs::create_dir_all(&dir);
-                let path = dir.join(format!("item-{}.http", e.id));
-                let mut bytes = e.req_raw.to_vec();
-                bytes.extend_from_slice(b"\r\n\r\n");
-                if let Some(r) = &e.resp_raw {
-                    bytes.extend_from_slice(r);
-                }
-                match std::fs::write(&path, bytes) {
-                    Ok(()) => feedback::toast(
-                        feedback::Level::Success,
-                        format!("Saved to {}", path.display()),
-                    ),
-                    Err(err) => {
-                        feedback::toast(feedback::Level::Error, format!("Save failed: {err}"))
-                    }
-                }
+                // #1702: ask where; nothing is written until a path is chosen.
+                crate::save_as::ask(vec![saved_item(&e)]);
             }
             "find_refs" => {
                 app.search.query = history_url(&e);
                 app.search.open = true;
+                app.search.start(&app.shared);
             }
             "csrf_poc" => app.hist.csrf_poc = Some(csrf_poc_html(&e)),
             "sequencer" => {
@@ -1316,19 +1369,17 @@ fn proxy_history_with_browser_launcher(
                 }
             }
             "delete" => {
-                app.shared.history.retain(|h| h.id != e.id);
+                delete_history_rows(app, &[e.id]);
                 selected = None;
                 app.shared.log(&format!("Deleted history item {}", e.id));
             }
-            "clear" => {
-                app.shared.history.clear();
-                // #1329 r3: the crawl's record holds history ids; a cleared
-                // history reuses them.
-                app.shared.crawl.clear_captured();
-                selected = None;
-            }
+            // Clear history asks first (#1700).
+            "clear" => crate::confirm::open(ui.ctx(), clear_history_id()),
             _ => {}
         }
+    }
+    if confirm_clear_history(app, ui.ctx()) {
+        selected = None;
     }
     app.hist.sel = selected;
     // Extension hotkeys of the proxy history table: on the selected row,
