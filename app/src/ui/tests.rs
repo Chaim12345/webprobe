@@ -2300,9 +2300,19 @@ fn organizer_scan_and_browser_entries() {
     );
     assert_eq!(
         labels(super::views::ORGANIZER_BROWSER),
-        ["Open response in browser", "Request in browser"]
+        ["Open response in browser"]
+    );
+    assert_eq!(
+        labels(super::views::ORGANIZER_REQUEST_IN_BROWSER),
+        ["In original session", "In current session"]
     );
     let ctx = egui::Context::default();
+    super::views::organizer_item_action(&mut app, &ctx, id, "req_browser_original");
+    let (_, url) = app.hist.browser_url.clone().expect("a browser URL");
+    assert_eq!(
+        url,
+        format!("http://webprobe/repeat/organizer/{id}?session=original")
+    );
     super::views::organizer_item_action(&mut app, &ctx, id, "req_browser");
     let (_, url) = app.hist.browser_url.clone().expect("a browser URL");
     assert_eq!(url, format!("http://webprobe/repeat/organizer/{id}"));

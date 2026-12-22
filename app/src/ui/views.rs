@@ -676,9 +676,14 @@ pub(crate) const ORGANIZER_SCAN: &[(&str, &str)] = &[
 
 /// Organizer item menu, slice 5 of #933: the item in WebProbe's browser.
 /// The response entry needs a response.
-pub(crate) const ORGANIZER_BROWSER: &[(&str, &str)] = &[
-    ("Open response in browser", "show_browser"),
-    ("Request in browser", "req_browser"),
+pub(crate) const ORGANIZER_BROWSER: &[(&str, &str)] =
+    &[("Open response in browser", "show_browser")];
+
+/// Burp's "Request in browser" submenu: with the cookies the item was sent
+/// with, or with the browser's own.
+pub(crate) const ORGANIZER_REQUEST_IN_BROWSER: &[(&str, &str)] = &[
+    ("In original session", "req_browser_original"),
+    ("In current session", "req_browser"),
 ];
 
 /// The browser URL for an Organizer item command (`show_browser` or
@@ -692,6 +697,10 @@ pub(crate) fn organizer_browser_url(id: u64, cmd: &str) -> Option<(String, Strin
         "req_browser" => Some((
             "Request in browser".into(),
             format!("http://webprobe/repeat/organizer/{id}"),
+        )),
+        "req_browser_original" => Some((
+            "Request in browser (original session)".into(),
+            format!("http://webprobe/repeat/organizer/{id}?session=original"),
         )),
         _ => None,
     }
@@ -753,7 +762,9 @@ pub(crate) fn organizer_item_action(app: &mut App, ctx: &egui::Context, id: u64,
                 app.org.sel = None;
             }
         }
-        "show_browser" | "req_browser" => app.hist.browser_url = organizer_browser_url(id, cmd),
+        "show_browser" | "req_browser" | "req_browser_original" => {
+            app.hist.browser_url = organizer_browser_url(id, cmd)
+        }
         "notes" => {
             app.org.sel = Some(id);
             ctx.data_mut(|d| d.insert_temp(org_notes_focus_id(), true));
@@ -2004,6 +2015,13 @@ let view = st.view();
                                                 send_to = Some((it.id, *cmd));
                                             }
                                         }
+                                        ui.menu_button(RichText::new("Request in browser").size(13.0), |ui| {
+                                            for (label, cmd) in ORGANIZER_REQUEST_IN_BROWSER {
+                                                if menu_action(ui, label) {
+                                                    send_to = Some((it.id, *cmd));
+                                                }
+                                            }
+                                        });
                                         ui.separator();
                                         // #933 slice 2: copy, export and notes.
                                         for (label, cmd) in ORGANIZER_ITEM_ACTIONS {

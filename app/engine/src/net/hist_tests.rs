@@ -320,6 +320,62 @@ fn repeat_of_a_post_builds_an_escaped_auto_submitting_form() {
 }
 
 #[test]
+fn repeat_in_original_session_sends_the_stored_cookies_once() {
+    let shared = Shared::in_memory();
+    let mut e = entry(
+        "GET /account?tab=1 HTTP/1.1\r\nHost: h.test\r\nCookie: sid=alice\r\n\r\n",
+        None,
+    );
+    e.id = 4;
+    e.method = "GET".into();
+    e.host = "h.test".into();
+    e.port = 80;
+    shared.history.push(e);
+    let browser =
+        b"GET /account?tab=1 HTTP/1.1\r\nHost: h.test\r\nCookie: sid=bob\r\nAccept: */*\r\n\r\n";
+
+    // "In current session": nothing is registered, the browser's cookies go.
+    browser_item_response(&shared, "/repeat/4").unwrap();
+    assert!(apply_repeat_session(&shared, browser, "h.test", 80, false).is_none());
+
+    // "In original session": the next matching request gets the stored cookies.
+    let rep = browser_item_response(&shared, "/repeat/4?session=original").unwrap();
+    assert!(String::from_utf8_lossy(&rep).contains("Location: http://h.test/account?tab=1"));
+    let first = apply_repeat_session(&shared, browser, "h.test", 80, false).expect("the repeat");
+    assert!(String::from_utf8_lossy(&first).contains("Cookie: sid=alice\r\n"));
+    // That first call used the match up.
+    assert!(apply_repeat_session(&shared, browser, "h.test", 80, false).is_none());
+
+    browser_item_response(&shared, "/repeat/4?session=original").unwrap();
+    // Another path, host, port or scheme is not the repeat.
+    let other = b"GET /other HTTP/1.1\r\nHost: h.test\r\nCookie: sid=bob\r\n\r\n";
+    assert!(apply_repeat_session(&shared, other, "h.test", 80, false).is_none());
+    assert!(apply_repeat_session(&shared, browser, "x.test", 80, false).is_none());
+    assert!(apply_repeat_session(&shared, browser, "h.test", 80, true).is_none());
+    let sent = apply_repeat_session(&shared, browser, "H.TEST", 80, false).expect("the repeat");
+    let sent = String::from_utf8(sent).unwrap();
+    assert!(sent.contains("Cookie: sid=alice\r\n"), "{sent}");
+    assert!(!sent.contains("sid=bob"), "{sent}");
+    assert!(
+        sent.starts_with("GET /account?tab=1 HTTP/1.1\r\n") && sent.contains("Accept: */*\r\n"),
+        "{sent}"
+    );
+
+    // A stored request with no cookies: the browser's are removed.
+    let mut bare = entry("GET /public HTTP/1.1\r\nHost: h.test\r\n\r\n", None);
+    bare.id = 5;
+    bare.method = "GET".into();
+    bare.host = "h.test".into();
+    bare.port = 80;
+    shared.history.push(bare);
+    browser_item_response(&shared, "/repeat/5?session=original").unwrap();
+    let with = b"GET /public HTTP/1.1\r\nHost: h.test\r\nCookie: sid=bob\r\n\r\n";
+    let sent = String::from_utf8(apply_repeat_session(&shared, with, "h.test", 80, false).unwrap())
+        .unwrap();
+    assert!(!sent.to_ascii_lowercase().contains("cookie:"), "{sent}");
+}
+
+#[test]
 fn browser_item_routes_reject_bad_ids_and_missing_bodies() {
     let shared = Shared::new();
     assert!(browser_item_response(&shared, "/show/abc").is_none());

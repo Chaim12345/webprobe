@@ -617,15 +617,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     }
                     ui.add_space(8.0);
                     let icon_btn = |ui: &mut Ui, glyph: &str, tip: &str| {
-                        ui.add(
+                        let resp = ui.add(
                             egui::Button::new(
                                 RichText::new(glyph).size(17.0).color(theme::ink_dim()),
                             )
                             .frame(false)
                             .min_size(egui::vec2(24.0, 24.0)),
-                        )
-                        .on_hover_text(tip)
-                        .clicked()
+                        );
+                        // An icon is a private-use glyph: without a name a
+                        // screen reader or an automation client is told
+                        // nothing (qa/ui-gap-2026-12-22).
+                        resp.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, tip)
+                        });
+                        resp.on_hover_text(tip).clicked()
                     };
                     if toolbar("Settings") && icon_btn(ui, theme::icon::GEAR, "Settings") {
                         app.shell.settings_open = true;
