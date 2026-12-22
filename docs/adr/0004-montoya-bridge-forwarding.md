@@ -72,6 +72,22 @@ Extensions run in a sidecar JVM against the user-supplied Montoya API jar. WebPr
 
 **Consequences:** values stay Java copies (decision 2). A crash of the sidecar loses only deltas not yet written to the line; a crash of the host loses unsaved project changes, as for any other project data.
 
+## Amendment 2026-12-22: two transports
+
+**Decision.** Behaviour that moves from the Java sidecar into Rust takes one of two routes:
+- **Pure functions** are called in process, through JNI, from a Rust cdylib (`app/montoya_native`, loaded by `sidecar/Native.java`). JNI rather than the FFM API, because the minimum JDK is 17.
+- **Stateful services** keep using the wire.
+
+This replaces, for pure functions, the reasoning of step 6 above that left them in Java because a host call would slow them down.
+
+**Why.** Measured (#635): a Java accessor costs 45 to 53 ns; a wire round trip costs p50 429 to 452 µs for bodies up to 4 KB. Value-object code therefore cannot go over the wire.
+
+**Fallback.** Java keeps its copy of a function until the library ships on every platform and the corpus test has passed with the library loaded. Until then a missing library, a wrong ABI version or a failed call runs the Java copy. The host passes the library's path as `-Dwebprobe.native` only when it finds the file (`Lookup::montoya_native`).
+
+**Panic containment.** Every JNI export catches unwinding panics and returns -1, as it does for any JNI error; the Java caller then falls back. This does not cover a stack overflow or an abort, which would end the sidecar JVM (hooks then pass traffic through, as for any sidecar death).
+
+**First function:** the MIME sniffer (`MimeSniff.java`). It takes the whole message and the body offset, because Java's answer depends on both.
+
 ## Consequences
 
 - M5 (#635) ports one interface at a time. Each step requires golden tests that show the Rust output equals the Java oracle on shared fixtures, and real BApps still passing. Only then is the Java copy deleted.

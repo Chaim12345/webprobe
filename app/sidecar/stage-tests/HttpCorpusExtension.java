@@ -33,6 +33,14 @@ public class HttpCorpusExtension implements BurpExtension {
         for (int i = 0; i < out.size(); i += 20) {
             api.logging().logToOutput("corpus " + String.join("\u0001", out.subList(i, Math.min(out.size(), i + 20))));
         }
+        // Whether the bridge's Rust library answered these calls.
+        try {
+            java.lang.reflect.Field loaded = Class.forName("Native").getDeclaredField("LOADED");
+            loaded.setAccessible(true);
+            api.logging().logToOutput("native loaded=" + loaded.getBoolean(null));
+        } catch (ReflectiveOperationException e) {
+            api.logging().logToOutput("native loaded=unknown " + e);
+        }
         api.logging().logToOutput("corpus done " + out.size());
     }
 }

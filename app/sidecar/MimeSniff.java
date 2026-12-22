@@ -25,6 +25,10 @@ final class MimeSniff {
     }
 
     static short sniff(byte[] body, int offset) {
+        if (Native.LOADED) {
+            int code = Native.sniff(body, offset);
+            if (code >= 0) return (short) code;
+        }
         MimeSniff s = new MimeSniff(body);
         int[] pos = { offset };
         try {

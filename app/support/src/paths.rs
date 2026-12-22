@@ -478,6 +478,32 @@ impl Lookup {
         })
     }
 
+    /// The Rust library the extension sidecar loads for pure functions
+    /// (app/montoya_native, ADR 0004): `$WEBPROBE_MONTOYA_NATIVE` if set,
+    /// else beside the running binary, else in `deps/` beside it (where
+    /// cargo leaves it). The path is absolute, as `System.load` requires.
+    /// None is normal: the bridge then runs its Java copies.
+    pub fn montoya_native(&self) -> Option<PathBuf> {
+        let looked = match self.var("WEBPROBE_MONTOYA_NATIVE") {
+            Some(chosen) => vec![chosen],
+            None if self.system => {
+                let exe = std::env::current_exe().ok()?;
+                let dir = exe.parent()?;
+                let name = format!(
+                    "{}webprobe_montoya_native{}",
+                    std::env::consts::DLL_PREFIX,
+                    std::env::consts::DLL_SUFFIX
+                );
+                vec![dir.join(&name), dir.join("deps").join(&name)]
+            }
+            None => return None,
+        };
+        looked
+            .into_iter()
+            .find(|p| p.is_file())
+            .and_then(|p| std::path::absolute(p).ok())
+    }
+
     /// The bridge source written out under the data directory (the JVM runs
     /// a source file, so it needs one on disk).
     pub fn montoya_bridge_source(&self) -> std::io::Result<PathBuf> {
@@ -707,6 +733,11 @@ pub fn config_dir() -> Option<PathBuf> {
     Lookup::process().config_dir()
 }
 
+/// [`Lookup::montoya_native`] in the process environment.
+pub fn montoya_native() -> Option<PathBuf> {
+    Lookup::process().montoya_native()
+}
+
 /// [`Lookup::montoya_bridge_source`] in the process environment.
 pub fn montoya_bridge_source() -> std::io::Result<PathBuf> {
     Lookup::process().montoya_bridge_source()
@@ -833,7 +864,7 @@ fn first_dir_with(cands: &[PathBuf], ok: impl Fn(&Path) -> bool) -> Option<PathB
 /// The Montoya bridge's source (WebProbe's own), compiled into the binary.
 /// The Montoya bridge sources (one per API area; Java's multi-file source
 /// launcher compiles them together from `MontoyaBridge.java`).
-pub const MONTOYA_BRIDGE_SOURCES: [(&str, &str); 24] = [
+pub const MONTOYA_BRIDGE_SOURCES: [(&str, &str); 25] = [
     (
         "MontoyaBridge.java",
         include_str!("../../sidecar/MontoyaBridge.java"),
@@ -873,6 +904,7 @@ pub const MONTOYA_BRIDGE_SOURCES: [(&str, &str); 24] = [
     ("Shell.java", include_str!("../../sidecar/Shell.java")),
     ("WsClient.java", include_str!("../../sidecar/WsClient.java")),
     ("Bytes.java", include_str!("../../sidecar/Bytes.java")),
+    ("Native.java", include_str!("../../sidecar/Native.java")),
 ];
 const DEMO_EXT_JAR: &[u8] = include_bytes!("../../sidecar/demo-ext/demo-ext.jar");
 const CATALOGUE_JSON: &str = include_str!("../../extensions/catalogue.json");
@@ -1137,6 +1169,19 @@ mod tests {
         assert!(tmp.join("Engine.class").is_file() && tmp.join("MontoyaBridge.class").is_file());
         assert!(!tmp.join("src").exists(), "the private sources are removed");
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn the_native_library_override_counts_only_when_the_file_exists() {
+        let dir = std::env::temp_dir().join(format!("wp-native-lookup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lib = dir.join("library");
+        std::fs::write(&lib, b"").unwrap();
+        let lookup = |p: PathBuf| Lookup::with_vars(vec![("WEBPROBE_MONTOYA_NATIVE", p)]);
+        assert_eq!(lookup(lib.clone()).montoya_native(), Some(lib));
+        assert_eq!(lookup(dir.join("absent")).montoya_native(), None);
+        assert_eq!(Lookup::with_vars(Vec::new()).montoya_native(), None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

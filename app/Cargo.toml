@@ -143,6 +143,7 @@ members = [
     "inspector",
     "intruder",
     "js_static",
+    "montoya_native",
     "primitives",
     "repeater_run",
     "report",

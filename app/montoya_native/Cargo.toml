@@ -1,0 +1,19 @@
+[package]
+name = "webprobe-montoya-native"
+# Never published: a private application, not a crates.io library.
+publish = false
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+# cdylib: the library the extension sidecar JVM loads (JNI, ADR 0004).
+# rlib: the same functions for tests that need no JVM.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni = "0.21"
+webprobe-support = { path = "../support" }

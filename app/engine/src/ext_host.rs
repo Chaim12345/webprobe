@@ -609,6 +609,14 @@ impl JavaSidecar {
             // production builds.
             cmd.arg("-Dwebprobe.legacy.entry=StandInLegacyEntry");
         }
+        // Pure functions the bridge calls in process (ADR 0004). Without the
+        // library it runs its Java copies. Native access is granted so a
+        // newer JDK does not warn about System.load in the Errors pane.
+        if let Some(lib) = webprobe_support::paths::montoya_native() {
+            let mut property = std::ffi::OsString::from("-Dwebprobe.native=");
+            property.push(lib);
+            cmd.arg(property).arg("--enable-native-access=ALL-UNNAMED");
+        }
         cmd.arg("-cp").arg(cp).arg("MontoyaBridge");
         // A Python extension (R-13): the bridge runs it in the user's
         // Jython JAR; without one it explains how to set it and exits.
@@ -5768,10 +5776,41 @@ mod tests {
             eprintln!("skipping: no JDK or Montoya API jar");
             return;
         };
-        let shared = crate::net::Shared::new();
+        assert_http_corpus_matches_burp(dir, &crate::net::Shared::new());
+    }
+
+    /// The same corpus with the pure functions answered by the Rust library
+    /// (ADR 0004). The extension reports whether the sidecar loaded it, so a
+    /// silent fall back to Java cannot pass for the Rust code.
+    #[test]
+    fn montoya_http_messages_match_burp_with_the_native_library_loaded() {
+        if webprobe_support::paths::montoya_native().is_none() {
+            eprintln!("skipping: no webprobe_montoya_native library");
+            return;
+        }
+        let Some(dir) = stage_extension("HttpCorpusExtension") else {
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let log = assert_http_corpus_matches_burp(dir, &crate::net::Shared::in_memory());
+        assert!(
+            log.iter().any(|l| l.contains("native loaded=true")),
+            "the sidecar did not load the library: {:?}",
+            log.iter()
+                .filter(|l| l.contains("native loaded"))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// Runs the HTTP corpus extension staged in `dir`, compares its lines
+    /// with Burp's, removes `dir` and returns everything the extension logged.
+    fn assert_http_corpus_matches_burp(
+        dir: std::path::PathBuf,
+        shared: &Arc<crate::net::Shared>,
+    ) -> Vec<String> {
         let sc = JavaSidecar::spawn_with(
             dir.to_str().unwrap(),
-            Some(crate::ext_calls::host_link(&shared)),
+            Some(crate::ext_calls::host_link(shared)),
         )
         .expect("loads");
         eventually(|| {
@@ -5781,8 +5820,8 @@ mod tests {
                 .then_some(())
         });
         sc.unload();
-        let got: Vec<String> = sc
-            .errors()
+        let log: Vec<String> = sc.errors();
+        let got: Vec<String> = log
             .iter()
             .filter_map(|l| l.find("corpus ").map(|i| l[i + 7..].to_string()))
             .filter(|l| !l.starts_with("done"))
@@ -5812,6 +5851,7 @@ mod tests {
             got.len(),
             diffs.join("\n")
         );
+        log
     }
 
     /// #635: AuditIssue.auditIssue(..) and AuditIssueDefinition behave as
