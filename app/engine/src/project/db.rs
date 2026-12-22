@@ -19,8 +19,9 @@
 //!
 //! A path ending in `.wpdb` is saved in this form; a file is loaded in
 //! this form when it starts with SQLite's header, whatever its name.
-//! The rollback journal is used (not WAL), so a closed project is a
-//! single file that can be copied.
+//! A project nobody is recording into uses the rollback journal (not WAL),
+//! so it is a single file that can be copied. While a session records into
+//! it ([`writer`]) it is in WAL mode, with a `-wal` file beside it.
 
 use super::{ProjectData, ProjectError, ProjectHistory};
 use base64::Engine as _;
@@ -103,6 +104,9 @@ fn par_map<T: Send, S, R: Send>(
     })
 }
 
+/// How long to wait for another process that is writing the file.
+const BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// The lists of [`ProjectData`] stored one row per element. `$m` is called
 /// with every field name.
 macro_rules! for_each_section {
@@ -119,6 +123,9 @@ macro_rules! for_each_section {
         $m!(repeaters);
     };
 }
+
+// After the macro above, which it uses.
+pub mod writer;
 
 /// The first 16 bytes of the SHA-256 of a row's saved form: its key.
 type RowHash = [u8; 16];
@@ -140,6 +147,12 @@ pub fn is_db_path(path: &Path) -> bool {
 
 /// Whether the file at `path` is a SQLite database.
 pub fn is_db_file(path: &Path) -> bool {
+    // Not looked into while this process records into it: closing any handle
+    // on a file drops the locks the process holds on it (POSIX), SQLite's
+    // among them.
+    if writer::is_recorded(path) {
+        return true;
+    }
     let mut head = [0u8; 16];
     std::fs::File::open(path)
         .and_then(|mut f| f.read_exact(&mut head))
@@ -224,6 +237,16 @@ fn encode_body<'a>(packer: &mut flate2::Compress, bytes: &'a [u8]) -> (i64, Cow<
         }
     }
     (CODEC_STORED, Cow::Borrowed(bytes))
+}
+
+/// The messages of an item: the request, and the others it has.
+fn messages(entry: &ProjectHistory) -> impl Iterator<Item = &[u8]> {
+    let others = [
+        &entry.response,
+        &entry.original_request,
+        &entry.original_response,
+    ];
+    std::iter::once(&entry.request[..]).chain(others.into_iter().filter_map(|body| body.as_deref()))
 }
 
 /// Where a body's bytes are, for the length of one save: the bodies are not
@@ -640,6 +663,87 @@ fn written() -> &'static Mutex<HashMap<PathBuf, Written>> {
     WRITTEN.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// The generation this process left in the database at `path` when it last
+/// saved it whole.
+pub fn written_generation(path: &Path) -> Option<Generation> {
+    let written = written().lock();
+    written.get(path).map(|w| Generation(w.generation.clone()))
+}
+
+/// Names one state of a database: every write to the file leaves a new one,
+/// so two that are equal were read from the same content.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Generation(String);
+
+impl Generation {
+    fn new() -> Self {
+        Self(format!(
+            "{:016x}{:016x}",
+            rand::random::<u64>(),
+            rand::random::<u64>()
+        ))
+    }
+
+    /// The one in the file; None when it has none.
+    fn read(conn: &rusqlite::Connection) -> Option<Self> {
+        meta(conn, "generation")
+            .and_then(|v| String::from_utf8(v).ok())
+            .map(Self)
+    }
+}
+
+/// One value of the `meta` table.
+fn meta(conn: &rusqlite::Connection, key: &str) -> Option<Vec<u8>> {
+    conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+        .ok()
+}
+
+fn put_meta(conn: &rusqlite::Connection, key: &str, value: &[u8]) -> Result<(), rusqlite::Error> {
+    conn.execute(
+        "INSERT OR REPLACE INTO meta(key, value) VALUES (?1, ?2)",
+        rusqlite::params![key, value],
+    )?;
+    Ok(())
+}
+
+/// Put a database that is in WAL mode back to the rollback journal: what is
+/// in the `-wal` file goes into the database and that file goes away. An
+/// error when something else has the database open. The connection waits for
+/// no lock afterwards: set its busy timeout again.
+fn leave_wal(conn: &rusqlite::Connection) -> Result<(), rusqlite::Error> {
+    let mode: String = conn.pragma_query_value(None, "journal_mode", |r| r.get(0))?;
+    if mode.eq_ignore_ascii_case("wal") {
+        conn.busy_timeout(std::time::Duration::ZERO)?;
+        conn.pragma_update_and_check(None, "journal_mode", "DELETE", |r| r.get::<_, String>(0))?;
+    }
+    Ok(())
+}
+
+/// Where SQLite keeps the write-ahead log of the database at `path`: beside
+/// the file itself, not beside a link to it. None when there is no such file.
+fn wal_of(path: &Path) -> Option<PathBuf> {
+    let mut wal = path.canonicalize().ok()?.into_os_string();
+    wal.push("-wal");
+    Some(wal.into())
+}
+
+/// A process that was killed while it recorded into the database at `path`
+/// leaves a `-wal` file with the last commits. SQLite reads the two together
+/// whatever happens here; this makes them one file again when it can (not on
+/// a read-only disk, and not while another process records).
+fn take_in_wal(path: &Path) {
+    if !wal_of(path).is_some_and(|wal| wal.exists()) || writer::is_recorded(path) {
+        return;
+    }
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let settled =
+        rusqlite::Connection::open_with_flags(path, flags).and_then(|conn| leave_wal(&conn));
+    if settled.is_err() {
+        tracing::warn!(target: "webprobe", event_code = "project.wal.kept", "The project's -wal file could not be taken in; it is read as it is");
+    }
+}
+
 fn db_error(path: &Path) -> impl Fn(rusqlite::Error) -> ProjectError + '_ {
     move |source| ProjectError::Database {
         path: path.to_path_buf(),
@@ -686,28 +790,15 @@ fn keys(history: &[ProjectHistory]) -> Vec<i64> {
     }
 }
 
-/// Save `data` to the database at `path`. With `new_only`, an existing
-/// path is an error.
-pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), ProjectError> {
-    if new_only && path.symlink_metadata().is_ok() {
-        return Err(ProjectError::Replace {
-            path: path.to_path_buf(),
-            source: std::io::Error::from(std::io::ErrorKind::AlreadyExists),
-        });
-    }
-    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty())
-        && !dir.exists()
-    {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    // A file that exists but is not a database (a JSON project given a new
-    // name, a stray file) is not opened as one.
-    let exists = path.exists();
-    if exists && std::fs::metadata(path).is_ok_and(|m| m.len() > 0) && !is_db_file(path) {
-        return Err(ProjectError::NotADatabase {
-            path: path.to_path_buf(),
-        });
-    }
+/// A project as a database stores it: the document, and what is in rows.
+struct Parts {
+    document: Vec<u8>,
+    history: Vec<ProjectHistory>,
+    /// Only the lists of [`for_each_section`] are filled in.
+    sections: ProjectData,
+}
+
+fn take_apart(data: &ProjectData) -> Result<Parts, ProjectError> {
     let normalized = super::normalized_for_write(data);
     let normalized = normalized.as_ref().unwrap_or(data);
     // The document without its history; the history handles are shared,
@@ -726,7 +817,43 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
     let mut document = super::header_line(shell.version).into_bytes();
     serde_json::to_writer(&mut document, &shell)
         .map_err(|source| ProjectError::Serialize { source })?;
-    drop(shell);
+    Ok(Parts {
+        document,
+        history,
+        sections,
+    })
+}
+
+/// Save `data` to the database at `path`. With `new_only`, an existing
+/// path is an error.
+pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), ProjectError> {
+    if new_only && path.symlink_metadata().is_ok() {
+        return Err(ProjectError::Replace {
+            path: path.to_path_buf(),
+            source: std::io::Error::from(std::io::ErrorKind::AlreadyExists),
+        });
+    }
+    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty())
+        && !dir.exists()
+    {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    // A whole save of a file this process records into ends the recording:
+    // its writer would find the file changed under it.
+    writer::end_recording(path);
+    // A file that exists but is not a database (a JSON project given a new
+    // name, a stray file) is not opened as one.
+    let exists = path.exists();
+    if exists && std::fs::metadata(path).is_ok_and(|m| m.len() > 0) && !is_db_file(path) {
+        return Err(ProjectError::NotADatabase {
+            path: path.to_path_buf(),
+        });
+    }
+    let Parts {
+        document,
+        history,
+        sections,
+    } = take_apart(data)?;
 
     let err = db_error(path);
     let mut conn = rusqlite::Connection::open(path).map_err(&err)?;
@@ -739,8 +866,10 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
             let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
         }
     }
-    conn.busy_timeout(std::time::Duration::from_secs(10))
-        .map_err(&err)?;
+    // Left in WAL mode by a recording that was killed. When another process
+    // has it open it stays so, and the save goes through the WAL.
+    let _ = leave_wal(&conn);
+    conn.busy_timeout(BUSY_WAIT).map_err(&err)?;
     let tx = conn.transaction().map_err(&err)?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value BLOB NOT NULL);
@@ -754,12 +883,7 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
              raw_len INTEGER NOT NULL, data BLOB NOT NULL) WITHOUT ROWID;",
     )
     .map_err(&err)?;
-    let on_disk: Option<String> = tx
-        .query_row("SELECT value FROM meta WHERE key = 'generation'", [], |r| {
-            r.get::<_, Vec<u8>>(0)
-        })
-        .ok()
-        .and_then(|v| String::from_utf8(v).ok());
+    let on_disk = Generation::read(&tx);
     let keys = keys(&history);
     let by_id = history
         .first()
@@ -768,7 +892,7 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
     let previous = written()
         .lock()
         .remove(path)
-        .filter(|w| on_disk.as_deref() == Some(w.generation.as_str()));
+        .filter(|w| on_disk.as_ref().is_some_and(|g| g.0 == w.generation));
     let mut rows: HashMap<i64, RowState> = HashMap::with_capacity(history.len());
     {
         let known = previous
@@ -803,13 +927,7 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
                 .and_then(|k| k.get(key))
                 .is_none_or(|old| old.signature != *signature)
             {
-                to_put.push(&entry.request);
-                let others = [
-                    &entry.response,
-                    &entry.original_request,
-                    &entry.original_response,
-                ];
-                to_put.extend(others.into_iter().filter_map(|body| body.as_deref()));
+                to_put.extend(messages(entry));
             }
         }
         bodies.add_all(to_put).map_err(&err)?;
@@ -891,22 +1009,10 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
     }
     for_each_section!(write_section);
     drop(sections);
-    let generation = format!(
-        "{:016x}{:016x}",
-        rand::random::<u64>(),
-        rand::random::<u64>()
-    );
-    {
-        let mut meta = tx
-            .prepare("INSERT OR REPLACE INTO meta(key, value) VALUES (?1, ?2)")
-            .map_err(&err)?;
-        meta.execute(rusqlite::params!["format", FORMAT.as_bytes()])
-            .map_err(&err)?;
-        meta.execute(rusqlite::params!["document", document])
-            .map_err(&err)?;
-        meta.execute(rusqlite::params!["generation", generation.as_bytes()])
-            .map_err(&err)?;
-    }
+    let Generation(generation) = Generation::new();
+    put_meta(&tx, "format", FORMAT.as_bytes()).map_err(&err)?;
+    put_meta(&tx, "document", &document).map_err(&err)?;
+    put_meta(&tx, "generation", generation.as_bytes()).map_err(&err)?;
     tx.commit().map_err(&err)?;
     written().lock().insert(
         path.to_path_buf(),
@@ -922,6 +1028,15 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
 
 /// Read the database at `path`.
 pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
+    load_with_generation(path).map(|(data, _)| data)
+}
+
+/// [`load`], with what names the state of the file that was read.
+pub fn load_with_generation(
+    path: &Path,
+) -> Result<(ProjectData, Option<Generation>), ProjectError> {
+    writer::flush_recording(path);
+    take_in_wal(path);
     let err = db_error(path);
     let label = path.display().to_string();
     let conn = rusqlite::Connection::open_with_flags(
@@ -929,13 +1044,12 @@ pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(&err)?;
-    conn.busy_timeout(std::time::Duration::from_secs(10))
-        .map_err(&err)?;
-    let meta = |key: &str| -> Option<Vec<u8>> {
-        conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
-            .ok()
-    };
-    let format = meta("format");
+    conn.busy_timeout(BUSY_WAIT).map_err(&err)?;
+    // One read transaction: a process that records into the file commits
+    // many times while a long history is read.
+    let _one_state = conn.unchecked_transaction().map_err(&err)?;
+    let generation = Generation::read(&conn);
+    let format = meta(&conn, "format");
     let with_bodies = format.as_deref() == Some(FORMAT.as_bytes());
     let with_sections = with_bodies || format.as_deref() == Some(FORMAT_2.as_bytes());
     if !with_sections && format.as_deref() != Some(FORMAT_1.as_bytes()) {
@@ -943,7 +1057,7 @@ pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
             path: path.to_path_buf(),
         });
     }
-    let document = meta("document").ok_or_else(|| ProjectError::NotADatabase {
+    let document = meta(&conn, "document").ok_or_else(|| ProjectError::NotADatabase {
         path: path.to_path_buf(),
     })?;
     let mut data = super::decode(&document, &label)?;
@@ -984,7 +1098,7 @@ pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
         }
         for_each_section!(read_section);
     }
-    Ok(data)
+    Ok((data, generation))
 }
 
 #[cfg(test)]

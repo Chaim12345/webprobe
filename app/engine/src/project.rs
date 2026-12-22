@@ -13,6 +13,7 @@
 //! never truncates an existing project file.
 
 pub mod db;
+pub mod recording;
 
 pub use crate::burp_origin::ProjectBurpOrigin;
 pub use crate::scan_config::{ProjectLibraryConfig, ProjectScanner};
@@ -66,6 +67,8 @@ pub enum ProjectError {
         part: &'static str,
         reason: &'static str,
     },
+    #[error("history is not being written to {} as it is recorded: {reason}", .path.display())]
+    Recording { path: PathBuf, reason: String },
     #[error("cannot read project {}: file exceeds {max} bytes", .path.display())]
     TooLarge { path: PathBuf, max: u64 },
     #[error("project path has no file name: {}", .path.display())]
@@ -3875,6 +3878,24 @@ pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
 /// and the cookie jar. The desktop adds its own state (tabs, settings,
 /// layout) on top; a headless run has nothing more to add.
 pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
+    ProjectData {
+        history: capture_history(shared),
+        ..capture_engine_rest(shared)
+    }
+}
+
+/// The proxy history as project data.
+fn capture_history(shared: &crate::net::Shared) -> Vec<ProjectHistory> {
+    let rows = shared.history.rows();
+    rows.iter()
+        .map(|row| ProjectHistory::from_entry(row))
+        .collect()
+}
+
+/// [`capture_engine`] without the history, for a project whose history is
+/// written as it is recorded ([`recording`]): what it costs does not depend
+/// on how long the history is.
+pub fn capture_engine_rest(shared: &crate::net::Shared) -> ProjectData {
     let websockets: Vec<ProjectWebsocket> = shared
         .ws
         .history
@@ -3882,12 +3903,6 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
     let websocket_services = ws_services_of(shared, &websockets);
     let logger_rules = (*crate::net::log_store(shared).lock().rules).clone();
     ProjectData {
-        history: shared
-            .history
-            .snapshot()
-            .iter()
-            .map(ProjectHistory::from_entry)
-            .collect(),
         issues: shared
             .issues
             .lock()
@@ -3927,9 +3942,17 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
 /// The client-certificate keys follow the desktop's rule (#571, #698 a):
 /// without the opt-in no private key goes into the file.
 pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> ProjectData {
-    let now = capture_engine(shared);
+    ProjectData {
+        history: capture_history(shared),
+        ..capture_engine_rest_over(shared, base)
+    }
+}
+
+/// [`capture_engine_over`] without the history: see [`capture_engine_rest`].
+pub fn capture_engine_rest_over(shared: &crate::net::Shared, base: ProjectData) -> ProjectData {
+    let now = capture_engine_rest(shared);
     let mut out = ProjectData {
-        history: now.history,
+        history: Vec::new(),
         issues: now.issues,
         audit_log: now.audit_log,
         crawl_items: now.crawl_items,

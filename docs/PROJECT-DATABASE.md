@@ -26,12 +26,13 @@ unless "Store a project named here as a single .burp file" is ticked.
 The database form helps a long session with a large history, where the
 once-a-minute autosave otherwise rewrites the whole project; it keeps each
 message body once, compressed; and it is the only form that holds more than
-1 GB.
+1 GB. In `webprobe-headless proxy` and `api` it is also the only form whose
+history is written as it is recorded ([below](#while-a-project-is-open)).
 
 ## Measurements
 
 Rerun with
-`cargo run --release -p webprobe-engine --example proj_bench -- N DIR`. The
+`cargo run --release -p webprobe-engine --example proj_bench -- N DIR [RATE]`. The
 traffic is HTML and JSON responses of a few KB built from repeated words,
 with 20% of responses exact repeats and 10% incompressible. The benchmark
 writes the format 2 rows itself, since this build no longer does.
@@ -65,10 +66,21 @@ table above):
 | 100,000 | JSON | 877 ms | 1,039 ms | 697 ms | 644 MB |
 | 100,000 | database, format 2 | 1,670 ms | 129 ms | 856 ms | 822 MB |
 
+The same command ends with a "recorded live" run: N items pushed into a
+history that is written as it is recorded, as fast as they come or RATE a
+second. It prints what a push costs with and without the writer, the
+longest time an item waited for its commit, the time of a save after 100
+more items, and the size of the closed file. No figures are given here yet:
+this mode has not been measured. The file is expected to be larger than one
+saved whole, because bodies arrive in no order and leave the pages of the
+`body` table less full.
+
 ## What is in the file
 
 - `meta`: `format`, `document` (the same JSON document as the file form,
-  without its history and without the lists below) and `generation`.
+  without its history and without the lists below) and `generation`, which
+  every write to the file changes. `unswept` is there while bodies may be
+  left that no history item uses (below).
 - `history`: one row per proxy history item: the JSON the file form writes
   for it with its messages left empty, and the hashes of its messages (the
   request, and when present the response, the original request and the
@@ -130,13 +142,76 @@ get a smaller file at once, use Save as under a new name. A build from before
 a format refuses such a file with "not a WebProbe project database" instead
 of opening it with data missing.
 
-The rollback journal is used, not WAL, so a closed project is a single
-file that can be copied. A save is one transaction: a failed save leaves
-the previous project intact.
+A project that is not open uses the rollback journal, not WAL, so it is a
+single file that can be copied. A save is one transaction: a failed save
+leaves the previous project intact.
 
 The first save of a process to an existing database rewrites its history
 rows, as does a save after another process wrote the file. Bodies the file
-already holds are not written again.
+already holds are not written again. Neither is true of a project that is
+open as the next section describes.
+
+## While a project is open
+
+`webprobe-headless proxy --project FILE.wpdb` and `webprobe-headless api`
+(for the project it opens, or saves first) write proxy history to the file
+as it is recorded. The desktop app does not do this yet: it saves once a
+minute, and so do JSON projects everywhere, which can only be written whole.
+
+**How.** Each change to the history (an item added, a note, a highlight, a
+late response or IP address, a removal, an undo) is put in a queue. One
+thread, `history-writer`, commits the queue when its oldest change is 50 ms
+old, or at once when 512 are waiting. An item's row, its bodies and its place
+in the order are in the same transaction. The proxy only adds to the queue
+and never waits for the disk.
+
+**A disk that cannot keep up.** Then the queue grows. Past 8,192 changes this
+is logged once and counted (`Stats::late`), and the changes are written like
+any others: none is dropped. The queue holds handles to items that the
+history in memory holds anyway, so it needs little memory of its own. A
+commit that fails (a full disk) is tried again every second, with a notice.
+
+**What a kill loses.** The history recorded since the last commit: the part of
+the 50 ms that had passed, and the time of the commit itself. This is meant to
+stay under 100 ms. It takes longer when one batch does: a body of tens of
+megabytes to compress, or a slow disk when the WAL is written back into the
+database (every 16 MB). Issues, WebSocket messages, the Logger, settings and
+the rest are written by a save only, so a kill loses what changed in them
+since the last one. A power cut can lose the last commits too, because each is
+not forced to the disk by itself; an explicit save is. Neither leaves a
+broken file.
+
+**The `-wal` file.** While the project is open the database is in WAL mode:
+`FILE.wpdb-wal` holds the last commits and `FILE.wpdb-shm` is a scratch
+index. Do not copy or move the project alone while they are there. When the
+project is closed the WAL is written back, both files go, and the project is
+one file again. After a kill `FILE.wpdb-wal` stays. The next open reads it
+and joins the two files; nothing has to be repaired. Until then, keep them
+together. If another program has the database open, the last one to close it
+does the joining.
+
+**A save** commits what is queued together with everything but the history, in
+one transaction. What it costs depends on those other lists, not on how long
+the history is.
+
+**Two writers.** Every commit changes `generation` and first checks that the
+last one is still there. If another program wrote the file, or it was moved
+or deleted, the writer stops with a notice and adds nothing to it. The history
+in memory is whole, and the next save writes the whole project, as described
+above: the last one to save wins.
+
+**Opening** a format 3 file writes only what differs from it, usually
+nothing. A new project, an older format, or a file that changed after it was
+read is saved whole first.
+
+**Removed items.** Their rows go at once. Finding the bodies that no other
+item uses means reading every row, so that is done when the project is
+closed; `unswept` in `meta` keeps the note if the process is killed first,
+and the next session that records into the file does it. Clearing the whole
+history removes the bodies at once.
+
+If the file system cannot hold a WAL (some network and shared folders), the
+run says so and saves the project when it stops, as before.
 
 ## Converting
 

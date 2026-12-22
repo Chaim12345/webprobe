@@ -138,6 +138,14 @@ The built-in AI agent is given the tools of its role and no others: a
 model that names a tool it was not offered is refused, so a task cannot
 rebind the proxy, replace the settings or write files.
 
+In `webprobe-headless api`, a database project (`.wpdb`) that is opened with
+`--project` or `project_open`, or saved first with `project_save`, gets its
+HTTP history as it is recorded, so opening one means writing to it
+(`recorded` in the answer of `project_open` says whether). Issues and the
+rest still need `project_save`. Ctrl+C or SIGTERM closes the file and ends the
+process with status 0. See `docs/PROJECT-DATABASE.md`, "While a project is
+open".
+
 `project_save`, `project_open` and `report_write` read and write files as
 the WebProbe process. Do not expose the API beyond loopback without a key.
 
