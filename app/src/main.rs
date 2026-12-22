@@ -29,6 +29,7 @@ use search_view::SearchView;
 #[cfg(feature = "agent")]
 mod agent_card;
 mod api_workbench_ui;
+mod authz_session_ui;
 mod authz_view;
 mod crawl_live_ui;
 mod dash_view;

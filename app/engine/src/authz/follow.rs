@@ -60,6 +60,7 @@ fn arm(shared: &Shared, on: bool) -> Option<u64> {
     follow.generation += 1;
     follow.queue.clear();
     follow.dropped = 0;
+    follow.sessions = Default::default();
     if on {
         follow.cursor = Default::default();
         let _ = shared.history.read_new(&mut follow.cursor, |_| None::<()>);
@@ -163,7 +164,17 @@ fn replay_next(shared: &Arc<Shared>) -> Option<Summary> {
             return None;
         }
     };
+    let kept = std::mem::take(&mut state.follow.lock().sessions);
+    if kept.revision == job.sessions.revision {
+        job.sessions = kept;
+    }
     let row = job.test(&entry);
+    {
+        let mut follow = state.follow.lock();
+        if follow.generation == generation {
+            follow.sessions = std::mem::take(&mut job.sessions);
+        }
+    }
     let mut summary = Summary {
         sent: job.sent,
         ..Summary::default()

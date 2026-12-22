@@ -9,6 +9,9 @@
 //! only GET, HEAD and OPTIONS unless the caller asks for the rest.
 //!
 //! [`follow`] does the same for proxied traffic as it arrives (NX-6).
+//!
+//! An identity can also sign itself in and take values from the answers
+//! (NX-7, [`values`]): those requests are its own, sent the same way.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -16,15 +19,19 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
+use webprobe_session::cookie_jar::CookieJar;
 use webprobe_support::sync::Mutex;
 use webprobe_support::util;
 
-use crate::net::{HistEntry, SendContext, Shared, history_host, tool_slot};
+use crate::net::{HistEntry, SendContext, Shared, Upstream, history_host, tool_slot};
 
 pub mod follow;
 pub mod message;
+mod values;
 
 pub use message::{REDACTED, redacted};
+pub use values::{MAX_RULES, Place, Source, ValueRule};
+use values::{Session, Sessions};
 
 /// The column of the request sent with no credential.
 pub const NONE_LABEL: &str = "No credential";
@@ -77,14 +84,42 @@ pub struct Identity {
     /// Further session headers to take off the request.
     #[serde(default)]
     pub remove: Vec<String>,
+    /// The login, in macro text (`macros.rs`): sent as this identity before
+    /// its first replay, and again when its session is judged expired.
+    #[serde(default)]
+    pub login: String,
+    /// Keep the login's credentials in the project file. Off unless asked.
+    #[serde(default)]
+    pub keep_login: bool,
+    /// An environment variable holding the login, for a project that does
+    /// not keep it.
+    #[serde(default)]
+    pub login_env: String,
+    /// Text in a response that means the session is over; empty means a
+    /// status of 401.
+    #[serde(default)]
+    pub expired_if: String,
+    /// What to take from the answers and put into the replays.
+    #[serde(default)]
+    pub rules: Vec<ValueRule>,
 }
 
 impl Identity {
     /// Whether every credential it names has a value. A project file keeps
     /// the names only.
     fn complete(&self) -> bool {
-        (!self.cookies.trim().is_empty() || !self.headers.is_empty())
+        (!self.cookies.trim().is_empty() || !self.headers.is_empty() || self.signs_in())
             && self.headers.iter().all(|h| !h.value.trim().is_empty())
+    }
+
+    /// Whether it has a login to run.
+    fn signs_in(&self) -> bool {
+        !self.login.trim().is_empty() || !self.login_env.trim().is_empty()
+    }
+
+    /// Whether it takes anything from the application during a run.
+    fn dynamic(&self) -> bool {
+        self.signs_in() || !self.rules.is_empty()
     }
 }
 
@@ -296,6 +331,9 @@ impl Serialize for ProjectAuthz {
         for i in &mut identities {
             i.cookies.clear();
             i.headers.iter_mut().for_each(|h| h.value.clear());
+            if !i.keep_login && !i.login.trim().is_empty() {
+                i.login = values::redacted_login(&i.login);
+            }
         }
         let rows = self
             .rows
@@ -348,6 +386,9 @@ struct Follow {
     cursor: webprobe_session::history::Cursor,
     /// History loads seen: a loaded project is not replayed.
     seen_id: u64,
+    /// The identities' sessions, so that each followed request does not sign
+    /// in again.
+    sessions: Sessions,
 }
 
 tool_slot!(
@@ -384,6 +425,7 @@ pub fn replace(shared: &Shared, section: ProjectAuthz) {
         follow.paused = false;
         follow.generation += 1;
         follow.queue.clear();
+        follow.sessions = Sessions::default();
     }
     let mut held = slot.section.lock();
     if **held == section {
@@ -444,6 +486,25 @@ fn check(identities: &[Identity]) -> Result<(), AuthzError> {
         if i.headers.iter().any(|h| h.value.contains(['\r', '\n'])) {
             return fail(format!("{name}: a header value holds a line break"));
         }
+        if i.rules.len() > MAX_RULES {
+            return fail(format!("{name}: {MAX_RULES} rules at most"));
+        }
+        let mut rules = BTreeSet::new();
+        for rule in &i.rules {
+            if let Some(why) = rule.problem() {
+                return fail(format!("{name}: {why}"));
+            }
+            if !rules.insert(rule.name.trim()) {
+                return fail(format!("{name}: two rules are called {}", rule.name));
+            }
+        }
+        let var = i.login_env.trim();
+        if !var.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return fail(format!("{name}: {var:?} is not an environment variable name"));
+        }
+        if !i.login.trim().is_empty() && crate::macros::parse(&i.login).is_empty() {
+            return fail(format!("{name}: the login holds no request"));
+        }
     }
     Ok(())
 }
@@ -464,9 +525,30 @@ pub fn set_identities(shared: &Shared, mut identities: Vec<Identity>) -> Result<
     Ok(())
 }
 
+/// The request of history item `id` as a login step.
+pub fn login_step_from_history(shared: &Shared, id: u64) -> Result<String, AuthzError> {
+    let e = shared.history.get(id).ok_or(AuthzError::NoItem(id))?;
+    let raw = util::origin_form(&e.req_raw);
+    Ok(crate::macros::step_text(&raw, e.https, &[]))
+}
+
+/// [`parse_identities`] where an identity may also name its login as
+/// `login_item`, a history id.
+pub fn parse_identities_for(shared: &Shared, value: &Value) -> Result<Vec<Identity>, AuthzError> {
+    let mut value = value.clone();
+    for row in value.as_array_mut().into_iter().flatten() {
+        if let Some(id) = row.get("login_item").and_then(Value::as_u64) {
+            let step = login_step_from_history(shared, id)?;
+            row["login"] = Value::from(step);
+        }
+    }
+    parse_identities(&value)
+}
+
 /// Identities from JSON (tool arguments, a headless file): an array of
-/// `{name, cookies, headers, remove}`, a header being `{name, value}` or
-/// `"Name: value"`.
+/// `{name, cookies, headers, remove, login, keep_login, login_env,
+/// expired_if, rules}`, a header being `{name, value}` or
+/// `"Name: value"` and a rule `{name, from, expr, into, field, format}`.
 pub fn parse_identities(value: &Value) -> Result<Vec<Identity>, AuthzError> {
     let bad = |why: &str| AuthzError::Identity(why.to_string());
     let rows = value
@@ -478,8 +560,23 @@ pub fn parse_identities(value: &Value) -> Result<Vec<Identity>, AuthzError> {
         let mut identity = Identity {
             name: text("name").to_string(),
             cookies: text("cookies").to_string(),
+            login: text("login").to_string(),
+            keep_login: row.get("keep_login").and_then(Value::as_bool) == Some(true),
+            login_env: text("login_env").trim().to_string(),
+            expired_if: text("expired_if").to_string(),
             ..Identity::default()
         };
+        for rule in row
+            .get("rules")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let rule = serde_json::from_value(rule.clone()).map_err(|_| {
+                bad("a rule is {name, from: header|cookie|regex|json|field, expr, into: cookie|header|parameter|placeholder, field, format}")
+            })?;
+            identity.rules.push(rule);
+        }
         for h in row
             .get("headers")
             .and_then(Value::as_array)
@@ -592,10 +689,28 @@ fn everything(_: &str) -> bool {
     true
 }
 
+/// What one replay sent and got back.
+struct Sent {
+    request: Vec<u8>,
+    response: Vec<u8>,
+    error: Option<String>,
+    /// A rule that had no value to put in.
+    missing: Option<String>,
+}
+
+/// Why a replay was not sent.
+enum NotSent {
+    Ended,
+    NoSession(String),
+}
+
 /// One run or one followed item: what every replay shares.
 struct Job<'a> {
     shared: &'a Arc<Shared>,
     identities: Vec<Identity>,
+    /// The login of each identity, in the same order.
+    logins: Vec<Option<String>>,
+    sessions: Sessions,
     named: BTreeSet<String>,
     options: RunOptions,
     /// A narrower scope than the project's (an agent call's origins).
@@ -618,8 +733,18 @@ impl<'a> Job<'a> {
                 i.name
             )));
         }
+        let env = |name: &str| std::env::var(name).ok();
+        let logins = identities
+            .iter()
+            .map(|i| values::login_script(i, &env))
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(Job {
             shared,
+            logins,
+            sessions: Sessions {
+                revision: identities_revision(shared),
+                ..Sessions::default()
+            },
             named: message::named_headers(&identities),
             identities,
             options,
@@ -634,24 +759,182 @@ impl<'a> Job<'a> {
     }
 
     /// One request, as written, through the resource pool.
-    fn send(&mut self, e: &HistEntry, raw: &[u8]) -> crate::net::Upstream {
+    fn exchange(&mut self, host: &str, port: u16, https: bool, raw: &[u8]) -> Upstream {
         let shared = self.shared;
         let _permit = crate::resource_pool::scan_permits(shared).acquire(shared);
         let ctx = SendContext::capture().as_written();
-        let up = if e.https {
-            crate::net::send_tls_raw_with(shared, &ctx, &e.host, e.port, raw, None)
+        let up = if https {
+            crate::net::send_tls_raw_with(shared, &ctx, host, port, raw, None)
         } else {
-            crate::net::send_raw_with(shared, &ctx, &e.host, e.port, raw, None)
+            crate::net::send_raw_with(shared, &ctx, host, port, raw, None)
         };
         self.sent += 1;
         if let Some(resp) = &up.resp {
             crate::resource_pool::run_pool_state(shared).observe(resp);
         }
-        // Listed in the Logger; never in HTTP history, so never replayed.
-        let mut listed = ctx;
-        listed.tool = Some("Authorization");
-        crate::net::log_tool_exchange(shared, &listed, &e.host, e.port, e.https, raw, &up);
         up
+    }
+
+    /// Listed in the Logger; never in HTTP history, so never replayed.
+    /// `request` and `up` are what may be shown, not what was sent.
+    fn list(&self, host: &str, port: u16, https: bool, request: &[u8], up: &Upstream) {
+        let mut listed = SendContext::capture().as_written();
+        listed.tool = Some("Authorization");
+        crate::net::log_tool_exchange(self.shared, &listed, host, port, https, request, up);
+    }
+
+    /// [`Self::list`] with every session value taken out.
+    fn list_scrubbed(&self, e: &HistEntry, request: &[u8], mut up: Upstream) -> Upstream {
+        let answer = up.resp.take();
+        up.resp = answer.as_deref().map(|r| self.sessions.scrub(r));
+        let request = self.sessions.scrub(request);
+        self.list(&e.host, e.port, e.https, &request, &up);
+        up.resp = answer;
+        up
+    }
+
+    fn session(&mut self, name: &str) -> &mut Session {
+        self.sessions.by_name.entry(name.to_string()).or_default()
+    }
+
+    /// Run the identity's login in a jar of its own and take the rules'
+    /// values from its answers. A login that failed is not tried again.
+    fn log_in(&mut self, identity: &Identity, script: &str) -> Result<(), NotSent> {
+        if let Some(why) = &self.session(&identity.name).failed {
+            return Err(NotSent::NoSession(why.clone()));
+        }
+        if self.spent() {
+            return Err(NotSent::Ended);
+        }
+        self.session(&identity.name).reset();
+        let steps = values::login_steps(identity, script);
+        let jar = Mutex::new(CookieJar::default());
+        let mut why = None;
+        let mut ended = false;
+        let results = crate::net::run_macro_steps(&steps, &jar, &mut |host, port, https, request| {
+            let origin = history_host(&HistEntry {
+                host: host.to_string(),
+                port,
+                https,
+                ..HistEntry::default()
+            });
+            let url = origin + &request_target(request).1;
+            if !self.shared.scope.lock().in_scope(&url) || !(self.allowed)(&url) {
+                why = Some("a login request is out of scope".to_string());
+                return None;
+            }
+            if self.spent() {
+                ended = true;
+                return None;
+            }
+            let mut up = self.exchange(host, port, https, request);
+            let answer = up.resp.take();
+            why = up.error.clone();
+            up.resp = answer.as_deref().map(values::redacted_answer);
+            let shown = values::redacted_login_request(request);
+            self.list(host, port, https, &shown, &up);
+            answer
+        });
+        if ended {
+            return Err(NotSent::Ended);
+        }
+        let status = results
+            .last()
+            .and_then(|r| r.response.as_deref())
+            .map_or(0, message::status);
+        let complete = !steps.is_empty() && results.len() == steps.len();
+        let session = self.session(&identity.name);
+        session.jar = jar.lock().clone();
+        session.note_cookies();
+        if !complete || status == 0 || status >= 400 {
+            let why = if status >= 400 {
+                format!("the login was answered {status}")
+            } else {
+                why.unwrap_or_else(|| "the login got no answer".into())
+            };
+            session.failed = Some(why.clone());
+            return Err(NotSent::NoSession(why));
+        }
+        for response in results.iter().filter_map(|r| r.response.as_deref()) {
+            session.learn(&identity.rules, response);
+        }
+        session.logged_in = true;
+        Ok(())
+    }
+
+    /// Send one replay of a signed-in identity and learn from the answer.
+    fn send_in_session(
+        &mut self,
+        identity: &Identity,
+        e: &HistEntry,
+        base: &[u8],
+    ) -> (Vec<u8>, Upstream) {
+        let request = self
+            .session(&identity.name)
+            .apply(&identity.rules, base, &e.host, e.https);
+        let up = self.exchange(&e.host, e.port, e.https, &request);
+        if let Some(response) = &up.resp
+            && !values::expired(identity, response)
+        {
+            let path = util::parse_http(&request).path;
+            let session = self.session(&identity.name);
+            session
+                .jar
+                .update_from_response(&e.host, &path, response, util::now_secs());
+            session.note_cookies();
+            session.learn(&identity.rules, response);
+        }
+        let up = self.list_scrubbed(e, &request, up);
+        (request, up)
+    }
+
+    /// The request of identity `who` (nobody with `None`), signing in first
+    /// and once more when the answer says the session is over.
+    fn replay(&mut self, who: Option<usize>, e: &HistEntry, raw: &[u8]) -> Result<Sent, NotSent> {
+        let identity = who.map(|i| self.identities[i].clone());
+        let base = message::request_as(raw, identity.as_ref(), &self.named);
+        let Some(identity) = identity.filter(Identity::dynamic) else {
+            let up = self.exchange(&e.host, e.port, e.https, &base);
+            let up = self.list_scrubbed(e, &base, up);
+            return Ok(Sent {
+                request: base,
+                response: up.resp.unwrap_or_default(),
+                error: up.error,
+                missing: None,
+            });
+        };
+        let script = who.and_then(|i| self.logins[i].clone());
+        if let Some(script) = &script
+            && !self.session(&identity.name).logged_in
+        {
+            self.log_in(&identity, script)?;
+        }
+        let (mut request, mut up) = self.send_in_session(&identity, e, &base);
+        if let Some(script) = &script
+            && let Some(response) = &up.resp
+        {
+            if !values::expired(&identity, response) {
+                self.session(&identity.name).vain = false;
+            } else if !self.session(&identity.name).vain && !self.spent() {
+                self.log_in(&identity, script)?;
+                (request, up) = self.send_in_session(&identity, e, &base);
+                let still = up
+                    .resp
+                    .as_deref()
+                    .is_some_and(|r| values::expired(&identity, r));
+                self.session(&identity.name).vain = still;
+            }
+        }
+        let missing = self
+            .session(&identity.name)
+            .missing(&identity.rules)
+            .map(str::to_string);
+        Ok(Sent {
+            request,
+            response: up.resp.unwrap_or_default(),
+            error: up.error,
+            missing,
+        })
     }
 
     /// Why nothing of this request is sent, if so.
@@ -689,7 +972,9 @@ impl<'a> Job<'a> {
         let recorded = message::status(&original);
         if refusal.is_none() && (recorded < 200 || recorded == 304) && !self.spent() {
             original_request = message::request_as_recorded(&raw);
-            original = self.send(e, &original_request).resp.unwrap_or_default();
+            let up = self.exchange(&e.host, e.port, e.https, &original_request);
+            let up = self.list_scrubbed(e, &original_request, up);
+            original = up.resp.unwrap_or_default();
             notes.push("the original was sent again: no usable answer was recorded");
         }
         if message::url_carries_credential(&target) {
@@ -698,22 +983,26 @@ impl<'a> Job<'a> {
         if e.https && crate::net::client_cert_rule_for(self.shared, &e.host).is_some() {
             notes.push("a client certificate is set for this host and every replay presents it");
         }
-        let who: Vec<Option<Identity>> = self
-            .identities
-            .iter()
-            .cloned()
+        let who: Vec<Option<usize>> = (0..self.identities.len())
             .map(Some)
             .chain([None])
             .collect();
+        let expected = values::masked(&original, &self.identities);
         let mut cells = Vec::with_capacity(who.len());
-        for identity in who {
+        // Kept whole until every value of the row is known and taken out.
+        let mut evidence = Vec::with_capacity(who.len());
+        for who in who {
+            let identity = who.map(|i| &self.identities[i]);
             let mut cell = Cell {
-                identity: identity
-                    .as_ref()
-                    .map_or_else(|| NONE_LABEL.to_string(), |i| i.name.clone()),
+                identity: identity.map_or_else(|| NONE_LABEL.to_string(), |i| i.name.clone()),
                 anonymous: identity.is_none(),
                 ..Cell::default()
             };
+            // The CSRF token this identity would need and has nothing for.
+            let token = identity
+                .filter(|_| !SAFE_METHODS.contains(&method.as_str()))
+                .and_then(|i| message::unsupplied_token(&raw, i));
+            let mut kept = None;
             if let Some(why) = &refusal {
                 cell.note = why.clone();
             } else if message::status(&original) == 0 {
@@ -722,23 +1011,56 @@ impl<'a> Job<'a> {
             } else if self.spent() {
                 cell.note = "the run ended first".into();
             } else {
-                let request = message::request_as(&raw, identity.as_ref(), &self.named);
-                let up = self.send(e, &request);
-                let response = up.resp.unwrap_or_default();
-                if response.is_empty() {
-                    cell.verdict = Verdict::Failed;
-                    cell.note = up.error.unwrap_or_else(|| "no response".into());
-                } else {
-                    let (verdict, alike, why) = message::verdict(&original, &response);
-                    cell.verdict = verdict;
-                    cell.similarity = alike;
-                    cell.note = why.to_string();
-                    cell.status = message::status(&response);
-                    cell.length = message::body_length(&response);
+                match self.replay(who, e, &raw) {
+                    Err(NotSent::Ended) => cell.note = "the run ended first".into(),
+                    Err(NotSent::NoSession(why)) => {
+                        cell.verdict = Verdict::Failed;
+                        cell.note = format!("not sent, no session: {why}");
+                    }
+                    Ok(sent) => {
+                        if sent.response.is_empty() {
+                            cell.verdict = Verdict::Failed;
+                            cell.note = sent.error.unwrap_or_else(|| "no response".into());
+                        } else {
+                            let answer = values::masked(&sent.response, &self.identities);
+                            let (verdict, alike, why) = message::verdict(&expected, &answer);
+                            cell.verdict = verdict;
+                            cell.similarity = alike;
+                            cell.status = message::status(&sent.response);
+                            cell.length = message::body_length(&sent.response);
+                            let mut said = Vec::new();
+                            if !why.is_empty() {
+                                said.push(why.to_string());
+                            }
+                            if verdict == Verdict::Refused {
+                                if let Some(rule) = &sent.missing {
+                                    cell.verdict = Verdict::Different;
+                                    said.push(format!(
+                                        "the rule {rule} found no value, so the refusal proves nothing"
+                                    ));
+                                }
+                                if let Some(field) = &token {
+                                    said.push(format!(
+                                        "the request carries the CSRF token {field} and this identity has no rule for it"
+                                    ));
+                                }
+                            }
+                            cell.note = said.join("; ");
+                        }
+                        kept = Some((sent.request, sent.response));
+                    }
                 }
-                cell.exchange = Some(Exchange::new(request, response));
             }
             cells.push(cell);
+            evidence.push(kept);
+        }
+        for (cell, kept) in cells.iter_mut().zip(evidence) {
+            cell.exchange = kept.map(|(request, response)| {
+                Exchange::new(
+                    self.sessions.scrub(&request),
+                    self.sessions.scrub(&response),
+                )
+            });
         }
         Row {
             id: 0,
@@ -750,7 +1072,10 @@ impl<'a> Job<'a> {
             url,
             original_status: message::status(&original),
             original_length: message::body_length(&original),
-            original: Exchange::new(original_request, original),
+            original: Exchange::new(
+                self.sessions.scrub(&original_request),
+                self.sessions.scrub(&original),
+            ),
             cells,
             note: refusal.unwrap_or_else(|| notes.join("; ")),
             named: self.named.clone(),
@@ -880,5 +1205,7 @@ pub fn start(
     }
 }
 
+#[cfg(test)]
+pub(crate) mod session_tests;
 #[cfg(test)]
 pub(crate) mod tests;
