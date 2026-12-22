@@ -8,7 +8,7 @@ use crate::net;
 /// Burp's Host column: scheme://host, with the port only when it is not the
 /// scheme default.
 pub(crate) use crate::net::history_host;
-pub(crate) use crate::reqfmt::{request_for_tools, update_content_length};
+pub(crate) use crate::reqfmt::{links_in_response, request_for_tools, update_content_length};
 use crate::scan;
 use crate::tab_order::{TabDrop, tab_drop_index};
 use crate::table;
