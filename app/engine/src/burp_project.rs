@@ -1809,6 +1809,15 @@ pub use write::{BurpExportError, ExportReport, WRITABLE_SCHEMAS, export, is_impo
 
 pub use crate::burp_origin::{ProjectBurpOrigin, origin, set_origin};
 
+/// Put an imported project into the session in place of its traffic and
+/// issues, and take the file's target scope when it has one. Settings stay.
+pub fn replace_session(shared: &Shared, data: &ProjectData) {
+    if !data.scope.is_empty() || !data.scope_advanced.is_empty() {
+        *shared.scope.lock() = scope_rules(data);
+    }
+    crate::project::apply_engine_content(shared, data);
+}
+
 /// The history items an export would append to `base` now.
 pub fn pending_count(shared: &Shared, base: Option<&Path>) -> usize {
     let history = shared.history.snapshot();

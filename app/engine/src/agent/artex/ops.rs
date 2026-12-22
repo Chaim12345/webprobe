@@ -1485,11 +1485,8 @@ fn burp_project_import(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         ctx.shared
             .log("Burp import: a scan was still stopping when the session was replaced");
     }
-    let data = if into_new {
-        if !imported.scope.is_empty() || !imported.scope_advanced.is_empty() {
-            *ctx.shared.scope.lock() = crate::burp_project::scope_rules(&imported);
-        }
-        imported
+    if into_new {
+        crate::burp_project::replace_session(ctx.shared.as_ref(), &imported);
     } else {
         if summary.scope_rules > 0 {
             summary.scope_rules = 0;
@@ -1498,9 +1495,9 @@ fn burp_project_import(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
                 .push("The session's target scope was not changed".to_string());
         }
         let current = crate::project::capture_engine(ctx.shared.as_ref());
-        crate::burp_project::merge(current, imported, &mut summary)
-    };
-    crate::project::apply_engine_content(ctx.shared.as_ref(), &data);
+        let data = crate::burp_project::merge(current, imported, &mut summary);
+        crate::project::apply_engine_content(ctx.shared.as_ref(), &data);
+    }
     // The tool puts no tabs into a session; say so rather than count them.
     if summary.repeater_tabs + summary.organizer > 0 {
         summary.notes.push(format!(

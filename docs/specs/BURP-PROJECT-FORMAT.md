@@ -96,17 +96,29 @@ key is the element and the third word is a flag.
 
 ### Confirmed by Burp
 
-2026-12-22, Burp Suite Professional 2026.11.3, `scripts/burp-format-check.py`
-on a project it had written: a copy got a new request byte array appended at
-next-free, the first history item repointed at it, its highlight set to red and
-next-free advanced. Burp opened it with no error or repair prompt; history row 1
-was red and showed the added header.
+All on 2026-12-22 with Burp Suite Professional 2026.11.3, schema 231.
 
-This proves the header's next-free address, following the root through record
-field tables to a history item, byte arrays, the highlight byte, and that Burp
-checks no checksum over the content. It does **not** prove writing new records,
-strings or list entries, file growth, or anything else marked C or I, which
-rest on reading only.
+1. **Layout check** (`scripts/burp-format-check.py`): a new request byte array
+   appended, the first history item repointed and highlighted. Opened with no
+   error or repair prompt; row 1 red with the added header.
+2. **Appended records** (`scripts/burp-append-check.py`): two items appended to
+   a copy. Opened with no error; rows 10 and 11 as written (method, URL,
+   status, length, MIME, the comment from field 12, the parameters mark, exact
+   request and response bytes). A request then sent through Burp's proxy
+   became row 12, and rows 10 to 12 were there after closing and reopening. A
+   copy with 110 pairs appended opened and listed items up to 229, so the new
+   list page and the doubled file were accepted.
+3. **The writer** (`burp_project/write.rs`): on a project of 31 items with
+   every tool filled, one item for a service the file had never seen (TLS)
+   appeared as row 32 with its comment. Then import into a new session, four
+   requests recorded by WebProbe's proxy (GET with a query, form POST, JSON
+   POST, a 404) and export: rows 32 to 35 with requests and responses, a
+   further request recorded by Burp as row 36, and the base file's SHA-256
+   unchanged.
+
+Not covered by these: edited request and response pairs, HTTP/2 messages,
+items without a response, the origin-form rewrite, and every record type that
+is only read.
 
 ## 3. Record types read by the importer
 
@@ -313,8 +325,8 @@ Collections (Zyy field 1, Zyg) are not imported; items land in the Inbox.
 ## Writing
 
 `scripts/burp-append-check.py` and `app/engine/src/burp_project/write.rs`
-write this layout; change all three together. **Burp has not yet accepted the
-output of either.** All of this section is inferred until it has.
+write this layout; change all three together. Burp has accepted the output of both for plain HTTP/1 items (see "Confirmed
+by Burp"); the rest of this section is inferred.
 
 **What may be written.** A copy of a project Burp wrote, never the original,
 with a schema version on the writer's checked list (231), one segment, and a
@@ -338,6 +350,10 @@ PNG, 0x0104 JSON (seen values; the rest are unknown). The URL record (variant
 with the same host, port and TLS flag; otherwise write `{0: host, 1: port, 2:
 TLS, 3: 0, 4: 0, 5: null, 6: 0}` (the form of a service Burp has not resolved;
 field 6 is a hash it computes when 0) and append it to the list.
+
+**Request line.** Burp stores requests in origin form. A request a client sent
+to WebProbe as an HTTP proxy is in absolute form: when its scheme and authority
+name the item's service, those bytes alone are removed.
 
 **Changed messages.** Where the message was changed before sending, the
 received form goes in field 15 (18) and the sent one in 17 (20), with 26 set

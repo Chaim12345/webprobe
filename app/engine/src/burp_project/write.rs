@@ -7,6 +7,7 @@
 //! file. It is read and written at offsets, never held in memory: projects
 //! are large.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -798,8 +799,15 @@ impl Target<'_> {
 
         // Burp keeps the message as received in the first field of each
         // pair and the one that was sent after a change in the third.
-        let request = entry.orig_req.as_ref().unwrap_or(&entry.req_raw);
-        let edited_request = entry.orig_req.is_some().then_some(&entry.req_raw);
+        let request = origin_form(entry.orig_req.as_ref().unwrap_or(&entry.req_raw), entry);
+        let edited_request = entry
+            .orig_req
+            .is_some()
+            .then(|| origin_form(&entry.req_raw, entry));
+        if matches!(request, Cow::Owned(_)) || matches!(edited_request, Some(Cow::Owned(_))) {
+            report
+                .leave_out("absolute-form request line written in origin form, as Burp stores it");
+        }
         let response = entry.orig_resp.as_ref().or(entry.resp_raw.as_ref());
         let edited_response = entry
             .resp_raw
@@ -846,8 +854,8 @@ impl Target<'_> {
             port => i32::from(port),
         };
         values.insert(14, int(port));
-        values.insert(15, self.new_bytes(request)?);
-        if let Some(edited) = edited_request {
+        values.insert(15, self.new_bytes(&request)?);
+        if let Some(edited) = &edited_request {
             values.insert(17, self.new_bytes(edited)?);
         }
         if let Some(response) = response {
@@ -856,11 +864,11 @@ impl Target<'_> {
         if let Some(edited) = edited_response {
             values.insert(20, self.new_bytes(edited)?);
         }
-        values.insert(24, vec![protocol(request)]);
+        values.insert(24, vec![protocol(&request)]);
         values.insert(25, vec![UNKNOWN_PROTOCOL]);
         values.insert(
             26,
-            vec![edited_request.map_or(UNKNOWN_PROTOCOL, |r| protocol(r))],
+            vec![edited_request.as_deref().map_or(UNKNOWN_PROTOCOL, protocol)],
         );
         values.insert(28, long(start));
         values.insert(29, long(end));
@@ -889,6 +897,64 @@ impl Target<'_> {
 }
 
 const UNKNOWN_PROTOCOL: u8 = 0xff;
+
+/// `message` with an absolute-form request target (what a client sends to an
+/// HTTP proxy) cut to origin form, as Burp stores requests. Only the
+/// `scheme://authority` bytes go, and only when they name the item's own
+/// service; every other byte stays.
+pub(super) fn origin_form<'a>(message: &'a [u8], entry: &HistEntry) -> Cow<'a, [u8]> {
+    let line_end = message
+        .iter()
+        .position(|b| *b == b'\r' || *b == b'\n')
+        .unwrap_or(message.len());
+    let line = &message[..line_end];
+    let Some(start) = line.iter().position(|b| *b == b' ').map(|space| space + 1) else {
+        return message.into();
+    };
+    let end = line[start..]
+        .iter()
+        .position(|b| *b == b' ')
+        .map_or(line.len(), |n| start + n);
+    let target = &line[start..end];
+    let (scheme, default_port): (&[u8], u16) = if entry.https {
+        (b"https://", 443)
+    } else {
+        (b"http://", 80)
+    };
+    let Some(rest) = target
+        .split_at_checked(scheme.len())
+        .filter(|(found, _)| found.eq_ignore_ascii_case(scheme))
+        .map(|(_, rest)| rest)
+    else {
+        return message.into();
+    };
+    let authority_len = rest
+        .iter()
+        .position(|b| matches!(b, b'/' | b'?' | b'#'))
+        .unwrap_or(rest.len());
+    let Ok(authority) = std::str::from_utf8(&rest[..authority_len]) else {
+        return message.into();
+    };
+    let (host, port) = match authority
+        .rsplit_once(':')
+        .and_then(|(host, port)| Some((host, port.parse::<u16>().ok()?)))
+    {
+        Some(split) => split,
+        None => (authority, default_port),
+    };
+    let bare = |h: &str| h.trim_matches(['[', ']']).to_ascii_lowercase();
+    if bare(host) != bare(&entry.host) || port != entry.port {
+        return message.into();
+    }
+    let kept = &rest[authority_len..];
+    let mut out = message[..start].to_vec();
+    if !kept.starts_with(b"/") {
+        out.push(b'/');
+    }
+    out.extend_from_slice(kept);
+    out.extend_from_slice(&message[end..]);
+    out.into()
+}
 
 /// 1 for an HTTP/1 message, else unknown.
 fn protocol(message: &[u8]) -> u8 {
