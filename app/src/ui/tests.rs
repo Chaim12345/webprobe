@@ -4396,12 +4396,12 @@ fn dashboard_audit_items_follow_every_change() {
         };
         ctx.run_ui(raw, |ui| show(app, ui))
             .drop_without_applying_deltas();
-        app.dash.items_rows.1.iter().map(|e| e.id).collect()
+        app.dash.items_rows.iter().map(|e| e.id).collect()
     };
     assert_eq!(ids(&mut app), [2, 1]);
-    let kept = app.dash.items_rows.1.clone();
+    let kept = app.dash.items_rows.rows().clone();
     ids(&mut app);
-    assert!(std::sync::Arc::ptr_eq(&kept, &app.dash.items_rows.1));
+    assert!(std::sync::Arc::ptr_eq(&kept, app.dash.items_rows.rows()));
     shared.history.push(row(3));
     assert_eq!(ids(&mut app), [3, 2, 1]);
     shared.history.update(2, |e| e.audited = false);

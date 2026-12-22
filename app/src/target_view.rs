@@ -3,6 +3,17 @@
 
 use crate::*;
 
+/// What the site map's contents were built from, besides the rows they
+/// follow.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SiteKey {
+    /// The shown-edit counts of the history and of the crawl's items.
+    pub edits: (u64, u64),
+    pub bambda: u64,
+    pub filter: site_map::SiteFilter,
+    pub scope: String,
+}
+
 /// Issue markers of the site map.
 pub type IssueMarks = Arc<Vec<site_map::IssueMark>>;
 
@@ -10,8 +21,7 @@ pub struct TargetView {
     /// Site map filter, and the filtered contents with their tree. The key
     /// is what else they depend on; new traffic is added to them.
     pub site_filter: site_map::SiteFilter,
-    pub site_cache: Arc<site_map::SiteContents>,
-    pub site_cache_key: String,
+    pub site_cache: RowCache<SiteKey, site_map::SiteContents>,
     /// The contents being built for a long history.
     pub site_build: crate::background_view::Build<site_map::SiteContents>,
     /// The site map's issue markers (host, path, severity rank), as of a
@@ -57,8 +67,7 @@ impl TargetView {
         self.site_rows_build.cancel();
         self.site_rows = Default::default();
         let old = self.site_cache.version;
-        self.site_cache = Arc::new(site_map::SiteContents::in_place_of(old));
-        self.site_cache_key.clear();
+        self.site_cache = RowCache::holding(site_map::SiteContents::in_place_of(old));
     }
 }
 
@@ -67,7 +76,6 @@ impl Default for TargetView {
         TargetView {
             site_filter: site_map::SiteFilter::default(),
             site_cache: Default::default(),
-            site_cache_key: String::new(),
             site_build: Default::default(),
             issue_marks: (u64::MAX, std::sync::Arc::default()),
             site_rows: Default::default(),

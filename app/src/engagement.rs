@@ -927,8 +927,8 @@ pub fn site_map_menu(
             .links
             .lock()
             .retain(|(o, p)| !(o == origin && p.starts_with(branch)));
-        app.hist.cache_key.clear();
-        app.target.site_cache_key.clear();
+        app.hist.cache.invalidate();
+        app.target.site_cache.invalidate();
         crate::feedback::toast(
             crate::feedback::Level::Success,
             webprobe_core::util::plurals(format!("Deleted {removed} item(s)")),

@@ -41,7 +41,7 @@ pub struct ExtView {
     /// The selected BApp (its uuid).
     pub store_sel: Option<String>,
     /// The table's rows, keyed by what they were built from.
-    pub store_rows: (String, std::sync::Arc<Vec<webprobe_core::bapp_store::Bapp>>),
+    pub store_rows: RowCache<crate::extensions_ui::StoreKey, Vec<webprobe_core::bapp_store::Bapp>>,
 }
 
 impl ExtView {

@@ -98,6 +98,8 @@ mod report;
 mod sequencer_ui;
 mod sessions_ui;
 use webprobe_core::rules;
+mod row_cache;
+use row_cache::RowCache;
 mod rules_ui;
 mod save_as;
 mod save_dir;

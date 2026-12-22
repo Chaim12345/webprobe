@@ -173,6 +173,142 @@ fn a_long_history_is_not_gone_through_in_a_frame() {
     assert_eq!(app.target.site_cache.version, version);
 }
 
+/// The rows of the guard's lists.
+#[cfg(debug_assertions)]
+const GUARD_ROWS: u64 = 10_000;
+
+/// Set in the process the guard runs in.
+#[cfg(debug_assertions)]
+const GUARD_CHILD: &str = "WEBPROBE_FRAME_GUARD_CHILD";
+
+/// How often a frame may take the history's lock, whatever the history holds.
+#[cfg(debug_assertions)]
+const HISTORY_LOCKS_PER_FRAME: u64 = 32;
+
+/// How often each row cache a screen draws from has been built.
+#[cfg(debug_assertions)]
+fn rebuilds(app: &App) -> [(&'static str, u64); 11] {
+    [
+        ("HTTP history", app.hist.cache.rebuilds()),
+        ("history window", app.hist.window_rows.rebuilds()),
+        ("site map", app.target.site_cache.rebuilds()),
+        ("Logger", app.log.rows_cache.rebuilds()),
+        ("Audit items", app.dash.items_rows.rebuilds()),
+        ("Issues", app.dash.scan_rows.rebuilds()),
+        ("Audit log", app.dash.audit_rows.rebuilds()),
+        ("live task counts", app.dash.proxy_counts.rebuilds()),
+        ("Organizer", app.org.rows.rebuilds()),
+        ("history Inspector", app.detail.insp.rebuilds()),
+        ("site map Inspector", app.target.site_insp.rebuilds()),
+    ]
+}
+
+/// A screen left alone does no work that grows with its data: no rows built
+/// again, no message parsed, the history's lock taken a fixed number of times.
+/// Counted, not timed, so a busy machine cannot fail it. The parser's counter
+/// is one for the whole process, so the check runs in a process of its own,
+/// where no other test is parsing.
+#[cfg(debug_assertions)]
+#[test]
+fn a_screen_left_alone_does_no_work_that_grows_with_its_data() {
+    if std::env::var_os(GUARD_CHILD).is_some() {
+        guard_screens();
+        return;
+    }
+    let name = concat!(
+        module_path!(),
+        "::a_screen_left_alone_does_no_work_that_grows_with_its_data"
+    );
+    // Test names leave the crate's name out.
+    let name = name.split_once("::").map_or(name, |(_, rest)| rest);
+    let exe = std::env::current_exe().expect("the test binary");
+    let out = std::process::Command::new(exe)
+        .args([name, "--exact", "--nocapture", "--test-threads=1"])
+        .env(GUARD_CHILD, "1")
+        .output()
+        .expect("the guard's process starts");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[cfg(debug_assertions)]
+fn guard_screens() {
+    let parses = || crate::util::PARSE_HTTP_CALLS.load(std::sync::atomic::Ordering::SeqCst);
+    let mut app = full_app(GUARD_ROWS);
+    app.shared.history.update_where(|_| true, |e| e.audited = true);
+    let issue = app.shared.issues.lock()[0].clone();
+    app.shared
+        .issues
+        .lock()
+        .extend((2_001..=GUARD_ROWS).map(|id| crate::scan::ScanIssue {
+            id,
+            ..issue.clone()
+        }));
+    {
+        let organizer_slot = app.shared.organizer();
+        let mut org = organizer_slot.lock();
+        for id in org.len() as u64..GUARD_ROWS {
+            let request = "GET / HTTP/1.1\r\nHost: a.test\r\n\r\n";
+            org.add(&format!("GET /{id}"), "", request, "", id);
+        }
+    }
+    while net::sync_logger_for_a_frame(&app.shared) {}
+    let ctx = egui::Context::default();
+
+    // (screen, tab, Proxy or Dashboard sub-tab, the cache it draws from)
+    let screens = [
+        ("Proxy history", Tab::Proxy, 1, "HTTP history"),
+        ("Site map", Tab::Target, 0, "site map"),
+        ("Logger", Tab::Logger, 0, "Logger"),
+        ("Dashboard summary", Tab::Dashboard, 0, "live task counts"),
+        ("Dashboard audit items", Tab::Dashboard, 1, "Audit items"),
+        ("Dashboard issues", Tab::Dashboard, 2, "Issues"),
+        ("Dashboard audit log", Tab::Dashboard, 5, "Audit log"),
+        ("Organizer", Tab::Organizer, 0, "Organizer"),
+    ];
+    let mut failed = Vec::new();
+    for (screen, tab, sub, cache) in screens {
+        app.tab = tab;
+        app.hist.proxy_sub = 1;
+        app.dash.sub = if tab == Tab::Dashboard { sub } else { 0 };
+        settle(&mut app, &ctx);
+        frame(&mut app, &ctx);
+        let built = rebuilds(&app);
+        assert!(
+            built.iter().any(|(name, n)| *name == cache && *n > 0),
+            "{screen} did not draw from its row cache: {built:?}"
+        );
+        for n in 1..=20 {
+            let parsed = parses();
+            let locked = app.shared.history.lock_count();
+            frame(&mut app, &ctx);
+            let parsed = parses() - parsed;
+            let locked = app.shared.history.lock_count() - locked;
+            if parsed != 0 {
+                failed.push(format!("{screen}, frame {n}: {parsed} parse_http calls"));
+            }
+            if locked > HISTORY_LOCKS_PER_FRAME {
+                failed.push(format!("{screen}, frame {n}: {locked} history locks"));
+            }
+        }
+        let after = rebuilds(&app);
+        if after != built {
+            failed.push(format!("{screen}: rows built again, {built:?} -> {after:?}"));
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    // The counts above are of full lists and of an Inspector that was drawn.
+    assert!(!app.hist.cache.is_empty());
+    assert!(!app.log.rows_cache.is_empty());
+    assert!(!app.dash.scan_rows.is_empty());
+    assert_eq!(app.org.rows.len() as u64, GUARD_ROWS);
+    assert!(app.detail.insp.rebuilds() > 0);
+}
+
 #[test]
 #[ignore = "timings: for a release build on a quiet machine"]
 fn frame_cost() {

@@ -25,6 +25,25 @@ pub struct OrgView {
     pub share_modal: Option<u64>,
     /// Parsed Contents columns per item, kept between frames (#931).
     pub columns: crate::organizer::ColumnCache,
+    /// The Contents table's rows, filtered and sorted.
+    pub rows: RowCache<OrgKey, OrgRows>,
+}
+
+/// The Contents table's rows: each item with its parsed columns.
+pub type OrgRows = Vec<(
+    crate::organizer::OrganizerItem,
+    crate::organizer::ItemColumns,
+)>;
+
+/// What the Contents table's rows were built from.
+#[derive(Clone, PartialEq)]
+pub struct OrgKey {
+    /// The Organizer's revision.
+    pub revision: u64,
+    pub collection: u64,
+    pub status: Option<crate::organizer::Status>,
+    pub search: String,
+    pub sort: (usize, bool),
 }
 
 impl Default for OrgView {
@@ -44,6 +63,7 @@ impl Default for OrgView {
             delete_modal: None,
             share_modal: None,
             columns: Default::default(),
+            rows: Default::default(),
         }
     }
 }
