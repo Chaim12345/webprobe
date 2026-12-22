@@ -3,14 +3,14 @@
   "generated": "2026-11-18",
   "source": "TASKS.md",
   "summary": {
-    "total": 206,
+    "total": 249,
     "p0": 71,
-    "p1": 66,
-    "p2": 69,
+    "p1": 82,
+    "p2": 96,
     "by_status": {
       "done": 191,
       "rejected": 5,
-      "todo": 10
+      "todo": 53
     }
   },
   "tasks": [
@@ -2258,6 +2258,436 @@
       "effort": "S",
       "status": "done",
       "notes": "Scanner requests carrying a credential the API scan issued get the current one; a 401 (or configured status) runs the login operations again and resends once. Endpoints that refuse a fresh credential are not refreshed for again. Workspace \"session\" setting (operations, on_status, every_secs, off) in headless, GUI Auth tab and agent tool. Live: 3 s tokens, refresh on 433 ok/44 refused and XSS found; off 5 ok/367 refused, XSS missed."
+    },
+    {
+      "id": "NX-1",
+      "epic": "NX — Fewer reasons to need Java (owner decision 2026-12-22)",
+      "priority": "P1",
+      "title": "Native equivalents of the most-used BApps, so those workflows need no Java",
+      "acceptance": "docs/BAPP-NATIVE-COVERAGE.md covers the store's 30 most popular BApps with evidence for every 'yes'; every 'no' or 'partly' in the top 15 has its own task, done or rejected; those 15 workflows work with no Java installed.",
+      "effort": "XL",
+      "status": "todo",
+      "notes": "GitHub issue #1752. Replaces 'port the Montoya surface to Rust' as the way to depend less on Java: a Burp extension is Java code, so the JVM stays whatever is ported (docs/specs/M5-status-2026-12-22.md). Store ranking of 2026-12-22 is in the issue."
+    },
+    {
+      "id": "NX-2",
+      "epic": "NX — Fewer reasons to need Java (owner decision 2026-12-22)",
+      "priority": "P1",
+      "title": "Java fetched on first use (pinned, verified), so extensions need no set-up",
+      "acceptance": "On a machine with no Java, loading a BApp works after one confirmation on each platform CI covers; a wrong hash or a cut-off download leaves nothing half-installed; a configured or installed JDK always wins.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "GitHub issue #1753. Same pattern as the Montoya API jar and Jython (app/support/src/maven.rs). Bambdas need javac: settle JDK or JRE plus compiler first."
+    },
+    {
+      "id": "UG-1",
+      "epic": "UG — UI gaps against Burp 2026.11.3 (qa/ui-gap-2026-12-22)",
+      "priority": "P1",
+      "title": "WebProbe's own predefined payload lists",
+      "acceptance": "With no Burp install and no custom directory, Intruder 'Add from list' offers lists for Burp's main categories (usernames, passwords, fuzzing, format strings, field names, variable names); a user's Burp extract or .pay directory still works; every list's source and licence is recorded.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "Confirmed: predefined_payload_lists reads only Burp's PayloadStrings (app/support/src/paths.rs). No PortSwigger content may be copied."
+    },
+    {
+      "id": "UG-2",
+      "epic": "UG — UI gaps against Burp 2026.11.3 (qa/ui-gap-2026-12-22)",
+      "priority": "P1",
+      "title": "Live tasks: active audit, configuration and resource pool choice",
+      "acceptance": "A live active audit of in-scope Proxy traffic can be created from the Dashboard and audits a new item on a loopback fixture, never one out of scope; configuration and pool are chosen in the dialog; add-item-only and add-links tasks are offered.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "Confirmed: LiveKind has Audit (passive) and PassiveCrawl only."
+    },
+    {
+      "id": "UG-3",
+      "epic": "UG — UI gaps against Burp 2026.11.3 (qa/ui-gap-2026-12-22)",
+      "priority": "P1",
+      "title": "HTTP/2 switch governs what the tools send, or says it does not",
+      "acceptance": "With the setting off, a loopback TLS server that offers h2 sees HTTP/1.1 from Proxy, Repeater, Intruder and the scanner, except where a tab pins a protocol; the Hidden HTTP/2 check keeps its current gate.",
+      "effort": "S",
+      "status": "todo",
+      "notes": "Confirmed from the comment on http2_setting (app/src/proxy_settings.rs). Compare with Burp's Network > HTTP page."
+    },
+    {
+      "id": "UG-4",
+      "epic": "UG — UI gaps against Burp 2026.11.3 (qa/ui-gap-2026-12-22)",
+      "priority": "P1",
+      "title": "Run the crawl and DOM browsers sandboxed where the system allows",
+      "acceptance": "The crawler and headless DOM browser start without --no-sandbox when not root and the sandbox works; otherwise the event log says it is off and a setting controls it; a test pins the argument list.",
+      "effort": "S",
+      "status": "todo",
+      "notes": "Confirmed: app/engine/src/crawl.rs and app/core/src/headless.rs pass --no-sandbox unconditionally; they load target pages."
+    },
+    {
+      "id": "UG-5",
+      "epic": "UG — UI gaps against Burp 2026.11.3 (qa/ui-gap-2026-12-22)",
+      "priority": "P2",
+      "title": "Dashboard: rename task and the missing audit item columns",
+      "acceptance": "A task can be renamed and the name survives reload; audit items show JavaScript phase, insertion point count, start and end time.",
+      "effort": "S",
+      "status": "todo",
+      "notes": "Confirmed by search and the column list in app/src/ui/target.rs."
+    },
+    {
+      "id": "UG-6",
+      "epic": "UG — UI gaps against Burp 2026.11.3 (qa/ui-gap-2026-12-22)",
+      "priority": "P2",
+      "title": "Site map: Expand branch, Expand requested items; Issues 'Open in browser'",
+      "acceptance": "Each entry exists and has a test.",
+      "effort": "S",
+      "status": "todo",
+      "notes": "Confirmed absent by search."
+    },
+    {
+      "id": "UG-7",
+      "epic": "UG — UI gaps against Burp 2026.11.3 (qa/ui-gap-2026-12-22)",
+      "priority": "P2",
+      "title": "Site map: split or tab view, and a second site map window",
+      "acceptance": "Both view modes and a new window work and the choice persists.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "Confirmed absent by search."
+    },
+    {
+      "id": "UG-8",
+      "epic": "UG — UI gaps against Burp 2026.11.3 (qa/ui-gap-2026-12-22)",
+      "priority": "P2",
+      "title": "Engagement tools: Analyze target",
+      "acceptance": "On a fixture history it reports static and dynamic URLs and parameter counts and saves a report; it sends nothing.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "Only named in a comment in app/src/engagement.rs. Check Burp's columns first."
+    },
+    {
+      "id": "UG-9",
+      "epic": "UG — UI gaps against Burp 2026.11.3 (qa/ui-gap-2026-12-22)",
+      "priority": "P2",
+      "title": "Editor menu entries and a full Repeater > Action menu",
+      "acceptance": "'Convert selection' submenu, Save selected text to file, Paste text from file, Save entire history, Insert Collaborator payload; the menu bar Action menu offers what the editor menu does. Each has a test.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "Confirmed absent by search; hotkeys for convert selection exist."
+    },
+    {
+      "id": "UG-10",
+      "epic": "UG — UI gaps against Burp 2026.11.3 (qa/ui-gap-2026-12-22)",
+      "priority": "P2",
+      "title": "Menu bar: project and user settings entries, Restart",
+      "acceptance": "Project > Project settings (load, save, open) and user settings load/save use the existing Settings code; Restart restores the project.",
+      "effort": "S",
+      "status": "todo",
+      "notes": "Load and save exist as Settings buttons (app/src/tools.rs)."
+    },
+    {
+      "id": "UG-11",
+      "epic": "UG — UI gaps against Burp 2026.11.3 (qa/ui-gap-2026-12-22)",
+      "priority": "P2",
+      "title": "Proxy settings: interception state at start, history message display, auto-add TLS pass through",
+      "acceptance": "Each setting is on the page, persists, round-trips through project options JSON and has a test of its effect.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "Confirmed absent by search."
+    },
+    {
+      "id": "UG-12",
+      "epic": "UG — UI gaps against Burp 2026.11.3 (qa/ui-gap-2026-12-22)",
+      "priority": "P2",
+      "title": "Tool settings pages: Sequencer live capture, menu-only Intruder and Repeater options, manual load summary",
+      "acceptance": "Sequencer threads and throttle take effect in a capture test; the Intruder and Repeater options now only in the menu bar are also on their pages; manual load shows token count, shortest and longest.",
+      "effort": "S",
+      "status": "todo",
+      "notes": "Manual load summary is walk only."
+    },
+    {
+      "id": "UG-13",
+      "epic": "UG — UI gaps against Burp 2026.11.3 (qa/ui-gap-2026-12-22)",
+      "priority": "P2",
+      "title": "Network settings: IP preference, DNS cache clear, 100 Continue, custom CA trust, server certificate list",
+      "acceptance": "Each is on the page with a loopback test; a server signed by an added CA verifies with verification on.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "Confirmed absent by search."
+    },
+    {
+      "id": "UG-14",
+      "epic": "UG — UI gaps against Burp 2026.11.3 (qa/ui-gap-2026-12-22)",
+      "priority": "P2",
+      "title": "Message editor and side panel settings",
+      "acceptance": "Default side panel and Inspector widgets, hidden headers, font and default character set can be set and persist.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "Confirmed absent by search."
+    },
+    {
+      "id": "UG-15",
+      "epic": "UG — UI gaps against Burp 2026.11.3 (qa/ui-gap-2026-12-22)",
+      "priority": "P2",
+      "title": "Suite settings: start-up and closing behaviour, project backup, temporary files, trusted projects, REST API",
+      "acceptance": "A page or control for each, with a test; the REST API can be started and stopped from the app without an options file.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "The desktop app starts the API only from a user options file, loaded in Settings (app/src/tools.rs) or at launch. Temporary files location is walk only."
+    },
+    {
+      "id": "UG-16",
+      "epic": "UG — UI gaps against Burp 2026.11.3 (qa/ui-gap-2026-12-22)",
+      "priority": "P2",
+      "title": "Embedded browser settings page",
+      "acceptance": "Stored browser data, sandbox, GPU and communication log are controllable and take effect.",
+      "effort": "S",
+      "status": "todo",
+      "notes": "After UG-4."
+    },
+    {
+      "id": "UG-17",
+      "epic": "UG — UI gaps against Burp 2026.11.3 (qa/ui-gap-2026-12-22)",
+      "priority": "P2",
+      "title": "Collaborator and Tasks page extras",
+      "acceptance": "Collaborator health check and a do-not-use choice; named resource pools and new-task auto-start under Project > Tasks.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "One default pool today."
+    },
+    {
+      "id": "UG-18",
+      "epic": "UG — UI gaps against Burp 2026.11.3 (qa/ui-gap-2026-12-22)",
+      "priority": "P2",
+      "title": "Re-run the UI walk after the menu pull requests and triage by hand",
+      "acceptance": "The 343 'in source, not reached' controls and the remaining 'not found' rows are each marked present, missing (with a task) or not planned.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "qa/ui-gap-2026-12-22 (PR #1747)."
+    },
+    {
+      "id": "DL-1",
+      "epic": "DL — Data layer (ADR 0005)",
+      "priority": "P1",
+      "title": "One RowCache helper for the hand-built view caches",
+      "acceptance": "The six caches use one revision-keyed helper with tests; no behaviour change.",
+      "effort": "S",
+      "status": "todo",
+      "notes": "ADR 0005 step 1; #1684 item 5."
+    },
+    {
+      "id": "DL-2",
+      "epic": "DL — Data layer (ADR 0005)",
+      "priority": "P1",
+      "title": "Frame-cost guard that runs in CI",
+      "acceptance": "A deterministic headless test fails when Proxy history, site map or Dashboard at 10,000 rows redo per-frame work.",
+      "effort": "S",
+      "status": "todo",
+      "notes": "#1684 item 4. frame_cost exists but is #[ignore]."
+    },
+    {
+      "id": "DL-3",
+      "epic": "DL — Data layer (ADR 0005)",
+      "priority": "P1",
+      "title": "Database rows for issues, WebSocket messages, Logger and the other long lists",
+      "acceptance": "A save after one new issue in a 100,000-row project takes under 50 ms.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "PR #1749 open; the timing target is unverified."
+    },
+    {
+      "id": "DL-4",
+      "epic": "DL — Data layer (ADR 0005)",
+      "priority": "P1",
+      "title": "Write history as it is recorded (WAL, one writer thread, body table)",
+      "acceptance": "Killing the process under load loses at most the last 100 ms; added proxy latency is no worse; a closed project is one file.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "After DL-3."
+    },
+    {
+      "id": "DL-5",
+      "epic": "DL — Data layer (ADR 0005)",
+      "priority": "P2",
+      "title": "History readers go through one owned API (ADR 0002 state ownership)",
+      "acceptance": "No reader outside the owning module takes the history lock directly; arch gate enforces it.",
+      "effort": "L",
+      "status": "todo",
+      "notes": "Current state of ADR 0002 not audited."
+    },
+    {
+      "id": "DL-6",
+      "epic": "DL — Data layer (ADR 0005)",
+      "priority": "P2",
+      "title": "In-memory history becomes an index",
+      "acceptance": "A million-row project holds under 250 MB of heap and opens in under a second.",
+      "effort": "L",
+      "status": "todo",
+      "notes": "After DL-4 and DL-5. #1696."
+    },
+    {
+      "id": "DL-7",
+      "epic": "DL — Data layer (ADR 0005)",
+      "priority": "P2",
+      "title": "Full-text search in the database",
+      "acceptance": "A search over 100,000 messages answers in under 300 ms without the history lock.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "After DL-4."
+    },
+    {
+      "id": "DL-8",
+      "epic": "DL — Data layer (ADR 0005)",
+      "priority": "P2",
+      "title": "Rendered page view in a web-view child window",
+      "acceptance": "Render draws a stored HTML response with network blocked and scripts off by default.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "#1707. Needs a decision on scripts and outbound requests."
+    },
+    {
+      "id": "AC-1",
+      "epic": "AC — API client (docs/specs/API-CLIENT-plan.md)",
+      "priority": "P1",
+      "title": "API client model and storage",
+      "acceptance": "A collection survives import, save, load and export with nothing the format holds lost; existing API scans send the same bytes.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "Written on feat/api-client-model; not merged, unverified."
+    },
+    {
+      "id": "AC-2",
+      "epic": "AC — API client (docs/specs/API-CLIENT-plan.md)",
+      "priority": "P1",
+      "title": "API tab: builder, send, response, environments, history",
+      "acceptance": "Import a collection, log in and send an authenticated request without typing a header; 2,000 requests draw under 2 ms.",
+      "effort": "L",
+      "status": "todo",
+      "notes": "Two pull requests. After AC-1."
+    },
+    {
+      "id": "AC-3",
+      "epic": "AC — API client (docs/specs/API-CLIENT-plan.md)",
+      "priority": "P2",
+      "title": "Collection scripts on a real JavaScript engine",
+      "acceptance": "Every script the current interpreter runs gives the same result; an endless loop is stopped without stalling the proxy; size and speed measured first.",
+      "effort": "L",
+      "status": "todo",
+      "notes": "After AC-2."
+    },
+    {
+      "id": "AC-4",
+      "epic": "AC — API client (docs/specs/API-CLIENT-plan.md)",
+      "priority": "P2",
+      "title": "Collection runner, desktop and headless",
+      "acceptance": "Iterations, data file, per-test results, JUnit and JSON export; non-zero exit on a failed test.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "After AC-3."
+    },
+    {
+      "id": "AC-5",
+      "epic": "AC — API client (docs/specs/API-CLIENT-plan.md)",
+      "priority": "P1",
+      "title": "Security testing from a collection (scan, auth matrix, fuzz, coverage)",
+      "acceptance": "Scan a collection with its auth and refresh; the matrix shows each request as each identity and as none; works from desktop, CLI and agent tools.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "Needs AC-1 and AC-2 only."
+    },
+    {
+      "id": "AC-6",
+      "epic": "AC — API client (docs/specs/API-CLIENT-plan.md)",
+      "priority": "P2",
+      "title": "Further auth types, code generation, more importers, GraphQL and WebSocket requests, definition diff",
+      "acceptance": "Each item of phase 6 of the plan has a test.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "Two pull requests."
+    },
+    {
+      "id": "MX-1",
+      "epic": "MX — Montoya, what stays planned (docs/specs/M5-status-2026-12-22.md)",
+      "priority": "P2",
+      "title": "Request engine pools and permits owned by the host",
+      "acceptance": "The request-engine corpus test stays green and the Java copy is deleted.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "M5 step 12."
+    },
+    {
+      "id": "MX-2",
+      "epic": "MX — Montoya, what stays planned (docs/specs/M5-status-2026-12-22.md)",
+      "priority": "P2",
+      "title": "Request engine run scheduling, pause, cancel and stats in Rust",
+      "acceptance": "A differential test recorded against the current Java passes before the Java is deleted.",
+      "effort": "L",
+      "status": "todo",
+      "notes": "M5 step 13. After MX-1. Burp never sends from its engine in the corpus."
+    },
+    {
+      "id": "MX-3",
+      "epic": "MX — Montoya, what stays planned (docs/specs/M5-status-2026-12-22.md)",
+      "priority": "P2",
+      "title": "Extension-created WebSockets through the host",
+      "acceptance": "The websocket corpus stays green and WsClient is deleted.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "M5 step 14."
+    },
+    {
+      "id": "MX-4",
+      "epic": "MX — Montoya, what stays planned (docs/specs/M5-status-2026-12-22.md)",
+      "priority": "P2",
+      "title": "Persistence deltas for in-place list edits",
+      "acceptance": "No whole snapshot is sent; persistence corpus and replay test stay green.",
+      "effort": "S",
+      "status": "todo",
+      "notes": "M5 step 15."
+    },
+    {
+      "id": "MX-5",
+      "epic": "MX — Montoya, what stays planned (docs/specs/M5-status-2026-12-22.md)",
+      "priority": "P1",
+      "title": "Per-message handler latency",
+      "acceptance": "p50 and p99 are re-measured on a release build with a committed harness, and the two costs the M5 note names (thread hops, per-call thread spawn) are removed or shown not to matter.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "M5 note: p50 about 430 us against a 53 us budget (not re-measured)."
+    },
+    {
+      "id": "CI-1",
+      "epic": "CI — CI health",
+      "priority": "P1",
+      "title": "CI change scope passes on the integration branch",
+      "acceptance": "The job is green on parity/2026-11-17.",
+      "effort": "S",
+      "status": "todo",
+      "notes": "Fails on tracked app/.config/nextest.toml; PR #1747 allows it."
+    },
+    {
+      "id": "CI-2",
+      "epic": "CI — CI health",
+      "priority": "P1",
+      "title": "macOS portability job gets a runner and a verdict",
+      "acceptance": "Ten consecutive pull request runs that were not superseded finish with pass or fail.",
+      "effort": "S",
+      "status": "todo",
+      "notes": "A cancelled run reports no hosted runner acquired; the job limit is 90 minutes."
+    },
+    {
+      "id": "CI-3",
+      "epic": "CI — CI health",
+      "priority": "P2",
+      "title": "Repin the BApp registry after store updates",
+      "acceptance": "The nightly job is green; #1508, #1628 and #1748 are closed.",
+      "effort": "S",
+      "status": "todo",
+      "notes": "Check each new bundle before pinning."
+    },
+    {
+      "id": "CI-4",
+      "epic": "CI — CI health",
+      "priority": "P2",
+      "title": "Montoya corpus tests cannot pass by skipping in CI",
+      "acceptance": "In the CI job that has the JDK and jar, a missing prerequisite fails the tests.",
+      "effort": "S",
+      "status": "todo",
+      "notes": "Whether they can skip there today is unverified."
     }
   ],
   "order_note": "2026-11-18 (user): core features before deferrable extension work. Order after R-05/R-06: R-07, R-09, R-10, R-11, R-12, R-17, R-15, R-13, R-18, R-19, D-12, R-01 remainder; then the deferred extension items R-20, R-14, R-16."
