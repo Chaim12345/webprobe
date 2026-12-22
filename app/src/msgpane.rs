@@ -67,6 +67,10 @@ pub struct PaneState {
     /// positions, search matches): built when the message, view, width or
     /// search changes and dropped with the selection (#1693).
     pub(crate) cache: Option<ViewCache>,
+    /// The "JSON Web Token" view, offered when the message holds a token.
+    pub(crate) jwt: crate::jwt_tab::Pane,
+    /// The "GraphQL" tab of an editable pane (NX-17).
+    pub(crate) gql: Option<Box<crate::gql_tab::Slot>>,
     /// The identity of the bytes the next `message_pane` call shows, when
     /// the caller has one that needs no reading (`Body::stored_identity`:
     /// equal identity, equal bytes). Set before each call; the call takes
@@ -94,9 +98,32 @@ impl Default for PaneState {
             crlf_paste: true,
             focused: false,
             cache: None,
+            jwt: Default::default(),
+            gql: None,
             stable: None,
             work: FrameWork::default(),
         }
+    }
+}
+
+/// A pane's view tabs, with the JWT one when the message holds a token.
+/// `view` falls back to `fallback` when the tab it names is not offered.
+fn view_tabs(ui: &mut Ui, base: &[&str], has_jwt: bool, view: &mut usize, fallback: usize) {
+    let mut labels = base.to_vec();
+    if has_jwt {
+        labels.push(crate::jwt_tab::LABEL);
+    }
+    let on_jwt = has_jwt && *view == crate::jwt_tab::VIEW;
+    if !on_jwt && *view >= base.len() {
+        *view = fallback;
+    }
+    let current = if on_jwt { base.len() } else { *view };
+    if let Some(v) = underline_tabs(ui, &labels, current, 13.0) {
+        *view = if v == base.len() {
+            crate::jwt_tab::VIEW
+        } else {
+            v
+        };
     }
 }
 
@@ -489,7 +516,7 @@ pub fn pretty_xml(text: &str) -> Option<String> {
 /// A fingerprint of a message's full content. Hashing is linear and cheap
 /// next to pretty-printing; sampling parts of the body would show stale
 /// lines for two same-length responses that differ in the middle.
-fn fingerprint(bytes: &[u8]) -> u64 {
+pub(crate) fn fingerprint(bytes: &[u8]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     bytes.hash(&mut h);
@@ -755,6 +782,8 @@ pub(crate) struct ViewCache {
     render_galley: Option<(RenderParams, std::sync::Arc<egui::Galley>)>,
     /// The Render view's picture; `Some(None)` when it does not decode.
     render_image: Option<Option<egui::TextureHandle>>,
+    /// The message's JSON Web Tokens, looked for once.
+    jwt: Option<std::sync::Arc<Vec<webprobe_core::jwt_editor::Found>>>,
     /// The selection in the Pretty (true) or Raw view: where the drag
     /// started and where it is now. It belongs to this message, so it goes
     /// with the cache.
@@ -762,6 +791,8 @@ pub(crate) struct ViewCache {
     /// The text view's response on this frame (the right-click menu hangs
     /// on it).
     text_response: Option<egui::Response>,
+    /// The request's GraphQL, once looked for (`Some(None)`: there is none).
+    graphql: Option<Option<std::sync::Arc<crate::gql_tab::View>>>,
 }
 
 /// A place in a read-only text view: a line and a byte offset into it.
@@ -878,7 +909,32 @@ impl ViewCache {
             render_hits: None,
             render_galley: None,
             render_image: None,
+            jwt: None,
+            graphql: None,
         }
+    }
+
+    /// The tokens of the message, found when it is first shown.
+    fn jwt_tokens(
+        &mut self,
+        bytes: &[u8],
+        clipped: bool,
+        work: &mut FrameWork,
+    ) -> std::sync::Arc<Vec<webprobe_core::jwt_editor::Found>> {
+        self.jwt
+            .get_or_insert_with(|| {
+                work.built += bytes.len();
+                std::sync::Arc::new(crate::jwt_tab::tokens(bytes, clipped))
+            })
+            .clone()
+    }
+    /// The request's GraphQL view, made once per message.
+    fn graphql(&mut self, bytes: &[u8]) -> Option<std::sync::Arc<crate::gql_tab::View>> {
+        self.graphql
+            .get_or_insert_with(|| {
+                crate::gql_tab::View::of(bytes, pretty_body).map(std::sync::Arc::new)
+            })
+            .clone()
     }
 
     /// Bytes of line text held (tests).
@@ -2110,19 +2166,32 @@ pub fn message_pane_ex(
                 ui.add_space(14.0);
                 ui.label(RichText::new(title).strong().size(14.0).color(theme::ink()));
             });
+            // The caches of this message (another message's are dropped
+            // here), before the tabs: two of them depend on what it holds.
+            let held = bytes.map(|full| {
+                let (shown, clipped) = preview_of(full);
+                let mut cache = take_cache(st, shown);
+                let tokens = cache.jwt_tokens(shown, clipped, &mut st.work);
+                // NX-17: a request that carries GraphQL gets a tab of its own.
+                let gql = if response {
+                    None
+                } else {
+                    cache.graphql(shown)
+                };
+                (cache, st.jwt.show(tokens), gql)
+            });
+            let gql = held.as_ref().and_then(|(_, _, gql)| gql.clone());
+            let has_jwt = held.as_ref().is_some_and(|(_, has, _)| *has);
             let labels: &[&str] = if response {
                 &["Pretty", "Raw", "Hex", "Render"]
+            } else if gql.is_some() {
+                &["Pretty", "Raw", "Hex", "GraphQL"]
             } else {
                 &["Pretty", "Raw", "Hex"]
             };
-            if st.view >= labels.len() {
-                st.view = 0;
-            }
             let tabs_rect = ui
                 .horizontal(|ui| {
-                    if let Some(v) = underline_tabs(ui, labels, st.view, 13.0) {
-                        st.view = v;
-                    }
+                    view_tabs(ui, labels, has_jwt, &mut st.view, 0);
                     // The toggles only where they fit: in a narrow pane they used
                     // to sit on top of the last view tab.
                     if ui.available_width() < 96.0 {
@@ -2153,7 +2222,7 @@ pub fn message_pane_ex(
                 .max(40.0);
             let font = FontId::monospace(theme::mono_size());
             let mut highlights = 0usize;
-            let Some(full_bytes) = bytes else {
+            let (Some(full_bytes), Some((mut cache, _, _))) = (bytes, held) else {
                 // Nothing selected: nothing of the last message is kept.
                 st.cache = None;
                 st.stable = None;
@@ -2165,8 +2234,6 @@ pub fn message_pane_ex(
             };
             let total_len = full_bytes.len();
             let (bytes, clipped) = preview_of(full_bytes);
-            // The caches of this message; another message's are dropped here.
-            let mut cache = take_cache(st, bytes);
             let scroll = egui::ScrollArea::both()
                 .id_salt(id)
                 .max_height(body_h)
@@ -2186,6 +2253,11 @@ pub fn message_pane_ex(
                     }
                     match st.view {
                     2 => highlights = hex_view(ui, st, &mut cache, bytes, &font),
+                    3 if !response => {
+                        if let Some(gql) = &gql {
+                            gql.show_read_only(ui, id);
+                        }
+                    }
                     3 if clipped => {
                         ui.label(
                             RichText::new("Render is not available for a truncated preview; use Raw or Hex.")
@@ -2287,6 +2359,7 @@ pub fn message_pane_ex(
                         };
                         ui.add(egui::Label::new(galley));
                     }
+                    crate::jwt_tab::VIEW => st.jwt.read_only(ui, id),
                     v => highlights = text_view(ui, st, &mut cache, bytes, v == 0, &font),
                     }
                 });
@@ -2334,7 +2407,10 @@ pub fn message_pane_ex(
                     }
                 }
                 None => {
-                    if let Some(menu) = menu.as_mut() {
+                    // Not over the JWT view: it would take its clicks.
+                    if st.view != crate::jwt_tab::VIEW
+                        && let Some(menu) = menu.as_mut()
+                    {
                         ui.interact(
                             scroll.inner_rect,
                             ui.scope_id().with((id, "message-menu")),
@@ -2418,16 +2494,16 @@ pub fn editable_pane_ex(
                     ui.add_space(14.0);
                     ui.label(RichText::new(title).strong().size(14.0).color(theme::ink()));
                 });
-                let labels: &[&str] = &["Pretty", "Raw", "Hex"];
-                if st.view >= labels.len() {
-                    st.view = 1;
-                }
+                // NX-17: a request that carries GraphQL gets a fourth tab.
+                let labels: &[&str] =
+                    if crate::gql_tab::Slot::update(&mut st.gql, text, pretty_body) {
+                        &["Pretty", "Raw", "Hex", "GraphQL"]
+                    } else {
+                        &["Pretty", "Raw", "Hex"]
+                    };
+                let has_jwt = st.jwt.scan(text.as_bytes());
                 let tabs_rect = ui
-                    .horizontal(|ui| {
-                        if let Some(v) = underline_tabs(ui, labels, st.view, 13.0) {
-                            st.view = v;
-                        }
-                    })
+                    .horizontal(|ui| view_tabs(ui, labels, has_jwt, &mut st.view, 1))
                     .response
                     .rect;
                 ui.painter().hline(
@@ -2451,11 +2527,24 @@ pub fn editable_pane_ex(
                 .min_scrolled_height(body_h)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    if st.view == 3 {
+                        if let Some(slot) = &mut st.gql {
+                            changed |= slot.show(ui, id, text);
+                        }
+                        return;
+                    }
                     if st.view == 2 {
                         // Edits go through the real bytes (AR-09).
                         let raw = hex_bytes(text);
                         for (i, b) in crate::widgets::HexGrid::new((id, "hex"), &raw).show(ui) {
                             changed |= set_hex_byte(text, i, &format!("{b:02x}"));
+                        }
+                        return;
+                    }
+                    if st.view == crate::jwt_tab::VIEW {
+                        if let Some(new) = st.jwt.editor(ui, id, text.as_bytes()) {
+                            *text = String::from_utf8_lossy(&new).into_owned();
+                            changed = true;
                         }
                         return;
                     }

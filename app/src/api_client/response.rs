@@ -37,6 +37,14 @@ pub struct Response {
     raw: Vec<u8>,
 }
 
+#[cfg(test)]
+impl Response {
+    /// The decoded body as the Body view is given it.
+    pub(crate) fn body_bytes(&self) -> &[u8] {
+        &self.body
+    }
+}
+
 enum Outcome {
     Response(Box<Response>),
     Failed(String),

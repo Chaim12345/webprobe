@@ -34,6 +34,8 @@ pub mod csp;
 /// and point wording (burp.Zbg8, Zuq, Zwez, Zfw9, Zsg0).
 #[path = "../insertion.rs"]
 pub mod insertion;
+/// NX-11: the script mining passive checks (WebProbe's own).
+pub mod js_mining;
 /// Content security policy issues (burp.Zxr9 / Zupz / Zifp).
 #[path = "../passive_pack.rs"]
 pub mod pack;

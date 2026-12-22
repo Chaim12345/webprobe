@@ -208,6 +208,11 @@ pub static REQUEST_CHECKS: &[&dyn RequestCheck] = &[
     // (rides the shared DOM probe; no request of its own). Last, so no
     // existing check changes its place in the order.
     &DomTemplateInjection,
+    // WebProbe extra: probes for named server vulnerabilities, appended
+    // for the same reason.
+    &Shellshock,
+    &Log4Shell,
+    &StrutsContentType,
 ];
 
 /// Whether `check` audits `ip` under `config`: the point type suits it,

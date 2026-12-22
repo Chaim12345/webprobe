@@ -1,0 +1,530 @@
+//! Engagement tools > GraphQL operations (NX-16): the queries and mutations
+//! of a schema, and a request for each to Repeater, Intruder, a scan, the
+//! site map or an API collection.
+
+use std::sync::Arc;
+
+use eframe::egui::{self, RichText, Ui};
+use webprobe_core::graphql::{
+    self, Built, DEFAULT_DEPTH, Endpoint, GraphqlError, MAX_DEPTH, Operation, SCHEMA_MAX_BYTES,
+    Schema,
+};
+
+use crate::dialog::WindowExt as _;
+use crate::feedback::{self, Level};
+use crate::net::HistEntry;
+use crate::sync::Mutex;
+use crate::{App, table, theme};
+
+const CHOOSER: &str = "graphql_schema_file";
+/// Tabs "Send to Repeater" and "Send to Intruder" open at once at most.
+const MAX_TABS: usize = 25;
+
+#[derive(Default)]
+pub struct State {
+    pub open: Option<Box<Window>>,
+}
+
+struct Loaded {
+    schema: Schema,
+    ops: Vec<Operation>,
+    /// The rows' ids, which are their places in `ops`.
+    order: Vec<u64>,
+    /// Each operation's arguments as the table shows them.
+    args: Vec<String>,
+}
+
+type Fetched = Arc<Mutex<Option<Result<Schema, GraphqlError>>>>;
+
+pub struct Window {
+    /// Where the requests go; typing another host drops the captured headers.
+    url: String,
+    /// The endpoint of the message the window was opened from.
+    captured: Option<Endpoint>,
+    depth: usize,
+    loaded: Option<Loaded>,
+    /// Where the schema came from, in words.
+    from: String,
+    error: Option<String>,
+    fetching: Option<Fetched>,
+    selected: table::MultiSelect,
+    table: table::TableState,
+    /// The selected operation written out, and what it was made for.
+    preview: Option<((u64, usize), String)>,
+}
+
+/// Whether `resp` is worth parsing as an introspection answer.
+fn mentions_schema(resp: &[u8]) -> bool {
+    webprobe_core::util::find_sub(resp, b"__schema").is_some()
+}
+
+impl State {
+    /// Open for the message `entry`: its response is read when it is an
+    /// introspection answer, and its request gives the endpoint. Without a
+    /// message, `url` is the endpoint.
+    pub(crate) fn open_for(&mut self, entry: Option<&HistEntry>, url: &str) {
+        let captured = entry.map(|e| Endpoint::from_request(&e.req_raw, e.https, &e.host, e.port));
+        let mut window = Window {
+            url: captured
+                .as_ref()
+                .map_or_else(|| url.to_string(), Endpoint::url),
+            captured,
+            depth: DEFAULT_DEPTH,
+            loaded: None,
+            from: String::new(),
+            error: None,
+            fetching: None,
+            selected: Default::default(),
+            table: Default::default(),
+            preview: None,
+        };
+        if let Some(resp) = entry
+            .and_then(|e| e.resp_raw.as_deref())
+            .filter(|r| mentions_schema(r))
+        {
+            window.load(Schema::from_response(resp), "the response");
+        }
+        self.open = Some(Box::new(window));
+    }
+
+    /// Open for the branch `branch` of `origin`: from its first
+    /// introspection answer, else from its first GraphQL request.
+    pub(crate) fn open_for_branch(&mut self, rows: &[HistEntry], origin: &str, branch: &str) {
+        let inside: Vec<&HistEntry> = rows
+            .iter()
+            .filter(|e| crate::site_index::origin_of(e) == origin && e.path.starts_with(branch))
+            .collect();
+        let entry = inside
+            .iter()
+            .find(|e| {
+                e.resp_raw
+                    .as_deref()
+                    .is_some_and(|r| mentions_schema(r) && Schema::from_response(r).is_ok())
+            })
+            .or_else(|| {
+                inside
+                    .iter()
+                    .find(|e| graphql::message::detect(&e.req_raw).is_some())
+            });
+        self.open_for(entry.copied(), &format!("{origin}{branch}"));
+    }
+}
+
+impl Window {
+    fn load(&mut self, schema: Result<Schema, GraphqlError>, from: &str) {
+        match schema {
+            Ok(schema) => {
+                let ops = schema.operations();
+                self.from = from.to_string();
+                self.error = None;
+                self.selected = Default::default();
+                self.preview = None;
+                self.loaded = Some(Loaded {
+                    order: (0..ops.len() as u64).collect(),
+                    args: ops.iter().map(Operation::args_text).collect(),
+                    ops,
+                    schema,
+                });
+            }
+            Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    fn endpoint(&self) -> Result<Endpoint, GraphqlError> {
+        if let Some(captured) = &self.captured
+            && captured.url() == self.url
+        {
+            return Ok(captured.clone());
+        }
+        let mut typed = Endpoint::from_url(&self.url)?;
+        // The session's headers only ever go back to the server they came from.
+        if let Some(c) = &self.captured
+            && (c.https, c.port) == (typed.https, typed.port)
+            && c.host.eq_ignore_ascii_case(&typed.host)
+        {
+            typed.headers = c.headers.clone();
+        }
+        Ok(typed)
+    }
+
+    /// Ask the server for its schema, on a worker thread.
+    fn fetch(&mut self, shared: &Arc<crate::net::Shared>) {
+        let endpoint = match self.endpoint() {
+            Ok(e) => e,
+            Err(e) => {
+                self.error = Some(e.to_string());
+                return;
+            }
+        };
+        let out: Fetched = Default::default();
+        let (slot, shared) = (out.clone(), shared.clone());
+        self.error = None;
+        self.fetching = Some(out);
+        webprobe_core::util::spawn_contained("graphql-introspection", move || {
+            let scope = shared.scope.lock().clone();
+            let schema = graphql::fetch_introspection(&shared, &scope, &endpoint)
+                .and_then(|(_, response)| Schema::from_response(&response));
+            *slot.lock() = Some(schema);
+        });
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        let Some(slot) = &self.fetching else {
+            return;
+        };
+        let done = slot.lock().take();
+        match done {
+            Some(schema) => {
+                self.fetching = None;
+                self.load(schema, "the introspection query");
+            }
+            None => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+        }
+    }
+
+    /// The selected operations written out, in the table's order.
+    fn built(&self) -> Result<(Endpoint, Vec<Built>), GraphqlError> {
+        let endpoint = self.endpoint()?;
+        let Some(loaded) = &self.loaded else {
+            return Ok((endpoint, Vec::new()));
+        };
+        let built = loaded
+            .ops
+            .iter()
+            .zip(&loaded.order)
+            .filter(|(_, id)| self.selected.ids.contains(*id))
+            .map(|(o, _)| loaded.schema.build(o.kind, &o.name, self.depth))
+            .collect::<Result<_, _>>()?;
+        Ok((endpoint, built))
+    }
+
+    /// Write out the one selected operation, when it or the depth changed.
+    fn update_preview(&mut self) {
+        let one = match (&self.loaded, self.selected.ids.len()) {
+            (Some(loaded), 1) => self.selected.ids.first().and_then(|&id| {
+                let op = loaded.ops.get(usize::try_from(id).ok()?)?;
+                Some((id, loaded, op))
+            }),
+            _ => None,
+        };
+        let Some((id, loaded, op)) = one else {
+            self.preview = None;
+            return;
+        };
+        let key = (id, self.depth);
+        if self.preview.as_ref().is_some_and(|p| p.0 == key) {
+            return;
+        }
+        self.preview = loaded
+            .schema
+            .build(op.kind, &op.name, self.depth)
+            .ok()
+            .map(|b| {
+                let variables = serde_json::to_string_pretty(&b.variables)
+                    .unwrap_or_else(|_| b.variables.to_string());
+                (key, format!("{}\n\nVariables:\n{variables}", b.query))
+            });
+    }
+}
+
+/// What a button asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Action {
+    Repeater,
+    Intruder,
+    Scan,
+    SiteMap,
+    Collection,
+}
+
+const ACTIONS: [(&str, Action); 5] = [
+    ("Send to Repeater", Action::Repeater),
+    ("Send to Intruder", Action::Intruder),
+    ("Actively scan", Action::Scan),
+    ("Add to site map", Action::SiteMap),
+    ("Save to API collection", Action::Collection),
+];
+
+/// Messages for tabs of other tools. The window hands them back: opening a
+/// tab belongs to the caller.
+pub(crate) enum TabRequest {
+    Repeater(Vec<HistEntry>),
+    Intruder(Vec<HistEntry>),
+}
+
+/// Do `action` with the selected operations; what needs a tab is returned.
+fn run(app: &mut App, window: &Window, action: Action) -> Option<TabRequest> {
+    let (endpoint, built) = match window.built() {
+        Ok(b) => b,
+        Err(e) => {
+            feedback::toast(Level::Error, e.to_string());
+            return None;
+        }
+    };
+    if built.is_empty() {
+        return None;
+    }
+    let count = built.len();
+    let entries = || -> Vec<HistEntry> {
+        built
+            .iter()
+            .map(|b| endpoint.entry(endpoint.request(b)))
+            .collect()
+    };
+    match action {
+        Action::Repeater | Action::Intruder => {
+            if count > MAX_TABS {
+                feedback::toast(
+                    Level::Warn,
+                    format!("Select at most {MAX_TABS} operations: each one opens a tab"),
+                );
+                return None;
+            }
+            return Some(if action == Action::Repeater {
+                TabRequest::Repeater(entries())
+            } else {
+                TabRequest::Intruder(entries())
+            });
+        }
+        Action::Scan => {
+            let url = endpoint.url();
+            if !app.shared.scope.lock().in_scope_or_unscoped(&url) {
+                feedback::toast(Level::Warn, GraphqlError::OutOfScope(url).to_string());
+                return None;
+            }
+            webprobe_core::tasks::enqueue(
+                &app.shared,
+                "GraphQL operations",
+                webprobe_core::tasks::TaskKind::Audit(entries()),
+            );
+            feedback::toast(
+                Level::Success,
+                webprobe_core::util::plurals(format!("Queued {count} operation(s) for a scan")),
+            );
+        }
+        Action::SiteMap => {
+            let added = graphql::add_to_site_map(&app.shared, &endpoint, &built);
+            app.target.map_cache_len = usize::MAX;
+            feedback::toast(
+                Level::Success,
+                webprobe_core::util::plurals(format!("Added {added} item(s) to the site map")),
+            );
+        }
+        Action::Collection => {
+            let collection = graphql::collection(&endpoint, &built);
+            let name = collection.name.clone();
+            let saved = webprobe_core::api_client::update(&app.shared, |section| {
+                webprobe_core::api_client::add_collection(section, collection);
+                Ok::<_, GraphqlError>(())
+            });
+            if saved.is_ok() {
+                feedback::toast(Level::Success, format!("Saved to {name}"));
+            }
+        }
+    }
+    None
+}
+
+fn operations_table(ui: &mut Ui, window: &mut Window, height: f32) {
+    let Some(loaded) = &window.loaded else {
+        return;
+    };
+    let columns = [
+        table::Column::new("Type", 80.0),
+        table::Column::new("Name", 200.0),
+        table::Column::new("Arguments", 320.0),
+        table::Column::new("Returns", 160.0),
+    ];
+    let view = window.table.view();
+    let selected = &mut window.selected;
+    table::table_body(
+        ui,
+        "graphql_operations",
+        &columns,
+        &loaded.order,
+        &mut window.table,
+        19.0,
+        height,
+        &mut |&id, ui| {
+            let i = id as usize;
+            let (Some(op), Some(args)) = (loaded.ops.get(i), loaded.args.get(i)) else {
+                return;
+            };
+            let is_selected = selected.ids.contains(&id);
+            if is_selected {
+                let rect = egui::Rect::from_min_size(
+                    ui.cursor().min,
+                    egui::vec2(ui.available_width(), 19.0),
+                );
+                ui.painter().rect_filled(rect, 0.0, theme::selection_bg());
+            }
+            let cells = [
+                (0, op.kind.keyword().to_string(), None),
+                (1, op.name.clone(), None),
+                (2, args.clone(), None),
+                (3, op.returns.clone(), None),
+            ];
+            let row = ui
+                .horizontal(|ui| table::cells(ui, &columns, &view, 19.0, &cells))
+                .response
+                .interact(egui::Sense::click());
+            row.widget_info(|| {
+                egui::WidgetInfo::selected(egui::accesskit::Role::Row, true, is_selected, &op.name)
+            });
+            if row.clicked() {
+                let m = ui.input(|i| i.modifiers);
+                selected.click(&loaded.order, id, m.command, m.shift);
+            }
+            row.context_menu(table::copy_menu);
+        },
+    );
+}
+
+/// The window's body; the action a button asked for.
+fn body(ui: &mut Ui, app_shared: &Arc<crate::net::Shared>, w: &mut Window) -> Option<Action> {
+    ui.horizontal(|ui| {
+        ui.label("Endpoint");
+        ui.add(egui::TextEdit::singleline(&mut w.url).desired_width(420.0));
+    });
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(
+                w.fetching.is_none(),
+                egui::Button::new("Fetch introspection"),
+            )
+            .clicked()
+        {
+            w.fetch(app_shared);
+        }
+        if ui.button("Load schema file").clicked() {
+            crate::file_chooser::open_save(ui.ctx(), CHOOSER, crate::save_dir::default_dir(), "");
+        }
+        if w.fetching.is_some() {
+            ui.spinner();
+        }
+        ui.label("Selection depth");
+        ui.add(egui::DragValue::new(&mut w.depth).range(1..=MAX_DEPTH));
+    });
+    if let Some(error) = &w.error {
+        ui.colored_label(theme::bad(), error);
+    }
+    let Some(loaded) = &w.loaded else {
+        ui.label(
+            RichText::new("Fetch the schema from the endpoint, or load an introspection answer saved as a file.")
+                .color(theme::ink_dim()),
+        );
+        return None;
+    };
+    let total = loaded.ops.len();
+    let mut action = None;
+    ui.horizontal(|ui| {
+        ui.label(webprobe_core::util::plurals(format!(
+            "{total} operation(s) from {}",
+            w.from
+        )));
+        if ui.button("Select all").clicked() {
+            w.selected.ids = (0..total as u64).collect();
+        }
+    });
+    let height = (ui.available_height() * 0.5).max(120.0);
+    operations_table(ui, w, height);
+    ui.horizontal(|ui| {
+        for (label, a) in ACTIONS {
+            if ui
+                .add_enabled(!w.selected.ids.is_empty(), egui::Button::new(label))
+                .clicked()
+            {
+                action = Some(a);
+            }
+        }
+    });
+    w.update_preview();
+    if let Some((_, text)) = &w.preview {
+        egui::ScrollArea::vertical()
+            .id_salt("graphql_preview")
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(&mut text.as_str())
+                        .code_editor()
+                        .desired_width(f32::INFINITY),
+                );
+            });
+    }
+    action
+}
+
+/// Draw the window while it is open. Called once a frame.
+pub(crate) fn window(app: &mut App, ctx: &egui::Context) -> Option<TabRequest> {
+    let mut w = app.eng.graphql.open.take()?;
+    w.poll(ctx);
+    let mut open = true;
+    let mut action = None;
+    crate::dialog::window("GraphQL operations")
+        .id(egui::Id::unique("graphql_operations"))
+        .default_pos(theme::window_pos(ctx))
+        .default_size([820.0, 620.0])
+        .show_dialog(ctx, &mut open, |ui| {
+            action = body(ui, &app.shared, &mut w);
+        });
+    if let crate::file_chooser::SaveChoice::Picked(path) =
+        crate::file_chooser::show_open(ctx, CHOOSER)
+    {
+        match webprobe_core::util::read_text_file_capped(&path, SCHEMA_MAX_BYTES) {
+            Ok(text) => w.load(Schema::from_document(text.as_bytes()), "the file"),
+            Err(e) => w.error = Some(format!("Could not read {}: {e}", path.display())),
+        }
+    }
+    let send = action.and_then(|a| run(app, &w, a));
+    if open {
+        app.eng.graphql.open = Some(w);
+    }
+    send
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ANSWER: &str = r#"{"data":{"__schema":{"queryType":{"name":"Query"},"types":[{"kind":"OBJECT","name":"Query","fields":[{"name":"user","args":[{"name":"id","type":{"kind":"NON_NULL","ofType":{"kind":"SCALAR","name":"ID"}}}],"type":{"kind":"SCALAR","name":"String"}}]}]}}}}"#;
+
+    fn entry() -> HistEntry {
+        HistEntry {
+            host: "api.test".into(),
+            port: 443,
+            https: true,
+            path: "/graphql".into(),
+            req_raw: b"POST /graphql HTTP/1.1\r\nHost: api.test\r\nX-Session: abc\r\n\r\n"
+                .to_vec()
+                .into(),
+            resp_raw: Some(
+                format!("HTTP/1.1 200 OK\r\n\r\n{ANSWER}")
+                    .into_bytes()
+                    .into(),
+            ),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn an_introspection_answer_lists_its_operations_with_their_arguments() {
+        let mut state = State::default();
+        state.open_for(Some(&entry()), "");
+        let w = state.open.as_ref().unwrap();
+        let loaded = w.loaded.as_ref().unwrap();
+        assert_eq!(w.url, "https://api.test/graphql");
+        assert_eq!(loaded.ops[0].name, "user");
+        assert_eq!(loaded.args[0], "id: ID!");
+    }
+
+    #[test]
+    fn captured_headers_are_not_sent_to_another_server() {
+        let mut state = State::default();
+        state.open_for(Some(&entry()), "");
+        let w = state.open.as_mut().unwrap();
+        let session = |e: Endpoint| e.headers.iter().any(|h| h.0 == "X-Session");
+        w.url = "https://api.test/v2/graphql".into();
+        assert!(session(w.endpoint().unwrap()));
+        w.url = "https://other.test/graphql".into();
+        assert!(!session(w.endpoint().unwrap()));
+    }
+}

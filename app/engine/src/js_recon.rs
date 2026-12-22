@@ -45,6 +45,14 @@ const SECRET_RULES: &[(&str, &str)] = &[
         r"\b(github_pat_[0-9A-Za-z_]{82})\b",
     ),
     ("GitLab token", r"\b(glpat-[0-9A-Za-z_\-]{20})\b"),
+    (
+        "AWS secret access key",
+        r"(?i)aws.{0,20}?secret.{0,20}?['\x22]([0-9A-Za-z/+]{40})['\x22]",
+    ),
+    (
+        "Azure storage account key",
+        r"AccountKey=([A-Za-z0-9+/]{86}==)",
+    ),
     ("Slack token", r"\b(xox[abprs]-[0-9A-Za-z\-]{10,72})\b"),
     (
         "Slack webhook",
@@ -105,7 +113,7 @@ fn endpoint_re() -> &'static regex::Regex {
     &RE
 }
 
-fn mask(s: &str) -> String {
+pub(crate) fn mask(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
     if chars.len() <= 10 {
         return "*".repeat(chars.len());
@@ -113,6 +121,56 @@ fn mask(s: &str) -> String {
     let head: String = chars[..4].iter().collect();
     let tail: String = chars[chars.len() - 4..].iter().collect();
     format!("{head}{}{tail}", "*".repeat((chars.len() - 8).min(24)))
+}
+
+/// One secret a rule matched in a text, unmasked.
+pub(crate) struct SecretHit<'a> {
+    pub kind: &'static str,
+    pub value: &'a str,
+    /// Where `value` begins in the text.
+    pub start: usize,
+}
+
+/// Every match of [`SECRET_RULES`] in `text` that is not an obvious
+/// placeholder, in rule order. No rule is started after `deadline`.
+pub(crate) fn secret_hits(text: &str, deadline: Option<std::time::Instant>) -> Vec<SecretHit<'_>> {
+    let late = || deadline.is_some_and(|d| std::time::Instant::now() >= d);
+    let mut out = Vec::new();
+    for &(kind, ref re) in secret_res() {
+        if late() {
+            break;
+        }
+        for c in re.captures_iter(text) {
+            if late() {
+                break;
+            }
+            let Some(m) = c.get(1).or_else(|| c.get(0)) else {
+                continue;
+            };
+            // Placeholders are not secrets.
+            let low = m.as_str().to_ascii_lowercase();
+            if [
+                "xxxx",
+                "your_",
+                "example",
+                "changeme",
+                "placeholder",
+                "<",
+                "${",
+            ]
+            .iter()
+            .any(|p| low.contains(p))
+            {
+                continue;
+            }
+            out.push(SecretHit {
+                kind,
+                value: m.as_str(),
+                start: m.start(),
+            });
+        }
+    }
+    out
 }
 
 /// Strings that look like endpoints but are not worth listing.
@@ -197,41 +255,19 @@ impl Collector {
                 src.push(url.to_string());
             }
         }
-        for (kind, re) in secret_res() {
-            for c in re.captures_iter(&body) {
-                let Some(m) = c.get(1).or_else(|| c.get(0)) else {
-                    continue;
-                };
-                let value = m.as_str();
-                // Placeholders are not secrets.
-                let low = value.to_ascii_lowercase();
-                if [
-                    "xxxx",
-                    "your_",
-                    "example",
-                    "changeme",
-                    "placeholder",
-                    "<",
-                    "${",
-                ]
-                .iter()
-                .any(|p| low.contains(p))
-                {
-                    continue;
-                }
-                let masked = if *kind == "Private key" {
-                    value.to_string()
-                } else {
-                    mask(value)
-                };
-                self.secrets
-                    .entry((kind.to_string(), value.to_string()))
-                    .or_insert_with(|| Secret {
-                        kind: kind.to_string(),
-                        masked,
-                        source: url.to_string(),
-                    });
-            }
+        for SecretHit { kind, value, .. } in secret_hits(&body, None) {
+            let masked = if kind == "Private key" {
+                value.to_string()
+            } else {
+                mask(value)
+            };
+            self.secrets
+                .entry((kind.to_string(), value.to_string()))
+                .or_insert_with(|| Secret {
+                    kind: kind.to_string(),
+                    masked,
+                    source: url.to_string(),
+                });
         }
     }
 

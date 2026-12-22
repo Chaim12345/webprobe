@@ -1844,3 +1844,141 @@ fn history_tools_take_a_source_and_report_it() {
     let (_, text) = call("settings_get", json!({}));
     assert_eq!(parsed(&text)["scanner_history"], false);
 }
+
+/// `target_analyze`: the counts, the three lists, their 500-row cap, and
+/// nothing sent (no listener is running, and nothing is recorded).
+#[test]
+fn target_analyze_reports_capped_lists_and_sends_nothing() {
+    let shared = Shared::in_memory();
+    let mut id = 0;
+    let mut push = |path: String| {
+        id += 1;
+        shared.history.push(crate::net::HistEntry {
+            id,
+            method: "GET".into(),
+            host: "h.test".into(),
+            port: 80,
+            req_raw: format!("GET {path} HTTP/1.1\r\nHost: h.test\r\n\r\n")
+                .into_bytes()
+                .into(),
+            path,
+            ..Default::default()
+        });
+    };
+    push("/few/a?x=1".into());
+    push("/few/b".into());
+    for n in 0..501 {
+        push(format!("/many/d{n:03}?p{n:03}=1"));
+        push(format!("/many/s{n:03}"));
+    }
+    let analyze = |path: &str| {
+        let out = super::catalog::call(
+            &shared,
+            1,
+            "test",
+            "goal",
+            &[],
+            "target_analyze",
+            json!({"host": "h.test", "path": path}),
+        );
+        assert_eq!(out["ok"], true, "{out}");
+        assert_eq!(out["sends"], 0, "{out}");
+        assert_eq!(out["history"], json!([]), "{out}");
+        let content = out["content"].as_str().expect("content is text");
+        serde_json::from_str::<serde_json::Value>(content).expect("content is JSON")
+    };
+    let recorded = shared.history.len();
+
+    assert_eq!(
+        analyze("/few/"),
+        json!({
+            "summary": {
+                "dynamic_urls": 1,
+                "static_urls": 1,
+                "parameters": 1,
+                "unique_parameter_names": 1,
+            },
+            "dynamic_urls": [{"url": "http://h.test/few/a", "parameters": 1}],
+            "static_urls": [{"url": "http://h.test/few/b", "parameters": 0}],
+            "parameters": [{"name": "x", "type": "URL", "urls": 1}],
+            "truncated": false,
+        })
+    );
+
+    let many = analyze("/many/");
+    // The summary counts everything; the lists stop at the cap.
+    assert_eq!(many["summary"]["dynamic_urls"], 501);
+    assert_eq!(many["summary"]["static_urls"], 501);
+    assert_eq!(many["summary"]["parameters"], 501);
+    for list in ["dynamic_urls", "static_urls", "parameters"] {
+        assert_eq!(many[list].as_array().map(Vec::len), Some(500), "{list}");
+    }
+    assert_eq!(many["truncated"], true);
+
+    assert_eq!(shared.history.len(), recorded, "history unchanged");
+    assert!(shared.crawl.items.rows().is_empty());
+    // What the Logger is fed from.
+    assert!(shared.ui_events.tool_sends().is_empty(), "Logger unchanged");
+}
+
+/// NX-14: the Logger's expressions, highlight rules, regex columns and
+/// export switch over the tool catalog.
+#[test]
+fn logger_tools_take_expressions_rules_and_the_export_switch() {
+    let shared = Shared::in_memory();
+    for (id, method, status) in [(1u64, "GET", "200"), (2, "POST", "403")] {
+        shared.history.push(crate::net::HistEntry {
+            id,
+            method: method.into(),
+            host: "api.test".into(),
+            port: 443,
+            https: true,
+            path: format!("/p{id}"),
+            status: status.into(),
+            req_raw: format!("{method} /p{id} HTTP/1.1\r\nHost: api.test\r\n\r\n")
+                .into_bytes()
+                .into(),
+            resp_raw: Some(
+                b"HTTP/1.1 200 OK\r\nX-Id: n-77\r\n\r\nmarker"
+                    .to_vec()
+                    .into(),
+            ),
+            ..Default::default()
+        });
+    }
+    let call = |tool: &str, args: serde_json::Value| {
+        let result = super::catalog::call(&shared, 1, "test", "goal", &[], tool, args);
+        let content = result["content"].as_str().unwrap_or_default().to_string();
+        let parsed = serde_json::from_str(&content).unwrap_or(serde_json::Value::String(content));
+        (result["ok"] == true, parsed)
+    };
+    let filter = "method == \"POST\" AND response.body contains \"marker\"";
+    let (ok, rows) = call("logger_rows", serde_json::json!({ "filter": filter }));
+    assert!(ok && rows["total"] == 1, "{rows}");
+    assert_eq!(rows["rows"][0]["path"], "/p2");
+    let (ok, bad) = call("logger_rows", serde_json::json!({ "filter": "status >" }));
+    assert!(!ok && bad.to_string().contains("at character 9"), "{bad}");
+
+    let (ok, state) = call(
+        "logger_control",
+        serde_json::json!({
+            "highlights": [{"expression": "status == 403", "colour": "Red"}],
+            "columns": [{"name": "id", "field": "response.header.x-id", "pattern": "n-(\\d+)"}],
+        }),
+    );
+    assert!(
+        ok && state["rules"]["highlights"][0]["colour"] == 0,
+        "{state}"
+    );
+    let (_, rows) = call("logger_rows", serde_json::json!({}));
+    assert!(rows["rows"][0]["highlight"].is_null(), "{rows}");
+    assert_eq!(rows["rows"][1]["highlight"], "red");
+    assert_eq!(rows["rows"][1]["columns"]["id"], "77");
+    let (ok, _) = call("logger_control", serde_json::json!({"expression": "nope"}));
+    assert!(!ok);
+
+    let (ok, off) = call("logger_export_set", serde_json::json!({}));
+    assert!(ok && off["on"] == false, "{off}");
+    let (ok, _) = call("logger_export_set", serde_json::json!({"on": true}));
+    assert!(!ok, "a path is needed");
+}

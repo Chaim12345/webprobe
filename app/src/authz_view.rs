@@ -228,7 +228,10 @@ fn follow_bar(view: &mut AuthzView, shared: &Arc<Shared>, ui: &mut Ui) {
         if status.enabled {
             let mut text = format!("{} waiting", status.queued);
             if status.dropped > 0 {
-                text.push_str(&format!(", {} left out: the queue was full", status.dropped));
+                text.push_str(&format!(
+                    ", {} left out: the queue was full",
+                    status.dropped
+                ));
             }
             ui.label(RichText::new(text).size(12.0).color(theme::ink_faint()));
         }
@@ -259,14 +262,15 @@ fn identities(view: &mut AuthzView, shared: &Arc<Shared>, ui: &mut Ui) {
                 .show(ui, |ui| {
                     for (i, d) in view.drafts.iter_mut().enumerate() {
                         ui.horizontal(|ui| {
-                            let field = |ui: &mut Ui, text: &mut String, hint: &'static str, w: f32| {
-                                ui.add(
-                                    egui::TextEdit::singleline(text)
-                                        .hint_text(hint)
-                                        .desired_width(w),
-                                )
-                                .changed()
-                            };
+                            let field =
+                                |ui: &mut Ui, text: &mut String, hint: &'static str, w: f32| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(text)
+                                            .hint_text(hint)
+                                            .desired_width(w),
+                                    )
+                                    .changed()
+                                };
                             changed |= field(ui, &mut d.name, "Name", 110.0);
                             changed |= field(ui, &mut d.cookies, "Cookie header value", 260.0);
                             changed |= ui
@@ -278,10 +282,7 @@ fn identities(view: &mut AuthzView, shared: &Arc<Shared>, ui: &mut Ui) {
                                 )
                                 .changed();
                             changed |= field(ui, &mut d.remove, "Headers to remove", 160.0);
-                            if ui
-                                .add_enabled(i > 0, egui::Button::new("Up"))
-                                .clicked()
-                            {
+                            if ui.add_enabled(i > 0, egui::Button::new("Up")).clicked() {
                                 up = Some(i);
                             }
                             if ui.button("Remove").clicked() {
@@ -322,8 +323,7 @@ fn identities(view: &mut AuthzView, shared: &Arc<Shared>, ui: &mut Ui) {
         return;
     }
     let json = serde_json::Value::Array(view.drafts.iter().map(Draft::to_json).collect());
-    let set = authz::parse_identities(&json)
-        .and_then(|list| authz::set_identities(shared, list));
+    let set = authz::parse_identities(&json).and_then(|list| authz::set_identities(shared, list));
     match set {
         Ok(()) => {
             view.error.clear();
@@ -510,7 +510,11 @@ fn matrix<P: Copy>(
         "{} of {} {}",
         matrix.rows.len(),
         matrix.total,
-        if matrix.total == 1 { "request" } else { "requests" }
+        if matrix.total == 1 {
+            "request"
+        } else {
+            "requests"
+        }
     );
     ui.label(RichText::new(count).size(12.0).color(theme::ink_faint()));
     let mut act = None;

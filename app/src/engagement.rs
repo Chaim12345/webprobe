@@ -52,6 +52,10 @@ pub struct State {
     pub manual_issue: crate::manual_issue_ui::State,
     /// Engagement tools > Analyze target.
     pub analyze: crate::target_analysis_ui::State,
+    /// "Guess parameters" on one request (history, Repeater).
+    pub guess: crate::param_guess_ui::State,
+    /// Engagement tools > GraphQL operations.
+    pub graphql: crate::graphql_ui::State,
 }
 
 /// (URL, text) rows of the Find results window.
@@ -709,6 +713,10 @@ pub fn folder_id(origin: &str, path: &str) -> egui::Id {
     egui::Id::unique(("site", origin, path))
 }
 
+/// Which tree's open state is meant: [`folder_id`] for the main site map,
+/// [`window_folder_id`] for the second window.
+pub(crate) type FolderIds = fn(&str, &str) -> egui::Id;
+
 /// The second window's tree opens and closes on its own.
 pub(crate) fn window_folder_id(origin: &str, path: &str) -> egui::Id {
     folder_id(origin, path).with("site_window")
@@ -719,6 +727,7 @@ fn pending_open_id() -> egui::Id {
 }
 
 fn folders_below(
+    ids: FolderIds,
     origin: &str,
     path: &str,
     node: &MapNode,
@@ -728,11 +737,16 @@ fn folders_below(
     if node.children.is_empty() || requested_only && !node.children.values().any(|c| c.requested) {
         return;
     }
-    // "Expand branch" opens the folder in both site map trees.
-    out.push(folder_id(origin, path));
-    out.push(window_folder_id(origin, path));
+    out.push(ids(origin, path));
     for (name, child) in &node.children {
-        folders_below(origin, &format!("{path}{name}"), child, requested_only, out);
+        folders_below(
+            ids,
+            origin,
+            &format!("{path}{name}"),
+            child,
+            requested_only,
+            out,
+        );
     }
 }
 
@@ -746,15 +760,16 @@ fn folders_below(
 /// when it has finished drawing, after anything the menu stored.
 pub fn expand_folders(
     ctx: &egui::Context,
+    ids: FolderIds,
     origin: &str,
     path: &str,
     node: &MapNode,
     requested_only: bool,
 ) {
-    let mut ids = Vec::new();
-    folders_below(origin, path, node, requested_only, &mut ids);
-    if !ids.is_empty() {
-        ctx.data_mut(|d| d.insert_temp(pending_open_id(), ids));
+    let mut open = Vec::new();
+    folders_below(ids, origin, path, node, requested_only, &mut open);
+    if !open.is_empty() {
+        ctx.data_mut(|d| d.insert_temp(pending_open_id(), open));
         ctx.request_repaint();
     }
 }
@@ -801,6 +816,7 @@ pub enum Tool {
     Schedule,
     /// A Contents row only; the caller has the row's messages and makes it.
     CsrfPoc,
+    GraphqlOperations,
     GuessParameters,
     ScanPorts,
     Recon,
@@ -842,6 +858,11 @@ pub(crate) const ENGAGEMENT_TOOLS: &[(&str, Tool, &str)] = &[
         "Scan this URL, pause or resume tasks, or save the project at a set time",
     ),
     ("Generate CSRF PoC", Tool::CsrfPoc, ""),
+    (
+        "GraphQL operations",
+        Tool::GraphqlOperations,
+        "Queries and mutations from an introspection answer or a schema file, with a request for each (InQL style)",
+    ),
     (
         "Guess parameters",
         Tool::GuessParameters,
@@ -938,6 +959,10 @@ pub(crate) fn run_engagement_tool(app: &mut crate::App, tool: Tool, origin: &str
         Tool::Discover => app.eng.discovery.open_for(origin, branch),
         Tool::Schedule => app.eng.schedule.open_for(&url),
         Tool::CsrfPoc => {}
+        Tool::GraphqlOperations => {
+            let rows = site_entries(app);
+            app.eng.graphql.open_for_branch(&rows, origin, branch);
+        }
         Tool::GuessParameters => app.eng.job = ToolJob::guess_params(app.shared.clone(), url),
         Tool::ScanPorts => app.eng.job = Some(ToolJob::scan_ports(app.shared.clone(), origin)),
         Tool::Recon => app.eng.job = Some(ToolJob::recon_site(app.shared.clone(), origin)),
@@ -1022,15 +1047,16 @@ pub(crate) fn run_engagement_tool(app: &mut crate::App, tool: Tool, origin: &str
     }
 }
 
-/// Site map node menu. Item names follow Burp: scan items from burp.Zeem
-/// ("Passively scan this host", "Actively scan this branch", Issues > Report
-/// issues / Delete issues, Engagement tools, Site map documentation).
+/// Site map node menu: Burp 2026.11.3's entries in Burp's order, with
+/// WebProbe's own (branch scans, Issues, Copy URL) beside their kin. `ids` is
+/// the tree the menu was opened in: "Expand branch" opens folders there only.
 pub fn site_map_menu(
     ui: &mut egui::Ui,
     app: &mut crate::App,
     origin: &str,
     branch: &str,
     folder: Option<&MapNode>,
+    ids: FolderIds,
 ) {
     // The tree's own path of the node ("" for the host): what its open
     // state is kept under (`folder_id`).
@@ -1064,7 +1090,7 @@ pub fn site_map_menu(
         for (label, requested_only) in [("Expand branch", false), ("Expand requested items", true)]
         {
             if ui.button(label).clicked() {
-                expand_folders(ui.ctx(), origin, tree_path, node, requested_only);
+                expand_folders(ui.ctx(), ids, origin, tree_path, node, requested_only);
                 ui.close();
             }
         }
@@ -1118,6 +1144,10 @@ pub fn site_map_menu(
         }
         ui.close();
     };
+    // Burp's "Scan": an audit of what the node holds.
+    if ui.button("Scan").clicked() {
+        scan(ui, app, branch, true);
+    }
     if ui.button("Passively scan this host").clicked() {
         scan(ui, app, "/", false);
     }
@@ -1133,6 +1163,14 @@ pub fn site_map_menu(
         }
     }
     ui.separator();
+    let job_free = app.eng.job.is_none();
+    let mut tool = None;
+    ui.menu_button("Engagement tools", |ui| {
+        tool = engagement_menu(ui, job_free, false);
+    });
+    if let Some(tool) = tool {
+        run_engagement_tool(app, tool, origin, branch);
+    }
     ui.menu_button("Issues", |ui| {
         if ui.button("Report issues").clicked() {
             let ids = issues_in_branch(&app.shared.issues.lock(), origin, branch);
@@ -1165,14 +1203,8 @@ pub fn site_map_menu(
             ui.close();
         }
     });
-    if ui
-        .button(if whole_host {
-            "Delete host"
-        } else {
-            "Delete branch"
-        })
-        .clicked()
-    {
+    ui.separator();
+    if ui.button("Delete item").clicked() {
         let removed = app
             .shared
             .history
@@ -1253,15 +1285,30 @@ pub fn site_map_menu(
         copy_links(ui, app, branch);
         ui.close();
     }
-    ui.separator();
-    let job_free = app.eng.job.is_none();
-    let mut tool = None;
-    ui.menu_button("Engagement tools", |ui| {
-        tool = engagement_menu(ui, job_free, false);
-    });
-    if let Some(tool) = tool {
-        run_engagement_tool(app, tool, origin, branch);
+    if ui.button("Save items").clicked() {
+        // Numbered in order: the history and the crawl number their items
+        // independently, so their ids would name two files alike.
+        let files: Vec<_> = in_branch(&site_entries(app), origin, branch)
+            .into_iter()
+            .enumerate()
+            .map(|(n, e)| {
+                (
+                    format!("item-{}.http", n + 1),
+                    crate::save_as::item_bytes(e),
+                )
+            })
+            .collect();
+        if files.is_empty() {
+            crate::feedback::toast(
+                crate::feedback::Level::Info,
+                "No items in this part of the site map",
+            );
+        } else {
+            crate::save_as::ask(files);
+        }
+        ui.close();
     }
+    ui.separator();
     if ui.button("Compare site maps").clicked() {
         app.eng.compare.open_for(origin, branch);
         ui.close();
@@ -1366,6 +1413,7 @@ pub fn windows(app: &mut crate::App, ctx: &egui::Context) {
     crate::sitemap_compare_ui::window(app, ctx);
     browser_recovery_window(app, ctx);
     crate::manual_issue_ui::windows(app, ctx);
+    crate::param_guess_ui::window(app, ctx);
 }
 
 /// Burp's in-browser session recovery prompt: a "check session" rule found

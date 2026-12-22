@@ -58,10 +58,11 @@ def main(source, target):
     array = struct.pack(">ii", 8 + len(request), len(request)) + request
     end = at + len(array)
     if end > len(data):
-        # Burp grows a project by doubling; keep the size one it would make.
+        # Burp grows a project by doubling, 128 MiB at most at a time; keep
+        # the size one it would make.
         size = len(data)
         while size < end:
-            size *= 2
+            size += min(size, 128 << 20)
         data.extend(bytes(size - len(data)))
     data[at:end] = array
     struct.pack_into(">Q", data, item[15], at)

@@ -36,6 +36,21 @@ pub fn ask(files: Files) {
     }
 }
 
+/// Held by a test from the command that saves to [`take_asked`]: the queue is
+/// the process's.
+#[cfg(test)]
+pub(crate) static TEST_ASKED: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// What [`ask`] queued, for tests of the commands that save.
+#[cfg(test)]
+pub(crate) fn take_asked() -> Files {
+    ASKED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+        .unwrap_or_default()
+}
+
 /// Open the chooser for `files`.
 fn open(ctx: &egui::Context, files: Files) {
     let Some((first, _)) = files.first() else {
@@ -73,6 +88,16 @@ pub fn show(ctx: &egui::Context) {
     }
 }
 
+/// What "Save item" writes: the request, a blank line and the response.
+pub(crate) fn item_bytes(e: &crate::net::HistEntry) -> Vec<u8> {
+    let mut bytes = e.req_raw.to_vec();
+    bytes.extend_from_slice(b"\r\n\r\n");
+    if let Some(r) = &e.resp_raw {
+        bytes.extend_from_slice(r);
+    }
+    bytes
+}
+
 /// Where each file goes: the first at `chosen`, the rest in its folder.
 fn targets(chosen: &Path, files: &[(String, Vec<u8>)]) -> Vec<PathBuf> {
     let dir = chosen.parent().unwrap_or(Path::new("."));
@@ -91,7 +116,7 @@ fn targets(chosen: &Path, files: &[(String, Vec<u8>)]) -> Vec<PathBuf> {
 
 /// Write the files; the message gives the full path (one file) or the
 /// folder's full path (several).
-fn write_all(chosen: &Path, files: &[(String, Vec<u8>)]) -> (Level, String) {
+pub(crate) fn write_all(chosen: &Path, files: &[(String, Vec<u8>)]) -> (Level, String) {
     let mut saved = 0;
     let mut first_error = None;
     for (path, (_, bytes)) in targets(chosen, files).iter().zip(files) {

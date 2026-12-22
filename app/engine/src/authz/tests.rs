@@ -169,7 +169,11 @@ fn an_out_of_scope_item_is_not_sent() {
     assert_eq!((done.sent, done.not_sent), (0, 1));
     assert!(other.seen().is_empty());
     let row = current(&shared).rows[0].clone();
-    assert_eq!(row.cells.len(), 3, "the no-credential column is still there");
+    assert_eq!(
+        row.cells.len(),
+        3,
+        "the no-credential column is still there"
+    );
     assert_eq!(row.note, "out of scope");
     // A narrower scope from the caller refuses too.
     let done = run(

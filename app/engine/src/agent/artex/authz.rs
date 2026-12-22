@@ -206,7 +206,10 @@ fn message(row: &authz::Row, raw: &[u8]) -> String {
     } else {
         hidden[parts.head_len.min(hidden.len())..].to_vec()
     };
-    let body: String = String::from_utf8_lossy(&body).chars().take(PREVIEW).collect();
+    let body: String = String::from_utf8_lossy(&body)
+        .chars()
+        .take(PREVIEW)
+        .collect();
     crate::agent::tools::redact_for_model(&format!("{head}{body}"))
 }
 
@@ -287,7 +290,10 @@ mod tests {
         crate::authz::tests::proxied(&shared, &site, "GET", "/admin", 1);
         let (ok, text) = call(&shared, "authz_run", json!({"items": [1]}));
         assert!(ok, "{text}");
-        assert!(text.contains("\"without_credential\":\"enforced\""), "{text}");
+        assert!(
+            text.contains("\"without_credential\":\"enforced\""),
+            "{text}"
+        );
         let (ok, text) = call(&shared, "authz_results", json!({"verdict": "enforced"}));
         assert!(ok, "{text}");
         let found: Value = serde_json::from_str(&text).unwrap();
