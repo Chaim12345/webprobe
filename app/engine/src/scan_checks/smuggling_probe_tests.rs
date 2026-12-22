@@ -10,7 +10,6 @@ use std::time::Duration;
 
 use super::smuggling_probe::*;
 use super::time_checks::FreshH2;
-use super::*;
 use crate::scan::timing::client_desync::Waits;
 use crate::scan::timing::smuggling::{SmuggleOutcome, Variant, run_h2_cl};
 use webprobe_support::util::spawn_contained;
@@ -57,7 +56,12 @@ fn read_request<S: Read>(s: &mut S, buf: &mut Vec<u8>, reads_bodies: bool) -> Op
             let length = head
                 .to_ascii_lowercase()
                 .lines()
-                .find_map(|l| l.strip_prefix("content-length:")?.trim().parse::<usize>().ok())
+                .find_map(|l| {
+                    l.strip_prefix("content-length:")?
+                        .trim()
+                        .parse::<usize>()
+                        .ok()
+                })
                 .filter(|_| reads_bodies)
                 .unwrap_or(0);
             if buf.len() >= h + 4 + length {
@@ -91,7 +95,11 @@ fn serve_http1<S: Read + Write>(s: &mut S, how: Backend, heads: &Heads) {
             "404 Not Found"
         };
         let answer = format!("HTTP/1.1 {status}\r\nContent-Length: 2\r\n\r\nok");
-        if s.write_all(answer.as_bytes()).and_then(|()| s.flush()).is_err() || refused {
+        if s.write_all(answer.as_bytes())
+            .and_then(|()| s.flush())
+            .is_err()
+            || refused
+        {
             return;
         }
     }
@@ -568,7 +576,10 @@ fn cl_0_shows_the_attack_and_the_follow_up_and_can_be_left_out() {
     let follow_up = &found.exchanges[attack + 1];
     assert_eq!(follow_up.role, Role::FollowUp);
     let answer = follow_up.evidence.response.as_deref().unwrap();
-    assert!(answer.starts_with(b"HTTP/1.1 404"), "the smuggled path's answer");
+    assert!(
+        answer.starts_with(b"HTTP/1.1 404"),
+        "the smuggled path's answer"
+    );
     assert!(
         shared
             .issues

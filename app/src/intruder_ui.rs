@@ -1108,13 +1108,9 @@ pub(crate) fn resolved_sets(
     };
     intruder::apply_processing_rules_in(&mut specs, rules, &bases, kind, &env)
         .map_err(|e| e.to_string())?;
-    webprobe_core::ext_calls::apply_extension_list_processors(
-        shared, template, &mut specs, procs,
-    )?;
+    webprobe_core::ext_calls::apply_extension_list_processors(shared, template, &mut specs, procs)?;
     intruder::apply_copy_rules_in(&mut specs, rules, &bases, &env);
-    webprobe_core::ext_calls::apply_extension_copy_processors(
-        shared, template, &mut specs, procs,
-    )?;
+    webprobe_core::ext_calls::apply_extension_copy_processors(shared, template, &mut specs, procs)?;
     Ok((specs, fetched))
 }
 

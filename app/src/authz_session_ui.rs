@@ -120,10 +120,9 @@ pub(crate) fn show(
                             }
                             Err(e) => feedback::toast(feedback::Level::Warn, e.to_string()),
                         },
-                        Err(_) => feedback::toast(
-                            feedback::Level::Warn,
-                            "A history item is a number",
-                        ),
+                        Err(_) => {
+                            feedback::toast(feedback::Level::Warn, "A history item is a number")
+                        }
                     }
                 }
             });

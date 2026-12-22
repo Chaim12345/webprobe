@@ -17,7 +17,8 @@ use webprobe_support::util;
 
 use crate::api_client::{
     self, Auth, Collection, Environment, Prepared, ProjectApiClient, Reached, Reply, RunError,
-    RunRow, Selected, all_requests, find_collection, pick_environment, run_request, scripts, select,
+    RunRow, Selected, all_requests, find_collection, pick_environment, run_request, scripts,
+    select,
 };
 use crate::api_workbench::{
     ApiAuth, ApiRun, ApiVar, ApiWorkspace, Operation, Vars, apply_auth, resolve, session,
@@ -533,7 +534,8 @@ pub fn prepare_matrix(
     authz::set_identities(shared, identities_now)?;
     for s in &selected {
         if stop() {
-            out.log.push("stopped before every request was taken".into());
+            out.log
+                .push("stopped before every request was taken".into());
             break;
         }
         let mut request = s.request.clone();
@@ -691,7 +693,10 @@ pub fn fuzz_template(
 }
 
 /// How far each request of each collection has got, for a tool's answer.
-pub fn coverage_counts(section: &ProjectApiClient, c: &Collection) -> BTreeMap<&'static str, usize> {
+pub fn coverage_counts(
+    section: &ProjectApiClient,
+    c: &Collection,
+) -> BTreeMap<&'static str, usize> {
     let reached: Vec<_> = all_requests(c)
         .iter()
         .map(|s| {

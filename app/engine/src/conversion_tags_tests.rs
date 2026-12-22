@@ -37,10 +37,7 @@ fn each_kind_of_tag_converts_its_text() {
     assert_eq!(out("<@url-decode>a%20b</@url-decode>"), "a b");
     assert_eq!(out("<@html-decode>&lt;</@html-decode>"), "<");
     assert_eq!(out("<@rot13>abc</@rot13>"), "nop");
-    assert_eq!(
-        out("<@md5>abc</@md5>"),
-        "900150983cd24fb0d6963f7d28e17f72"
-    );
+    assert_eq!(out("<@md5>abc</@md5>"), "900150983cd24fb0d6963f7d28e17f72");
     assert_eq!(
         out("<@hash:SHA-1>abc</@hash:SHA-1>"),
         "a9993e364706816aba3e25717850c26c9cd0d89d"
@@ -83,13 +80,14 @@ fn text_outside_tags_is_left_as_it_is() {
 fn an_extra_at_sign_writes_text_that_looks_like_a_tag() {
     assert_eq!(out("<@@md5>x</@@md5>"), "<@md5>x</@md5>");
     assert_eq!(out("<@@@md5>"), "<@@md5>");
-    assert_eq!(
-        out("<@base64-encode><@@a></@base64-encode>"),
-        "PEBhPg=="
-    );
+    assert_eq!(out("<@base64-encode><@@a></@base64-encode>"), "PEBhPg==");
     for text in ["<@md5>", "</@x", "<@@y", "<@", "a<@!b"] {
         let escaped = escape(text.as_bytes());
-        assert_eq!(expand(&escaped).unwrap().as_ref(), text.as_bytes(), "{text}");
+        assert_eq!(
+            expand(&escaped).unwrap().as_ref(),
+            text.as_bytes(),
+            "{text}"
+        );
     }
 }
 
@@ -125,13 +123,7 @@ fn errors_say_what_is_wrong_and_where() {
 
 #[test]
 fn nesting_and_converted_size_are_bounded() {
-    let deep = |n: usize| {
-        format!(
-            "{}x{}",
-            "<@rot13>".repeat(n),
-            "</@rot13>".repeat(n)
-        )
-    };
+    let deep = |n: usize| format!("{}x{}", "<@rot13>".repeat(n), "</@rot13>".repeat(n));
     assert!(expand(deep(MAX_DEPTH).as_bytes()).is_ok());
     assert!(matches!(
         refused(&deep(MAX_DEPTH + 1)),
@@ -237,7 +229,10 @@ fn the_agent_repeater_send_expands_only_with_the_switch_on() {
     };
     assert_eq!(send()["ok"], true);
     let seen = rx.recv_timeout(Duration::from_secs(10)).unwrap();
-    assert!(seen.ends_with("v=<@base64-encode>hello</@base64-encode>"), "{seen}");
+    assert!(
+        seen.ends_with("v=<@base64-encode>hello</@base64-encode>"),
+        "{seen}"
+    );
 
     let set = tool(
         &shared,

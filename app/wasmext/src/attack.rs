@@ -46,9 +46,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use wasmtime::{
-    Caller, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc,
-};
+use wasmtime::{Caller, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc};
 
 use crate::engine::new_engine;
 use crate::host::{EPOCH_TICK, start_epoch_thread};
@@ -417,8 +415,7 @@ impl AttackScript {
         }
         let binary = wat::parse_bytes(source).map_err(|e| AttackError::Text(e.to_string()))?;
         let engine = new_engine();
-        let module =
-            Module::new(&engine, &binary).map_err(|e| AttackError::Module(cause(&e)))?;
+        let module = Module::new(&engine, &binary).map_err(|e| AttackError::Module(cause(&e)))?;
         let mut store = Store::new(
             &engine,
             State {
@@ -564,7 +561,14 @@ mod tests {
             assert_eq!(s.response(reply, 10).unwrap().keep, different);
         }
         // Without room for all of them it queues what fits.
-        assert_eq!(example("word-list", &["a", "b"]).start(1).unwrap().orders.len(), 1);
+        assert_eq!(
+            example("word-list", &["a", "b"])
+                .start(1)
+                .unwrap()
+                .orders
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -594,7 +598,10 @@ mod tests {
         let again = s.response(reply("admin.bak", 200), 8).unwrap();
         assert!(again.keep && again.orders.is_empty());
         // A payload shorter than the suffix is no follow-up either.
-        assert_eq!(s.response(reply("a", 200), 8).unwrap().orders, [payload("a.bak", 0)]);
+        assert_eq!(
+            s.response(reply("a", 200), 8).unwrap().orders,
+            [payload("a.bak", 0)]
+        );
     }
 
     #[test]

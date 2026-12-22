@@ -67,14 +67,9 @@ impl Wire {
         let config = shared.upstream_for(host);
         let legacy = *https && net::legacy_tls::wanted(shared, host);
         let conn = if !*https {
-            webprobe_upstream::upstream::connect_target_for(
-                &config,
-                host,
-                *port,
-                ctx.task_timeouts,
-            )
-            .map(UpstreamConn::Plain)
-            .map_err(|e| failed(e.to_string()))?
+            webprobe_upstream::upstream::connect_target_for(&config, host, *port, ctx.task_timeouts)
+                .map(UpstreamConn::Plain)
+                .map_err(|e| failed(e.to_string()))?
         } else if legacy && run.http2 {
             return Err(OpenError::NoHttp2);
         } else if legacy {
@@ -86,8 +81,7 @@ impl Wire {
             )
             .map_err(|e| failed(e.to_string()))?;
             let name = net::effective_server_name_with(host, None);
-            net::legacy_tls::connect(shared, tcp, host, &name)
-                .map_err(|e| failed(e.to_string()))?
+            net::legacy_tls::connect(shared, tcp, host, &name).map_err(|e| failed(e.to_string()))?
         } else {
             let policy = EffectiveTlsPolicy::capture(shared, host);
             net::new_tls_conn(&policy, &config, &ctx, host, *port)
@@ -341,9 +335,7 @@ fn pipeline(crew: &Crew, wire: &mut Wire, batch: Batch, number: usize) -> bool {
     crew.run.count_sent(batch.len());
     let written = wire.send(&bytes);
     let sent = Instant::now();
-    let mut broken = written
-        .err()
-        .map(|e| format!("write: {e}; {UNKNOWN}"));
+    let mut broken = written.err().map(|e| format!("write: {e}; {UNKNOWN}"));
     // Bytes read past one answer are the start of the next.
     let mut buffer = Vec::new();
     for (job, request) in batch {
@@ -453,7 +445,10 @@ fn gate_http1(crew: &Crew, batch: Batch) {
         .map(|(_, r)| http1_bytes(&crew.shared, &crew.run.target, r))
         .collect();
     let opened: Vec<Result<Wire, OpenError>> = std::thread::scope(|s| {
-        let waiting: Vec<_> = bytes.iter().map(|_| s.spawn(move || Wire::open(crew))).collect();
+        let waiting: Vec<_> = bytes
+            .iter()
+            .map(|_| s.spawn(move || Wire::open(crew)))
+            .collect();
         waiting
             .into_iter()
             .map(|t| {
@@ -466,7 +461,12 @@ fn gate_http1(crew: &Crew, batch: Batch) {
     for (((job, request), bytes), wire) in batch.into_iter().zip(bytes).zip(opened) {
         match wire {
             Ok(wire) => ready.push((job, request, bytes, wire)),
-            Err(e) => crew.answer(job, request.raw, Outcome::NotSent(format!("not sent: {e}")), 0),
+            Err(e) => crew.answer(
+                job,
+                request.raw,
+                Outcome::NotSent(format!("not sent: {e}")),
+                0,
+            ),
         }
     }
     if ready.is_empty() {

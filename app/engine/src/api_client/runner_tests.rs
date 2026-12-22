@@ -87,7 +87,8 @@ fn env(pairs: &[(&str, &str)]) -> Environment {
     }
 }
 
-const IS_OK: &str = r#"pm.test("status is 200", function () { pm.response.to.have.status(200); });"#;
+const IS_OK: &str =
+    r#"pm.test("status is 200", function () { pm.response.to.have.status(200); });"#;
 
 fn run(shared: &Shared, job: &Job) -> Arc<RunReport> {
     run_collection(shared, job, &|p| scope_refusal(shared, p), &|| false).unwrap()
@@ -178,7 +179,10 @@ fn a_failing_test_fails_the_run_and_shows_in_junit() {
     assert!(xml.ends_with("</testsuites>\n"), "{xml}");
     let json = report.to_json();
     assert_eq!(json["totals"]["tests_failed"], 1, "{json}");
-    assert_eq!(json["results"][1]["tests"][0]["outcome"], "failed", "{json}");
+    assert_eq!(
+        json["results"][1]["tests"][0]["outcome"], "failed",
+        "{json}"
+    );
 
     seen.lock().unwrap().clear();
     job.options.bail = true;

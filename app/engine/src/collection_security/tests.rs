@@ -28,7 +28,10 @@ fn api() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
             let (status, body) = if request.contains(" /login") {
                 ("200 OK", r#"{"token":"signed-in-token"}"#)
             } else if request.contains("Authorization: Bearer ") {
-                ("200 OK", r#"{"account":"the protected answer of this account"}"#)
+                (
+                    "200 OK",
+                    r#"{"account":"the protected answer of this account"}"#,
+                )
             } else {
                 ("401 Unauthorized", r#"{"error":"sign in"}"#)
             };
@@ -113,8 +116,13 @@ fn scan_items_carry_the_collection_auth_after_signing_in() {
     let (origin, seen) = api();
     let (shared, id) = project(&origin);
     // A folder without the login: it is signed in first all the same.
-    let set = prepare_scan(&shared, &source(&shared, &id, Some("Account")), &anywhere, &never)
-        .unwrap();
+    let set = prepare_scan(
+        &shared,
+        &source(&shared, &id, Some("Account")),
+        &anywhere,
+        &never,
+    )
+    .unwrap();
     assert_eq!(set.entries.len(), 2, "{:?}", set.log);
     for entry in &set.entries {
         assert_eq!(
@@ -124,9 +132,7 @@ fn scan_items_carry_the_collection_auth_after_signing_in() {
     }
     assert!(seen.lock().unwrap()[0].starts_with("GET /login "));
     assert!(
-        set.log
-            .iter()
-            .any(|l| l.contains("running Login again")),
+        set.log.iter().any(|l| l.contains("running Login again")),
         "{:?}",
         set.log
     );
@@ -231,11 +237,8 @@ fn a_variable_is_marked_for_intruder() {
     let (origin, _) = api();
     let (shared, id) = project(&origin);
     let mut source = source(&shared, &id, None);
-    source.environment = api_client::pick_environment(
-        &api_client::current(&shared),
-        Some("user"),
-    )
-    .unwrap();
+    source.environment =
+        api_client::pick_environment(&api_client::current(&shared), Some("user")).unwrap();
     let section = api_client::current(&shared);
     let request = all_requests(&section.collections[0])
         .iter()

@@ -22,7 +22,7 @@ pub fn spec() -> ToolSpec {
                 "id": {"type": "integer", "description": "Repeater tab whose request is tested"},
                 "request": {"type": "string", "description": "raw request to test; it goes to its Host header's host"},
                 "https": {"type": "boolean", "description": "with request, send it over HTTPS (default true)"},
-                "follow_ups": {"type": "boolean", "description": "also run CL.0 and client-side desync, which put a second request in a body (default true)"},
+                "follow_ups": {"type": "boolean", "description": "also run CL.0 and client-side desync, which put a second request in a body and can affect another user of a shared front end (default false)"},
                 "record_issues": {"type": "boolean", "description": "record what is found in the Issues list (default true)"}
             },
             "required": []
@@ -90,7 +90,11 @@ pub fn run(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     }
     let flag = |key: &str| args.get(key).and_then(Value::as_bool).unwrap_or(true);
     let options = ProbeOptions {
-        follow_ups: flag("follow_ups"),
+        // Off unless asked for: they can affect another user of the target.
+        follow_ups: args
+            .get("follow_ups")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         record: flag("record_issues"),
         ..ProbeOptions::default()
     };

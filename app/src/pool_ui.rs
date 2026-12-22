@@ -356,7 +356,15 @@ mod tests {
         let mut p = PoolOptions::default();
         assert_eq!(
             row(DEFAULT_POOL_NAME, &p, 2, 10),
-            ["Default resource pool", "2", "10", "None", "No", "None", "Yes"]
+            [
+                "Default resource pool",
+                "2",
+                "10",
+                "None",
+                "No",
+                "None",
+                "Yes"
+            ]
         );
         p.concurrent_request_limit_enabled = false;
         p.throttle_interval_enabled = true;
@@ -415,7 +423,9 @@ mod tests {
             resource_pool::assigned_pool(&shared, id).as_deref(),
             Some("Slow")
         );
-        let saved = webprobe_core::tasks::settings_of(&shared, id).unwrap().to_saved();
+        let saved = webprobe_core::tasks::settings_of(&shared, id)
+            .unwrap()
+            .to_saved();
         assert_eq!(saved.pool_name.as_deref(), Some("Slow"));
         let back = webprobe_core::tasks::TaskScanSettings::from_saved(&saved);
         assert_eq!(back.pool.as_deref(), Some("Slow"));

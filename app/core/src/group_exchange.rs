@@ -167,10 +167,9 @@ pub(crate) fn finish_item(
     hooked: Option<Vec<u8>>,
 ) -> GroupResult {
     let shown = hooked.unwrap_or_else(|| request.to_vec());
-    let tagged = crate::conversion_tags::switched_on(
-        shared,
-        crate::conversion_tags::TagTool::Repeater,
-    ) && crate::conversion_tags::has_tags(&item.request);
+    let tagged =
+        crate::conversion_tags::switched_on(shared, crate::conversion_tags::TagTool::Repeater)
+            && crate::conversion_tags::has_tags(&item.request);
     let ctx = net::SendContext::capture().with_expanded_tags(tagged);
     let protocol = if item.http2 && item.https {
         "HTTP/2"

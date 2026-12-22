@@ -143,11 +143,7 @@ fn resolved(path: &str) -> String {
 /// `scheme://host[:port]`, the port left out when it is the scheme's own.
 pub(super) fn origin(target: &(String, u16, bool)) -> String {
     let (host, port, https) = target;
-    let (scheme, default) = if *https {
-        ("https", 443)
-    } else {
-        ("http", 80)
-    };
+    let (scheme, default) = if *https { ("https", 443) } else { ("http", 80) };
     if *port == default {
         format!("{scheme}://{host}")
     } else {

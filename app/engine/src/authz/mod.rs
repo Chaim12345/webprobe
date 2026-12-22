@@ -500,7 +500,9 @@ fn check(identities: &[Identity]) -> Result<(), AuthzError> {
         }
         let var = i.login_env.trim();
         if !var.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-            return fail(format!("{name}: {var:?} is not an environment variable name"));
+            return fail(format!(
+                "{name}: {var:?} is not an environment variable name"
+            ));
         }
         if !i.login.trim().is_empty() && crate::macros::parse(&i.login).is_empty() {
             return fail(format!("{name}: the login holds no request"));
@@ -811,30 +813,31 @@ impl<'a> Job<'a> {
         let jar = Mutex::new(CookieJar::default());
         let mut why = None;
         let mut ended = false;
-        let results = crate::net::run_macro_steps(&steps, &jar, &mut |host, port, https, request| {
-            let origin = history_host(&HistEntry {
-                host: host.to_string(),
-                port,
-                https,
-                ..HistEntry::default()
+        let results =
+            crate::net::run_macro_steps(&steps, &jar, &mut |host, port, https, request| {
+                let origin = history_host(&HistEntry {
+                    host: host.to_string(),
+                    port,
+                    https,
+                    ..HistEntry::default()
+                });
+                let url = origin + &request_target(request).1;
+                if !self.shared.scope.lock().in_scope(&url) || !(self.allowed)(&url) {
+                    why = Some("a login request is out of scope".to_string());
+                    return None;
+                }
+                if self.spent() {
+                    ended = true;
+                    return None;
+                }
+                let mut up = self.exchange(host, port, https, request);
+                let answer = up.resp.take();
+                why = up.error.clone();
+                up.resp = answer.as_deref().map(values::redacted_answer);
+                let shown = values::redacted_login_request(request);
+                self.list(host, port, https, &shown, &up);
+                answer
             });
-            let url = origin + &request_target(request).1;
-            if !self.shared.scope.lock().in_scope(&url) || !(self.allowed)(&url) {
-                why = Some("a login request is out of scope".to_string());
-                return None;
-            }
-            if self.spent() {
-                ended = true;
-                return None;
-            }
-            let mut up = self.exchange(host, port, https, request);
-            let answer = up.resp.take();
-            why = up.error.clone();
-            up.resp = answer.as_deref().map(values::redacted_answer);
-            let shown = values::redacted_login_request(request);
-            self.list(host, port, https, &shown, &up);
-            answer
-        });
         if ended {
             return Err(NotSent::Ended);
         }
@@ -986,10 +989,7 @@ impl<'a> Job<'a> {
         if e.https && crate::net::client_cert_rule_for(self.shared, &e.host).is_some() {
             notes.push("a client certificate is set for this host and every replay presents it");
         }
-        let who: Vec<Option<usize>> = (0..self.identities.len())
-            .map(Some)
-            .chain([None])
-            .collect();
+        let who: Vec<Option<usize>> = (0..self.identities.len()).map(Some).chain([None]).collect();
         let expected = values::masked(&original, &self.identities);
         let mut cells = Vec::with_capacity(who.len());
         // Kept whole until every value of the row is known and taken out.

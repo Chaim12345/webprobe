@@ -180,6 +180,10 @@ pub fn run_macro_text(shared: &Shared, text: &str) -> Vec<MacroStepResult> {
     results
 }
 
+/// How a macro step is sent: host, port, whether to use TLS and the request;
+/// the response, or `None` to end the run.
+pub type MacroSend<'a> = dyn FnMut(&str, u16, bool, &[u8]) -> Option<Vec<u8>> + 'a;
+
 /// The steps of a macro against any cookie jar and any way of sending: the
 /// suite's macros use the shared jar, an authorization identity its own.
 /// `send` gets host, port, whether to use TLS and the request, and returns
@@ -187,7 +191,7 @@ pub fn run_macro_text(shared: &Shared, text: &str) -> Vec<MacroStepResult> {
 pub fn run_macro_steps(
     steps: &[crate::macros::Step],
     jar: &Mutex<webprobe_session::cookie_jar::CookieJar>,
-    send: &mut dyn FnMut(&str, u16, bool, &[u8]) -> Option<Vec<u8>>,
+    send: &mut MacroSend<'_>,
 ) -> Vec<MacroStepResult> {
     let mut results: Vec<MacroStepResult> = Vec::new();
     for step in steps {
@@ -197,8 +201,7 @@ pub fn run_macro_steps(
         let (host, port) = host_of(&p, if step.https { 443 } else { 80 });
         let https = step.https || port == 443;
         let request = if step.use_cookies {
-            jar.lock()
-                .apply(&request, &host, https, util::now_secs())
+            jar.lock().apply(&request, &host, https, util::now_secs())
         } else {
             request
         };

@@ -111,7 +111,13 @@ fn the_follow_up_example_asks_for_a_backup_of_what_it_finds() {
     }));
     let request = "GET /§x§ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
     let words = ["index", "admin", "login"];
-    let run = run(&url, request, example("follow-up"), &words, limits(100, 100));
+    let run = run(
+        &url,
+        request,
+        example("follow-up"),
+        &words,
+        limits(100, 100),
+    );
     let mut paths: Vec<String> = seen.lock().iter().map(|(p, _)| p.clone()).collect();
     paths.sort();
     assert_eq!(paths, ["/admin", "/admin.bak", "/index", "/login"]);
@@ -170,6 +176,10 @@ fn a_script_that_fails_ends_the_run_and_says_why() {
     let run = run(&url, request, endless, &[], limits(30, 70));
     let status = run.status();
     assert_eq!(status.state, State::Failed);
-    assert!(status.note.contains("the script was stopped"), "{}", status.note);
+    assert!(
+        status.note.contains("the script was stopped"),
+        "{}",
+        status.note
+    );
     assert_eq!(run.row_count(), 1, "the answer it failed on is listed");
 }

@@ -164,9 +164,9 @@ pub fn format_query(doc: &str) -> String {
                     && !type_condition;
                 if next_selection {
                     newline(&mut out, indent);
-                } else if !matches!(p.text, "$" | "@")
-                    && !(p.text == "..." && t.text != "on")
-                    && !matches!(t.text, "(" | ":" | "!" | ")")
+                } else if !(matches!(p.text, "$" | "@")
+                    || matches!(t.text, "(" | ":" | "!" | ")")
+                    || p.text == "..." && t.text != "on")
                 {
                     out.push(' ');
                 }

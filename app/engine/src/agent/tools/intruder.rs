@@ -1195,8 +1195,7 @@ pub fn attack(
                 .iter()
                 .map(|p| p.as_deref().map(str::as_bytes))
                 .collect();
-            let placed_request =
-                crate::conversion_tags::place_payloads(shared, &parsed, &payloads);
+            let placed_request = crate::conversion_tags::place_payloads(shared, &parsed, &payloads);
             crate::conversion_tags::prepare(
                 shared,
                 crate::conversion_tags::TagTool::Intruder,

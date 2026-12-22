@@ -349,25 +349,26 @@ fn start_matrix(view: &mut ApiView, shared: &Arc<net::Shared>) {
     let Some(flag) = claim(view) else { return };
     let shared = shared.clone();
     webprobe_core::util::spawn_contained("collection-matrix", move || {
-        let done = security::prepare_matrix(&shared, &source, &specs, include, &|_| true, &|| false)
-            .and_then(|input| {
-                for line in &input.log {
-                    shared.log(line);
-                }
-                let count = input.items.len();
-                let options = authz::RunOptions {
-                    include_state_changing: include,
-                    max_requests: 0,
-                };
-                authz::start(&shared, input.items, options)?;
-                engine::mark(
-                    &shared,
-                    &source.collection.id,
-                    &input.replayed,
-                    engine::Reached::Matrix,
-                );
-                Ok(count)
-            });
+        let done =
+            security::prepare_matrix(&shared, &source, &specs, include, &|_| true, &|| false)
+                .and_then(|input| {
+                    for line in &input.log {
+                        shared.log(line);
+                    }
+                    let count = input.items.len();
+                    let options = authz::RunOptions {
+                        include_state_changing: include,
+                        max_requests: 0,
+                    };
+                    authz::start(&shared, input.items, options)?;
+                    engine::mark(
+                        &shared,
+                        &source.collection.id,
+                        &input.replayed,
+                        engine::Reached::Matrix,
+                    );
+                    Ok(count)
+                });
         match done {
             Ok(count) => feedback::toast(
                 feedback::Level::Success,
@@ -616,9 +617,8 @@ fn fuzz_options(view: &mut ApiView, shared: &Arc<net::Shared>, ui: &mut Ui) {
             let mut pick = None;
             ui.horizontal_wrapped(|ui| {
                 ui.label("Request");
-                let shown = chosen.map_or("Choose a request", |i| {
-                    runner.lists.requests[i].1.as_str()
-                });
+                let shown =
+                    chosen.map_or("Choose a request", |i| runner.lists.requests[i].1.as_str());
                 egui::ComboBox::from_id_salt("api_fuzz_request")
                     .selected_text(shown)
                     .width(220.0)

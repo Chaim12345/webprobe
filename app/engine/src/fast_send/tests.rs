@@ -129,7 +129,10 @@ fn serve(mut s: TcpStream, seen: &Mutex<Vec<Seen>>, answers: &Answers) {
 
 fn answer(path: &str) -> String {
     let (status, body) = if path == "/found" {
-        ("200 OK", "<h1>welcome</h1><p>this page exists</p>".to_string())
+        (
+            "200 OK",
+            "<h1>welcome</h1><p>this page exists</p>".to_string(),
+        )
     } else {
         ("404 Not Found", format!("<p>no page {path}</p>"))
     };
@@ -201,7 +204,11 @@ fn a_word_list_goes_over_the_connections_it_was_given_and_no_more() {
     // Three nonsense words first, which the baseline is learned from.
     assert_eq!((status.sent, status.answered), (44, 44));
     assert_eq!(site.seen().len(), 44);
-    assert!((1..=3).contains(&site.connections()), "{}", site.connections());
+    assert!(
+        (1..=3).contains(&site.connections()),
+        "{}",
+        site.connections()
+    );
     assert_eq!(status.connections, site.connections());
     let rows = run.rows_from(0);
     let marked: Vec<&str> = rows
@@ -262,7 +269,11 @@ fn a_gate_over_http1_completes_its_requests_together() {
     let seen = site.seen();
     assert_eq!(seen.len(), N);
     assert_eq!(site.connections(), N, "one connection for each request");
-    assert!(spread(&seen) < Duration::from_millis(200), "{:?}", spread(&seen));
+    assert!(
+        spread(&seen) < Duration::from_millis(200),
+        "{:?}",
+        spread(&seen)
+    );
     assert!(run.rows_from(0).iter().all(|r| r.gate == 1));
 }
 
@@ -320,7 +331,11 @@ fn a_gate_over_http2_completes_its_requests_together_on_one_connection() {
     let seen = seen.lock().clone();
     assert_eq!(seen.len(), N);
     assert!(seen.iter().all(|s| s.path.ends_with("code=once")));
-    assert!(spread(&seen) < Duration::from_millis(200), "{:?}", spread(&seen));
+    assert!(
+        spread(&seen) < Duration::from_millis(200),
+        "{:?}",
+        spread(&seen)
+    );
 }
 
 /// Asks for far more than any run allows, at the start and at each answer.
@@ -401,10 +416,14 @@ fn a_whole_request_of_a_script_is_one_request_in_scope() {
     let one = "GET /one HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
     let script = Once(vec![
         // The second request in it is the body of the first.
-        raw(&format!("{one}GET /two HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")),
+        raw(&format!(
+            "{one}GET /two HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        )),
         raw("GET /three HTTP/1.1\r\nHost: other.test\r\n\r\n"),
         raw("GET http://other.test/four HTTP/1.1\r\nHost: other.test\r\n\r\n"),
-        raw("POST /five HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"),
+        raw(
+            "POST /five HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        ),
         // Held at a gate that is never released.
         Order::Request {
             raw: one.as_bytes().to_vec(),

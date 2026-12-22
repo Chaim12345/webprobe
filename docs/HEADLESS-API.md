@@ -423,8 +423,8 @@ therefore always tried first and a finding ends the run of techniques. The
 checks in 3 put a second request in a body and follow it at once with
 the request meant to receive its answer. Behind a front end that shares
 back-end connections, another user's request can come between the two.
-`--no-follow-ups` (`follow_ups: false`, or the checkbox in the window) leaves
-them out. Once a technique in 1 or 2 is found, the rest of them and CL.0 are
+They are therefore left out unless asked for: `--follow-ups`
+(`follow_ups: true`, or the checkbox in the window). Once a technique in 1 or 2 is found, the rest of them and CL.0 are
 not sent.
 
 The probe keeps to Target scope, the scan resource pool and the scan

@@ -255,13 +255,12 @@ impl<'a> Tagged<'a> {
                     let Some((mut parent, op, name, offset)) = outer.pop() else {
                         continue;
                     };
-                    let out = decoder_ops::apply_bytes(op, &current).map_err(|e| {
-                        TagError::Failed {
+                    let out =
+                        decoder_ops::apply_bytes(op, &current).map_err(|e| TagError::Failed {
                             name: text_of(input, name),
                             at: At::of(input, offset),
                             reason: e.0,
-                        }
-                    })?;
+                        })?;
                     converted = converted.saturating_add(out.len());
                     if converted > MAX_CONVERTED {
                         return Err(TagError::TooLarge {

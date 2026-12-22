@@ -1517,7 +1517,7 @@ fn burp_project_import(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         ctx.shared
             .log("Burp import: a scan was still stopping when the session was replaced");
     }
-     if into_new {
+    if into_new {
         // The new session is not the project that is open.
         if let Err(e) = crate::project::recording::stop(ctx.shared.as_ref()) {
             return ToolOutcome::err(format!(
@@ -1682,7 +1682,7 @@ fn repeater_send(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
     // Conversion tags, when Repeater's switch is on. The tab keeps them;
     // what goes out and is recorded is the expanded request.
     let expanded = if crate::conversion_tags::switched_on(
-        &ctx.shared,
+        ctx.shared,
         crate::conversion_tags::TagTool::Repeater,
     ) {
         // Plain text gets its CRLF line endings first, as send_one would.
@@ -1692,7 +1692,7 @@ fn repeater_send(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
             crate::agent::tools::send::normalize_request(&request)
         };
         match crate::conversion_tags::prepare(
-            &ctx.shared,
+            ctx.shared,
             crate::conversion_tags::TagTool::Repeater,
             &wire,
             true,
@@ -1719,7 +1719,7 @@ fn repeater_send(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
         true,
     );
     if expanded.is_some() {
-        crate::conversion_tags::mark_history(&ctx.shared, &outcome.history);
+        crate::conversion_tags::mark_history(ctx.shared, &outcome.history);
     }
     if let Some(id) = tab_id {
         let mut tabs = ctx.shared.repeaters.lock();

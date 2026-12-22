@@ -176,7 +176,10 @@ mod tests {
         let mut app = repeater(request);
         let ctx = egui::Context::default();
         apply_action(&mut app, &ctx, RepAction::ShowExpanded);
-        assert!(ctx.data(|d| d.get_temp::<Arc<String>>(preview_id())).is_some());
+        assert!(
+            ctx.data(|d| d.get_temp::<Arc<String>>(preview_id()))
+                .is_some()
+        );
         assert_eq!(app.shared.repeaters.lock()[0].request, request);
     }
 

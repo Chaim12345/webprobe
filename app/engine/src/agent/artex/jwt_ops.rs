@@ -430,8 +430,20 @@ mod tests {
     use super::*;
     use crate::net::Shared;
 
-    const ALICE: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhbGljZSIsImFkbWluIjpmYWxzZX0.p5Mus55cZcSzfRV3lM0GbOiQTAx1egOxVPXF1CIlARY";
-    const ADMIN: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhbGljZSIsImFkbWluIjp0cnVlfQ.Sr2PPbAHlEX9vnT3HoT4PN2kO0UEVUb8H7_P3otEBHQ";
+    const ALICE: &str = concat!(
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+        ".",
+        "eyJzdWIiOiJhbGljZSIsImFkbWluIjpmYWxzZX0",
+        ".",
+        "p5Mus55cZcSzfRV3lM0GbOiQTAx1egOxVPXF1CIlARY"
+    );
+    const ADMIN: &str = concat!(
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+        ".",
+        "eyJzdWIiOiJhbGljZSIsImFkbWluIjp0cnVlfQ",
+        ".",
+        "Sr2PPbAHlEX9vnT3HoT4PN2kO0UEVUb8H7_P3otEBHQ"
+    );
 
     fn call(shared: &Arc<Shared>, origins: &[String], name: &str, args: Value) -> (bool, Value) {
         let out = super::super::catalog::call(shared, 1, "test", "goal", origins, name, args);

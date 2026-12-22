@@ -2824,11 +2824,7 @@ pub fn settings_menu(ui: &mut Ui, app: &mut crate::App) {
     ui.label(RichText::new("Repeater settings").strong().size(13.0));
     ui.separator();
     ui.checkbox(&mut app.repeater.update_cl, "Update Content-Length");
-    crate::conversion_tags_ui::switch(
-        app,
-        ui,
-        webprobe_core::conversion_tags::TagTool::Repeater,
-    );
+    crate::conversion_tags_ui::switch(app, ui, webprobe_core::conversion_tags::TagTool::Repeater);
     ui.menu_button("Follow redirections", |ui| {
         for m in FollowMode::ALL {
             if ui.radio(app.rops.follow == m, m.label()).clicked() {
@@ -4933,7 +4929,11 @@ mod tests {
         let wait = std::time::Duration::from_secs(10);
         let off = send(&request);
         assert!(off.expanded.is_none());
-        assert!(rx.recv_timeout(wait).unwrap().ends_with("</@base64-encode>"));
+        assert!(
+            rx.recv_timeout(wait)
+                .unwrap()
+                .ends_with("</@base64-encode>")
+        );
 
         let mut settings = webprobe_core::tool_settings::get(&shared);
         settings.repeater_expand_tags = true;

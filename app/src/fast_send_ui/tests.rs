@@ -104,7 +104,11 @@ fn the_tabs_payloads_are_sent_and_the_answer_that_differs_is_marked() {
     click(&ctx, &mut app, START_LABEL);
     let until = Instant::now() + Duration::from_secs(20);
     let run = loop {
-        assert!(Instant::now() < until, "it did not start: {}", app.intr.x.fast.error);
+        assert!(
+            Instant::now() < until,
+            "it did not start: {}",
+            app.intr.x.fast.error
+        );
         frame(&ctx, &mut app, Vec::new());
         if let Some(run) = fast_send::current(&app.shared) {
             break run;
@@ -117,7 +121,9 @@ fn the_tabs_payloads_are_sent_and_the_answer_that_differs_is_marked() {
     let has = |want: &str| texts.iter().any(|(t, _)| t == want);
     assert!(has("found") && has("Yes"), "{texts:?}");
     assert!(
-        texts.iter().any(|(t, _)| t.starts_with("Finished: 6 requests sent")),
+        texts
+            .iter()
+            .any(|(t, _)| t.starts_with("Finished: 6 requests sent")),
         "{texts:?}"
     );
     assert_eq!(app.intr.x.fast.results.order.len(), 6);
@@ -136,7 +142,13 @@ fn a_run_without_a_scope_says_what_to_do() {
         frame(&ctx, &mut app, Vec::new());
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert!(app.intr.x.fast.error.contains("add the target to the scope"));
+    assert!(
+        app.intr
+            .x
+            .fast
+            .error
+            .contains("add the target to the scope")
+    );
     assert!(fast_send::current(&app.shared).is_none());
 }
 

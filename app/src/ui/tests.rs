@@ -5081,9 +5081,8 @@ mod api_runner_tests {
     fn the_tree_has_coverage_columns_that_follow_what_was_done() {
         let (mut app, collection, request) = shop("https://api.test/me");
         let ctx = egui::Context::default();
-        let marks = |texts: &[(String, egui::Pos2)]| {
-            texts.iter().filter(|(t, _)| t == "\u{2714}").count()
-        };
+        let marks =
+            |texts: &[(String, egui::Pos2)]| texts.iter().filter(|(t, _)| t == "\u{2714}").count();
         let texts = draw(&mut app, &ctx);
         for want in ["Sent", "Scanned", "Matrix"] {
             assert!(has_text(&texts, want), "{want:?} painted: {texts:?}");
@@ -5504,7 +5503,13 @@ mod jwt_tab_tests {
     use crate::msgpane::{PaneState, editable_pane, message_pane};
     use eframe::egui;
 
-    const ALICE: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhbGljZSIsImFkbWluIjpmYWxzZX0.p5Mus55cZcSzfRV3lM0GbOiQTAx1egOxVPXF1CIlARY";
+    const ALICE: &str = concat!(
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+        ".",
+        "eyJzdWIiOiJhbGljZSIsImFkbWluIjpmYWxzZX0",
+        ".",
+        "p5Mus55cZcSzfRV3lM0GbOiQTAx1egOxVPXF1CIlARY"
+    );
 
     fn frame(
         ctx: &egui::Context,

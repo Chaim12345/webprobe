@@ -87,11 +87,9 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
 }
 
 fn identities_set(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
-    let identities = authz::parse_identities_for(
-        ctx.shared,
-        args.get("identities").unwrap_or(&Value::Null),
-    )
-    .map_err(|e| ToolError(e.to_string()))?;
+    let identities =
+        authz::parse_identities_for(ctx.shared, args.get("identities").unwrap_or(&Value::Null))
+            .map_err(|e| ToolError(e.to_string()))?;
     let listed: Vec<Value> = identities
         .iter()
         .map(|i| {
@@ -287,17 +285,24 @@ mod tests {
         let site = Site::start();
         let shared = site.shared(json!([]));
         shared.history.push(site.entry("GET", "/account", 1));
+        let origins = [format!("http://127.0.0.1:{}/", site.port)];
         let (ok, set) = call(
             &shared,
+            &origins,
             "authz_identities_set",
             json!({"identities": [site.identity("admin", "alice")]}),
         );
         assert!(ok, "{set}");
-        let (ok, run) = call(&shared, "authz_run", json!({"items": [1]}));
+        let (ok, run) = call(&shared, &origins, "authz_run", json!({"items": [1]}));
         assert!(ok, "{run}");
         let found: Value = serde_json::from_str(&run).unwrap();
         let evidence = found["rows"][0]["cells"][0]["evidence"].as_u64().unwrap();
-        let (ok, seen) = call(&shared, "authz_results", json!({"evidence": evidence}));
+        let (ok, seen) = call(
+            &shared,
+            &origins,
+            "authz_results",
+            json!({"evidence": evidence}),
+        );
         assert!(ok, "{seen}");
         for text in [set, run, seen] {
             for secret in ["sid-alice", "csrf-alice", PASS] {

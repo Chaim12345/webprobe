@@ -654,9 +654,27 @@ mod tests {
     use super::*;
 
     // HMAC vectors made with Python's hmac module.
-    const ALICE: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhbGljZSIsImFkbWluIjpmYWxzZX0.p5Mus55cZcSzfRV3lM0GbOiQTAx1egOxVPXF1CIlARY";
-    const ADMIN: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhbGljZSIsImFkbWluIjp0cnVlfQ.Sr2PPbAHlEX9vnT3HoT4PN2kO0UEVUb8H7_P3otEBHQ";
-    const ADMIN_384: &str = "eyJhbGciOiJIUzM4NCIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhbGljZSIsImFkbWluIjp0cnVlfQ.sE7EzSm9pLpBPn7lRuTTG1EL0Dzo1v4wV8WDEZsR_BJgwkr7DMsQBiRKAuh3vIx-";
+    const ALICE: &str = concat!(
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+        ".",
+        "eyJzdWIiOiJhbGljZSIsImFkbWluIjpmYWxzZX0",
+        ".",
+        "p5Mus55cZcSzfRV3lM0GbOiQTAx1egOxVPXF1CIlARY"
+    );
+    const ADMIN: &str = concat!(
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+        ".",
+        "eyJzdWIiOiJhbGljZSIsImFkbWluIjp0cnVlfQ",
+        ".",
+        "Sr2PPbAHlEX9vnT3HoT4PN2kO0UEVUb8H7_P3otEBHQ"
+    );
+    const ADMIN_384: &str = concat!(
+        "eyJhbGciOiJIUzM4NCIsInR5cCI6IkpXVCJ9",
+        ".",
+        "eyJzdWIiOiJhbGljZSIsImFkbWluIjp0cnVlfQ",
+        ".",
+        "sE7EzSm9pLpBPn7lRuTTG1EL0Dzo1v4wV8WDEZsR_BJgwkr7DMsQBiRKAuh3vIx-"
+    );
     const EC_JWK: &str = r#"{"kty":"EC","crv":"P-256","x":"axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpY","y":"T-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU","d":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE"}"#;
 
     fn alice() -> Jwt {

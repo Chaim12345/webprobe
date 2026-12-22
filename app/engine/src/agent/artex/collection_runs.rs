@@ -41,7 +41,12 @@ fn prop(kind: &str, description: &str) -> Value {
 /// Every collection testing tool.
 pub fn specs() -> Vec<ToolSpec> {
     let collection = || prop("string", "collection id or name, from api_collections_list");
-    let folder = || prop("string", "folder path (Users/Admin) or name; default the whole collection");
+    let folder = || {
+        prop(
+            "string",
+            "folder path (Users/Admin) or name; default the whole collection",
+        )
+    };
     let environment = || prop("string", "environment id or name (default: the active one)");
     vec![
         ToolSpec::new(
@@ -221,10 +226,7 @@ fn run(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
 }
 
 fn message(report: &api_client::RunReport, raw: &[u8]) -> String {
-    let text: String = String::from_utf8_lossy(raw)
-        .chars()
-        .take(PREVIEW)
-        .collect();
+    let text: String = String::from_utf8_lossy(raw).chars().take(PREVIEW).collect();
     crate::agent::tools::redact_for_model(&report.masked(&text))
 }
 
@@ -269,9 +271,15 @@ fn scan(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         Ok(set) => set,
         Err(e) => return ToolOutcome::err(e.to_string()),
     };
-    let name = text(args, "name").unwrap_or(&source.collection.name).to_string();
+    let name = text(args, "name")
+        .unwrap_or(&source.collection.name)
+        .to_string();
     let sent = set.entries.len();
-    let id = tasks::enqueue(ctx.shared, name.clone(), tasks::TaskKind::Audit(set.entries));
+    let id = tasks::enqueue(
+        ctx.shared,
+        name.clone(),
+        tasks::TaskKind::Audit(set.entries),
+    );
     let mut out = json!({"task_id": id, "name": name, "requests": sent, "log": set.log});
     redact(&mut out);
     ToolOutcome {

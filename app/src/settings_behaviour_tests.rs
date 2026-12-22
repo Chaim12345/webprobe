@@ -18,7 +18,9 @@ struct Prefs {
 impl Prefs {
     fn with(change: impl FnOnce(&mut UiPrefs)) -> Self {
         static HELD: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let held = HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let held = HELD
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let before = ui_prefs::get();
         let mut prefs = UiPrefs::default();
         change(&mut prefs);
@@ -64,7 +66,13 @@ fn frame(
             egui::epaint::Shape::Text(t) => Some(Painted {
                 text: t.galley.text().to_string(),
                 at: t.visual_bounding_rect().center(),
-                colours: t.galley.job.sections.iter().map(|s| s.format.color).collect(),
+                colours: t
+                    .galley
+                    .job
+                    .sections
+                    .iter()
+                    .map(|s| s.format.color)
+                    .collect(),
             }),
             _ => None,
         })
@@ -117,7 +125,9 @@ fn a_history_row_shows_the_original_or_the_auto_modified_message_as_set() {
             port: 80,
             path: "/sent".into(),
             status: "202".into(),
-            req_raw: b"GET /sent HTTP/1.1\r\nHost: h.test\r\n\r\n".to_vec().into(),
+            req_raw: b"GET /sent HTTP/1.1\r\nHost: h.test\r\n\r\n"
+                .to_vec()
+                .into(),
             orig_req: Some(
                 b"GET /received HTTP/1.1\r\nHost: h.test\r\n\r\n"
                     .to_vec()
@@ -153,7 +163,15 @@ fn header_colours(message: &[u8], response: bool) -> Vec<Color32> {
         ..Default::default()
     };
     let painted = draw(&ctx, &mut |ui| {
-        message_pane(ui, "hl", "Message", Some(message), &mut pane, response, 500.0);
+        message_pane(
+            ui,
+            "hl",
+            "Message",
+            Some(message),
+            &mut pane,
+            response,
+            500.0,
+        );
     });
     painted
         .into_iter()
@@ -255,10 +273,7 @@ fn the_pause_switch_decides_whether_an_opened_project_is_paused() {
         click(&ctx, "Pause automated tasks by default", &mut |ui| {
             crate::settings_pages::startup_page(&mut app, ui);
         });
-        assert_eq!(
-            ui_prefs::with(|p| p.suite.pause_tasks_on_start),
-            paused
-        );
+        assert_eq!(ui_prefs::with(|p| p.suite.pause_tasks_on_start), paused);
         webprobe_core::tasks::set_task_execution_paused(&app.shared, false);
         webprobe_core::tasks::project_opened(&app.shared);
         assert_eq!(webprobe_core::tasks::engine_paused(&app.shared), paused);

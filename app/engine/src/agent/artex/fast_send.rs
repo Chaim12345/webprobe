@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::fast_send::{self, Limits, MAX_GATE, MAX_RATE, MAX_REQUESTS, Options, Plan, Row, script};
+use crate::fast_send::{
+    self, Limits, MAX_GATE, MAX_RATE, MAX_REQUESTS, Options, Plan, Row, script,
+};
 
 use super::model::{ToolCall, ToolSpec};
 use super::suite::{ToolError, ToolReply};
@@ -31,7 +33,9 @@ pub fn specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec::new(
             "fast_send_start",
-            &format!("Send one request template with many payloads over a few reused connections, optionally pipelined, or as gates that release several requests together (race conditions). A sandboxed script can queue the requests and react to each answer instead. Only to targets that are both in the Target scope and named in the call's origins; at most {MAX_RATE} requests a second and {MAX_REQUESTS} in all, whatever is asked. Returns at once: poll fast_send_status, then read fast_send_results. One run at a time."),
+            &format!(
+                "Send one request template with many payloads over a few reused connections, optionally pipelined, or as gates that release several requests together (race conditions). A sandboxed script can queue the requests and react to each answer instead. Only to targets that are both in the Target scope and named in the call's origins; at most {MAX_RATE} requests a second and {MAX_REQUESTS} in all, whatever is asked. Returns at once: poll fast_send_status, then read fast_send_results. One run at a time."
+            ),
             schema(
                 json!({
                     "target": {"type": "string", "description": "where to send, e.g. https://api.test"},
@@ -175,8 +179,8 @@ fn start(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
     }
     let mut plan = match source {
         Some(source) => {
-            let script = script::load(source.as_bytes(), words)
-                .map_err(|e| ToolError(e.to_string()))?;
+            let script =
+                script::load(source.as_bytes(), words).map_err(|e| ToolError(e.to_string()))?;
             Plan::from_script(request, target, script, options)
         }
         None => Plan::from_words(request, target, &words, number(args, "repeat", 1)?, options),

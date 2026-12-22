@@ -73,9 +73,12 @@ pub struct Example {
     pub source: &'static str,
 }
 
+/// Loads a script from its source with the word list it may read.
+pub type Load = fn(source: &[u8], words: Vec<String>) -> Result<Box<dyn Script>, ScriptError>;
+
 /// The sandbox that loads scripts.
 pub struct Runtime {
-    pub load: fn(source: &[u8], words: Vec<String>) -> Result<Box<dyn Script>, ScriptError>,
+    pub load: Load,
     pub examples: &'static [Example],
 }
 

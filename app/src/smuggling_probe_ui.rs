@@ -86,7 +86,7 @@ impl State {
             target,
             unsafe_method: (!matches!(method.as_str(), "GET" | "HEAD" | "OPTIONS"))
                 .then_some(method),
-            follow_ups: true,
+            follow_ups: false,
             record: true,
             job: None,
             run: 0,
@@ -170,9 +170,7 @@ impl Dialog {
             ui.checkbox(&mut self.record, "Record what is found as issues");
         });
         ui.horizontal(|ui| {
-            let begin = ui
-                .add_enabled(idle, egui::Button::new("Start"))
-                .clicked();
+            let begin = ui.add_enabled(idle, egui::Button::new("Start")).clicked();
             if let Some(job) = &self.job {
                 let stopping = job.stop.load(Ordering::SeqCst);
                 if ui
@@ -409,7 +407,10 @@ mod tests {
         );
         let shared = app.shared.clone();
         let d = app.eng.smuggling.dialog.as_mut().unwrap();
-        assert!(d.rows.is_empty() && d.job.is_none(), "opening sends nothing");
+        assert!(
+            d.rows.is_empty() && d.job.is_none(),
+            "opening sends nothing"
+        );
 
         d.follow_ups = false;
         d.start(shared);
@@ -432,7 +433,12 @@ mod tests {
         let shared = Shared::in_memory();
         assert!(shared.scope.lock().add_url("http://api.test/", true));
         let mut state = State::default();
-        state.open_for(true, "h.test", 443, b"POST / HTTP/1.1\r\nHost: h.test\r\n\r\n");
+        state.open_for(
+            true,
+            "h.test",
+            443,
+            b"POST / HTTP/1.1\r\nHost: h.test\r\n\r\n",
+        );
         let d = state.dialog.as_mut().unwrap();
         assert_eq!(d.unsafe_method.as_deref(), Some("POST"));
         d.start(shared);

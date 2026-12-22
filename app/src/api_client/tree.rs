@@ -504,10 +504,22 @@ fn menu(ui: &mut Ui, row: usize, kind: &Kind, acts: &mut Vec<Act>) {
         ui.separator();
     } else {
         let folder = *kind == Kind::Folder;
-        entry(ui, if folder { "Run folder" } else { "Run collection" }, MenuItem::Run);
         entry(
             ui,
-            if folder { "Scan folder" } else { "Scan collection" },
+            if folder {
+                "Run folder"
+            } else {
+                "Run collection"
+            },
+            MenuItem::Run,
+        );
+        entry(
+            ui,
+            if folder {
+                "Scan folder"
+            } else {
+                "Scan collection"
+            },
             MenuItem::Scan,
         );
         entry(ui, "Authorization matrix", MenuItem::Matrix);
@@ -669,7 +681,11 @@ pub fn show(view: &mut ApiView, shared: &net::Shared, toasts: &mut feedback::Toa
         "Collections",
         (ui.available_width() - 14.0 - table::DIVIDER - taken).max(100.0),
     )];
-    columns.extend(COVERAGE.iter().map(|(label, w)| table::Column::new(*label, *w)));
+    columns.extend(
+        COVERAGE
+            .iter()
+            .map(|(label, w)| table::Column::new(*label, *w)),
+    );
     // Where each column falls in a row, as the header lays them out.
     let width = |i: usize| {
         if view.tree.table.is_visible(i) {

@@ -617,9 +617,7 @@ pub(crate) fn start(
             None if marked => Plan::from_sets(&request, &target, kind, &sets, options)
                 .and_then(|plan| plan.repeated(repeat))
                 .map_err(text)?,
-            None => {
-                Plan::from_words(&request, &target, &[], repeat, options).map_err(text)?
-            }
+            None => Plan::from_words(&request, &target, &[], repeat, options).map_err(text)?,
         };
         fast_send::start(&shared, plan).map_err(text)?;
         Ok(())

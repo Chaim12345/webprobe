@@ -138,7 +138,10 @@ impl Job {
 
 /// How a request ended.
 pub(super) enum Outcome {
-    Answered { response: Vec<u8>, ms: u64 },
+    Answered {
+        response: Vec<u8>,
+        ms: u64,
+    },
     /// It left, or part of it did, and no answer came.
     NoAnswer(String),
     NotSent(String),
@@ -729,9 +732,8 @@ impl Desk {
         if within {
             self.kept_bytes += size;
         }
-        let message = |bytes: Vec<u8>| -> Arc<[u8]> {
-            if within { bytes.into() } else { Arc::default() }
-        };
+        let message =
+            |bytes: Vec<u8>| -> Arc<[u8]> { if within { bytes.into() } else { Arc::default() } };
         run.rows.lock().push(Arc::new(Row {
             number: done.job.number,
             payload,

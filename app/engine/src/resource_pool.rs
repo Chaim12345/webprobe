@@ -494,7 +494,11 @@ fn pool_of_entry(entry: &Value) -> Option<NewPool> {
 /// The project's named pools, in the order they were made.
 pub fn named_pools(shared: &crate::net::Shared) -> Vec<NewPool> {
     let options = pool_state(shared).options();
-    options.custom_pools.iter().filter_map(pool_of_entry).collect()
+    options
+        .custom_pools
+        .iter()
+        .filter_map(pool_of_entry)
+        .collect()
 }
 
 /// The named pool called `name`.
@@ -981,14 +985,32 @@ mod tests {
     #[test]
     fn new_delay_settings_count_increments_from_the_start() {
         let state = PoolState::default();
-        state.clock.lock().unwrap_or_else(|e| e.into_inner()).started = 7;
+        state
+            .clock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .started = 7;
         state.set_options(PoolOptions::default());
-        assert_eq!(state.clock.lock().unwrap_or_else(|e| e.into_inner()).started, 7);
+        assert_eq!(
+            state
+                .clock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .started,
+            7
+        );
         state.set_options(PoolOptions {
             throttle_interval_enabled: true,
             ..PoolOptions::default()
         });
-        assert_eq!(state.clock.lock().unwrap_or_else(|e| e.into_inner()).started, 0);
+        assert_eq!(
+            state
+                .clock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .started,
+            0
+        );
     }
 
     fn pool(name: &str, limit: usize) -> NewPool {

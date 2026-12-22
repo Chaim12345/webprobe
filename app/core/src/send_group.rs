@@ -1151,9 +1151,8 @@ mod tests {
     fn a_group_send_expands_tags_only_with_repeaters_switch_on() {
         let shared = Shared::in_memory();
         let (port, log) = h1_lab();
-        let tagged = format!(
-            "GET /<@rot13>abc</@rot13> HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
-        );
+        let tagged =
+            format!("GET /<@rot13>abc</@rot13> HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
         let items = vec![item(1, "127.0.0.1", port, &tagged)];
         let cancel = AtomicBool::new(false);
         let mut sent = Vec::new();

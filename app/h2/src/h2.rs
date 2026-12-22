@@ -1645,13 +1645,19 @@ mod tests {
             path: "/".into(),
             headers: Vec::new(),
             body: body.to_vec(),
+            declared_length: None,
             connection: None,
             verbatim: false,
         };
         let flags = |mut bytes: &[u8]| {
             let mut out = Vec::new();
             while let Some((f, used)) = parse_frame(bytes, DEFAULT_MAX_FRAME).unwrap() {
-                out.push((f.ty, f.flags & FLAG_END_STREAM != 0, f.stream, f.payload.len()));
+                out.push((
+                    f.ty,
+                    f.flags & FLAG_END_STREAM != 0,
+                    f.stream,
+                    f.payload.len(),
+                ));
                 bytes = &bytes[used..];
             }
             out

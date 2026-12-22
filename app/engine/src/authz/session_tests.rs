@@ -36,9 +36,7 @@ fn read_request(s: &mut std::net::TcpStream) -> String {
         let length: usize = util::get_header(&parts.headers, "Content-Length")
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
-        if n == 0
-            || (util::find_head_end(&all).is_some() && all.len() >= parts.head_len + length)
-        {
+        if n == 0 || (util::find_head_end(&all).is_some() && all.len() >= parts.head_len + length) {
             break;
         }
     }
@@ -396,7 +394,10 @@ fn rules_read_each_source_and_place_each_value() {
     let request = b"POST /p/MARK?a=old HTTP/1.1\r\nHost: h.test\r\n\r\n";
     let out = String::from_utf8(session.apply(&rules, request, "h.test", false)).unwrap();
     assert!(out.starts_with("POST /p/json?a=header-value "), "{out}");
-    assert!(out.contains("\r\nAuthorization: Bearer json-value\r\n"), "{out}");
+    assert!(
+        out.contains("\r\nAuthorization: Bearer json-value\r\n"),
+        "{out}"
+    );
     assert!(out.contains("sid=cookie-value"), "{out}");
     for bad in [
         json!({"name": "x", "from": "regex", "expr": "no group"}),

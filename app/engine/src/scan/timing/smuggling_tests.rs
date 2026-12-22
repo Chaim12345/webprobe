@@ -545,7 +545,10 @@ fn h2_cl_requests_never_send_more_than_they_declare() {
         }
         let n = r.control.body.len();
         assert_eq!(r.control.declared_length, Some(n));
-        assert_eq!((r.attack.body.len(), r.attack.declared_length), (n - 1, Some(n)));
+        assert_eq!(
+            (r.attack.body.len(), r.attack.declared_length),
+            (n - 1, Some(n))
+        );
         assert_eq!(r.attack.headers, r.control.headers);
         assert_eq!(r.attack.path, r.control.path);
         assert_eq!(r.truthful.body, r.attack.body);
@@ -584,14 +587,24 @@ impl<F: Fn(&H2Request) -> Says> H2Send for ScriptH2<F> {
 fn h2_cl_needs_a_hang_on_the_wrong_length_and_an_answer_to_the_true_one() {
     let short = |r: &H2Request| r.declared_length != Some(r.body.len());
     let mut vulnerable = ScriptH2 {
-        says: |r: &H2Request| if short(r) { Says::Nothing } else { Says::Answer },
+        says: |r: &H2Request| {
+            if short(r) {
+                Says::Nothing
+            } else {
+                Says::Answer
+            }
+        },
         sent: 0,
     };
     let SmuggleOutcome::Hit(hit) = run_h2_cl(&mut vulnerable, REQ, ATTACK_TIMEOUT) else {
         panic!("expected a hit")
     };
     assert_eq!(hit.variant, Variant::H2Cl);
-    assert_eq!(vulnerable.sent, SEQUENCE.len() + 1, "the differential comes last");
+    assert_eq!(
+        vulnerable.sent,
+        SEQUENCE.len() + 1,
+        "the differential comes last"
+    );
 
     // A stream reset is a refusal: one attack settles it.
     let mut strict = ScriptH2 {

@@ -150,7 +150,10 @@ pub fn all_requests(c: &Collection) -> Vec<Selected<'_>> {
 /// the collection, `Users/Admin`, or its name alone) and what is under it.
 pub fn select<'a>(c: &'a Collection, folder: Option<&str>) -> Result<Vec<Selected<'a>>, RunError> {
     let all = all_requests(c);
-    let Some(wanted) = folder.map(|f| f.trim_matches('/')).filter(|f| !f.is_empty()) else {
+    let Some(wanted) = folder
+        .map(|f| f.trim_matches('/'))
+        .filter(|f| !f.is_empty())
+    else {
         return Ok(all);
     };
     let under = |s: &Selected<'_>, path: &str| {
@@ -447,7 +450,12 @@ pub fn run_request(
         let mut edited = template.clone();
         run_scripts(&pre, vars, &mut edited, None, &mut row);
         if edited != template && !template.is_empty() {
-            draft = apply_raw_edit(&draft, &before, read_file, &String::from_utf8_lossy(&edited));
+            draft = apply_raw_edit(
+                &draft,
+                &before,
+                read_file,
+                &String::from_utf8_lossy(&edited),
+            );
         }
     }
     let p = match prepare(&draft, &inherited, vars, read_file) {

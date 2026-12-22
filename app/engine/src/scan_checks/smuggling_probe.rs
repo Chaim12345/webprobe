@@ -133,7 +133,7 @@ pub struct ProbeOptions {
 impl Default for ProbeOptions {
     fn default() -> Self {
         ProbeOptions {
-            follow_ups: true,
+            follow_ups: false,
             record: true,
             waits: ProbeWaits::default(),
         }
@@ -227,9 +227,8 @@ impl ProbeRow {
     }
 
     pub fn to_json(&self) -> Value {
-        let text = |b: &[u8]| {
-            String::from_utf8_lossy(&b[..b.len().min(JSON_TEXT_BYTES)]).into_owned()
-        };
+        let text =
+            |b: &[u8]| String::from_utf8_lossy(&b[..b.len().min(JSON_TEXT_BYTES)]).into_owned();
         let exchanges: Vec<Value> = self
             .exchanges
             .iter()
@@ -576,8 +575,7 @@ impl Run<'_> {
                     self.row(name, ProbeVerdict::NotTried, why);
                     continue;
                 }
-                let outcome =
-                    run_h1_permutation(&mut self.rec, &cx.req, technique, variant, wait);
+                let outcome = run_h1_permutation(&mut self.rec, &cx.req, technique, variant, wait);
                 skip = self.timeout_row(name, outcome);
             }
         }
