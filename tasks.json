@@ -3,14 +3,14 @@
   "generated": "2026-11-18",
   "source": "TASKS.md",
   "summary": {
-    "total": 206,
+    "total": 208,
     "p0": 71,
-    "p1": 66,
+    "p1": 68,
     "p2": 69,
     "by_status": {
       "done": 191,
       "rejected": 5,
-      "todo": 10
+      "todo": 12
     }
   },
   "tasks": [
@@ -2258,6 +2258,26 @@
       "effort": "S",
       "status": "done",
       "notes": "Scanner requests carrying a credential the API scan issued get the current one; a 401 (or configured status) runs the login operations again and resends once. Endpoints that refuse a fresh credential are not refreshed for again. Workspace \"session\" setting (operations, on_status, every_secs, off) in headless, GUI Auth tab and agent tool. Live: 3 s tokens, refresh on 433 ok/44 refused and XSS found; off 5 ok/367 refused, XSS missed."
+    },
+    {
+      "id": "NX-1",
+      "epic": "NX — Fewer reasons to need Java (owner decision 2026-12-22)",
+      "priority": "P1",
+      "title": "Native equivalents of the most-used BApps, so those workflows need no Java",
+      "acceptance": "docs/BAPP-NATIVE-COVERAGE.md covers the store's 30 most popular BApps with evidence for every 'yes'; every 'no' or 'partly' in the top 15 has its own task, done or rejected; those 15 workflows work with no Java installed.",
+      "effort": "XL",
+      "status": "todo",
+      "notes": "GitHub issue #1752. Replaces 'port the Montoya surface to Rust' as the way to depend less on Java: a Burp extension is Java code, so the JVM stays whatever is ported (docs/specs/M5-status-2026-12-22.md). Store ranking of 2026-12-22 is in the issue."
+    },
+    {
+      "id": "NX-2",
+      "epic": "NX — Fewer reasons to need Java (owner decision 2026-12-22)",
+      "priority": "P1",
+      "title": "Java fetched on first use (pinned, verified), so extensions need no set-up",
+      "acceptance": "On a machine with no Java, loading a BApp works after one confirmation on each platform CI covers; a wrong hash or a cut-off download leaves nothing half-installed; a configured or installed JDK always wins.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "GitHub issue #1753. Same pattern as the Montoya API jar and Jython (app/support/src/maven.rs). Bambdas need javac: settle JDK or JRE plus compiler first."
     }
   ],
   "order_note": "2026-11-18 (user): core features before deferrable extension work. Order after R-05/R-06: R-07, R-09, R-10, R-11, R-12, R-17, R-15, R-13, R-18, R-19, D-12, R-01 remainder; then the deferred extension items R-20, R-14, R-16."
