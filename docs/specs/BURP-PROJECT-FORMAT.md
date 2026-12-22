@@ -346,12 +346,12 @@ Zyy field 2 is a paged list of items (C).
 |---|---|---|---|
 | 1 | byte array | request | C |
 | 2 | plain list | request HTTP/2 header pairs | I |
-| 4 | byte array | response | I |
+| 4 | byte array | response | C |
 | 6 | editable string | source tool | C |
 | 7 | notes | comment | I |
 | 8 | byte | highlight, as for history | I |
 | 10 | record | URL | C |
-| 13 | long | time, epoch ms | I |
+| 13 | long | time, epoch ms | C |
 | 14 | byte | status: 1 new, 2 in progress, 3 postponed, 4 done, 5 ignored | C for 1 |
 | 16 | editable string | collection key | C |
 
@@ -519,6 +519,27 @@ What must be updated:
    long time, 3: byte 0, 4: null, 5: the issue, 6: int task, -1 for none}`.
    2026.11.3 writes three more fields, 8 to 10, all zero (C).
 
+**An Organizer item.** A record of variant 0 and version 4 with the fields 1 to 18
+in order, appended to the paged list at Organizer field 2 (all C):
+
+| id | value of a new item |
+|---|---|
+| 1, 2, 3 | request, HTTP/2 headers (null), byte protocol |
+| 4 | response, or null |
+| 5 | int number: Organizer field 3 plus one |
+| 6, 7, 8 | tool name (editable string), notes, highlight |
+| 9 | string method |
+| 10 | URL |
+| 11 | int count of query and body parameters |
+| 12 | short status |
+| 13 | long time, epoch ms |
+| 14 | byte item status |
+| 15 | short MIME type code |
+| 16 | editable string `DEFAULT`, the collection every project has |
+| 17, 18 | int ms to response start and end, 0 when not known |
+
+Set Organizer field 3 to the new number. Nothing else refers to an item.
+
 **Services.** Root field 5 is a plain list of every service record. Use the one
 with the same host, port and TLS flag; otherwise write `{0: host, 1: port, 2:
 TLS, 3: 0, 4: 0, 5: null, 6: 0}` (the form of a service Burp has not resolved;
@@ -586,12 +607,14 @@ written back; one changed in Burp too since the import gets WebProbe's. Every
 export adds a record of the same form for the file it wrote (the last eight are
 kept), so an export onto an earlier output adds only what is new to it. Of the
 other tools the records keep a digest of each item: for a Repeater tab its
-target and request, without carriage returns; for an issue its type, name, host
-and path.
+target and request, without carriage returns; for an Organizer item its service
+and request likewise; for an issue its type, name, host and path.
 
 ### Not written (open)
 
-* Organizer items, WebSocket history.
+* WebSocket history, Intruder tabs.
+* Organizer collections (every item goes to the default one), changes to an item
+  the file holds, and items whose service is not known.
 * Changes to an issue the file holds (its severity, or that it is a false
   positive), the highlight marks of evidence, and an issue whose port and
   protocol WebProbe does not know.
@@ -601,7 +624,8 @@ and path.
   tab, tab groups and WebSocket tabs are left out.
 * Other changes to imported items than their note and highlight.
 * A project written from nothing: a base file is required.
-* Rows of the Scanner and crawler are written as Proxy history, and counted.
+* Rows of the Scanner and crawler are written as Proxy history, and counted. The
+  Scanner's make no site map entry.
 * Burp's display filter is not evaluated: every new item joins the filtered
   view.
 

@@ -23,14 +23,16 @@ use super::{
     first_line,
 };
 use crate::burp_origin::digest;
-use crate::project::ProjectRepeater;
+use crate::project::{ProjectOrganizerItem, ProjectRepeater};
 
 mod annotate;
 mod issue;
+mod organizer;
 mod repeater;
 mod site;
 
 pub(super) use issue::issue_key;
+pub(super) use organizer::organizer_key;
 pub(super) use repeater::tab_key;
 
 /// Schema versions whose layout Burp has been seen to accept. A version is
@@ -96,12 +98,13 @@ pub struct Content<'a> {
     pub crawl: &'a [HistEntry],
     pub repeaters: &'a [ProjectRepeater],
     pub issues: &'a [ScanIssue],
+    pub organizer: &'a [ProjectOrganizerItem],
 }
 
 impl Content<'_> {
     /// Whether there is anything the origin record keeps by digest.
     fn has_tools(&self) -> bool {
-        !(self.repeaters.is_empty() && self.issues.is_empty())
+        !(self.repeaters.is_empty() && self.issues.is_empty() && self.organizer.is_empty())
     }
 }
 
@@ -146,6 +149,7 @@ pub struct ExportReport {
     /// Exchanges added to the site map.
     pub site_map: u64,
     pub issues: u64,
+    pub organizer: u64,
     pub left_out: Vec<(String, u64)>,
     pub notes: Vec<String>,
     /// The origin to keep from now on: it remembers what the written file
@@ -184,6 +188,7 @@ impl ExportReport {
             (self.repeater_tabs, "Repeater tab(s)"),
             (self.site_map, "site map entry(ies)"),
             (self.issues, "issue(s)"),
+            (self.organizer, "Organizer item(s)"),
         ]
         .iter()
         .filter(|(n, _)| *n > 0)
@@ -272,6 +277,7 @@ pub fn pending_tools(
     };
     new_items(content.repeaters, &tools.repeater, tab_key).len()
         + new_items(content.issues, &tools.issues, key_of_issue).len()
+        + new_items(content.organizer, &tools.organizer, organizer_key).len()
 }
 
 /// What `base` holds of this project: the imported file's record, or that of
@@ -483,7 +489,11 @@ pub fn export_content(
         target.site(&context, &mut report)?
     };
     if let Some(site) = &mut site {
-        let new = written.iter().map(|(entry, _)| *entry);
+        // The Scanner's probes are no part of the site.
+        let new = written
+            .iter()
+            .map(|(entry, _)| *entry)
+            .filter(|entry| entry.source != HistSource::Scanner);
         let new = new.chain(content.crawl);
         target.site_entries(site, new, &mut context, &mut report)?;
     }
@@ -506,6 +516,9 @@ pub fn export_content(
                 ),
                 None => {}
             }
+            let items = new_items(content.organizer, &tools.organizer, organizer_key);
+            let new = target.organizer(&items, &mut context, &mut report)?;
+            tools.organizer.extend(new);
         }
         None if content.has_tools() => report.notes.push(
             "Only history is written: this project was imported by an earlier version, which did not record what else the file holds (import the file again)"
@@ -530,7 +543,7 @@ pub fn export_content(
     })?;
     report
         .notes
-        .push("Not written: Organizer items and WebSocket messages".to_string());
+        .push("Not written: WebSocket messages and Intruder tabs".to_string());
     let path = std::fs::canonicalize(out).unwrap_or_else(|_| out.to_path_buf());
     record.path = path.display().to_string();
     for (entry, number) in written {

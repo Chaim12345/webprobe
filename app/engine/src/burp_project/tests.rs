@@ -1550,7 +1550,7 @@ fn mutate(rng: &mut Rng, image: &[u8]) -> Vec<u8> {
 #[test]
 fn the_reader_survives_random_and_mutated_images() {
     let mut rng = Rng(0x5eed_b0b0);
-    let seeds = [sample(), base_image(), everything()];
+    let seeds = [sample(), base_image(), everything(), full_image()];
     for round in 0..4000 {
         let image = if round % 8 == 0 {
             let mut noise = Image::new().0;
@@ -1577,14 +1577,31 @@ fn the_reader_survives_random_and_mutated_images() {
 #[test]
 fn the_writer_survives_mutated_bases() {
     let mut rng = Rng(0x5eed_b0b1);
-    let good = base_image();
+    let good = full_image();
     let dir = Scratch::new("fuzz", &good);
     let (from, out) = (dir.file("base.burp"), dir.file("out.burp"));
-    let history: Vec<HistEntry> = (2..5).map(|id| row(id, "new.test", "/x")).collect();
+    // One of each kind, and a changed item of the base's own.
+    let (mut history, origin) = imported(&dir);
+    history[0].note = Some("changed".into());
+    history.extend((2..7).map(|id| row(id, "new.test", &format!("/x/{id}?q={id}"))));
+    let (tabs, issues) = (
+        [tab("t", "GET / HTTP/1.1\r\n\r\n", None)],
+        [issue("I", "/i", 0)],
+    );
+    let items = [organizer_item("GET /o HTTP/1.1\r\n\r\n")];
+    let content = Content {
+        history: &history,
+        repeaters: &tabs,
+        issues: &issues,
+        organizer: &items,
+        ..Default::default()
+    };
+    // The record is the good base's: its length stays when bytes change.
+    let origin = Some(&origin);
     for _ in 0..400 {
         let image = mutate(&mut rng, &good);
         std::fs::write(&from, &image).unwrap();
-        if export(&history, None, Some(&from), &out).is_ok() {
+        if export_content(&content, origin, Some(&from), &out).is_ok() {
             let _ = read(&out).map(into_project);
             std::fs::remove_file(&out).unwrap();
         }
@@ -1973,6 +1990,8 @@ fn new_history_joins_the_site_map() {
     post.method = "POST".into();
     post.req_raw = b"POST /shop/cart HTTP/1.1\r\nHost: shop.test\r\n\r\nid=7".into();
     post.title = "Cart".into();
+    let mut probe = row(9, "shop.test", "/probe");
+    probe.source = webprobe_support::hist::HistSource::Scanner;
     let mut silent = row(6, "shop.test", "/silent");
     silent.resp_raw = None;
     let history = [
@@ -1984,11 +2003,13 @@ fn new_history_joins_the_site_map() {
         silent,
         row(7, "shop.test", "/session;jsessionid=1"),
         row(8, "other.test", "/"),
+        probe,
     ];
     let report = export(&history, None, Some(&dir.file("base.burp")), &out).unwrap();
-    assert_eq!((report.items, report.site_map), (7, 4), "{report:?}");
+    assert_eq!((report.items, report.site_map), (8, 4), "{report:?}");
+    // The probe as history, the request without a response, the ';' path.
     let left: Vec<u64> = report.left_out.iter().map(|(_, n)| *n).collect();
-    assert_eq!(left, [1, 1], "{report:?}");
+    assert_eq!(left, [1, 1, 1], "{report:?}");
     let (sizes, flags) = checked_indexes(&out);
     // Two hosts, one folder, two paths, and those with a query and a body.
     assert_eq!(sizes, [2, 1, 2, 7]);
@@ -2224,4 +2245,135 @@ fn an_issue_is_on_the_dashboard() {
         assert_eq!(image[field_in(&image, issue, 6)], 4);
     }
     assert_eq!(read(&out).unwrap().issues.len(), 3);
+}
+
+// The Organizer.
+
+fn organizer_item(request: &str) -> ProjectOrganizerItem {
+    ProjectOrganizerItem {
+        id: 1,
+        timestamp: 1_798_000_000,
+        title: String::new(),
+        host: String::new(),
+        path: String::new(),
+        request: request.into(),
+        response: Some("HTTP/1.1 404 Not Found\r\n\r\nnone".into()),
+        comment: "look again".into(),
+        collection: 0,
+        status: "POSTPONED".into(),
+        highlight: Some(4),
+        service_host: "shop.test".into(),
+        service_port: 8443,
+        service_https: true,
+        tool: "Repeater".into(),
+    }
+}
+
+#[test]
+fn organizer_items_read_back_and_are_written_once() {
+    let dir = Scratch::new("organizer", &full_image());
+    let (history, origin) = imported(&dir);
+    let mut plain = organizer_item("POST /b HTTP/1.1\r\nHost: shop.test\r\n\r\n");
+    (plain.response, plain.comment, plain.highlight) = (Some(String::new()), String::new(), None);
+    plain.status = String::new();
+    plain.collection = 3;
+    let mut unknown = plain.clone();
+    unknown.service_host.clear();
+    let first = organizer_item("GET /a?x=1&y=2 HTTP/1.1\r\nHost: shop.test\r\n\r\n");
+    let items = [first, plain, unknown];
+    let run =
+        |items: &[ProjectOrganizerItem], origin: &ProjectBurpOrigin, base: &str, out: &str| {
+            let content = Content {
+                history: &history,
+                organizer: items,
+                ..Default::default()
+            };
+            let (base, out) = (dir.file(base), dir.file(out));
+            let report = export_content(&content, Some(origin), Some(&base), &out).unwrap();
+            (report, read(&out).unwrap())
+        };
+    let (report, burp) = run(&items, &origin, "base.burp", "one.burp");
+    assert_eq!((report.items, report.organizer), (0, 2), "{report:?}");
+    // The collection, and the item with no service.
+    assert_eq!(report.left_out.len(), 2, "{report:?}");
+    assert!(burp.report.skipped.is_empty(), "{:?}", burp.report);
+    let [one, two] = &burp.organizer[..] else {
+        panic!("{:?}", burp.organizer);
+    };
+    assert_eq!(&one.request[..], items[0].request.as_bytes());
+    assert_eq!(
+        one.response.as_deref(),
+        items[0].response.as_deref().map(str::as_bytes)
+    );
+    assert_eq!(
+        (one.path.as_str(), one.tool.as_str()),
+        ("/a?x=1&y=2", "Repeater")
+    );
+    assert_eq!(
+        (one.comment.as_deref(), one.highlight),
+        (Some("look again"), Some(4))
+    );
+    assert_eq!((one.status, one.time_ms), (3, 1_798_000_000_000));
+    assert_eq!((one.service.port, one.service.https), (8443, true));
+    assert_eq!(
+        (two.response.is_none(), two.comment.is_none()),
+        (true, true)
+    );
+    assert_eq!((two.status, two.highlight), (1, None));
+
+    let (again, burp) = run(&items, &report.origin, "one.burp", "two.burp");
+    assert_eq!((again.organizer, burp.organizer.len()), (0, 2));
+    // Imported from there, only a new one is new.
+    let (data, _) = into_project(burp);
+    let mut items = data.organizer.clone();
+    items.push(organizer_item("GET /c HTTP/1.1\r\n\r\n"));
+    let origin = data.burp_origin.unwrap();
+    let (report, burp) = run(&items, &origin, "two.burp", "three.burp");
+    assert_eq!((report.organizer, burp.organizer.len()), (1, 3));
+}
+
+/// What a session holds beside its history goes out with it.
+#[test]
+fn a_session_exports_its_tabs_issues_and_organizer() {
+    let dir = Scratch::new("session-tools", &full_image());
+    let (data, _) = into_project(read(&dir.file("base.burp")).unwrap());
+    let shared = crate::net::Shared::in_memory();
+    replace_session(&shared, &data);
+    let mut new = row(0, "shop.test", "/mine");
+    new.id = shared
+        .ids
+        .next_id
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    shared.push_history(new);
+    shared.issues.lock().push(issue("Found", "/mine", 0));
+    shared.organizer().lock().add_with_service(
+        "GET /mine",
+        "",
+        "GET /mine HTTP/1.1\r\nHost: shop.test\r\n\r\n",
+        "",
+        0,
+        "shop.test",
+        8443,
+        true,
+    );
+    let opened = ProjectData {
+        repeaters: vec![tab("kept", "GET /kept HTTP/1.1\r\n\r\n", None)],
+        burp_origin: data.burp_origin.clone(),
+        ..Default::default()
+    };
+    let out = dir.file("out.burp");
+    let report = export_opened(&shared, Some(&opened), None, &out).unwrap();
+    let written = [
+        report.items,
+        report.repeater_tabs,
+        report.site_map,
+        report.issues,
+        report.organizer,
+    ];
+    assert_eq!(written, [1; 5], "{report:?}");
+    // The session remembers the file: onto it, nothing is new.
+    assert_eq!(pending_count(&shared, Some(&out)), 0);
+    let onto = export_opened(&shared, Some(&opened), Some(&out), &dir.file("more.burp"));
+    let onto = onto.unwrap();
+    assert_eq!((onto.items, onto.repeater_tabs, onto.issues), (0, 0, 0));
 }

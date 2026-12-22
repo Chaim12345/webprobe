@@ -121,14 +121,17 @@ webprobe-headless proxy --burp-project base.burp --export-burp continued.burp --
   Repeater tabs, issues, Organizer items and target scope. The file is only
   read. With `--project NEW.wpdb` the session is also saved as a WebProbe
   project; an existing `--project` file is refused.
-* `--export-burp OUT` writes, when the run ends, a copy of the base with the
-  new Proxy history appended. `OUT` must not exist. `--burp-base BASE` names
-  the base for a session that was not imported from a `.burp`.
+* `--export-burp OUT` writes, when the run ends, a copy of the base with what
+  is new added: Proxy history and its site map entries, changed notes and
+  highlights of imported items, Repeater tabs, issues and Organizer items.
+  `OUT` must not exist. `--burp-base BASE` names the base for a session that
+  was not imported from a `.burp`, or an earlier `OUT`, which then gets only
+  what is new since.
 * `scan --burp-project FILE` instead audits the file's history items.
 * The same two steps are the tools `burp_project_import` (`path`, `into`:
   `new` or `current`) and `burp_project_export` (`out`, `base`).
 
-Only Proxy history is written back. Layout and limits:
+The report names what was left out and why. Layout and limits:
 `docs/specs/BURP-PROJECT-FORMAT.md`.
 
 ## Who may call what
