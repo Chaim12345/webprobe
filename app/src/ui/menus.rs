@@ -399,15 +399,34 @@ pub fn repeater_menu(app: &mut App, ui: &mut Ui) {
             crate::ui::repeater_send(app);
             ui.close();
         }
-        if ui
-            .button("Send to Repeater")
-            .on_hover_text("Open the request selected in Proxy history in a new tab")
-            .clicked()
-        {
-            crate::ui::send_history_to_repeater(app);
-            ui.close();
-        }
+        ui.separator();
+        repeater_request_entries(app, ui);
     });
+}
+
+/// Repeater > Action: what the request editor's context menu offers, on the
+/// selected tab.
+fn repeater_request_entries(app: &mut App, ui: &mut Ui) {
+    let (selection, has_response) = {
+        let reps = app.shared.repeaters.lock();
+        let tab = reps.get(app.repeater.sel.min(reps.len().saturating_sub(1)));
+        (
+            tab.and_then(|t| {
+                crate::repeater_ops::selected_text(&t.request, app.repeater.req_pane.sel)
+            }),
+            tab.is_some_and(|t| t.response.is_some()),
+        )
+    };
+    if let Some(action) = crate::repeater_ops::request_menu(
+        ui,
+        &mut app.rops,
+        selection.is_some(),
+        selection.as_deref(),
+        has_response,
+    ) {
+        let ctx = ui.ctx().clone();
+        crate::ui::run_repeater_action(app, &ctx, action);
+    }
 }
 
 pub fn help_menu(app: &mut App, ui: &mut Ui) {

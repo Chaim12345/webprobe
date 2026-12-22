@@ -453,10 +453,51 @@ pub struct Originals {
     pub timing: Option<webprobe_support::hist::Timing>,
 }
 
+/// How many messages offered by "Request in browser" stay answerable.
+const BROWSER_REQUESTS_KEPT: usize = 20;
+
+/// Messages a tool offered to the browser that are in neither the history
+/// nor the Organizer (a Repeater tab's request), oldest first.
+#[derive(Default)]
+pub struct BrowserRequests {
+    last_id: u64,
+    kept: Vec<(u64, HistEntry)>,
+}
+
+crate::net::tool_slot!(
+    /// [`BrowserRequests`] as a tool-state slot of `Shared`.
+    pub BrowserRequestsSlot(webprobe_support::sync::Mutex<BrowserRequests>)
+);
+
+/// Keep `entry` for the browser; the returned id is the `<id>` of
+/// `/repeat/tool/<id>`.
+pub fn offer_browser_request(shared: &Shared, entry: HistEntry) -> u64 {
+    let slot: BrowserRequestsSlot = shared.tool_state.get_or_insert();
+    let mut requests = slot.lock();
+    requests.last_id += 1;
+    let id = requests.last_id;
+    if requests.kept.len() >= BROWSER_REQUESTS_KEPT {
+        requests.kept.remove(0);
+    }
+    requests.kept.push((id, entry));
+    id
+}
+
+fn offered_browser_entry(shared: &Shared, id: u64) -> Option<HistEntry> {
+    let slot: BrowserRequestsSlot = shared.tool_state.get_or_insert();
+    let requests = slot.lock();
+    requests
+        .kept
+        .iter()
+        .find(|(i, _)| *i == id)
+        .map(|(_, e)| e.clone())
+}
+
 /// `/show/<id>`: the stored response verbatim. `/repeat/<id>`: make the
 /// browser issue the stored request (a redirect for GET, an auto-submitting
-/// form otherwise). `<id>` is a Proxy history id, or `organizer/<id>` for
-/// an Organizer item (#933).
+/// form otherwise). `<id>` is a Proxy history id, `organizer/<id>` for
+/// an Organizer item (#933), or `tool/<id>` for a message given to
+/// [`offer_browser_request`].
 pub fn browser_item_response(shared: &Shared, path: &str) -> Option<Vec<u8>> {
     let p = path.split('?').next().unwrap_or(path);
     let (kind, id) = if let Some(n) = p.strip_prefix("/show/") {
@@ -465,9 +506,12 @@ pub fn browser_item_response(shared: &Shared, path: &str) -> Option<Vec<u8>> {
         let n = p.strip_prefix("/repeat/")?;
         ("repeat", n)
     };
-    let e = match id.strip_prefix("organizer/") {
-        Some(id) => organizer_browser_entry(shared, id.trim_end_matches('/').parse().ok()?)?,
-        None => shared.history.get(id.trim_end_matches('/').parse().ok()?)?,
+    let e = if let Some(id) = id.strip_prefix("organizer/") {
+        organizer_browser_entry(shared, id.trim_end_matches('/').parse().ok()?)?
+    } else if let Some(id) = id.strip_prefix("tool/") {
+        offered_browser_entry(shared, id.trim_end_matches('/').parse().ok()?)?
+    } else {
+        shared.history.get(id.trim_end_matches('/').parse().ok()?)?
     };
     if kind == "show" {
         let resp = e.resp_raw.clone()?;
