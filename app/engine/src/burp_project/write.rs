@@ -1,5 +1,6 @@
-//! Exporting to Burp: copy a project Burp wrote and append WebProbe's new
-//! Proxy history items to the copy. The layout is the "Writing" section of
+//! Exporting to Burp: copy a project Burp wrote and add to the copy what
+//! WebProbe has and it has not: Proxy history here, the other tools in the
+//! modules below. The layout is the "Writing" section of
 //! `docs/specs/BURP-PROJECT-FORMAT.md`; change the two together.
 //!
 //! The base file is only read. The copy is built under a temporary name and
@@ -16,7 +17,9 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use webprobe_support::hist::{HistEntry, HistSource};
 
-use super::{HEADER_LEN, MAGIC, MAX_FORWARDS, ProjectBurpOrigin};
+use super::{BurpMark, BurpTools, HEADER_LEN, MAGIC, MAX_FORWARDS, ProjectBurpOrigin};
+
+mod annotate;
 
 /// Schema versions whose layout Burp has been seen to accept. A version is
 /// added only after a written file of that version has been opened in Burp.
@@ -68,6 +71,16 @@ const GROWTH_STEP: u64 = 128 << 20;
 const MAX_PAGE: u64 = 1 << 16;
 /// A registry of more services than this is damage.
 const MAX_SERVICES: u64 = 1 << 20;
+/// Characters in one chunk of a comment.
+const NOTE_CHUNK: usize = 100;
+/// The header's address of the record that holds the comment chunk pool.
+const POOL_HOLDER: u64 = 40;
+
+/// What a session has that Burp has a place for.
+#[derive(Clone, Copy, Default)]
+pub struct Content<'a> {
+    pub history: &'a [HistEntry],
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum BurpExportError {
@@ -104,8 +117,14 @@ pub struct ExportReport {
     /// Burp's numbers of the first and last appended item; 0 with none.
     pub first_number: u32,
     pub last_number: u32,
+    /// Items of the base whose note or highlight was changed.
+    pub annotated: u64,
     pub left_out: Vec<(String, u64)>,
     pub notes: Vec<String>,
+    /// The origin to keep from now on: it remembers what the written file
+    /// holds, so that an export onto it adds only what is new.
+    #[serde(skip)]
+    pub origin: ProjectBurpOrigin,
 }
 
 impl ExportReport {
@@ -127,6 +146,14 @@ impl ExportReport {
                 "Numbered {} to {} in Burp",
                 self.first_number, self.last_number
             ));
+        }
+        let also: Vec<String> = [(self.annotated, "changed note(s) or highlight(s)")]
+            .iter()
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, what)| format!("{n} {what}"))
+            .collect();
+        if !also.is_empty() {
+            out.push(format!("Also written: {}", also.join(", ")));
         }
         out.extend(self.notes.iter().cloned());
         out.extend(
@@ -156,8 +183,10 @@ pub fn pending<'a>(
     origin: Option<&ProjectBurpOrigin>,
     base: Option<&Path>,
 ) -> Vec<&'a HistEntry> {
-    let from_origin =
-        origin.filter(|o| is_origin_file(o, base.unwrap_or_else(|| Path::new(&o.path))));
+    let from_origin = origin.and_then(|o| match base {
+        Some(base) => record_of(o, base),
+        None => is_origin_file(o, Path::new(&o.path)).then_some(o),
+    });
     let mut items: Vec<&HistEntry> = history
         .iter()
         .filter(|e| from_origin.is_none_or(|o| !is_imported(o, e)))
@@ -166,15 +195,28 @@ pub fn pending<'a>(
     items
 }
 
+/// What `base` holds of this project: the imported file's record, or that of
+/// a file an earlier export wrote. One with the same path is preferred, as two
+/// files can agree in length and next-free address.
+fn record_of<'a>(origin: &'a ProjectBurpOrigin, base: &Path) -> Option<&'a ProjectBurpOrigin> {
+    let records = || origin.copies.iter().rev().chain(std::iter::once(origin));
+    records()
+        .find(|o| same_path(o, base) && is_origin_file(o, base))
+        .or_else(|| records().find(|o| is_origin_file(o, base)))
+}
+
+fn same_path(origin: &ProjectBurpOrigin, base: &Path) -> bool {
+    let canonical = |p: &Path| std::fs::canonicalize(p).ok();
+    let imported = Path::new(&origin.path);
+    base == imported || (canonical(base).is_some() && canonical(base) == canonical(imported))
+}
+
 /// The imported file itself, or a copy of it: same path, or same length and
 /// next-free address. A Burp project only grows, so a smaller next-free
 /// address at the same path is another project saved over it: treating that
 /// one as the origin would leave the imported rows out of the export.
 fn is_origin_file(origin: &ProjectBurpOrigin, base: &Path) -> bool {
-    let canonical = |p: &Path| std::fs::canonicalize(p).ok();
-    let imported = Path::new(&origin.path);
-    let same_path =
-        base == imported || (canonical(base).is_some() && canonical(base) == canonical(imported));
+    let same_path = same_path(origin, base);
     header_of(base).map_or(same_path, |h| {
         (h.length == origin.length && h.next_free == origin.next_free)
             || (same_path && h.next_free >= origin.next_free)
@@ -228,19 +270,29 @@ impl Drop for Temporary {
     }
 }
 
-/// Copy `base` (or the file the project was imported from) to `out` and
-/// append the history items `base` does not hold. `base` is never written and
-/// `out` must not exist.
+/// [`export_content`] for the history alone.
 pub fn export(
     history: &[HistEntry],
     origin: Option<&ProjectBurpOrigin>,
     base: Option<&Path>,
     out: &Path,
 ) -> Result<ExportReport, BurpExportError> {
+    export_content(&Content { history }, origin, base, out)
+}
+
+/// Copy `base` (or the file the project was imported from) to `out` and add
+/// what `base` does not hold. `base` is never written and `out` must not
+/// exist.
+pub fn export_content(
+    content: &Content<'_>,
+    origin: Option<&ProjectBurpOrigin>,
+    base: Option<&Path>,
+    out: &Path,
+) -> Result<ExportReport, BurpExportError> {
     let base_path = match (base, origin) {
         (Some(base), _) => base.to_path_buf(),
-        (None, Some(origin)) => PathBuf::from(&origin.path),
-        (None, None) => return Err(BurpExportError::NoBase),
+        (None, Some(origin)) if !origin.path.is_empty() => PathBuf::from(&origin.path),
+        (None, _) => return Err(BurpExportError::NoBase),
     };
     let exists = || BurpExportError::OutExists {
         path: out.to_path_buf(),
@@ -271,14 +323,17 @@ pub fn export(
         out: out.display().to_string(),
         ..Default::default()
     };
-    match origin {
-        Some(o) if !is_origin_file(o, &base_path) => {
+    let held = origin.and_then(|o| record_of(o, &base_path));
+    match held.or(origin) {
+        Some(o) if held.is_none() && !o.path.is_empty() => {
             report.notes.push(
                 "The base is not the imported file, or was replaced since: every history item was appended"
                     .to_string(),
             );
         }
-        Some(o) if header.length != o.length || header.next_free != o.next_free => {
+        Some(o)
+            if held.is_some() && (header.length != o.length || header.next_free != o.next_free) =>
+        {
             report.notes.push(
                 "The base file changed since the import (Burp may have added items): new items are numbered after the last one in it"
                     .to_string(),
@@ -286,7 +341,7 @@ pub fn export(
         }
         _ => {}
     }
-    let items = pending(history, origin, Some(&base_path));
+    let items = pending(content.history, origin, Some(&base_path));
 
     let io = |source| BurpExportError::Io {
         path: out.to_path_buf(),
@@ -329,10 +384,17 @@ pub fn export(
         length,
         next_free: header.next_free,
     };
-    target.append(&items, &mut report)?;
+    let mut context = target.context()?;
+    let written = target.append(&items, &mut context, &mut report)?;
+    if let Some(held) = held {
+        target.annotate(content.history, held, &context, &mut report)?;
+    }
     target.put(56, &target.next_free.to_be_bytes())?;
     report.bytes_added = target.next_free - header.next_free;
     target.file.sync_all().map_err(io)?;
+    let mut record = held.cloned().unwrap_or_default();
+    record.copies = Vec::new();
+    (record.length, record.next_free) = (target.length, target.next_free);
     drop(target);
 
     place(&temporary.0, out).map_err(|e| {
@@ -343,9 +405,28 @@ pub fn export(
         }
     })?;
     report.notes.push(
-        "Only Proxy history is written: Repeater tabs, issues, the site map, Organizer items, WebSocket messages and changes to imported items are not"
+        "Not written: Repeater tabs, issues, the site map, Organizer items and WebSocket messages"
             .to_string(),
     );
+    let path = std::fs::canonicalize(out).unwrap_or_else(|_| out.to_path_buf());
+    record.path = path.display().to_string();
+    for (entry, number) in written {
+        record.add_row(entry.id, Some(number));
+        record.last_number = record.last_number.max(number);
+        record.newest_time = record.newest_time.max(entry.ts);
+    }
+    record.marks = content
+        .history
+        .iter()
+        .filter(|e| is_imported(&record, e))
+        .map(BurpMark::of)
+        .filter(|m| !m.is_plain())
+        .collect();
+    if held.is_none() {
+        record.tools = Some(BurpTools::default());
+    }
+    report.origin = origin.cloned().unwrap_or_default();
+    report.origin.add_copy(record);
     Ok(report)
 }
 
@@ -391,13 +472,17 @@ struct Target<'a> {
     next_free: u64,
 }
 
-/// What an append needs from the file besides the lists.
+/// What the writers need from the file besides the lists.
 struct Context {
+    /// The project record.
+    root: Fields,
     services: HashMap<(String, u16, bool), u64>,
     service_list: u64,
-    /// The first history record's port and empty-text pointer.
+    /// The first history record's port.
     port: Option<i32>,
-    empty_text: Option<u64>,
+    /// The project's pool of unused comment chunks, which every comment
+    /// record names.
+    pool: u64,
 }
 
 impl Target<'_> {
@@ -464,33 +549,47 @@ impl Target<'_> {
         Ok(u64::from_be_bytes(std::array::from_fn(|i| b[i])))
     }
 
-    fn record(&mut self, mut at: u64) -> Result<Fields, BurpExportError> {
+    /// Where the record at `at` is now, after its forward pointers.
+    fn resolve(&mut self, mut at: u64) -> Result<u64, BurpExportError> {
         for _ in 0..=MAX_FORWARDS {
             if at == 0 {
                 break;
             }
             self.live(at, 4)?;
-            let head = self.get(at, 1)?[0];
-            if head & 1 == 0 {
-                let count = self.u8(at + 3)?;
-                let first = 4 + 3 * u64::from(count);
-                self.live(at, first)?;
-                let table = self.get(at + 4, 3 * usize::from(count))?;
-                let mut fields = Fields::new();
-                for [id, high, low] in table.as_chunks::<3>().0 {
-                    let offset = u64::from(u16::from_be_bytes([*high, *low]));
-                    if offset < first {
-                        return Err(self.damaged("a record cannot be read"));
-                    }
-                    self.live(at, offset + 1)?;
-                    // The first of two fields with one id, as the reader takes.
-                    fields.entry(*id).or_insert(at + offset);
-                }
-                return Ok(fields);
+            if self.u8(at)? & 1 == 0 {
+                return Ok(at);
             }
             at = self.u64(at + 1)?;
         }
         Err(self.damaged("a record cannot be read"))
+    }
+
+    /// The fields of the record at `at`, in the order of its table.
+    fn table(&mut self, at: u64) -> Result<Vec<(u8, u64)>, BurpExportError> {
+        let at = self.resolve(at)?;
+        let count = self.u8(at + 3)?;
+        let first = 4 + 3 * u64::from(count);
+        self.live(at, first)?;
+        let table = self.get(at + 4, 3 * usize::from(count))?;
+        let mut fields = Vec::with_capacity(usize::from(count));
+        for [id, high, low] in table.as_chunks::<3>().0 {
+            let offset = u64::from(u16::from_be_bytes([*high, *low]));
+            if offset < first {
+                return Err(self.damaged("a record cannot be read"));
+            }
+            self.live(at, offset + 1)?;
+            fields.push((*id, at + offset));
+        }
+        Ok(fields)
+    }
+
+    fn record(&mut self, at: u64) -> Result<Fields, BurpExportError> {
+        let mut fields = Fields::new();
+        for (id, value) in self.table(at)? {
+            // The first of two fields with one id, as the reader takes.
+            fields.entry(id).or_insert(value);
+        }
+        Ok(fields)
     }
 
     fn field(&self, record: &Fields, id: u8) -> Result<u64, BurpExportError> {
@@ -674,6 +773,64 @@ impl Target<'_> {
         Ok(ptr(text))
     }
 
+    /// A plain list of `items`, in an array with room for `capacity`.
+    fn new_list(&mut self, items: &[u64], capacity: u64) -> Result<u64, BurpExportError> {
+        let array = self.new_pointers(items, capacity.max(items.len() as u64))?;
+        self.new_record(0, &[(0, int(items.len() as i32)), (1, ptr(array))])
+    }
+
+    /// A comment record: the chunks of `text`, none for an empty one, and the
+    /// pool Burp takes further chunks from.
+    fn new_notes(&mut self, text: &str, pool: u64) -> Result<Vec<u8>, BurpExportError> {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let mut next = 0;
+        for part in units.chunks(NOTE_CHUNK).rev() {
+            let mut data: Vec<u8> = part.iter().flat_map(|u| u.to_be_bytes()).collect();
+            data.resize(2 * NOTE_CHUNK, 0);
+            let chars = self.new_array(NOTE_CHUNK, &data)?;
+            next = self.new_record(
+                0,
+                &[(1, ptr(chars)), (2, int(part.len() as i32)), (3, ptr(next))],
+            )?;
+        }
+        Ok(ptr(self.new_record(0, &[(1, ptr(pool)), (2, ptr(next))])?))
+    }
+
+    /// The project's comment chunk pool, made when it has none as Burp does.
+    fn pool(&mut self) -> Result<u64, BurpExportError> {
+        let holder = self.u64(POOL_HOLDER)?;
+        if holder != 0 {
+            let holder = self.record(holder)?;
+            return match self.pointer(&holder, 0)? {
+                0 => Err(self.damaged("its comment pool is missing")),
+                pool => Ok(pool),
+            };
+        }
+        let pages = self.new_list(&[], 10)?;
+        let chunks = self.new_record(
+            0,
+            &[(0, int(0)), (1, int(10)), (2, ptr(pages)), (3, int(0))],
+        )?;
+        let pool = self.new_record(0, &[(1, ptr(chunks))])?;
+        let holder = self.new_record(0, &[(0, ptr(pool))])?;
+        self.put(POOL_HOLDER, &ptr(holder))?;
+        Ok(pool)
+    }
+
+    fn context(&mut self) -> Result<Context, BurpExportError> {
+        let root = self.u64(64)?;
+        let root = self.record(root)?;
+        let mut context = Context {
+            services: HashMap::new(),
+            service_list: self.pointer(&root, 5)?,
+            port: None,
+            pool: self.pool()?,
+            root,
+        };
+        self.services(&mut context)?;
+        Ok(context)
+    }
+
     fn plain_append(&mut self, at: u64, item: u64) -> Result<(), BurpExportError> {
         let list = self.record(at)?;
         let size_at = self.field(&list, 0)?;
@@ -734,39 +891,33 @@ impl Target<'_> {
         self.put_size(size_at, size + 1)
     }
 
-    fn append(
+    /// Append history items; those written, with their numbers.
+    fn append<'e>(
         &mut self,
-        items: &[&HistEntry],
+        items: &[&'e HistEntry],
+        context: &mut Context,
         report: &mut ExportReport,
-    ) -> Result<(), BurpExportError> {
-        let root_at = self.u64(64)?;
-        let root = self.record(root_at)?;
-        let proxy = self.child(&root, 1)?;
+    ) -> Result<Vec<(&'e HistEntry, u32)>, BurpExportError> {
+        let proxy = self.child(&context.root, 1)?;
         let history = self.pointer(&proxy, 0)?;
         let view = self.pointer(&proxy, 1)?;
         let counter_at = self.field(&proxy, 4)?;
         let mut number = self.i32(counter_at)?.max(0);
         let size = self.paged_size(history)?;
-        let mut context = Context {
-            services: HashMap::new(),
-            service_list: self.pointer(&root, 5)?,
-            port: None,
-            empty_text: None,
-        };
         if size > 0 {
             let at = self.paged_item(history, size - 1)?;
             let last = self.record(at)?;
             let last_number = self.field(&last, 0)?;
             number = number.max(self.i32(last_number)?);
-            self.learn(history, &mut context)?;
+            self.learn(history, context)?;
         } else {
             report.notes.push(
                 "The base has no Proxy history to compare with: the written records are less certain"
                     .to_string(),
             );
         }
-        self.services(&mut context)?;
 
+        let mut written = Vec::new();
         for entry in items {
             if entry.host.is_empty() || entry.req_raw.is_empty() {
                 report.leave_out("history item with no host or no request");
@@ -789,7 +940,7 @@ impl Target<'_> {
             number = number
                 .checked_add(1)
                 .ok_or_else(|| self.damaged("the item number is at its limit"))?;
-            let item = self.item(entry, number, &mut context, report)?;
+            let item = self.item(entry, number, context, report)?;
             // The history, then the filtered view the history table shows.
             self.paged_append(history, item)?;
             if view != history {
@@ -801,8 +952,9 @@ impl Target<'_> {
             }
             report.last_number = number.cast_unsigned();
             report.items += 1;
+            written.push((*entry, number.cast_unsigned()));
         }
-        Ok(())
+        Ok(written)
     }
 
     /// Take from the first history record what only an existing one can
@@ -817,27 +969,7 @@ impl Target<'_> {
         }
         let port = self.field(&first, 14)?;
         context.port = Some(self.i32(port)?);
-        let notes = self.pointer(&first, 27)?;
-        if notes != 0 {
-            let notes = self.record(notes)?;
-            let text = self.pointer(&notes, 1)?;
-            // Items share this text, so one that holds a comment would give
-            // the comment to every new item.
-            if text != 0 && self.is_empty_text(text)? {
-                context.empty_text = Some(text);
-            }
-        }
         Ok(())
-    }
-
-    /// Whether the text a notes record points at holds nothing.
-    fn is_empty_text(&mut self, at: u64) -> Result<bool, BurpExportError> {
-        let text = self.record(at)?;
-        if !text.contains_key(&1) {
-            return Ok(false);
-        }
-        let chunks = self.pointer(&text, 1)?;
-        Ok(chunks == 0 || self.paged_size(chunks)? == 0)
     }
 
     /// The project's registry of services.
@@ -1026,10 +1158,7 @@ impl Target<'_> {
                 values.insert(COMMENT, self.new_text(note)?);
             }
             None => {
-                if let Some(empty) = context.empty_text {
-                    let notes = self.new_record(0, &[(1, ptr(empty)), (2, ptr(0))])?;
-                    values.insert(27, ptr(notes));
-                }
+                values.insert(27, self.new_notes("", context.pool)?);
             }
         }
         let fields: Vec<(u8, Vec<u8>)> = layout
@@ -1147,4 +1276,37 @@ fn int(value: i32) -> Vec<u8> {
 
 fn long(value: i64) -> Vec<u8> {
     value.to_be_bytes().to_vec()
+}
+
+/// A [`Target`] over the file itself, for the tests of single records.
+#[cfg(test)]
+pub(super) struct TestTarget(Target<'static>);
+
+#[cfg(test)]
+pub(super) fn tests_target(path: &Path) -> TestTarget {
+    let header = header_of(path).unwrap();
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    TestTarget(Target {
+        file,
+        path: Path::new("test.burp"),
+        base: Path::new("test.burp"),
+        length: header.length,
+        next_free: header.next_free,
+    })
+}
+
+#[cfg(test)]
+impl TestTarget {
+    pub(super) fn grow_record_for_tests(
+        &mut self,
+        at: u64,
+        added: &[(u8, Vec<u8>)],
+    ) -> Result<u64, BurpExportError> {
+        self.0.grow_record(at, added)?;
+        self.0.resolve(at)
+    }
 }

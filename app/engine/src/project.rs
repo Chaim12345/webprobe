@@ -236,7 +236,10 @@ const MIN_PROJECT_VERSION: u32 = 1;
 /// older build drops them on save, and each goes back to its default.
 /// Floor 17: the Burp file a project was imported from. An older build drops
 /// it on save, and an export to Burp then appends the imported rows again.
-pub const PROJECT_VERSION_FLOOR: u32 = 17;
+/// Floor 18: what that file holds beside history rows, and the files exports
+/// wrote. An older build drops them on save, and an export then repeats items
+/// or leaves changes out.
+pub const PROJECT_VERSION_FLOOR: u32 = 18;
 
 fn is_zero_floor(value: &u32) -> bool {
     *value == 0
@@ -5522,6 +5525,8 @@ mod tests {
                 last_number: 9,
                 newest_time: 1_797_936_926,
                 imported: vec![(1, 9)],
+                numbers: vec![(1, 9, 1)],
+                ..Default::default()
             }),
         }
     }

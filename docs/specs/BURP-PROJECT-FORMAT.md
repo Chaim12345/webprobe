@@ -2,9 +2,9 @@
 
 What WebProbe's importer (`app/engine/src/burp_project.rs`) relies on. It was
 worked out from a decompile of Burp Suite Professional 2026.7.1 and checked
-against one 512 KiB project written by 2026.11.3 (schema 231) holding nine
-proxied exchanges, one Repeater tab, one Organizer item, one scope entry and
-a site map. **C** marks a fact confirmed on that file; **I** marks one inferred
+against two projects written by 2026.11.3 (schema 231): one of 512 KiB holding
+nine proxied exchanges, one Repeater tab, one Organizer item, one scope entry
+and a site map, and one of 4 MiB with data in every tool. **C** marks a fact confirmed on that file; **I** marks one inferred
 from code alone. Recovered class names are themselves inferred names.
 
 ## 1. Container
@@ -22,7 +22,7 @@ appended: there is no free list, so deleted or moved data stays in the file.
 | 12 | u16 | schema version (second copy) | C |
 | 14 | u16 | schema version | C |
 | 16 | i32 | random project id | C |
-| 40 | u64 | address of a container root object (not used by the importer) | C |
+| 40 | u64 | address of a record whose field 0 is the comment chunk pool (see "Notes") | C |
 | 48 | u64 | segment size; `i64::MAX` means one file | C |
 | 56 | u64 | next free address | C |
 | 64 | u64 | address of the project root record | C |
@@ -40,14 +40,23 @@ at most 128 MiB (C for the first steps).
 
 ### Record
 
-`[flags u8][variant u8][type u8][count u8][count x (field id u8, offset u16)][values]`
+`[flags u8][variant u8][version u8][count u8][count x (field id u8, offset u16)][values]`
 where `offset` is from the start of the record (C).
 
 * `flags & 1`: the record moved; a u64 at offset 1 gives the new address (I).
+  Burp follows **one** such pointer when it opens a record, not a chain: when a
+  moved record moves again, the address at its first place is replaced. It
+  moves a record when it must write a field the record does not have.
 * `variant` selects the subclass of a polymorphic type (C for site-map nodes
   and Repeater tabs).
-* `type` is not unique across classes. A record's class comes from the field
-  that points at it, so readers walk from the root by schema.
+* `version` is the version of the record's class: 0 for most, 7 for the project
+  root, 4 for an Organizer item, 2 for the Repeater, a Repeater tab and the site
+  map, 1 for the Organizer (C). Burp upgrades a record with a lower version than
+  its own class and refuses one with a higher (I).
+* A record does not name its class. That comes from the field that points at
+  it, so readers walk from the root by schema.
+* A record has 1 to 79 fields. A field a record lacks reads as its default
+  (zero, null, or -1 for a few), so records from older versions stay valid (I).
 * A record may hold fields of its base class and fields its writer added after
   the reader's version. Look fields up by id; ignore the rest.
 
@@ -63,7 +72,8 @@ where `offset` is from the start of the record (C).
 
 ### Array
 
-`[i32 total][i32 count][data]`, `total >= 8 + data length`. A byte array holds
+`[i32 total][i32 count][data]`, `total = 8 + data length`, or 9 for no data. Burp
+calls the project corrupt when the total is anything else (I). A byte array holds
 `count` bytes; a character array holds `count` UTF-16BE units; a pointer array
 holds `count` u64 addresses (C).
 
@@ -73,12 +83,13 @@ holds `count` u64 addresses (C).
 * **Editable string** (names, methods, comments): record `{0: int length in
   chars, 1: int hash, 2: int chunk size, 3: plain list of char arrays}`; the
   text is the concatenation cut to the length (C).
-* **Notes** (the newer comment form): record `{1: {1: paged list of chunk}, 2:
-  chunk}`, chunk `{1: char array, 2: int length, 3: next chunk}`. A comment is
-  the chunk at field 2, in a character array longer than the text (100 for 19
-  characters); field 1 points at one empty text that all records share, with or
-  without a comment (C, on a project with three commented items). That longer
-  comments continue at field 3, and that text can lie in field 1, is I.
+* **Notes** (the newer comment form): record `{1: pool, 2: chunk}`, chunk
+  `{1: char array, 2: int length, 3: next chunk}`. A comment is the chunk at
+  field 2, in an array of 100 characters whatever its length (C); a longer one
+  continues at field 3 (I). Field 1 is the same record in every comment, the one
+  the header names at 40 (C): `{1: paged list of chunk}`, the chunks of deleted
+  comments, each emptied, which Burp uses again (I). Nothing in it is part of a
+  comment.
 
 ### Lists
 
@@ -96,6 +107,30 @@ The set is `{0: f32 load factor, 1: int threshold, 2: int size, 3: paged list of
 buckets, 4: short}`. A bucket is `{0: int count, 1: array}` whose data is
 `count` entries of 24 bytes: `{i64 hash, u64 key, u64 value}` (C). In a set the
 key is the element and the third word is a flag.
+
+Field 1 is the size at which Burp doubles the number of buckets: load factor
+times buckets, 24 of 32 in a new map. Bucket slots lie in pages of 16 times the
+first bucket count (512). An entry's hash word is the signed 32-bit hash code
+`h` of its key, spread: `h ^= (h >>> 20) ^ (h >>> 12)`, then `h ^ (h >>> 7) ^
+(h >>> 4)`; its bucket is that value `& (buckets - 1)` (C on every index of the
+4 MiB project). A map with numbers as keys, such as an issue's texts, uses the
+number as the hash code (C). Field 4 is the version of the hash functions, 3 in
+2026.11.3 (C); when it is not Burp's own, Burp hashes every key again on opening
+the map (I). Maps with numbers as keys have no field 4.
+
+Hash codes, in 32-bit arithmetic with 31-hash meaning `h = 31 * h + unit` (all
+C):
+
+| Key | Hash code |
+|---|---|
+| string | 31-hash of its UTF-16 units from 0 |
+| service | `((267 + host) * 89 + port) * 89 + (1 if TLS)` |
+| URL | `(267 + service) * 89 + path`, the path's 31-hash over its bytes as signed values with A to Z in lower case |
+| site-map node, variants 1 to 3 | that of its URL |
+| site-map node, variant 4 | `((url * 89) * 31 + field 35) * 31 + field 36` |
+
+A URL also compares its path without regard to case. Burp first cuts session
+identifiers such as `;jsessionid=` out of the path (I).
 
 ### Confirmed by Burp
 
@@ -334,9 +369,12 @@ Collections (Zyy field 1, Zyg) are not imported; items land in the Inbox.
 
 ## Writing
 
-`scripts/burp-append-check.py` and `app/engine/src/burp_project/write.rs`
-write this layout; change all three together. Burp has accepted the output of both for plain HTTP/1 items (see "Confirmed
-by Burp"); the rest of this section is inferred.
+`scripts/burp-append-check.py` (history), `scripts/burp-tools-check.py` (the
+rest) and `app/engine/src/burp_project/write.rs` with its modules write this
+layout; change them together. Burp has accepted plain HTTP/1 history items from
+the first script and from the Rust writer (see "Confirmed by Burp"). Everything
+else in this section is worked out from the 4 MiB project and the code, and has
+not been opened in Burp yet.
 
 **What may be written.** A copy of a project Burp wrote, never the original,
 with a schema version on the writer's checked list (231), one segment, and a
@@ -373,9 +411,18 @@ for the request. Field 8 and the status describe the sent response.
 **MIME codes** (field 7): 0 none, 1 unrecognised, 256 HTML, 257 text, 258 CSS,
 259 script, 260 JSON, 262 XML, 515 PNG.
 
-**No comment.** Field 27 points at `{1: the shared empty text, 2: null}`, with
-the text taken from the first item's notes record. Check that it is empty: a
-text with a comment in it would show on every new item. Leave 27 null then.
+**No comment.** Field 27 points at `{1: the pool, 2: null}`, with the pool from
+header 40. When header 40 is 0, write an empty pool and its holder and put the
+holder's address there, as Burp does.
+
+**A changed comment or highlight** of an item in the file. The highlight is one
+byte at field 13: write it in place. For the comment write new chunks and a new
+notes record (field 2 null for no comment) and put its address in field 27,
+which is a fixed-width slot; when the record also has field 12, set that to
+null, because Burp reads it when 27 is null. The old chunks stay behind unused.
+Only when the record lacks field 13 or 27 is it written again with them, same
+variant and version, and the nine bytes at its first place become the forward
+pointer. The item keeps its place in both lists, and nothing else changes.
 
 **Unknown values.** 28, 29 and 30 are -1 when not measured. A record without a
 response has status, length and MIME 0 and field 18 null. An HTTP/2 message
@@ -406,14 +453,21 @@ size.
 Not needed for history rows: the site map (the new items will not appear in it),
 any index by item number, or any checksum.
 
+### Knowing what a file holds
+
+A WebProbe project remembers the file it was imported from: which history rows
+came from it, with Burp's number, note and highlight of each. A row whose note
+or highlight differs from that was changed in WebProbe, and only such rows are
+written back; one changed in Burp too since the import gets WebProbe's. Every
+export adds a record of the same form for the file it wrote (the last eight are
+kept), so an export onto an earlier output adds only what is new to it.
+
 ### Not written (open)
 
 * Repeater tabs, issues, site-map nodes, Organizer items, WebSocket history.
-* Changes to imported items (a note added in WebProbe to an imported row).
+* Other changes to imported items than their note and highlight.
 * A project written from nothing: a base file is required.
 * Rows of the Scanner and crawler are written as Proxy history, and counted.
-* Appending twice to an earlier export: the imported ranges are those of the
-  base, so exporting onto a previous output repeats the items it already got.
 * Burp's display filter is not evaluated: every new item joins the filtered
   view.
 
