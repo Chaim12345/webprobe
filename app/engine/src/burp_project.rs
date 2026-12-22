@@ -1142,9 +1142,6 @@ impl<'a> Reader<'a> {
             let children = self.items(&node, 3);
             let leaf = children.is_empty();
             queue.extend(children.into_iter().filter(|c| seen.insert(*c)));
-            if node.variant == 2 {
-                self.out.report.skip("content discovery node");
-            }
             if node.variant != 3 && node.variant != 4 {
                 continue;
             }
@@ -2183,6 +2180,7 @@ pub fn pending_count(shared: &Shared, base: Option<&Path>) -> usize {
 /// What an export takes from the session.
 struct Held {
     history: Vec<HistEntry>,
+    crawl: Vec<HistEntry>,
     repeaters: Vec<ProjectRepeater>,
 }
 
@@ -2190,6 +2188,7 @@ impl Held {
     fn of(shared: &Shared) -> Self {
         Held {
             history: shared.history.snapshot(),
+            crawl: shared.crawl.items.snapshot(),
             repeaters: shared.repeaters.lock().iter().map(saved_tab).collect(),
         }
     }
@@ -2197,6 +2196,7 @@ impl Held {
     fn content(&self) -> Content<'_> {
         Content {
             history: &self.history,
+            crawl: &self.crawl,
             repeaters: &self.repeaters,
         }
     }

@@ -1872,3 +1872,223 @@ fn an_older_origin_does_not_repeat_the_files_tabs() {
     );
     assert_eq!(report.origin.copies[0].tools, None);
 }
+
+// The site map.
+
+/// Every index of an image's site map: each entry's key gives its hash, its
+/// hash its bucket, and the size counts the entries. Returns the sizes and
+/// the flags of the nodes by name.
+fn checked_indexes(path: &Path) -> (Vec<usize>, HashMap<String, u8>) {
+    let image = std::fs::read(path).unwrap();
+    let int_at = |at: usize| i32::from_be_bytes(image[at..at + 4].try_into().unwrap());
+    let field = |record: usize, id: u8| field_in(&image, record, id);
+    let child = |record: usize, id: u8| word_in(&image, field(record, id));
+    let units = |string: usize| {
+        let chars = child(string, 0);
+        let count = int_at(chars + 4) as usize;
+        let units: Vec<u16> = (0..count)
+            .map(|i| u16::from_be_bytes([image[chars + 8 + 2 * i], image[chars + 9 + 2 * i]]))
+            .collect();
+        String::from_utf16(&units).unwrap()
+    };
+    let mix = |h: i32, by: i32, next: i32| h.wrapping_mul(by).wrapping_add(next);
+    let of_service = |at: usize| {
+        let host = units(child(at, 0))
+            .encode_utf16()
+            .fold(0, |h, u| mix(h, 31, i32::from(u)));
+        let port = int_at(field(at, 1));
+        mix(
+            mix(mix(3, 89, host), 89, port),
+            89,
+            i32::from(image[field(at, 2)]),
+        )
+    };
+    let of_url = |at: usize| {
+        let path = child(at, 1);
+        let count = int_at(path + 4) as usize;
+        let path = image[path + 8..path + 8 + count].iter().fold(0, |h, b| {
+            mix(h, 31, i32::from(b.to_ascii_lowercase().cast_signed()))
+        });
+        mix(mix(3, 89, of_service(child(at, 0))), 89, path)
+    };
+    let of_node = |at: usize| {
+        let url = of_url(child(at, 0));
+        if image[at + 1] == 4 {
+            let params = mix(url.wrapping_mul(89), 31, int_at(field(at, 35)));
+            mix(params, 31, i32::from(image[field(at, 36)]))
+        } else {
+            url
+        }
+    };
+    let spread = |h: i32| {
+        let h = h as u32;
+        let h = h ^ (h >> 20) ^ (h >> 12);
+        (h ^ (h >> 7) ^ (h >> 4)) as i32
+    };
+    let site = child(word_in(&image, 64), 3);
+    let (mut sizes, mut flags) = (Vec::new(), HashMap::new());
+    for id in 0..4u8 {
+        let set = match id {
+            3 => child(site, 3),
+            id => child(child(site, id), 0),
+        };
+        let table = child(set, 3);
+        let buckets = int_at(field(table, 0)) as usize;
+        let width = int_at(field(table, 1)) as usize;
+        let pages = child(child(table, 2), 1) + 8;
+        let mut count = 0;
+        for index in 0..buckets {
+            let page = word_in(&image, pages + 8 * (index / width));
+            let bucket = word_in(&image, page + 8 + 8 * (index % width));
+            if bucket == 0 {
+                continue;
+            }
+            let entries = child(bucket, 1) + 8;
+            for i in 0..int_at(field(bucket, 0)) as usize {
+                let word = |n: usize| word_in(&image, entries + 24 * i + 8 * n);
+                let (hash, key) = (word(0) as i32, word(1));
+                let expected = match id {
+                    0 => of_service(key),
+                    3 => of_node(key),
+                    _ => of_url(key),
+                };
+                assert_eq!(hash, spread(expected), "index {id}");
+                assert_eq!(hash as u32 as usize & (buckets - 1), index, "index {id}");
+                if id == 3 {
+                    flags.insert(units(child(key, 1)), word(2) as u8);
+                }
+                count += 1;
+            }
+        }
+        assert_eq!(int_at(field(set, 2)) as usize, count, "index {id}");
+        sizes.push(count);
+    }
+    (sizes, flags)
+}
+
+#[test]
+fn new_history_joins_the_site_map() {
+    let dir = Scratch::new("site", &full_image());
+    let out = dir.file("out.burp");
+    let mut post = row(5, "shop.test", "/shop/cart");
+    post.method = "POST".into();
+    post.req_raw = b"POST /shop/cart HTTP/1.1\r\nHost: shop.test\r\n\r\nid=7".into();
+    post.title = "Cart".into();
+    let mut silent = row(6, "shop.test", "/silent");
+    silent.resp_raw = None;
+    let history = [
+        row(2, "shop.test", "/shop/cart"),
+        row(3, "shop.test", "/shop/cart?id=1"),
+        // The same URL in other letters, and once more: Burp has one node.
+        row(4, "shop.test", "/Shop/Cart?id=1"),
+        post,
+        silent,
+        row(7, "shop.test", "/session;jsessionid=1"),
+        row(8, "other.test", "/"),
+    ];
+    let report = export(&history, None, Some(&dir.file("base.burp")), &out).unwrap();
+    assert_eq!((report.items, report.site_map), (7, 4), "{report:?}");
+    let left: Vec<u64> = report.left_out.iter().map(|(_, n)| *n).collect();
+    assert_eq!(left, [1, 1], "{report:?}");
+    let (sizes, flags) = checked_indexes(&out);
+    // Two hosts, one folder, two paths, and those with a query and a body.
+    assert_eq!(sizes, [2, 1, 2, 7]);
+    assert_eq!(flags["cart"], 3);
+    assert_eq!(flags["shop"], 2);
+    assert_eq!(flags["https://shop.test:8443"], 2);
+
+    let burp = read(&out).unwrap();
+    assert!(burp.report.skipped.is_empty(), "{:?}", burp.report);
+    let mut entries: Vec<(&str, &str, &str, usize)> = burp
+        .site_map
+        .iter()
+        .map(|e| {
+            let host = e.service.host.as_str();
+            (host, e.method.as_str(), e.path.as_str(), e.request.len())
+        })
+        .collect();
+    entries.sort_unstable();
+    let length = |i: usize| history[i].req_raw.len();
+    assert_eq!(
+        entries,
+        [
+            ("other.test", "GET", "/", length(6)),
+            ("shop.test", "GET", "/shop/cart", length(0)),
+            ("shop.test", "GET", "/shop/cart?id=1", length(1)),
+            ("shop.test", "POST", "/shop/cart", length(3)),
+        ]
+    );
+    let stored = burp.site_map.iter().find(|e| e.method == "POST").unwrap();
+    assert_eq!(stored.response.as_deref(), history[3].resp_raw.as_deref());
+    // The title is no comment.
+    assert_eq!((stored.status, stored.comment.as_deref()), (200, None));
+
+    // The crawl's items: only what is not there yet.
+    let crawl = [row(1, "shop.test", "/shop/cart"), row(2, "shop.test", "/x")];
+    let content = Content {
+        crawl: &crawl,
+        ..Default::default()
+    };
+    let more = dir.file("more.burp");
+    let report = export_content(&content, None, Some(&out), &more).unwrap();
+    assert_eq!((report.items, report.site_map), (0, 1));
+    assert_eq!(checked_indexes(&more).0, [2, 1, 3, 8]);
+}
+
+/// More nodes than the buckets take: the indexes double as Burp's do.
+#[test]
+fn the_site_map_indexes_grow() {
+    let dir = Scratch::new("site-grows", &full_image());
+    let out = dir.file("out.burp");
+    let history: Vec<HistEntry> = (2..90)
+        .map(|id| {
+            let host = format!("host{}.test", id % 7);
+            row(id, &host, &format!("/d{}/page{id}?n={id}", id % 11))
+        })
+        .collect();
+    let report = export(&history, None, Some(&dir.file("base.burp")), &out).unwrap();
+    assert_eq!(report.site_map, 88);
+    let (sizes, _) = checked_indexes(&out);
+    // Hosts, a folder for each host and directory, paths, and their queries.
+    assert_eq!(sizes, [7, 77, 88, 7 + 77 + 88 + 88]);
+    assert_eq!(read(&out).unwrap().site_map.len(), 88);
+}
+
+/// A node Burp made from a link has no message: it takes the first one.
+#[test]
+fn a_linked_path_takes_its_message() {
+    let dir = Scratch::new("site-link", &full_image());
+    let (one, two, three) = (
+        dir.file("one.burp"),
+        dir.file("two.burp"),
+        dir.file("three.burp"),
+    );
+    let run = |id: u64, path: &str, base: &Path, out: &Path| {
+        let history = [row(id, "shop.test", path)];
+        export(&history, None, Some(base), out).unwrap().site_map
+    };
+    // The query's path node is made without a message.
+    assert_eq!(run(2, "/a?q=1", &dir.file("base.burp"), &one), 1);
+    assert_eq!(read(&one).unwrap().site_map.len(), 1);
+    assert_eq!(run(3, "/a", &one, &two), 1);
+    let sizes = checked_indexes(&two).0;
+    assert_eq!(sizes, checked_indexes(&one).0);
+    assert_eq!(read(&two).unwrap().site_map.len(), 2);
+    assert_eq!(run(4, "/a", &two, &three), 0);
+}
+
+/// Hashes of another version cannot be extended: the rest is still written.
+#[test]
+fn an_index_of_another_version_is_left_alone() {
+    let mut image = full_image();
+    let site = word_in(&image, field_in(&image, word_in(&image, 64), 3));
+    let all = word_in(&image, field_in(&image, site, 3));
+    let version = field_in(&image, all, 4);
+    image[version + 1] = 9;
+    let dir = Scratch::new("site-version", &image);
+    let out = dir.file("out.burp");
+    let history = [row(2, "shop.test", "/x")];
+    let report = export(&history, None, Some(&dir.file("base.burp")), &out).unwrap();
+    assert_eq!((report.items, report.site_map), (1, 0));
+    assert!(report.notes.iter().any(|n| n.contains("hashes")));
+}
