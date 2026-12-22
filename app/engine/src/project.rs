@@ -1498,12 +1498,12 @@ pub fn ws_service_tuples(services: &[ProjectWsService]) -> Vec<(u64, bool, u16)>
     services.iter().map(|s| (s.socket, s.tls, s.port)).collect()
 }
 
-/// The services of the connections `rows` belong to, as WebProbe knows them.
+/// The services of the connections `rows` belong to, of the `known` ones
+/// ([`crate::net::WsState::known_services`]).
 pub fn ws_services_of(
-    shared: &crate::net::Shared,
+    known: &std::collections::HashMap<u64, (bool, u16)>,
     rows: &[ProjectWebsocket],
 ) -> Vec<ProjectWsService> {
-    let known = shared.ws.known_services();
     let mut sockets: Vec<u64> = rows.iter().map(|r| r.socket).filter(|&s| s != 0).collect();
     sockets.sort_unstable();
     sockets.dedup();
@@ -3550,8 +3550,11 @@ fn save_impl(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proj
 /// worker is idle (exit, tests).
 pub type SaveDone = Box<dyn FnOnce(Result<(), ProjectError>) + Send>;
 
+/// Makes the data to save, on the save worker.
+pub type SaveData = Box<dyn FnOnce() -> ProjectData + Send>;
+
 struct Saver {
-    pending: std::collections::VecDeque<(std::path::PathBuf, ProjectData, SaveDone)>,
+    pending: std::collections::VecDeque<(std::path::PathBuf, SaveData, SaveDone)>,
     busy: bool,
 }
 
@@ -3571,8 +3574,8 @@ fn saver() -> &'static (webprobe_support::sync::Mutex<Saver>, std::sync::Condvar
 
 /// One queued save, isolated: a panic in serialization or in `done` is
 /// reported as an error and never takes the worker down.
-fn run_save(path: &std::path::Path, data: &ProjectData, done: SaveDone) {
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| save(path, data)))
+fn run_save(path: &std::path::Path, data: SaveData, done: SaveDone) {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| save(path, &data())))
         .unwrap_or_else(|_| {
             Err(ProjectError::SavePanicked {
                 path: path.to_path_buf(),
@@ -3585,6 +3588,12 @@ fn run_save(path: &std::path::Path, data: &ProjectData, done: SaveDone) {
 /// result. A snapshot for the same path still waiting is replaced (its
 /// `done` is dropped).
 pub fn save_in_background(path: std::path::PathBuf, data: ProjectData, done: SaveDone) {
+    save_made_in_background(path, Box::new(move || data), done);
+}
+
+/// [`save_in_background`] of data still to be put together, which for a
+/// long history takes longer than a frame.
+pub fn save_made_in_background(path: std::path::PathBuf, data: SaveData, done: SaveDone) {
     let (lock, cv) = saver();
     let mut s = lock.lock();
     if let Some(slot) = s.pending.iter_mut().find(|(p, _, _)| *p == path) {
@@ -3626,7 +3635,7 @@ pub fn save_in_background(path: std::path::PathBuf, data: ProjectData, done: Sav
                 }
             };
             let (path, data, done) = job;
-            run_save(&path, &data, done);
+            run_save(&path, data, done);
         }
     };
     if let Err(_e) = webprobe_support::util::try_spawn_named("project-save", worker) {
@@ -3635,7 +3644,7 @@ pub fn save_in_background(path: std::path::PathBuf, data: ProjectData, done: Sav
         loop {
             let job = lock.lock().pending.pop_front();
             match job {
-                Some((path, data, done)) => run_save(&path, &data, done),
+                Some((path, data, done)) => run_save(&path, data, done),
                 None => break,
             }
         }
@@ -3701,18 +3710,21 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
     let websockets: Vec<ProjectWebsocket> = shared
         .ws
         .history
-        .with_rows(|rows| rows.iter().map(ProjectWebsocket::from_entry).collect());
-    let websocket_services = ws_services_of(shared, &websockets);
+        .rows()
+        .iter()
+        .map(|e| ProjectWebsocket::from_entry(e))
+        .collect();
+    let websocket_services = ws_services_of(&shared.ws.known_services(), &websockets);
     ProjectData {
         history: shared
             .history
-            .snapshot()
+            .rows()
             .iter()
-            .map(ProjectHistory::from_entry)
+            .map(|e| ProjectHistory::from_entry(e))
             .collect(),
         issues: shared
             .issues
-            .lock()
+            .snapshot()
             .iter()
             .map(ProjectIssue::from_issue)
             .collect(),
@@ -3720,9 +3732,9 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
         crawl_items: shared
             .crawl
             .items
-            .snapshot()
+            .rows()
             .iter()
-            .map(ProjectHistory::from_entry)
+            .map(|e| ProjectHistory::from_entry(e))
             .collect(),
         site_links: shared.crawl.links.lock().iter().cloned().collect(),
         websockets,

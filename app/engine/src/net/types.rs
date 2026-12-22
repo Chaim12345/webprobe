@@ -757,7 +757,7 @@ pub struct RepTab {
     pub result_line: String,
     /// Burp's per-tab history: every sent request, response and status
     /// line, stepped through with the < > buttons.
-    pub history: Vec<RepHistoryEntry>,
+    pub history: Vec<Arc<RepHistoryEntry>>,
     /// Position in `history` being shown (len = the live, editable item).
     pub hist_pos: usize,
     /// Parallel to history; kept separate from the editable request so a

@@ -28,6 +28,9 @@ pub struct WsEntry {
     pub socket: u64,
 }
 
+/// A message of the history, shared with whoever looks at it.
+pub type WsRow = std::sync::Arc<WsEntry>;
+
 impl WsEntry {
     /// The payload as text (lossy for binary data; display only).
     pub fn text(&self) -> std::borrow::Cow<'_, str> {
@@ -46,7 +49,7 @@ const EVICT_BATCH: usize = 1024;
 
 #[derive(Default)]
 pub struct WsHistory {
-    rows: RwLock<Vec<WsEntry>>,
+    rows: RwLock<Vec<WsRow>>,
     stamp: AtomicU64,
     /// Payload bytes kept in memory (not in the body store), for the bound.
     inline_bytes: AtomicU64,
@@ -58,7 +61,7 @@ fn inline_len(b: &Body) -> u64 {
 
 /// Drop the oldest batch when the bound is exceeded, returning their inline
 /// byte count so the memory accounting stays exact.
-fn bound_rows(rows: &mut Vec<WsEntry>) -> u64 {
+fn bound_rows(rows: &mut Vec<WsRow>) -> u64 {
     if rows.len() <= MAX_WS_HISTORY_ROWS + EVICT_BATCH {
         return 0;
     }
@@ -83,7 +86,7 @@ impl WsHistory {
         self.inline_bytes
             .fetch_add(inline_len(&e.payload), Ordering::Relaxed);
         let mut rows = self.rows.write();
-        rows.push(e);
+        rows.push(e.into());
         let released = bound_rows(&mut rows);
         drop(rows);
         self.inline_bytes.fetch_sub(released, Ordering::Relaxed);
@@ -92,11 +95,11 @@ impl WsHistory {
 
     /// Replace everything (a project was loaded).
     pub fn set_all(&self, rows: Vec<WsEntry>) {
-        let rows: Vec<WsEntry> = rows
+        let rows: Vec<WsRow> = rows
             .into_iter()
             .map(|mut e| {
                 e.payload = webprobe_support::body::spill(&e.payload);
-                e
+                e.into()
             })
             .collect();
         let mut rows = rows;
@@ -132,17 +135,23 @@ impl WsHistory {
     }
 
     /// Borrow the rows (oldest first) without copying them.
-    pub fn with_rows<R>(&self, f: impl FnOnce(&[WsEntry]) -> R) -> R {
+    pub fn with_rows<R>(&self, f: impl FnOnce(&[WsRow]) -> R) -> R {
         f(&self.rows.read())
     }
 
+    /// Every message, oldest first, for a reader that takes its time: new
+    /// messages do not wait for it.
+    pub fn rows(&self) -> Vec<WsRow> {
+        self.rows.read().clone()
+    }
+
     /// One message by id (payload handles are cheap to copy).
-    pub fn get(&self, id: u64) -> Option<WsEntry> {
+    pub fn get(&self, id: u64) -> Option<WsRow> {
         self.with_rows(|rows| rows.iter().find(|e| e.id == id).cloned())
     }
 
     /// The messages at these positions (a view's visible window).
-    pub fn rows_at(&self, at: &[usize]) -> Vec<WsEntry> {
+    pub fn rows_at(&self, at: &[usize]) -> Vec<WsRow> {
         self.with_rows(|rows| at.iter().filter_map(|&i| rows.get(i).cloned()).collect())
     }
 

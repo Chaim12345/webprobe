@@ -450,11 +450,12 @@ fn site_map_add(shared: &Shared, mut e: HistEntry) {
     fn same(a: &HistEntry, https: bool, host: &str, port: u16, path: &str) -> bool {
         a.https == https && a.port == port && a.host.eq_ignore_ascii_case(host) && a.path == path
     }
-    let rows = shared.crawl.items.snapshot();
-    if let Some(old) = rows
-        .iter()
-        .find(|r| same(r, e.https, &e.host, e.port, &e.path))
-    {
+    let old = shared.crawl.items.with_rows(|rows| {
+        let mut rows = rows.iter();
+        rows.find(|r| same(r, e.https, &e.host, e.port, &e.path))
+            .cloned()
+    });
+    if let Some(old) = old {
         if old.resp_raw.is_none() && e.resp_raw.is_some() {
             shared.crawl.items.update(old.id, |r| {
                 let id = r.id;
@@ -465,7 +466,10 @@ fn site_map_add(shared: &Shared, mut e: HistEntry) {
         return;
     }
     if let Some((base, _)) = e.path.split_once('?')
-        && !rows.iter().any(|r| same(r, e.https, &e.host, e.port, base))
+        && !shared
+            .crawl
+            .items
+            .with_rows(|rows| (rows.iter()).any(|r| same(r, e.https, &e.host, e.port, base)))
     {
         let mut node = e.clone();
         node.req_raw = without_query(&e.req_raw).into();
@@ -1178,7 +1182,7 @@ pub fn dispatch(
     match op {
         // The proxy's own rows: a Scanner or crawl request listed in HTTP
         // history (#1666) is not proxy history to an extension.
-        "proxy.history" => Ok(Value::Array(shared.history.with_rows(|rows| rows.iter().filter(|e| e.source.is_proxy()).map(|e| entry_json(e)).collect()))),
+        "proxy.history" => Ok(Value::Array(shared.history.proxied_rows().iter().map(|e| entry_json(e)).collect())),
         // Messages only, as Burp lists them: text and binary, each with the
         // upgrade request of its socket and its annotations (golden
         // montoya-websocket).
@@ -1306,9 +1310,9 @@ pub fn dispatch(
             Ok(Value::Null)
         }
         "sitemap.items" => {
-            let mut v: Vec<Value> = shared.history.with_rows(|rows| rows.iter().filter(|e| e.source.is_proxy()).map(|e| entry_json(e)).collect());
-            v.extend(shared.crawl.items.with_rows(|rows| rows.iter().map(|e| entry_json(e)).collect::<Vec<_>>()));
-            Ok(Value::Array(v))
+            let mut rows = shared.history.proxied_rows();
+            rows.extend(shared.crawl.items.rows());
+            Ok(Value::Array(rows.iter().map(|e| entry_json(e)).collect()))
         }
         "sitemap.add" => {
             let e = entry_of(args).ok_or(CallError::NoRequest)?;

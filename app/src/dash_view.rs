@@ -32,6 +32,9 @@ pub struct DashView {
     pub sub: usize,
     pub search: String,
     pub items_table: table::TableState,
+    /// The proxied traffic counted so far, for the Dashboard and the
+    /// first-steps list.
+    pub traffic: std::cell::RefCell<crate::traffic_counts::TrafficCounts>,
     /// The Audit items rows as last filtered and sorted, with their key.
     pub items_rows: (String, std::sync::Arc<Vec<crate::net::HistRow>>),
     /// #1031: the Audit items row whose base request, base response and
@@ -113,6 +116,7 @@ impl Default for DashView {
             sub: 0,
             search: String::new(),
             items_table: table::TableState::sorted(),
+            traffic: Default::default(),
             items_rows: Default::default(),
             items_sel: None,
             audit_comment: None,

@@ -776,7 +776,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
         "list_assets" => {
             let mut counts: std::collections::BTreeMap<(String, u16), u64> =
                 std::collections::BTreeMap::new();
-            for row in ctx.shared.history.proxied_snapshot() {
+            for row in ctx.shared.history.proxied_rows() {
                 if ctx.scope.has_includes()
                     && ctx
                         .scope
@@ -844,7 +844,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
             let limit = as_u64(call.args.get("limit")).unwrap_or(200) as usize;
             let mut map: std::collections::BTreeMap<(String, u16, String), (u64, String)> =
                 std::collections::BTreeMap::new();
-            for row in ctx.shared.history.proxied_snapshot() {
+            for row in ctx.shared.history.proxied_rows() {
                 if ctx.scope.has_includes()
                     && !ctx
                         .scope

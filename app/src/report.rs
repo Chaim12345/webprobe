@@ -242,7 +242,7 @@ pub fn report_window(app: &mut crate::App, ctx: &egui::Context) {
             .filter_map(|id| all.iter().find(|i| i.id == *id).cloned())
             .collect();
         let selected = select_issues(&chosen, &app.eng.report.options);
-        let history = app.shared.history.proxied_snapshot();
+        let history = app.shared.history.proxied_rows();
         if app.eng.kb.is_none() {
             app.eng.kb = Some(match KnowledgeBase::discover_checked() {
                 Ok(kb) => kb,

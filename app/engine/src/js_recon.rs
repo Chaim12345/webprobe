@@ -292,12 +292,14 @@ pub fn script_urls(resp: &[u8], page_url: &str) -> Vec<String> {
 pub fn from_history(
     entries: &[impl std::borrow::Borrow<crate::net::HistEntry>],
     origin: &str,
+    stop: &std::sync::atomic::AtomicBool,
 ) -> Recon {
     let mut c = Collector::default();
     for e in entries
         .iter()
         .map(|e| e.borrow())
-        .filter(|e| crate::net::history_host(e) == origin)
+        .take_while(|_| !stop.load(std::sync::atomic::Ordering::Relaxed))
+        .filter(|e| crate::net::history_host_is(e, origin))
     {
         if let Some(r) = e.resp_raw.as_ref() {
             c.add(r, &format!("{origin}{}", e.path));

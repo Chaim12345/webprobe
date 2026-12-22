@@ -209,7 +209,7 @@ impl State {
                         }
                         // A test run: once against the newest recorded
                         // request, sending real requests to its host.
-                        let history = shared.history.snapshot();
+                        let history = shared.history.rows();
                         let entry = history
                             .last()
                             .ok_or("HTTP history is empty: there is no request to test against")?;
@@ -245,7 +245,7 @@ impl State {
                         cancelled,
                     )
                     .map_err(|e| e.to_string())?;
-                    let history = shared.history.snapshot();
+                    let history = shared.history.rows();
                     let mut rows = Vec::new();
                     let mut skipped = 0;
                     let cap = if report {

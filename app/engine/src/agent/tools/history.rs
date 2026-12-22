@@ -38,7 +38,7 @@ pub fn history_list(shared: &Shared, scope: &ScopeRules, args: &serde_json::Valu
             }
         },
     };
-    let rows = shared.history.snapshot();
+    let rows = shared.history.rows();
     let mut scoped: Vec<_> = rows
         .iter()
         .filter(|e| source.is_none_or(|source| source == e.source))

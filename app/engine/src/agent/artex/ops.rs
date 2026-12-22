@@ -754,10 +754,7 @@ fn discover_params(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             .map(|o| o.1)
             .unwrap_or_default();
         if location != ParamLocation::Header {
-            words = ctx
-                .shared
-                .history
-                .with_rows(|rows| pd::observed_names(rows, &host));
+            words = pd::observed_names(&ctx.shared.history.rows(), &host);
         }
         words.extend(match location {
             ParamLocation::Header => pd::DEFAULT_HEADER_WORDS
@@ -909,9 +906,7 @@ fn identify_technologies(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         td::detect_all(pages.iter().map(|(r, u)| (r.as_slice(), u.clone())))
     } else if let Some(origin) = as_str(args.get("origin")) {
         let origin = origin.trim_end_matches('/');
-        ctx.shared
-            .history
-            .with_rows(|rows| td::from_history(rows, origin))
+        td::from_history(&ctx.shared.history.rows(), origin, ctx.cancel)
     } else {
         return ToolOutcome::err("identify_technologies needs origin or urls".into());
     };
@@ -954,9 +949,7 @@ fn js_recon(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         c.finish()
     } else if let Some(origin) = as_str(args.get("origin")) {
         let origin = origin.trim_end_matches('/');
-        ctx.shared
-            .history
-            .with_rows(|rows| jr::from_history(rows, origin))
+        jr::from_history(&ctx.shared.history.rows(), origin, ctx.cancel)
     } else {
         return ToolOutcome::err("js_recon needs origin or urls".into());
     };

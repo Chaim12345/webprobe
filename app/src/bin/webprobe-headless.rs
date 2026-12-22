@@ -2094,8 +2094,8 @@ fn scan_urls(mut args: Vec<String>) {
     if let Some(check) = BambdaPrint::load(bambda_check_file.as_deref(), Kind::PassiveCheck) {
         // The proxied rows of an opened project and the scan's items; not
         // the scan's own requests listed in history (#1666).
-        let mut seen = shared.history.proxied_snapshot();
-        seen.extend(shared.crawl.items.snapshot());
+        let mut seen = shared.history.proxied_rows();
+        seen.extend(shared.crawl.items.rows());
         bambda_check(&shared, &check, &seen);
     }
     if let Some(pump) = pump {
@@ -2166,8 +2166,8 @@ fn scan_urls(mut args: Vec<String>) {
             format,
             ..Default::default()
         };
-        let mut known: Vec<net::HistEntry> = shared.crawl.items.snapshot();
-        known.extend(shared.history.proxied_snapshot());
+        let mut known = shared.crawl.items.rows();
+        known.extend(shared.history.proxied_rows());
         let chosen = report::select_issues(&issues, &options);
         let kb = report::KnowledgeBase::discover_checked().unwrap_or_else(|missing| {
             eprintln!("{missing}");
@@ -2206,8 +2206,8 @@ fn scan_urls(mut args: Vec<String>) {
     if let Some(path) = junit_file {
         // A fresh selection with default options: JUnit has no per-format
         // choices, and --report's options stay its own.
-        let mut known: Vec<net::HistEntry> = shared.crawl.items.snapshot();
-        known.extend(shared.history.proxied_snapshot());
+        let mut known = shared.crawl.items.rows();
+        known.extend(shared.history.proxied_rows());
         let chosen = report::select_issues(&issues, &report::ReportOptions::default());
         let kb = report::KnowledgeBase::discover_checked().unwrap_or_else(|missing| {
             eprintln!("{missing}");

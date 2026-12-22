@@ -837,25 +837,8 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         scanner_of(app, ui, Some(&own))
                     }
                     3 => {
-                        // #1336 item 1: the task's own events, as Burp
-                        // scopes a task's Event log (the status bar's
-                        // Event log window shows every event).
-                        let card = app.dash.task;
-                        let events: Vec<crate::net::EventRecord> =
-                            crate::net::event_log_rows(&app.shared)
-                                .into_iter()
-                                .filter(|e| match (card, e.task) {
-                                    (crate::dash_view::DashCard::Task(c), Some(t)) => c == t,
-                                    (crate::dash_view::DashCard::Direct, Some(0)) => true,
-                                    (
-                                        crate::dash_view::DashCard::Audit
-                                        | crate::dash_view::DashCard::Crawl,
-                                        None,
-                                    ) => e.source == "Scanner",
-                                    _ => false,
-                                })
-                                .collect();
-                        super::event_log_table(ui, "dash_events", events, &mut app.dash.events);
+                        let (card, view) = (Some(app.dash.task), &mut app.dash.events);
+                        super::event_log_table(ui, "dash_events", &app.shared, card, view);
                     }
                     5 => audit_log_tab(app, ui),
                     6 => crate::crawl_live_ui::show(app, ui),
@@ -1303,17 +1286,8 @@ fn task_side_cards(app: &mut App, ui: &mut Ui) {
     let msgs = app.shared.conn.messages.load(Ordering::SeqCst);
     // The live tasks' numbers are about proxied traffic: a Scanner or
     // crawl request listed in history (#1666) is not one of their items.
-    let (total, audited, net_errors) = {
-        app.shared.history.with_rows(|h| {
-            let mut counts = (0usize, 0usize, 0usize);
-            for e in h.iter().filter(|e| e.source.is_proxy()) {
-                counts.0 += 1;
-                counts.1 += usize::from(e.audited);
-                counts.2 += usize::from(e.resp_raw.is_none());
-            }
-            counts
-        })
-    };
+    let counts = app.dash.traffic.borrow_mut().now(&app.shared.history);
+    let (total, audited, net_errors) = (counts.proxied, counts.audited, counts.no_response);
     // #578: progress belongs to the selected card. A queued
     // scan task carries its own counters; the crawl card
     // counts captured history; the live audit (and the

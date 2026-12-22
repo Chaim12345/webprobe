@@ -37,6 +37,17 @@ fn full_app(history: u64) -> App {
             ..Default::default()
         }
     }));
+    for id in 1..=history {
+        shared.ws.history.push(net::WsEntry {
+            id,
+            ts: id,
+            host: format!("host{}.example.com", id % 25),
+            direction: "server -> client".into(),
+            opcode: "text".into(),
+            payload: format!("{{\"tick\":{id}}}").into_bytes().into(),
+            socket: id % 10,
+        });
+    }
     let issues = (1..=2_000u64).map(|id| crate::scan::ScanIssue {
         id,
         sev: ["high", "medium", "low", "info"][id as usize % 4].into(),
@@ -231,6 +242,13 @@ fn frame_cost() {
         );
         check(format!("opening {name}"), worst);
     }
+    // What the autosave takes from a frame.
+    let t = std::time::Instant::now();
+    let parts = crate::project_io::project_parts(&mut app);
+    let ms = t.elapsed().as_secs_f64() * 1e3;
+    drop(parts);
+    println!("autosave: {ms:.2} ms");
+    check("the autosave".into(), ms);
     println!("\nworst frame after    note ms  new row ms   sort ms  filter ms");
     for (name, tab, sub) in &tabs[..4] {
         app.tab = *tab;

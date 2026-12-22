@@ -351,11 +351,13 @@ pub fn detect_all<'a>(responses: impl IntoIterator<Item = (&'a [u8], String)>) -
 pub fn from_history(
     entries: &[impl std::borrow::Borrow<crate::net::HistEntry>],
     origin: &str,
+    stop: &std::sync::atomic::AtomicBool,
 ) -> Vec<Tech> {
     let resps: Vec<(Vec<u8>, String)> = entries
         .iter()
         .map(|e| e.borrow())
-        .filter(|e| crate::net::history_host(e) == origin)
+        .take_while(|_| !stop.load(std::sync::atomic::Ordering::Relaxed))
+        .filter(|e| crate::net::history_host_is(e, origin))
         .filter_map(|e| {
             let r = e.resp_raw.as_ref()?.to_vec();
             Some((r, format!("{origin}{}", e.path)))

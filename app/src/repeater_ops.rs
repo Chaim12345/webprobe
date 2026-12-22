@@ -1038,17 +1038,21 @@ pub(crate) fn python_for_tab(req: &str, svc: &Service) -> String {
 }
 
 /// The request sent before the latest one in a tab's send history.
-pub fn previous_request(history: &[net::RepHistoryEntry]) -> Option<String> {
-    history.iter().rev().nth(1).map(|e| e.request.clone())
+pub fn previous_request<E: std::borrow::Borrow<net::RepHistoryEntry>>(
+    history: &[E],
+) -> Option<String> {
+    (history.iter().rev().nth(1)).map(|e| e.borrow().request.clone())
 }
 
 /// The response before the latest one in a tab's send history.
-pub fn previous_response(history: &[net::RepHistoryEntry]) -> Option<Vec<u8>> {
+pub fn previous_response<E: std::borrow::Borrow<net::RepHistoryEntry>>(
+    history: &[E],
+) -> Option<Vec<u8>> {
     history
         .iter()
         .rev()
         .skip(1)
-        .find_map(|e| e.response.clone())
+        .find_map(|e| e.borrow().response.clone())
 }
 
 fn py_str(text: &str) -> String {
@@ -4586,7 +4590,7 @@ mod tests {
             status: String::new(),
             request_body: None,
         };
-        assert_eq!(previous_response(&[]), None);
+        assert_eq!(previous_response::<net::RepHistoryEntry>(&[]), None);
         assert_eq!(previous_response(&[h(Some("one"))]), None);
         assert_eq!(
             previous_response(&[h(Some("one")), h(Some("two"))]),

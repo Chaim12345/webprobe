@@ -121,6 +121,7 @@ mod theme;
 use webprobe_core::tls;
 mod tool_state;
 mod tools;
+mod traffic_counts;
 mod ui;
 mod ui_prefs;
 mod ui_prefs_ui;

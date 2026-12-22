@@ -165,9 +165,9 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                 };
                 let e = r.history[r.hist_pos].clone();
                 r.request = e.request.clone();
-                r.response = e.response;
-                r.result_line = e.status;
-                (r.id, r.request.clone(), e.request_body)
+                r.response = e.response.clone();
+                r.result_line = e.status.clone();
+                (r.id, r.request.clone(), e.request_body.clone())
             };
             // AR-09: the selected entry's own bytes become this tab's, so
             // Send and the Hex view replay them even when another entry
@@ -874,12 +874,13 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
                 };
                 r.response_sources.resize_with(r.history.len(), || None);
                 r.response_sources.push(Some(source));
-                r.history.push(net::RepHistoryEntry {
+                let entry = net::RepHistoryEntry {
                     request: sent_req,
                     response: r.response.clone(),
                     status: r.result_line.clone(),
                     request_body: own_body,
-                });
+                };
+                r.history.push(entry.into());
                 r.hist_pos = r.history.len() - 1;
             }
             line = reps.iter().find(|r| r.id == tab_id).map(|r| r.result_line.clone()).unwrap_or_default();

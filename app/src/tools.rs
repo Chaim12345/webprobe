@@ -2467,13 +2467,15 @@ mod save_restore_tests {
                     response: Some(b"HTTP/1.1 200\r\n\r\n".to_vec()),
                     status: "200".into(),
                     request_body: None,
-                },
+                }
+                .into(),
                 net::RepHistoryEntry {
                     request: "GET /2 HTTP/1.1\r\n\r\n".into(),
                     response: None,
                     status: "000".into(),
                     request_body: None,
-                },
+                }
+                .into(),
             ],
             hist_pos: 2,
             response_sources: Vec::new(),
@@ -2702,12 +2704,15 @@ mod save_restore_tests {
             request: "GET /live HTTP/1.1\r\nHost: h.test\r\n\r\n".into(),
             response: None,
             result_line: String::new(),
-            history: vec![net::RepHistoryEntry {
-                request: text.clone(),
-                response: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec()),
-                status: "200".into(),
-                request_body: None,
-            }],
+            history: vec![
+                net::RepHistoryEntry {
+                    request: text.clone(),
+                    response: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec()),
+                    status: "200".into(),
+                    request_body: None,
+                }
+                .into(),
+            ],
             hist_pos: 1,
             response_sources: Vec::new(),
             ws: None,
@@ -2779,13 +2784,15 @@ mod save_restore_tests {
                     response: None,
                     status: "200".into(),
                     request_body: Some(raw1[head.len()..].to_vec()),
-                },
+                }
+                .into(),
                 net::RepHistoryEntry {
                     request: text.clone(),
                     response: None,
                     status: "201".into(),
                     request_body: Some(raw2[head.len()..].to_vec()),
-                },
+                }
+                .into(),
             ],
             hist_pos: 2,
             response_sources: Vec::new(),

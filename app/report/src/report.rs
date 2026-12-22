@@ -449,7 +449,7 @@ fn origin_with_port(host: &str, port: Option<u16>) -> String {
 /// Origin and IP still come from that history entry.
 pub fn build_report_issues(
     issues: &[ScanIssue],
-    history: &[webprobe_core::net::HistEntry],
+    history: &[webprobe_core::net::HistRow],
     kb: &KnowledgeBase,
 ) -> Vec<ReportIssue> {
     issues
@@ -460,7 +460,7 @@ pub fn build_report_issues(
             // The evidence request's Host header carries the port: match it
             // first, and fall back to the host alone.
             let want_port = evidence_port(i);
-            let same_path = |e: &&webprobe_core::net::HistEntry| {
+            let same_path = |e: &&webprobe_core::net::HistRow| {
                 e.host == i.host && e.path.split('?').next().unwrap_or("") == i.path
             };
             let ev = want_port
@@ -1387,7 +1387,7 @@ mod tests {
         let without = issue(Vec::new());
         let r = build_report_issues(
             &[with, without],
-            std::slice::from_ref(&e),
+            &[e.clone().into()],
             &KnowledgeBase::default(),
         );
         assert_eq!(r[0].evidence.len(), 1);
@@ -1409,7 +1409,7 @@ mod tests {
             ..Default::default()
         };
         // The later entry is on the other listener.
-        let history = [entry(1, 45637), entry(2, 44435)];
+        let history = [entry(1, 45637).into(), entry(2, 44435).into()];
         let issue = |req: &[u8]| ScanIssue {
             sev: "high".into(),
             name: "HTTP request smuggling".into(),
@@ -1744,7 +1744,7 @@ mod tests {
             "shop.local",
             "/login",
         )];
-        let r = build_report_issues(&issues, &[b, a], &KnowledgeBase::default());
+        let r = build_report_issues(&issues, &[b.into(), a.into()], &KnowledgeBase::default());
         assert_eq!(r[0].origin, "https://shop.local:8443");
         assert_eq!(r[0].ip, "10.0.0.2");
         assert_eq!(r[0].evidence[0].method, "POST");
