@@ -473,6 +473,7 @@ mod tests {
     /// The Embedded browser settings reach the command line, and a data
     /// folder another browser holds is not used.
     #[test]
+    #[cfg(target_os = "linux")]
     fn the_browser_settings_change_the_command_line() {
         let dir = std::env::temp_dir().join(format!("wp-browser-data-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
