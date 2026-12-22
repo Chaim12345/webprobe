@@ -69,6 +69,7 @@ use webprobe_glenv as gl_env;
 mod history_filter;
 use webprobe_core::intruder;
 mod issue_view;
+mod jwt_tab;
 use webprobe_core::intruder_run;
 mod intruder_history;
 mod intruder_ui;
@@ -265,6 +266,7 @@ fn settings_signature(app: &App) -> u64 {
     app.shared.scope.lock().cache_key().hash(&mut h);
     // The API tools change the project's collections without any traffic.
     webprobe_core::api_client::revision(&app.shared).hash(&mut h);
+    webprobe_core::jwt_keys::revision(&app.shared).hash(&mut h);
     format!("{:?}", *app.shared.streaming().lock()).hash(&mut h);
     format!(
         "{:?}",
@@ -397,6 +399,8 @@ impl eframe::App for App {
         }
         feedback::drain(&mut self.shell.toasts);
         self.shell.toasts.tick(std::time::Instant::now());
+        // The message panes reach the project's JWT keys through this.
+        jwt_tab::publish(ctx, &self.shared);
         // Mirror new proxy traffic before drawing, so the Logger view and the
         // history table show the same frame's entries.
         if net::sync_logger_for_a_frame(&self.shared) {

@@ -732,6 +732,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         tool_settings: webprobe_core::tool_settings::get(&app.shared),
         ca_fingerprint: Some(app.shared.mitm.ca_fingerprint()),
         api_client: (*webprobe_core::api_client::current(&app.shared)).clone(),
+        jwt_keys: (*webprobe_core::jwt_keys::current(&app.shared)).clone(),
         ..project::ProjectData::default()
     }
 }
@@ -1073,6 +1074,7 @@ pub(crate) fn apply_project_with(
             .map(project::ProjectIssue::to_issue)
             .collect();
         webprobe_core::api_client::replace(&app.shared, data.api_client.clone());
+        webprobe_core::jwt_keys::replace(&app.shared, data.jwt_keys.clone());
         // Cross-response passive state belongs to the project it was built in.
         app.shared.passive().clear();
         // Montoya extensions get this project's extensionData().
