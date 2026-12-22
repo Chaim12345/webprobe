@@ -14,6 +14,7 @@
 //! `scanner.passive` under the task's `ScopeRules`.
 
 pub mod catalog;
+pub mod collections;
 pub mod coordinator;
 pub mod graph;
 pub mod model;

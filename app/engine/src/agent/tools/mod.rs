@@ -59,7 +59,12 @@ pub fn redact_for_model(text: &str) -> String {
             "set-cookie:",
         ]
         .iter()
-        .any(|h| trimmed.len() > h.len() && trimmed[..h.len()].eq_ignore_ascii_case(h));
+        .any(|h| {
+            trimmed.len() > h.len()
+                && trimmed
+                    .get(..h.len())
+                    .is_some_and(|start| start.eq_ignore_ascii_case(h))
+        });
         if masked {
             let name_end = line.find(':').unwrap_or(0);
             out.push_str(&line[..=name_end]);

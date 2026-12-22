@@ -55,7 +55,7 @@ pub enum ApiDefError {
 
 /// A YAML document as JSON: merge keys (`<<`) applied, mapping keys made
 /// strings (OpenAPI's response codes are numbers in YAML), tags dropped.
-fn yaml_document(text: &str) -> Result<Value, yaml_serde::Error> {
+pub(crate) fn yaml_document(text: &str) -> Result<Value, yaml_serde::Error> {
     let mut y: yaml_serde::Value = yaml_serde::from_str(text)?;
     y.apply_merge()?;
     Ok(yaml_to_json(y))
@@ -283,7 +283,7 @@ fn enc(s: &str) -> String {
 // ---------------------------------------------------------------- OpenAPI
 
 /// Follow a local `$ref` ("#/components/schemas/Pet").
-fn deref<'a>(doc: &'a Value, v: &'a Value) -> &'a Value {
+pub(crate) fn deref<'a>(doc: &'a Value, v: &'a Value) -> &'a Value {
     let mut cur = v;
     for _ in 0..16 {
         let Some(r) = cur.get("$ref").and_then(Value::as_str) else {
@@ -301,7 +301,7 @@ fn deref<'a>(doc: &'a Value, v: &'a Value) -> &'a Value {
 }
 
 /// An example value for a schema: its example or default, else one by type.
-fn example(doc: &Value, schema: &Value, depth: usize) -> Value {
+pub(crate) fn example(doc: &Value, schema: &Value, depth: usize) -> Value {
     let s = deref(doc, schema);
     if let Some(e) = s.get("example").or_else(|| s.get("default")) {
         return e.clone();

@@ -710,6 +710,39 @@ key in the query string is not.
 "session": {"operations": ["POST login"], "on_status": [401, 403], "every_secs": 0, "off": false}
 ```
 
+## Saved API collections
+
+The API client's collections and environments are part of the project, and
+there are tools for them (no desktop screen yet). A `webprobe-headless tool`
+call without `--api` lasts for that call only, so to keep a collection
+between calls run `webprobe-headless api` (or `mcp`) and keep it with
+`project_save`.
+
+- `api_collection_import` reads a Postman collection (`"format":
+  "postman"`) or an OpenAPI 3 or Swagger 2 document (`"openapi"`), from
+  `text` or `path`. An OpenAPI import makes a folder per tag, writes
+  `{id}` in a path as `:id`, starts each URL with `{{baseUrl}}` and
+  writes auth with variables (`{{bearerToken}}`, `{{username}}`,
+  `{{password}}`, or the API key scheme's name). Only the first security
+  scheme of a requirement is used.
+- `api_collections_list`, `api_collection_get` and `api_request_get` read
+  them; `api_collection_export` writes Postman v2.1;
+  `api_collection_delete` removes one.
+- `api_environment_set` keeps variables. A `secret` one is shown masked
+  and is not written to the project file.
+- `api_request_send` sends one request. The environment's variables win
+  over the collection's, and a request without auth of its own uses its
+  folder's or collection's. It goes out through the project's upstream proxy
+  and TLS settings and is listed in the Logger as `API`; cookie jar and
+  session handling rules do not apply to it, and scripts are not run. The
+  call's `origins` must name the target, as for `repeater_send`. A request
+  whose body needs a file from disk is refused.
+
+```sh
+webprobe-headless tool api_request_send '{"collection": "ID", "request": "ID"}' \
+  --origins https://api.test/ --api http://127.0.0.1:8080
+```
+
 ## API checks (extra checks)
 
 With extra checks on, three API checks in the manner of Akto's OWASP API
@@ -797,6 +830,14 @@ optional `delay_ms` between them).
 |---|---|
 | `add_hint` | Record a strategic hint for the planner. |
 | `add_intent` | Emit one exploration intent (a direction, not a finished test). Batch the highest-value directions in one call. |
+| `api_collection_delete` | Delete a saved API collection. |
+| `api_collection_export` | A saved collection as Postman v2.1, returned or written to a path. |
+| `api_collection_get` | One collection's folders and requests, with ids and names. |
+| `api_collection_import` | Import a Postman collection or an OpenAPI/Swagger document as a saved collection. |
+| `api_collections_list` | The project's API collections and environments. |
+| `api_environment_set` | Create or replace an environment's variables, and make it active. |
+| `api_request_get` | One saved request and the variables in force, secrets masked. |
+| `api_request_send` | Send one saved request to a host named in the call's origins. |
 | `bcheck_import` | Add a BCheck script to the scanner. Returns Burp's load status and any errors. |
 | `ca_certificate` | The proxy's CA certificate as PEM, for a client or browser to trust. |
 | `collaborator_interactions` | The DNS, HTTP and SMTP interactions seen so far for the given payload ids. |

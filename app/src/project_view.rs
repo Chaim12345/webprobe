@@ -38,9 +38,6 @@ pub struct ProjectView {
     /// the window shows only that the project is being opened
     /// (`project_start::poll_opening`).
     pub opening: Option<project_start::Opening>,
-    /// The project's API collections and environments. No screen shows them
-    /// yet; they are held here so that a save does not drop them.
-    pub api_client: webprobe_core::api_client::ProjectApiClient,
 }
 
 impl ProjectView {
@@ -69,7 +66,6 @@ impl Default for ProjectView {
             load_failed: false,
             team: None,
             opening: None,
-            api_client: Default::default(),
         }
     }
 }

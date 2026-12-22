@@ -251,6 +251,8 @@ fn settings_signature(app: &App) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     app.shared.scope.lock().cache_key().hash(&mut h);
+    // The API tools change the project's collections without any traffic.
+    webprobe_core::api_client::revision(&app.shared).hash(&mut h);
     format!("{:?}", *app.shared.streaming().lock()).hash(&mut h);
     format!(
         "{:?}",

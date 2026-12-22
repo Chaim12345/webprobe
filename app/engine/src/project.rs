@@ -3742,6 +3742,7 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
         cookie_jar: Some(ProjectCookieJar::from_jar(
             &shared.session.cookie_jar.lock(),
         )),
+        api_client: (*crate::api_client::current(shared)).clone(),
         ..Default::default()
     }
 }
@@ -3762,6 +3763,7 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
         websockets: now.websockets,
         websocket_services: now.websocket_services,
         cookie_jar: now.cookie_jar,
+        api_client: now.api_client,
         // #642: the id in force (an older file's migrated id included).
         project_id: crate::ext_calls::project_id(shared),
         ..base
@@ -3976,6 +3978,7 @@ pub fn apply_engine_content(shared: &crate::net::Shared, data: &ProjectData) {
     shared.crawl.reset_for_project();
     *shared.issues.lock() = data.issues.iter().map(ProjectIssue::to_issue).collect();
     ProjectAuditLogEntry::restore(shared, &data.audit_log);
+    crate::api_client::replace(shared, data.api_client.clone());
     shared
         .crawl
         .items
