@@ -10,7 +10,10 @@
 //!         Run the intercepting proxy (with the live passive scan) and print
 //!         one line per exchange. With --project, the history and issues are
 //!         saved to FILE when it stops (after N seconds, or on Ctrl+C /
-//!         end of standard input). --bambda-filter keeps only the exchanges
+//!         end of standard input). When FILE is a database (*.wpdb) the
+//!         history is written to it as it is recorded, so a run that is
+//!         killed loses at most the last moment of it; the issues and the
+//!         rest are written when it stops. --bambda-filter keeps only the exchanges
 //!         a Bambda VIEW_FILTER script returns true for; --bambda-column
 //!         appends the value of a CUSTOM_COLUMN script as a last field
 //!         (R-16). A script that fails to compile or throws prints its
@@ -96,7 +99,9 @@
 //!         dashboard snapshot and the OpenAPI document. --proxy-port also
 //!         starts the proxy listener and --project opens a project first;
 //!         a client can do both later with the `proxy_start` and
-//!         `project_open` tools. --key-env reads the key from the
+//!         `project_open` tools. The history of a database project (*.wpdb)
+//!         that is opened or saved is written to it as it is recorded; the
+//!         rest of the session needs `project_save`. --key-env reads the key from the
 //!         environment, so it is not on the command line.
 //!
 //!     webprobe-headless tools [--names | --describe NAME] | tool NAME [JSON | @FILE | -] [--content]
@@ -831,15 +836,34 @@ fn save_project(
 ) -> Result<(), String> {
     // AR-02: everything the engine holds, not only history and issues. An
     // opened project keeps the rest of what it had (settings, Repeater tabs).
-    let data = project::capture_engine_over(shared, opened.unwrap_or_default());
-    project::save(std::path::Path::new(path), &data).map_err(String::from)?;
+    // History that was written as it was recorded is in the file already.
+    let rest = project::capture_engine_rest_over(shared, opened.unwrap_or_default());
+    let holds_keys = project::snapshot_holds_client_keys(&rest);
+    project::recording::finish(shared, std::path::Path::new(path), rest).map_err(String::from)?;
     // #886 item 4: the desktop's warning for a file that holds keys.
-    if project::snapshot_holds_client_keys(&data) {
+    if holds_keys {
         eprintln!(
             "{path} holds client certificate private keys as cleartext. Do not share it or attach it to a report."
         );
     }
     Ok(())
+}
+
+/// Write proxy history to the project at `path` as it is recorded, when it is
+/// a database: a run that is killed then loses a moment, not everything. A
+/// new project's file is made here. When it cannot be done the run goes on,
+/// and the project is saved when it stops, as a JSON project is.
+fn record_project(shared: &net::Shared, path: &str, opened: &mut Option<project::ProjectData>) {
+    // The items themselves are in the session by now.
+    let history = opened
+        .as_mut()
+        .map(|data| std::mem::take(&mut data.history))
+        .unwrap_or_default();
+    project::recording::enable(shared);
+    let rest = || project::capture_engine_rest_over(shared, opened.clone().unwrap_or_default());
+    if let Err(e) = project::recording::start(shared, std::path::Path::new(path), history, rest) {
+        eprintln!("{e}; the project is saved when this run stops");
+    }
 }
 
 /// `--client-cert HOST=CERT.pem[,KEY.pem]` or `HOST=FILE.p12[,PASSWORD]`
@@ -1007,7 +1031,7 @@ fn open_project_with(
         webprobe_core::ext_calls::open_project_identity(shared, path, None);
         return None;
     }
-    match project::load(file) {
+    match project::recording::load(shared, file) {
         Ok(data) => {
             // The port is --port, a headless proxy never holds a message,
             // and unfinished tasks stay in the file: listeners, interception
@@ -1293,7 +1317,7 @@ fn proxy(mut args: Vec<String>) {
     let shared = net::Shared::new();
     // The project's settings first; options given on the command line win.
     let mut cert_load = None;
-    let opened = open_project_with(&shared, project_file.as_deref(), &mut cert_load);
+    let mut opened = open_project_with(&shared, project_file.as_deref(), &mut cert_load);
     // #1313: Burp pauses the scanner when it opens an existing project,
     // unless --unpause-spider-and-scanner is given (R-15 research notes).
     if proxy_starts_paused(opened.is_some(), flags.unpause_spider_and_scanner) {
@@ -1427,6 +1451,11 @@ fn proxy(mut args: Vec<String>) {
             std::process::exit(1);
         }
         std::thread::sleep(Duration::from_millis(50));
+    }
+    // With every setting in force, for a new file holds them, and before the
+    // line that says the proxy is ready. What came in already is included.
+    if let Some(path) = project_file.as_deref() {
+        record_project(&shared, path, &mut opened);
     }
     eprintln!("proxy listening on 127.0.0.1:{port}");
     // Stop on end of standard input (Ctrl+D, or the parent closing it), and
@@ -3646,6 +3675,9 @@ fn api_cmd(mut args: Vec<String>) {
         ..Default::default()
     };
     let shared = net::Shared::new();
+    // A database project that is opened or saved in this session gets its
+    // history as it is recorded.
+    project::recording::enable(&shared);
     // The same two steps a client can take later with the project_open and
     // proxy_start tools, done before the API answers its first request.
     #[cfg(feature = "agent")]
@@ -3682,8 +3714,18 @@ fn api_cmd(mut args: Vec<String>) {
     match rest_api::start(&shared, &api, defs) {
         Ok(address) => {
             eprintln!("REST API listening on {address}");
-            loop {
-                std::thread::park();
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            for sig in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+                let _ = signal_hook::flag::register(sig, stop.clone());
+            }
+            while !stop.load(Ordering::SeqCst) {
+                std::thread::park_timeout(Duration::from_millis(200));
+            }
+            // The open project's file is closed, with the history up to now.
+            // The rest of the session is written by project_save only.
+            if let Err(e) = project::recording::stop(&shared) {
+                eprintln!("{e}");
+                std::process::exit(1);
             }
         }
         Err(e) => {
