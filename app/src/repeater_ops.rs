@@ -1079,10 +1079,10 @@ pub fn history_dump(history: &[net::RepHistoryEntry]) -> Vec<u8> {
 }
 
 /// Where "Paste text from file" keeps the tab it was asked for.
-const PASTE_CHOOSER: &str = "repeater_paste_file";
+pub(crate) const PASTE_CHOOSER: &str = "repeater_paste_file";
 
 /// The largest file "Paste text from file" puts into an editor.
-const PASTE_LIMIT: u64 = 2 * 1024 * 1024;
+pub(crate) const PASTE_LIMIT: u64 = 2 * 1024 * 1024;
 
 fn paste_tab_id() -> egui::Id {
     egui::Id::unique("repeater_paste_file_tab")
@@ -1091,14 +1091,30 @@ fn paste_tab_id() -> egui::Id {
 /// The text of `path`, refused when it is too long or not text.
 fn read_paste_file(path: &std::path::Path) -> std::io::Result<String> {
     use std::io::Read as _;
-    let mut text = String::new();
+    let mut bytes = Vec::new();
     std::fs::File::open(path)?
         .take(PASTE_LIMIT + 1)
-        .read_to_string(&mut text)?;
-    if text.len() as u64 > PASTE_LIMIT {
+        .read_to_end(&mut bytes)?;
+    // The length first: the cut can fall inside a character.
+    if bytes.len() as u64 > PASTE_LIMIT {
         return Err(std::io::Error::other("the file is larger than 2 MB"));
     }
-    Ok(text)
+    String::from_utf8(bytes).map_err(|_| std::io::Error::other("the file is not UTF-8 text"))
+}
+
+/// Paste the text of `path` into the request of tab `tab`, over the selection
+/// or at the cursor. Returns the message to show when the file is refused.
+pub(crate) fn paste_file(app: &mut crate::App, tab: u64, path: &std::path::Path) -> Option<String> {
+    match read_paste_file(path) {
+        Ok(text) => {
+            // The selection belongs to the tab on show.
+            let shown = selected_tab_id(app) == Some(tab);
+            let sel = app.repeater.req_pane.sel.filter(|_| shown);
+            replace_in_request(app, tab, sel, &text);
+            None
+        }
+        Err(e) => Some(format!("Could not paste {}: {e}", path.display())),
+    }
 }
 
 /// Draw "Paste text from file"'s chooser and paste the picked file into the
@@ -1112,17 +1128,8 @@ pub fn paste_file_window(app: &mut crate::App, ctx: &egui::Context) {
     let Some(tab) = ctx.data(|d| d.get_temp::<u64>(paste_tab_id())) else {
         return;
     };
-    match read_paste_file(&path) {
-        Ok(text) => {
-            // The selection belongs to the tab on show.
-            let shown = selected_tab_id(app) == Some(tab);
-            let sel = app.repeater.req_pane.sel.filter(|_| shown);
-            replace_in_request(app, tab, sel, &text);
-        }
-        Err(e) => crate::feedback::toast(
-            crate::feedback::Level::Error,
-            format!("Could not paste {}: {e}", path.display()),
-        ),
+    if let Some(refused) = paste_file(app, tab, &path) {
+        crate::feedback::toast(crate::feedback::Level::Error, refused);
     }
 }
 
@@ -1912,7 +1919,13 @@ pub enum Needs {
     Selection,
     /// Left out until the tab has a response.
     Response,
+    /// Greyed out while Burp Collaborator is switched off.
+    Collaborator,
 }
+
+/// Why "Insert Collaborator payload" cannot be used.
+pub(crate) const COLLABORATOR_OFF: &str =
+    "Burp Collaborator is switched off in the Collaborator settings";
 
 /// One row of the Repeater request menu.
 #[derive(Clone, Copy, Debug)]
@@ -1967,7 +1980,7 @@ pub const REQUEST_MENU: &[MenuEntry] = &[
     Item(
         "Insert Collaborator payload",
         RepAction::InsertCollaboratorPayload,
-        Needs::Nothing,
+        Needs::Collaborator,
     ),
     Sub("More comparisons", COMPARE_MENU),
     RecordIssue,
@@ -2142,11 +2155,19 @@ pub fn request_menu(
     has_selection: bool,
     sel_text: Option<&str>,
     has_response: bool,
+    collaborator: bool,
 ) -> Option<RepAction> {
     ui.set_min_width(260.0);
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.spacing_mut().button_padding.y = 4.0;
-    let out = menu_rows(ui, st, REQUEST_MENU, has_selection, has_response);
+    let out = menu_rows(
+        ui,
+        st,
+        REQUEST_MENU,
+        has_selection,
+        has_response,
+        collaborator,
+    );
     if matches!(out, Some(RepAction::CreateIssue | RepAction::AddToIssue)) {
         st.issue_sel = sel_text.filter(|s| !s.is_empty()).map(str::to_owned);
     }
@@ -2159,6 +2180,7 @@ fn menu_rows(
     entries: &[MenuEntry],
     has_selection: bool,
     has_response: bool,
+    collaborator: bool,
 ) -> Option<RepAction> {
     let text = |label: &str| RichText::new(label).size(13.0);
     let mut out = None;
@@ -2166,9 +2188,17 @@ fn menu_rows(
         match *entry {
             Item(_, _, Needs::Response) if !has_response => {}
             Item(label, action, needs) => {
-                let enabled = needs != Needs::Selection || has_selection;
+                let enabled = match needs {
+                    Needs::Selection => has_selection,
+                    Needs::Collaborator => collaborator,
+                    Needs::Nothing | Needs::Response => true,
+                };
                 let button = egui::Button::new(text(label)).wrap_mode(egui::TextWrapMode::Extend);
-                if ui.add_enabled(enabled, button).clicked() {
+                let mut response = ui.add_enabled(enabled, button);
+                if needs == Needs::Collaborator {
+                    response = response.on_disabled_hover_text(COLLABORATOR_OFF);
+                }
+                if response.clicked() {
                     ui.close();
                     out = Some(action);
                 }
@@ -2180,7 +2210,14 @@ fn menu_rows(
                         .all(|r| matches!(r, Item(_, _, Needs::Response)));
                 if !empty {
                     ui.menu_button(text(label), |ui| {
-                        if let Some(a) = menu_rows(ui, st, rows, has_selection, has_response) {
+                        if let Some(a) = menu_rows(
+                            ui,
+                            st,
+                            rows,
+                            has_selection,
+                            has_response,
+                            collaborator,
+                        ) {
                             out = Some(a);
                         }
                     });
@@ -2971,7 +3008,9 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
             }
         }
         RepAction::InsertCollaboratorPayload => {
-            if let Some(tab) = selected_tab_id(app) {
+            if webprobe_core::tool_settings::get(&app.shared).collaborator_off {
+                toast(Level::Warn, COLLABORATOR_OFF);
+            } else if let Some(tab) = selected_tab_id(app) {
                 let payload = app.collab_state.lock().generate_payload();
                 let sel = app.repeater.req_pane.sel;
                 replace_in_request(app, tab, sel, &payload.dns_name);
