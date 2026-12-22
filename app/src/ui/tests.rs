@@ -4637,7 +4637,9 @@ fn site_map_expand_commands_open_the_tree() {
             port: 80,
             path: "/a/b/page".into(),
             status: "200".into(),
-            req_raw: b"GET /a/b/page HTTP/1.1\r\nHost: h.test\r\n\r\n".to_vec().into(),
+            req_raw: b"GET /a/b/page HTTP/1.1\r\nHost: h.test\r\n\r\n"
+                .to_vec()
+                .into(),
             resp_raw: Some(
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\nok"
                     .to_vec()

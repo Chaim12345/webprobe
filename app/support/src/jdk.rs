@@ -232,9 +232,7 @@ fn curl_fetch(pin: &Pin, part: &Path) -> Result<(), JdkError> {
         .map_err(|e| failed(format!("could not run curl: {e}")))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        return Err(failed(
-            err.trim().trim_start_matches("curl: ").to_string(),
-        ));
+        return Err(failed(err.trim().trim_start_matches("curl: ").to_string()));
     }
     Ok(())
 }
@@ -396,7 +394,10 @@ mod tests {
         let jdk = data.join("jdk");
         std::fs::create_dir_all(jdk.join(pin.version).join("jdk-x/bin")).unwrap();
         // An unpack still in its staging directory does not count.
-        put_java(&jdk.join(format!("{}.1-0.unpack", pin.version)).join("jdk-x/bin"));
+        put_java(
+            &jdk.join(format!("{}.1-0.unpack", pin.version))
+                .join("jdk-x/bin"),
+        );
         assert_eq!(lk.downloaded_java(), None);
         assert!(lk.java().is_err());
         let _ = std::fs::remove_dir_all(data);
@@ -476,8 +477,7 @@ mod tests {
             .map(|b| format!("{b:02x}"))
             .collect();
         let dest = dir.join("21");
-        let java =
-            verify_and_unpack(&archive, false, bytes.len() as u64, &hash, &dest).unwrap();
+        let java = verify_and_unpack(&archive, false, bytes.len() as u64, &hash, &dest).unwrap();
         assert_eq!(java, dest.join("jdk-x/bin").join(java_name()));
         assert!(java.is_file());
         let _ = std::fs::remove_dir_all(dir);

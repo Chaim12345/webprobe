@@ -767,8 +767,7 @@ pub fn site_map_menu(
     // Burp's two tree commands; a file has nothing to expand.
     if let Some(node) = folder {
         ui.separator();
-        for (label, requested_only) in
-            [("Expand branch", false), ("Expand requested items", true)]
+        for (label, requested_only) in [("Expand branch", false), ("Expand requested items", true)]
         {
             if ui.button(label).clicked() {
                 expand_folders(ui.ctx(), origin, branch, node, requested_only);

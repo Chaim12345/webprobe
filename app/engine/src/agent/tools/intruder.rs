@@ -408,8 +408,7 @@ fn generated_set(spec: &serde_json::Value) -> Result<Vec<String>, GeneratorError
             // caller names no paths.
             let name = text("name").ok_or_else(|| need("name, a predefined payload list"))?;
             let entries = webprobe_support::payload_lists::built_in(name).ok_or_else(|| {
-                let names: Vec<&str> =
-                    webprobe_support::payload_lists::built_in_names().collect();
+                let names: Vec<&str> = webprobe_support::payload_lists::built_in_names().collect();
                 GeneratorError(format!(
                     "there is no predefined payload list '{name}' ({})",
                     names.join(", ")
@@ -1427,10 +1426,9 @@ mod tests {
         assert_eq!(window, ["8", "9"]);
         let whole = generated_set(&json!({"type": "predefined_list", "name": "Passwords"}));
         assert!(whole.unwrap_err().0.contains("pass start"));
-        let first = generated_set(
-            &json!({"type": "predefined_list", "name": "Passwords", "count": 64}),
-        )
-        .unwrap();
+        let first =
+            generated_set(&json!({"type": "predefined_list", "name": "Passwords", "count": 64}))
+                .unwrap();
         assert_eq!(first.len(), INTRUDER_MAX_PAYLOADS);
         for bad in [
             json!({"type": "predefined_list", "name": "../Passwords"}),

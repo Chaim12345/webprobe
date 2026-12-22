@@ -1634,10 +1634,7 @@ pub(crate) fn save_project_options(app: &mut App, path: &str) {
         &mut json,
         &webprobe_core::traffic_log::settings(&app.shared),
     );
-    webprobe_core::burp_config::add_repeater_options(
-        &mut json,
-        &app.rops.options_snapshot(),
-    );
+    webprobe_core::burp_config::add_repeater_options(&mut json, &app.rops.options_snapshot());
     webprobe_core::resource_pool::export_from(&app.shared, &mut json);
     {
         let request = app.shared.mr.request.lock().clone();
@@ -1649,10 +1646,7 @@ pub(crate) fn save_project_options(app: &mut App, path: &str) {
         );
     }
     // The Proxy's message handling, as the API export writes it.
-    webprobe_core::burp_config::add_streaming_options(
-        &mut json,
-        &app.shared.streaming().lock(),
-    );
+    webprobe_core::burp_config::add_streaming_options(&mut json, &app.shared.streaming().lock());
     webprobe_core::burp_config::add_ws_intercept_options(
         &mut json,
         app.shared.ws.intercept_client.load(Ordering::SeqCst),
@@ -1679,7 +1673,10 @@ pub(crate) fn save_project_options(app: &mut App, path: &str) {
         &mut json,
         &webprobe_core::net::response_modification(&app.shared),
     );
-    if let Some(proxy) = json.get_mut("proxy").and_then(serde_json::Value::as_object_mut) {
+    if let Some(proxy) = json
+        .get_mut("proxy")
+        .and_then(serde_json::Value::as_object_mut)
+    {
         let rules = app.shared.ws.rules.lock().rules().to_vec();
         proxy.insert(
             "ws_match_replace_rules".to_string(),
@@ -1708,12 +1705,16 @@ pub(crate) fn save_project_options(app: &mut App, path: &str) {
             .entry("target")
             .or_insert_with(|| serde_json::json!({}));
         if let Some(target) = target.as_object_mut() {
-            target.insert("filter".to_string(), app.target.site_filter.to_burp_options());
+            target.insert(
+                "filter".to_string(),
+                app.target.site_filter.to_burp_options(),
+            );
         }
     }
     {
         let macros = app.shared.session.macros.lock().clone();
-        let mut sessions = serde_json::json!({ "macros": webprobe_core::burp_config::export_macros(&macros) });
+        let mut sessions =
+            serde_json::json!({ "macros": webprobe_core::burp_config::export_macros(&macros) });
         // The cookie jar's tools, in Burp's two shapes.
         let mut jar = serde_json::json!({});
         {
@@ -1721,14 +1722,18 @@ pub(crate) fn save_project_options(app: &mut App, path: &str) {
             webprobe_core::burp_config::add_cookie_jar_options(&mut jar, &j.update_from);
             webprobe_core::burp_config::add_cookie_jar_use_rule(&mut jar, &j.apply_to);
         }
-        if let (Some(s), Some(serde_json::Value::Object(j))) =
-            (sessions.as_object_mut(), jar.get_mut("sessions").map(serde_json::Value::take))
-        {
+        if let (Some(s), Some(serde_json::Value::Object(j))) = (
+            sessions.as_object_mut(),
+            jar.get_mut("sessions").map(serde_json::Value::take),
+        ) {
             s.extend(j);
         }
         if let Some(po) = json
             .as_object_mut()
-            .map(|root| root.entry("project_options").or_insert_with(|| serde_json::json!({})))
+            .map(|root| {
+                root.entry("project_options")
+                    .or_insert_with(|| serde_json::json!({}))
+            })
             .and_then(serde_json::Value::as_object_mut)
         {
             po.insert("sessions".to_string(), sessions);
@@ -1800,11 +1805,12 @@ pub(crate) fn load_project_options(app: &mut App, path: &str) {
                 &mut http,
                 &mut notes,
             );
-            app.shared.listen.proxy_port.store(listener.port, Ordering::SeqCst);
+            app.shared
+                .listen
+                .proxy_port
+                .store(listener.port, Ordering::SeqCst);
             webprobe_core::scan_config::apply_http_options(&app.shared, &http);
-            if let Some(scope) =
-                webprobe_core::burp_config::scope_from_options(&json, &mut notes)
-            {
+            if let Some(scope) = webprobe_core::burp_config::scope_from_options(&json, &mut notes) {
                 *app.shared.scope.lock() = scope;
                 webprobe_core::ext_host::scope_changed(&app.shared);
             }
@@ -1813,21 +1819,15 @@ pub(crate) fn load_project_options(app: &mut App, path: &str) {
             {
                 webprobe_core::net::set_out_of_scope_requests(&app.shared, oos);
             }
-            if let Some(t) =
-                webprobe_core::burp_config::timeouts_from_options(&json, &mut notes)
-            {
+            if let Some(t) = webprobe_core::burp_config::timeouts_from_options(&json, &mut notes) {
                 webprobe_core::dns::set_project_timeouts(t);
             }
-            if let Some(rows) = webprobe_core::burp_config::hostname_resolution_from_options(
-                &json, &mut notes,
-            ) {
+            if let Some(rows) =
+                webprobe_core::burp_config::hostname_resolution_from_options(&json, &mut notes)
+            {
                 webprobe_core::dns::set_hostname_overrides(rows);
             }
-            webprobe_core::burp_config::apply_platform_auth_options(
-                &json,
-                &app.shared,
-                &mut notes,
-            );
+            webprobe_core::burp_config::apply_platform_auth_options(&json, &app.shared, &mut notes);
             webprobe_core::burp_config::apply_tls_negotiation_options(
                 &json,
                 &app.shared,
@@ -1857,14 +1857,14 @@ pub(crate) fn load_project_options(app: &mut App, path: &str) {
                 app.shared.log(&format!("Load project options: {line}"));
             }
             webprobe_core::resource_pool::apply_to(&app.shared, &json, &mut notes);
-            if let Ok(mut cfg) = webprobe_core::scan_library::parse_config(
-                path.trim(),
-                text.as_bytes(),
-                false,
-            ) {
+            if let Ok(mut cfg) =
+                webprobe_core::scan_library::parse_config(path.trim(), text.as_bytes(), false)
+            {
                 cfg.tree.as_object_mut().map(|m| m.remove("proxy"));
                 let refs = [&cfg];
-                notes.extend(webprobe_core::scan_library::not_applied_desktop_import(&refs));
+                notes.extend(webprobe_core::scan_library::not_applied_desktop_import(
+                    &refs,
+                ));
                 let slot = webprobe_core::scan_config::shared_config(&app.shared);
                 let base = slot.lock().clone();
                 let applied = webprobe_core::scan_library::apply(
@@ -1874,20 +1874,30 @@ pub(crate) fn load_project_options(app: &mut App, path: &str) {
                     app.shared.scan_cfg.accuracy.load(Ordering::SeqCst),
                 );
                 *slot.lock() = applied.config;
-                app.shared.scan_cfg.speed.store(applied.speed, Ordering::SeqCst);
                 app.shared
-                    .scan_cfg.accuracy
+                    .scan_cfg
+                    .speed
+                    .store(applied.speed, Ordering::SeqCst);
+                app.shared
+                    .scan_cfg
+                    .accuracy
                     .store(applied.accuracy, Ordering::SeqCst);
             }
             if notes.is_empty() {
                 toast(
                     Level::Success,
-                    format!("Project options loaded from {}; restart WebProbe for listener changes", path.trim()),
+                    format!(
+                        "Project options loaded from {}; restart WebProbe for listener changes",
+                        path.trim()
+                    ),
                 );
             } else {
                 toast(
                     Level::Warn,
-                    format!("Project options loaded; restart WebProbe for listener changes. Notes: {}", notes.join("; ")),
+                    format!(
+                        "Project options loaded; restart WebProbe for listener changes. Notes: {}",
+                        notes.join("; ")
+                    ),
                 );
             }
         }
@@ -1898,7 +1908,10 @@ pub(crate) fn load_project_options(app: &mut App, path: &str) {
 /// Save the user settings as Burp's user options JSON.
 pub(crate) fn save_user_options(app: &mut App, path: &str) {
     use crate::feedback::{Level, toast};
-    let api = webprobe_core::burp_config::api_state(&app.shared).config.lock().clone();
+    let api = webprobe_core::burp_config::api_state(&app.shared)
+        .config
+        .lock()
+        .clone();
     let mut json = webprobe_core::burp_config::export_user_options(&api);
     let mut conn_notes = Vec::new();
     let connections = webprobe_core::burp_config::export_connections(
@@ -1915,7 +1928,10 @@ pub(crate) fn save_user_options(app: &mut App, path: &str) {
             ),
         );
     }
-    if let Some(user) = json.get_mut("user_options").and_then(serde_json::Value::as_object_mut) {
+    if let Some(user) = json
+        .get_mut("user_options")
+        .and_then(serde_json::Value::as_object_mut)
+    {
         user.insert("connections".to_string(), connections);
     }
     for n in conn_notes {
@@ -1942,28 +1958,46 @@ pub(crate) fn load_user_options(app: &mut App, path: &str) {
     use crate::feedback::{Level, toast};
     let loaded = std::fs::read_to_string(path.trim())
         .map_err(|e| e.to_string())
-        .and_then(|t| {
-            serde_json::from_str::<serde_json::Value>(&t).map_err(|e| e.to_string())
-        });
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).map_err(|e| e.to_string()));
     match loaded {
         Ok(json) => {
-            let mut api = webprobe_core::burp_config::api_state(&app.shared).config.lock().clone();
+            let mut api = webprobe_core::burp_config::api_state(&app.shared)
+                .config
+                .lock()
+                .clone();
             let mut notes = Vec::new();
             webprobe_core::burp_config::apply_user_options(&json, &mut api, &mut notes);
-            *webprobe_core::burp_config::api_state(&app.shared).config.lock() = api.clone();
+            *webprobe_core::burp_config::api_state(&app.shared)
+                .config
+                .lock() = api.clone();
             webprobe_core::burp_config::apply_user_connections(&json, &app.shared, &mut notes);
             // Apply a freshly enabled API at once; the server has no
             // shutdown, so disabling takes effect on the next start.
-            if api.enabled && !webprobe_core::burp_config::api_state(&app.shared).started.swap(true, Ordering::SeqCst) {
-                let defs = webprobe_report::report::KnowledgeBase::discover()
-                    .rest_api_definitions();
+            if api.enabled
+                && !webprobe_core::burp_config::api_state(&app.shared)
+                    .started
+                    .swap(true, Ordering::SeqCst)
+            {
+                let defs =
+                    webprobe_report::report::KnowledgeBase::discover().rest_api_definitions();
                 match webprobe_core::rest_api::start(&app.shared, &api, defs) {
                     Ok(p) => toast(
                         Level::Success,
-                        format!("REST API listening on {}:{p}", api.address.as_deref().unwrap_or(if api.listen_mode == "all_interfaces" { "0.0.0.0" } else { "127.0.0.1" })),
+                        format!(
+                            "REST API listening on {}:{p}",
+                            api.address.as_deref().unwrap_or(
+                                if api.listen_mode == "all_interfaces" {
+                                    "0.0.0.0"
+                                } else {
+                                    "127.0.0.1"
+                                }
+                            )
+                        ),
                     ),
                     Err(e) => {
-                        webprobe_core::burp_config::api_state(&app.shared).started.store(false, Ordering::SeqCst);
+                        webprobe_core::burp_config::api_state(&app.shared)
+                            .started
+                            .store(false, Ordering::SeqCst);
                         toast(Level::Error, format!("REST API did not start: {e}"));
                     }
                 }
@@ -1976,7 +2010,10 @@ pub(crate) fn load_user_options(app: &mut App, path: &str) {
             } else {
                 toast(
                     Level::Warn,
-                    format!("User options loaded; existing API servers require restart for changes. Notes: {}", notes.join("; ")),
+                    format!(
+                        "User options loaded; existing API servers require restart for changes. Notes: {}",
+                        notes.join("; ")
+                    ),
                 );
             }
         }

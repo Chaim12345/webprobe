@@ -1061,9 +1061,7 @@ pub fn selected_text(text: &str, sel: Option<(usize, usize)>) -> Option<String> 
 pub fn history_dump(history: &[net::RepHistoryEntry]) -> Vec<u8> {
     let mut out = Vec::new();
     for (i, e) in history.iter().enumerate() {
-        out.extend_from_slice(
-            format!("===== {} of {} =====\r\n", i + 1, history.len()).as_bytes(),
-        );
+        out.extend_from_slice(format!("===== {} of {} =====\r\n", i + 1, history.len()).as_bytes());
         match (&e.request_body, e.request.find("\r\n\r\n")) {
             (Some(body), Some(head)) => {
                 out.extend_from_slice(&e.request.as_bytes()[..head + 4]);
@@ -1915,15 +1913,39 @@ use MenuEntry::{Item, RecordIssue, Separator, Sub, UrlEncodeSwitch};
 /// The request editor's context menu, which Repeater > Action shows too:
 /// Burp's entries in Burp's order, with WebProbe's own beside their kin.
 pub const REQUEST_MENU: &[MenuEntry] = &[
-    Item("Passive scan selected message", RepAction::PassiveScan, Needs::Nothing),
-    Item("Active scan selected message", RepAction::ActiveScan, Needs::Nothing),
+    Item(
+        "Passive scan selected message",
+        RepAction::PassiveScan,
+        Needs::Nothing,
+    ),
+    Item(
+        "Active scan selected message",
+        RepAction::ActiveScan,
+        Needs::Nothing,
+    ),
     Separator,
-    Item("Send to Intruder\tCtrl+I", RepAction::ToIntruder, Needs::Nothing),
-    Item("Send to Repeater\tCtrl+R", RepAction::ToRepeater, Needs::Nothing),
+    Item(
+        "Send to Intruder\tCtrl+I",
+        RepAction::ToIntruder,
+        Needs::Nothing,
+    ),
+    Item(
+        "Send to Repeater\tCtrl+R",
+        RepAction::ToRepeater,
+        Needs::Nothing,
+    ),
     Item("Send to Sequencer", RepAction::ToSequencer, Needs::Nothing),
-    Item("Send to Comparer", RepAction::ToComparerRequest, Needs::Nothing),
+    Item(
+        "Send to Comparer",
+        RepAction::ToComparerRequest,
+        Needs::Nothing,
+    ),
     Item("Send to Decoder", RepAction::ToDecoder, Needs::Nothing),
-    Item("Send to Organizer\tCtrl+O", RepAction::ToOrganizer, Needs::Nothing),
+    Item(
+        "Send to Organizer\tCtrl+O",
+        RepAction::ToOrganizer,
+        Needs::Nothing,
+    ),
     Item(
         "Insert Collaborator payload",
         RepAction::InsertCollaboratorPayload,
@@ -1936,18 +1958,50 @@ pub const REQUEST_MENU: &[MenuEntry] = &[
     Separator,
     Sub("Engagement tools", ENGAGEMENT_MENU),
     Separator,
-    Item("Change request method", RepAction::ChangeMethod, Needs::Nothing),
-    Item("Paste host / URL as request", RepAction::PasteUrl, Needs::Nothing),
+    Item(
+        "Change request method",
+        RepAction::ChangeMethod,
+        Needs::Nothing,
+    ),
+    Item(
+        "Paste host / URL as request",
+        RepAction::PasteUrl,
+        Needs::Nothing,
+    ),
     Item("Copy\tCtrl+C", RepAction::CopySelection, Needs::Selection),
-    Item("Copy prettified\tCtrl+Alt+C", RepAction::CopyPrettified, Needs::Nothing),
-    Item("Save selected text to file", RepAction::SaveSelection, Needs::Selection),
-    Item("Paste text from file", RepAction::PasteFromFile, Needs::Nothing),
+    Item(
+        "Copy prettified\tCtrl+Alt+C",
+        RepAction::CopyPrettified,
+        Needs::Nothing,
+    ),
+    Item(
+        "Save selected text to file",
+        RepAction::SaveSelection,
+        Needs::Selection,
+    ),
+    Item(
+        "Paste text from file",
+        RepAction::PasteFromFile,
+        Needs::Nothing,
+    ),
     Sub("Change body encoding", ENCODING_MENU),
     Separator,
-    Item("Save entire history", RepAction::SaveHistory, Needs::Nothing),
+    Item(
+        "Save entire history",
+        RepAction::SaveHistory,
+        Needs::Nothing,
+    ),
     Item("Copy URL", RepAction::CopyUrl, Needs::Nothing),
-    Item("Copy as curl command (bash)", RepAction::CopyCurl, Needs::Nothing),
-    Item("Copy as Python requests", RepAction::CopyPython, Needs::Nothing),
+    Item(
+        "Copy as curl command (bash)",
+        RepAction::CopyCurl,
+        Needs::Nothing,
+    ),
+    Item(
+        "Copy as Python requests",
+        RepAction::CopyPython,
+        Needs::Nothing,
+    ),
     Item("Copy raw request", RepAction::CopyRaw, Needs::Nothing),
     Item("Save item", RepAction::SaveItem, Needs::Nothing),
     Separator,
@@ -1988,7 +2042,11 @@ const BROWSER_MENU: &[MenuEntry] = &[Item(
 
 const ENGAGEMENT_MENU: &[MenuEntry] = &[
     Item("Find references", RepAction::FindReferences, Needs::Nothing),
-    Item("Discover content", RepAction::DiscoverContent, Needs::Nothing),
+    Item(
+        "Discover content",
+        RepAction::DiscoverContent,
+        Needs::Nothing,
+    ),
     Item("Schedule task", RepAction::ScheduleTask, Needs::Nothing),
     Item("Generate CSRF PoC", RepAction::CsrfPoc, Needs::Nothing),
 ];
@@ -2881,8 +2939,8 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
         RepAction::ConvertSelection(transform) => {
             let sel = app.repeater.req_pane.sel;
             let mut text = req;
-            let converted = sel
-                .and_then(|s| crate::msgpane::transform_selection(&mut text, s, transform));
+            let converted =
+                sel.and_then(|s| crate::msgpane::transform_selection(&mut text, s, transform));
             match (converted, selected_tab_id(app)) {
                 (Some(new_sel), Some(tab)) => {
                     if let Some(t) = app.shared.repeaters.lock().iter_mut().find(|t| t.id == tab) {
@@ -4905,7 +4963,10 @@ mod tests {
     fn a_body_becomes_json_in_the_order_written() {
         let req = FORM.replace("a=1&b=x+y%26z", "z=%22q%22&a=1&a=2");
         let json = convert_body_encoding(&req, BodyEncoding::Json, "B").unwrap();
-        assert!(json.contains("Content-Type: application/json\r\n"), "{json}");
+        assert!(
+            json.contains("Content-Type: application/json\r\n"),
+            "{json}"
+        );
         assert_eq!(body(&json), r#"{"z":"\"q\"","a":["1","2"]}"#);
         assert_length_matches(&json);
     }
@@ -4940,8 +5001,14 @@ mod tests {
             ("\u{e9}=new&b".to_string(), (5, 5))
         );
         assert_eq!(insert_at("ab", None, "c"), ("abc".to_string(), (3, 3)));
-        assert_eq!(insert_at("ab", Some((9, 9)), "c"), ("abc".to_string(), (3, 3)));
-        assert_eq!(selected_text("\u{e9}=old", Some((2, 5))).as_deref(), Some("old"));
+        assert_eq!(
+            insert_at("ab", Some((9, 9)), "c"),
+            ("abc".to_string(), (3, 3))
+        );
+        assert_eq!(
+            selected_text("\u{e9}=old", Some((2, 5))).as_deref(),
+            Some("old")
+        );
         assert_eq!(selected_text("abc", Some((1, 1))), None);
     }
 
@@ -4958,10 +5025,7 @@ mod tests {
             entry("POST /2 HTTP/1.1\r\n\r\n\u{fffd}", Some(vec![0xff])),
         ]);
         assert!(dump.starts_with(b"===== 1 of 2 =====\r\nGET /1 "));
-        assert!(
-            dump.windows(9)
-                .any(|w| w == b"\r\n\r\n\xff\r\n\r\nH")
-        );
+        assert!(dump.windows(9).any(|w| w == b"\r\n\r\n\xff\r\n\r\nH"));
     }
 
     fn labels(entries: &[MenuEntry], prefix: &str, out: &mut Vec<String>) {

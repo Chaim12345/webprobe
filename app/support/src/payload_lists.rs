@@ -85,7 +85,10 @@ const BUILT_IN: &[(&str, &[Part])] = &[
         &[data!("extensions_short"), data!("extensions_long_extra")],
     ),
     ("Format strings", &[data!("format_strings")]),
-    ("Form field names - short", &[data!("form_field_names_short")]),
+    (
+        "Form field names - short",
+        &[data!("form_field_names_short")],
+    ),
     (
         "Form field names - long",
         &[
@@ -110,7 +113,10 @@ const BUILT_IN: &[(&str, &[Part])] = &[
         "Fuzzing - email splitting attacks",
         &[data!("fuzzing_email_splitting")],
     ),
-    ("Fuzzing - path traversal", &[data!("fuzzing_path_traversal")]),
+    (
+        "Fuzzing - path traversal",
+        &[data!("fuzzing_path_traversal")],
+    ),
     (
         "Fuzzing - path traversal (single file)",
         &[data!("fuzzing_path_traversal_single_file")],

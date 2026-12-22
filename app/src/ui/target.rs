@@ -2015,8 +2015,17 @@ fn audit_record_cells(r: &webprobe_core::scan::audit_record::AuditRecord) -> [St
     use webprobe_core::scan::audit_record::Phase;
     let phase = |p: Option<Phase>| p.map(|p| p.label()).unwrap_or_default().to_string();
     // The points are known once the active phase has started.
-    let audited = matches!(r.active, Some(Phase::Running | Phase::Done | Phase::Stopped));
-    let count = |n: usize| if audited { n.to_string() } else { String::new() };
+    let audited = matches!(
+        r.active,
+        Some(Phase::Running | Phase::Done | Phase::Stopped)
+    );
+    let count = |n: usize| {
+        if audited {
+            n.to_string()
+        } else {
+            String::new()
+        }
+    };
     let time = |t: Option<u64>| t.map(crate::timefmt::display_time).unwrap_or_default();
     [
         phase(r.passive),

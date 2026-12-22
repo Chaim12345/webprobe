@@ -329,10 +329,7 @@ fn a_request_offered_by_a_tool_is_repeated_by_the_browser() {
     let id = offer_browser_request(&shared, e);
     let page = browser_item_response(&shared, &format!("/repeat/tool/{id}")).unwrap();
     let page = String::from_utf8(page).unwrap();
-    assert!(
-        page.contains("Location: http://h.test/a?x=1\r\n"),
-        "{page}"
-    );
+    assert!(page.contains("Location: http://h.test/a?x=1\r\n"), "{page}");
     assert!(browser_item_response(&shared, "/repeat/tool/999").is_none());
 }
 

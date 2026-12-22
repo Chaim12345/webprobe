@@ -1795,10 +1795,7 @@ mod concurrency_setting_tests {
 /// module (AR-03).
 pub fn http_options(shared: &crate::net::Shared) -> crate::burp_config::HttpOptions {
     crate::burp_config::HttpOptions {
-        http2_enabled: shared
-            .conn
-            .http2
-            .load(std::sync::atomic::Ordering::SeqCst),
+        http2_enabled: shared.conn.http2.load(std::sync::atomic::Ordering::SeqCst),
         keep_alive: keep_alive(shared),
     }
 }

@@ -185,8 +185,7 @@ fn build_dir(script: &Script) -> PathBuf {
 /// The loaded extension for `script`, compiling it when there is no build
 /// of this source yet.
 pub fn start(shared: &Arc<Shared>, script: &Script) -> Result<LoadedExtension, ActiveError> {
-    let java =
-        crate::jdk::java_fetching().map_err(|e| ActiveError::Tools(e.to_string()))?;
+    let java = crate::jdk::java_fetching().map_err(|e| ActiveError::Tools(e.to_string()))?;
     let api =
         crate::maven::montoya_jar_fetching().map_err(|e| ActiveError::Tools(e.to_string()))?;
     let dir = build_dir(script);
@@ -253,8 +252,7 @@ pub fn test_run(
     entry: &crate::net::HistEntry,
 ) -> Result<TestRun, ActiveError> {
     use webprobe_support::ext::{ProxyHooks, ScanHelper};
-    let java =
-        crate::jdk::java_fetching().map_err(|e| ActiveError::Tools(e.to_string()))?;
+    let java = crate::jdk::java_fetching().map_err(|e| ActiveError::Tools(e.to_string()))?;
     let api =
         crate::maven::montoya_jar_fetching().map_err(|e| ActiveError::Tools(e.to_string()))?;
     let dir = std::env::temp_dir().join(format!(

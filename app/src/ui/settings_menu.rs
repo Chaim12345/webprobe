@@ -380,11 +380,7 @@ mod tests {
         assert_eq!(restart_args(os(&args), None), os(&args));
         assert_eq!(
             restart_args(os(&args), Some("new.json")),
-            os(&[
-                "--unpause-spider-and-scanner",
-                "--project-file",
-                "new.json"
-            ])
+            os(&["--unpause-spider-and-scanner", "--project-file", "new.json"])
         );
         assert_eq!(
             restart_args(os(&["--project-file=old.json"]), Some("new.json")),
