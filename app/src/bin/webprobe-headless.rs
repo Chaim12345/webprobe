@@ -398,6 +398,7 @@ fn apply_config_message_options(shared: &net::Shared, flags: &BurpFlags) {
             continue;
         };
         let mut notes = Vec::new();
+        burp_config::apply_network_options(&json, shared, &mut notes);
         let applied = burp_config::apply_proxy_message_options(&json, shared, &mut notes);
         if !applied.is_empty() {
             eprintln!("{f}: applied {}", applied.join(", "));

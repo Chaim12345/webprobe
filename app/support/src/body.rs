@@ -191,7 +191,23 @@ fn store() -> &'static Mutex<Store> {
     })
 }
 
-/// `WEBPROBE_BODY_DIR`, else `$XDG_CACHE_HOME/webprobe`, else
+static CHOSEN_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// The directory the user chose for temporary files (Settings > Suite >
+/// Temporary files location). It applies to a store not yet made, so the
+/// app sets it at start, before any body is recorded; later calls do
+/// nothing.
+pub fn set_store_dir(dir: PathBuf) {
+    let _ = CHOSEN_DIR.set(dir);
+}
+
+/// Where the store puts its files: `WEBPROBE_BODY_DIR`, else the chosen
+/// directory, else the default.
+fn pick_dir(env: Option<PathBuf>, chosen: Option<PathBuf>, default: Option<PathBuf>) -> Option<PathBuf> {
+    env.or(chosen).or(default)
+}
+
+/// The default: `$XDG_CACHE_HOME/webprobe`, else
 /// `~/.cache/webprobe`; on Windows `%LOCALAPPDATA%\webprobe\cache`. Not the
 /// temp dir: `/tmp` is often tmpfs, which is RAM.
 fn store_dir() -> Option<PathBuf> {
@@ -200,13 +216,14 @@ fn store_dir() -> Option<PathBuf> {
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
     };
-    if cfg!(windows) {
-        return env("WEBPROBE_BODY_DIR")
-            .or_else(|| env("LOCALAPPDATA").map(|d| d.join("webprobe").join("cache")));
-    }
-    env("WEBPROBE_BODY_DIR")
-        .or_else(|| env("XDG_CACHE_HOME").map(|d| d.join("webprobe")))
-        .or_else(|| env("HOME").map(|d| d.join(".cache").join("webprobe")))
+    let default = if cfg!(windows) {
+        env("LOCALAPPDATA").map(|d| d.join("webprobe").join("cache"))
+    } else {
+        env("XDG_CACHE_HOME")
+            .map(|d| d.join("webprobe"))
+            .or_else(|| env("HOME").map(|d| d.join(".cache").join("webprobe")))
+    };
+    pick_dir(env("WEBPROBE_BODY_DIR"), CHOSEN_DIR.get().cloned(), default)
 }
 
 impl Store {
@@ -412,6 +429,14 @@ fn write_at(_seg: &Segment, _off: usize, _body: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chosen_directory_replaces_the_default_and_the_environment_wins() {
+        let p = |s: &str| Some(PathBuf::from(s));
+        assert_eq!(pick_dir(None, p("/chosen"), p("/default")), p("/chosen"));
+        assert_eq!(pick_dir(None, None, p("/default")), p("/default"));
+        assert_eq!(pick_dir(p("/env"), p("/chosen"), p("/default")), p("/env"));
+    }
 
     #[test]
     fn spilled_bodies_read_back_exactly_and_small_ones_stay_inline() {

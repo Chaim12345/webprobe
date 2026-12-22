@@ -10,7 +10,7 @@
 // thread makes (`*_project_option_overrides` in a scan configuration).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -222,6 +222,53 @@ impl HostnameOverride {
     }
 }
 
+/// Which addresses of a name are tried first (Settings > Network > DNS,
+/// Burp's project option `dns.lookup_policy`). A preference only reorders:
+/// a name with no address of the preferred family still connects.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LookupPolicy {
+    #[default]
+    #[serde(rename = "use_system_default")]
+    SystemDefault,
+    #[serde(rename = "prefer_ipv4")]
+    PreferIpv4,
+    #[serde(rename = "prefer_ipv6")]
+    PreferIpv6,
+}
+
+static LOOKUP_POLICY: AtomicU8 = AtomicU8::new(0);
+
+/// The project's address preference as in force now.
+pub fn lookup_policy() -> LookupPolicy {
+    match LOOKUP_POLICY.load(Ordering::Relaxed) {
+        1 => LookupPolicy::PreferIpv4,
+        2 => LookupPolicy::PreferIpv6,
+        _ => LookupPolicy::SystemDefault,
+    }
+}
+
+/// Put the project's address preference in force. It applies to cached
+/// lookups too, since the order is made as an answer is handed out.
+pub fn set_lookup_policy(policy: LookupPolicy) {
+    LOOKUP_POLICY.store(policy as u8, Ordering::Relaxed);
+}
+
+/// `addrs` with the preferred family first; the resolver's order is kept
+/// within each family.
+pub fn prefer(mut addrs: Vec<std::net::SocketAddr>, policy: LookupPolicy) -> Vec<std::net::SocketAddr> {
+    match policy {
+        LookupPolicy::SystemDefault => {}
+        LookupPolicy::PreferIpv4 => addrs.sort_by_key(|a| !a.is_ipv4()),
+        LookupPolicy::PreferIpv6 => addrs.sort_by_key(|a| !a.is_ipv6()),
+    }
+    addrs
+}
+
+/// Forget every cached lookup; how many there were.
+pub fn clear_cache() -> usize {
+    cache_lock().take().map_or(0, |m| m.len())
+}
+
 static OVERRIDES: Mutex<Vec<HostnameOverride>> = Mutex::new(Vec::new());
 
 fn overrides_lock() -> std::sync::MutexGuard<'static, Vec<HostnameOverride>> {
@@ -297,7 +344,7 @@ pub fn resolve(host: &str, port: u16, timeout_ms: u64) -> Lookup {
     if let Some((at, r)) = cached
         && fresh(at, r.is_ok())
     {
-        return r;
+        return r.map(|a| prefer(a, lookup_policy()));
     }
     let r = lookup(host, port, timeout_ms);
     let cacheable = match &r {
@@ -317,7 +364,7 @@ pub fn resolve(host: &str, port: u16, timeout_ms: u64) -> Lookup {
         }
         map.insert(key, (Instant::now(), r.clone()));
     }
-    r
+    r.map(|a| prefer(a, lookup_policy()))
 }
 
 /// The wait for one lookup when the caller names none.
@@ -392,6 +439,34 @@ mod tests {
         ]))
         .unwrap();
         assert!(!read[0].enabled && read[1].enabled);
+    }
+
+    #[test]
+    fn a_preferred_family_is_tried_first_and_the_other_is_kept() {
+        let addrs: Vec<std::net::SocketAddr> = ["[::1]:80", "127.0.0.1:80", "[::2]:80"]
+            .iter()
+            .map(|a| a.parse().unwrap())
+            .collect();
+        let order = |p| {
+            prefer(addrs.clone(), p)
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            order(LookupPolicy::PreferIpv4),
+            ["127.0.0.1:80", "[::1]:80", "[::2]:80"]
+        );
+        assert_eq!(
+            order(LookupPolicy::PreferIpv6),
+            ["[::1]:80", "[::2]:80", "127.0.0.1:80"]
+        );
+        assert_eq!(prefer(addrs.clone(), LookupPolicy::SystemDefault), addrs);
+        // Burp's names.
+        assert_eq!(
+            serde_json::to_value(LookupPolicy::SystemDefault).unwrap(),
+            "use_system_default"
+        );
     }
 
     #[test]

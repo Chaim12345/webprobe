@@ -1630,6 +1630,10 @@ pub(crate) fn save_project_options(app: &mut App, path: &str) {
         &mut json,
         &webprobe_core::net::redirections(&app.shared),
     );
+    webprobe_core::burp_config::add_network_options(
+        &mut json,
+        &webprobe_core::net::network_options(&app.shared),
+    );
     webprobe_core::burp_config::add_traffic_logging_options(
         &mut json,
         &webprobe_core::traffic_log::settings(&app.shared),
@@ -1828,6 +1832,7 @@ pub(crate) fn load_project_options(app: &mut App, path: &str) {
                 webprobe_core::dns::set_hostname_overrides(rows);
             }
             webprobe_core::burp_config::apply_platform_auth_options(&json, &app.shared, &mut notes);
+            webprobe_core::burp_config::apply_network_options(&json, &app.shared, &mut notes);
             webprobe_core::burp_config::apply_tls_negotiation_options(
                 &json,
                 &app.shared,
@@ -1933,6 +1938,7 @@ pub(crate) fn save_user_options(app: &mut App, path: &str) {
         .and_then(serde_json::Value::as_object_mut)
     {
         user.insert("connections".to_string(), connections);
+        user.insert("webprobe".to_string(), crate::ui_prefs::user_options_json());
     }
     for n in conn_notes {
         app.shared.log(&format!("Save user options: {n}"));
@@ -1971,6 +1977,12 @@ pub(crate) fn load_user_options(app: &mut App, path: &str) {
                 .config
                 .lock() = api.clone();
             webprobe_core::burp_config::apply_user_connections(&json, &app.shared, &mut notes);
+            if let Some(section) = json.pointer("/user_options/webprobe") {
+                match crate::ui_prefs::with_user_options(crate::ui_prefs::get(), section) {
+                    Ok(prefs) => crate::ui_prefs::update(|p| *p = prefs),
+                    Err(e) => notes.push(format!("user_options.webprobe: {e}; ignored")),
+                }
+            }
             // Apply a freshly enabled API at once; the server has no
             // shutdown, so disabling takes effect on the next start.
             if api.enabled

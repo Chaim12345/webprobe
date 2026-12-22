@@ -36,7 +36,7 @@ pub const PAGES: &[PageDef] = &[
         label: "Proxy",
         pane: SettingsPane::Proxy,
         kind: Kind::Project,
-        keywords: "listeners interception intercept websockets match replace tls pass through certificate ca http/2 http/1 keep-alive streaming responses",
+        keywords: "listeners interception intercept websockets match replace tls pass through certificate ca http/1 keep-alive",
     },
     PageDef {
         group: "Tools",
@@ -95,6 +95,13 @@ pub const PAGES: &[PageDef] = &[
         keywords: "logging log requests responses file traffic",
     },
     PageDef {
+        group: "Project",
+        label: "Automatic backup",
+        pane: SettingsPane::Backup,
+        kind: Kind::User,
+        keywords: "backup copy every minutes in-scope delete shutdown",
+    },
+    PageDef {
         group: "Sessions",
         label: "Sessions",
         pane: SettingsPane::Sessions,
@@ -106,7 +113,28 @@ pub const PAGES: &[PageDef] = &[
         label: "Connections",
         pane: SettingsPane::Network,
         kind: Kind::Project,
-        keywords: "upstream proxy socks platform authentication timeouts hostname resolution tls client certificate certificates mtls mutual pem",
+        keywords: "upstream proxy socks platform authentication timeouts",
+    },
+    PageDef {
+        group: "Network",
+        label: "DNS",
+        pane: SettingsPane::Dns,
+        kind: Kind::Project,
+        keywords: "hostname resolution overrides ipv4 ipv6 prefer clear cache",
+    },
+    PageDef {
+        group: "Network",
+        label: "TLS",
+        pane: SettingsPane::Tls,
+        kind: Kind::Project,
+        keywords: "negotiation protocols ciphers verify trust custom ca server client certificate certificates mtls mutual pem",
+    },
+    PageDef {
+        group: "Network",
+        label: "HTTP",
+        pane: SettingsPane::Http,
+        kind: Kind::Project,
+        keywords: "redirections redirect refresh streaming responses http/2 http/3",
     },
     PageDef {
         group: "User interface",
@@ -114,6 +142,20 @@ pub const PAGES: &[PageDef] = &[
         pane: SettingsPane::Appearance,
         kind: Kind::User,
         keywords: "display theme dark light font size density",
+    },
+    PageDef {
+        group: "User interface",
+        label: "Message editor",
+        pane: SettingsPane::MessageEditor,
+        kind: Kind::User,
+        keywords: "highlight syntax pretty print character set charset search scroll hide headers font",
+    },
+    PageDef {
+        group: "User interface",
+        label: "Side panel",
+        pane: SettingsPane::SidePanel,
+        kind: Kind::User,
+        keywords: "inspector widgets collapsed layout",
     },
     PageDef {
         group: "User interface",
@@ -127,7 +169,35 @@ pub const PAGES: &[PageDef] = &[
         label: "Project file",
         pane: SettingsPane::Suite,
         kind: Kind::User,
-        keywords: "save restore load automatic backup autosave temporary files startup shutdown",
+        keywords: "save restore load autosave",
+    },
+    PageDef {
+        group: "Suite",
+        label: "Startup behavior",
+        pane: SettingsPane::Startup,
+        kind: Kind::User,
+        keywords: "startup pause automated tasks",
+    },
+    PageDef {
+        group: "Suite",
+        label: "Shutdown behavior",
+        pane: SettingsPane::Shutdown,
+        kind: Kind::User,
+        keywords: "shutdown closing confirm exit",
+    },
+    PageDef {
+        group: "Suite",
+        label: "Temporary files location",
+        pane: SettingsPane::TempFiles,
+        kind: Kind::User,
+        keywords: "temporary files directory folder",
+    },
+    PageDef {
+        group: "Suite",
+        label: "REST API",
+        pane: SettingsPane::RestApi,
+        kind: Kind::User,
+        keywords: "api service url port api keys running",
     },
     PageDef {
         group: "Extensions",
@@ -180,7 +250,9 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
         SettingsPane::Scope => Some(crate::project::SettingsSection::Scope),
         SettingsPane::Collaborator => Some(crate::project::SettingsSection::Collaborator),
         SettingsPane::Tasks => Some(crate::project::SettingsSection::Tasks),
-        SettingsPane::Network => Some(crate::project::SettingsSection::Network),
+        SettingsPane::Network | SettingsPane::Dns | SettingsPane::Tls => {
+            Some(crate::project::SettingsSection::Network)
+        }
         _ => None,
     };
     if let Some(section) = section {
@@ -352,15 +424,18 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
             ui.add_space(14.0);
             crate::tools::connection_timeouts(ui);
             ui.add_space(10.0);
-            crate::tools::hostname_resolution(ui);
-            ui.add_space(10.0);
             crate::tools::platform_authentication(app, ui);
-            ui.add_space(12.0);
-            crate::tools::tls_negotiation(app, ui);
-            ui.add_space(14.0);
-            title(ui, "TLS");
-            crate::tools::client_certificates(app, ui);
         }
+        SettingsPane::Dns => crate::settings_pages::dns_page(ui),
+        SettingsPane::Tls => crate::settings_pages::tls_page(app, ui),
+        SettingsPane::Http => crate::settings_pages::http_page(app, ui),
+        SettingsPane::MessageEditor => crate::settings_pages::message_editor_page(ui),
+        SettingsPane::SidePanel => crate::settings_pages::side_panel_page(app, ui),
+        SettingsPane::Startup => crate::settings_pages::startup_page(app, ui),
+        SettingsPane::Shutdown => crate::settings_pages::shutdown_page(app, ui),
+        SettingsPane::TempFiles => crate::settings_pages::temp_files_page(app, ui),
+        SettingsPane::Backup => crate::settings_pages::backup_page(app, ui),
+        SettingsPane::RestApi => crate::settings_pages::rest_api_page(app, ui),
         SettingsPane::Suite => {
             title(ui, "Project file");
             note(
@@ -916,9 +991,6 @@ pub(crate) fn proxy_options(app: &mut App, ui: &mut Ui) {
         }
     });
     ui.add_space(10.0);
-    crate::proxy_settings::http2_setting(app, ui);
-    crate::proxy_settings::streaming_responses(app, ui);
-    ui.add_space(10.0);
     crate::tools::facts(
         ui,
         &[
@@ -1091,9 +1163,16 @@ mod tests {
                 "Intruder",
                 "Repeater",
                 "Comparer",
+                "Automatic backup",
                 "Appearance",
+                "Message editor",
+                "Side panel",
                 "Hotkeys",
                 "Project file",
+                "Startup behavior",
+                "Shutdown behavior",
+                "Temporary files location",
+                "REST API",
                 "Extensions",
                 "Configuration library"
             ]
@@ -1108,7 +1187,10 @@ mod tests {
                 "Tasks",
                 "Logging",
                 "Sessions",
-                "Connections"
+                "Connections",
+                "DNS",
+                "TLS",
+                "HTTP"
             ]
         );
         // Search matches labels, groups and keywords, case-insensitively.

@@ -156,7 +156,9 @@ impl Default for TargetView {
             site_resp_pane: msgpane::PaneState::default(),
             site_insp: msgpane::InspectorState::default(),
             // Settings > Appearance: the Inspector may start closed.
-            site_insp_open: crate::ui_prefs::with(|p| p.layout.target_inspector_open),
+            site_insp_open: crate::ui_prefs::with(|p| {
+                p.layout.target_inspector_open && !p.side_panel.always_collapsed
+            }),
             sub: 0,
             defs_filter: String::new(),
             defs_sel: None,

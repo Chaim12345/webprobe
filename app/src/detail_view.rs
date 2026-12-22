@@ -88,7 +88,12 @@ impl Default for DetailView {
             issue_pane: msgpane::PaneState::default(),
             issue_filter: issue_view::IssueFilter::default(),
             insp: msgpane::InspectorState::default(),
-            dock_sel: 0,
+            // 2 is the collapsed panel.
+            dock_sel: if crate::ui_prefs::with(|p| p.side_panel.always_collapsed) {
+                2
+            } else {
+                0
+            },
             split: 260.0,
             req_original: false,
             resp_original: false,

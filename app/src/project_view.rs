@@ -13,6 +13,8 @@ pub struct ProjectView {
     /// repeaters) counts it saw, so it only writes after a change.
     pub autosave_at: std::time::Instant,
     pub autosave_sig: (usize, usize, usize, u64),
+    /// When the last automatic backup was queued (`backup::tick`).
+    pub backup_at: std::time::Instant,
     pub saved: bool,
     /// Client certificates from `--config-file`. They are not a project-file
     /// field: every desktop restore puts this list back in front of the
@@ -59,6 +61,7 @@ impl Default for ProjectView {
             chooser: project_start::Chooser::default(),
             autosave_at: std::time::Instant::now(),
             autosave_sig: (0, 0, 0, 0),
+            backup_at: std::time::Instant::now(),
             saved: false,
             config_client_certs: Vec::new(),
             config_tls_negotiation: None,

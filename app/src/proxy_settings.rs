@@ -528,33 +528,6 @@ pub fn response_rules_and_pass_through(app: &mut App, ui: &mut Ui) {
         }
     }
     ui.add_space(8.0);
-    heading(ui, "Redirections");
-    ui.label(
-        RichText::new(
-            "The types of redirection the tools understand when they follow redirections.",
-        )
-        .size(12.5)
-        .color(theme::ink_dim()),
-    );
-    {
-        let before = crate::net::redirections(&app.shared);
-        let mut r = before;
-        ui.checkbox(
-            &mut r.understand_3xx_status_code,
-            "3xx status code with Location header",
-        );
-        ui.checkbox(&mut r.understand_refresh_header, "Refresh header");
-        ui.checkbox(&mut r.understand_meta_refresh_tag, "Meta refresh tag");
-        ui.checkbox(&mut r.understand_javascript_driven, "JavaScript-driven");
-        ui.checkbox(
-            &mut r.understand_any_status_code_with_location_header,
-            "Any status code with Location header",
-        );
-        if r != before {
-            crate::net::set_redirections(&app.shared, r);
-        }
-    }
-    ui.add_space(8.0);
     heading(ui, "Miscellaneous");
     {
         let before = crate::net::incoming_request_edits(&app.shared);
@@ -836,6 +809,36 @@ pub fn http2_setting(app: &mut App, ui: &mut Ui) {
         webprobe_core::scan_config::apply_http_options(&app.shared, &http);
     }
     ui.add_space(10.0);
+}
+
+/// Settings > Network > HTTP > Allowed redirect types (`http.redirections`).
+pub fn redirections_setting(app: &mut App, ui: &mut Ui) {
+    heading(ui, "Redirections");
+    ui.label(
+        RichText::new(
+            "The types of redirection the tools understand when they follow redirections.",
+        )
+        .size(12.5)
+        .color(theme::ink_dim()),
+    );
+    {
+        let before = crate::net::redirections(&app.shared);
+        let mut r = before;
+        ui.checkbox(
+            &mut r.understand_3xx_status_code,
+            "3xx status code with Location header",
+        );
+        ui.checkbox(&mut r.understand_refresh_header, "Refresh header");
+        ui.checkbox(&mut r.understand_meta_refresh_tag, "Meta refresh tag");
+        ui.checkbox(&mut r.understand_javascript_driven, "JavaScript-driven");
+        ui.checkbox(
+            &mut r.understand_any_status_code_with_location_header,
+            "Any status code with Location header",
+        );
+        if r != before {
+            crate::net::set_redirections(&app.shared, r);
+        }
+    }
 }
 
 /// Burp's Settings > Network > HTTP > Streaming responses (Zrgt): the URL
