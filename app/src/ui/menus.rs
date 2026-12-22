@@ -592,6 +592,7 @@ fn repeater_request_entries(app: &mut App, ui: &mut Ui) {
         selection.is_some(),
         selection.as_deref(),
         has_response,
+        !webprobe_core::tool_settings::get(&app.shared).collaborator_off,
     ) {
         let ctx = ui.ctx().clone();
         crate::ui::run_repeater_action(app, &ctx, action);
