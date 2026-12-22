@@ -1286,6 +1286,26 @@ mod logger_menu_tests {
         app.shell.settings_open = true;
         run(&mut app, &ctx);
         assert_eq!(stored(&ctx), Some((String::new(), 0)));
+        // #1670: closed with Escape and opened again before any frame saw
+        // it closed (the gear is drawn before the window): fresh as well.
+        ctx.data_mut(|d| {
+            d.insert_temp(
+                crate::settings_dialog::state_id(),
+                ("theme".to_string(), 0u8),
+            )
+        });
+        run(&mut app, &ctx);
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            events: crate::dialog::testing::key(egui::Key::Escape),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| crate::settings_dialog::window(&mut app, ui.ctx()));
+        out.drop_without_applying_deltas();
+        assert!(!app.shell.settings_open, "Escape closes Settings");
+        app.shell.settings_open = true;
+        run(&mut app, &ctx);
+        assert_eq!(stored(&ctx), Some((String::new(), 0)));
     }
 
     /// #382: the Repeater tab's close cross is big enough to find and in the
