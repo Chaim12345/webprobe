@@ -3,14 +3,14 @@
   "generated": "2026-11-18",
   "source": "TASKS.md",
   "summary": {
-    "total": 249,
+    "total": 266,
     "p0": 71,
-    "p1": 82,
-    "p2": 96,
+    "p1": 88,
+    "p2": 107,
     "by_status": {
-      "done": 191,
+      "done": 194,
       "rejected": 5,
-      "todo": 53
+      "todo": 67
     }
   },
   "tasks": [
@@ -2486,8 +2486,8 @@
       "title": "Database rows for issues, WebSocket messages, Logger and the other long lists",
       "acceptance": "A save after one new issue in a 100,000-row project takes under 50 ms.",
       "effort": "M",
-      "status": "todo",
-      "notes": "PR #1749 open; the timing target is unverified."
+      "status": "done",
+      "notes": "PR #1749 open; the timing target is unverified. Done 2026-12-22: PR #1749 merged (format 2: issues, Audit log, WebSocket messages, Logger, Organizer, crawl items, site map items and links, Intruder attacks and Repeater tabs one row each; 133 project tests)."
     },
     {
       "id": "DL-4",
@@ -2546,8 +2546,8 @@
       "title": "API client model and storage",
       "acceptance": "A collection survives import, save, load and export with nothing the format holds lost; existing API scans send the same bytes.",
       "effort": "M",
-      "status": "todo",
-      "notes": "Written on feat/api-client-model; not merged, unverified."
+      "status": "done",
+      "notes": "Written on feat/api-client-model; not merged, unverified. Done 2026-12-22: PR #1754 merged (model, raw conversion, Postman 2.1 import and export, project section; 11 module tests, 233 in the affected suites). Keeping structure on OpenAPI import follows with the collection tools."
     },
     {
       "id": "AC-2",
@@ -2656,8 +2656,8 @@
       "title": "CI change scope passes on the integration branch",
       "acceptance": "The job is green on parity/2026-11-17.",
       "effort": "S",
-      "status": "todo",
-      "notes": "Fails on tracked app/.config/nextest.toml; PR #1747 allows it."
+      "status": "done",
+      "notes": "Fails on tracked app/.config/nextest.toml; PR #1747 allows it. Done 2026-12-22: PR #1747 merged; the stray-path check allows app/.config/nextest.toml and the job passes on pull requests based on the integration branch."
     },
     {
       "id": "CI-2",
@@ -2688,6 +2688,188 @@
       "effort": "S",
       "status": "todo",
       "notes": "Whether they can skip there today is unverified."
+    },
+    {
+      "id": "NX-3",
+      "epic": "NX — Fewer reasons to need Java (owner decision 2026-12-22)",
+      "priority": "P1",
+      "title": "JWT tab in the message editor: decode, edit, verify, re-sign",
+      "acceptance": "A request or response holding a JWT offers a tab with header, claims and signature; edits re-sign with an HMAC secret, keep the old signature, or use the none algorithm, and write the token back where it was; a secret can be checked against the signature; an unchanged token is not rewritten. Works from the desktop app, webprobe-headless and the agent tool catalog; loopback tests.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "JSON Web Tokens and the everyday part of JWT Editor. Decoding and HMAC exist in app/support/src/jwt.rs. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+    },
+    {
+      "id": "NX-4",
+      "epic": "NX — Fewer reasons to need Java (owner decision 2026-12-22)",
+      "priority": "P1",
+      "title": "JWT keys and attacks from the editor tab",
+      "acceptance": "Sign with RSA and EC private keys held per project (never written to a report or log); one-step embedded jwk, algorithm confusion, kid and zero-signature ECDSA forgeries; verify with a public key; a weak-secret run with a chosen word list. Works from the desktop app, webprobe-headless and the agent tool catalog; loopback tests.",
+      "effort": "M",
+      "status": "todo",
+      "depends_on": [
+        "NX-3"
+      ],
+      "notes": "Rest of JWT Editor, except JWE, which is left out: say so in the PR if a use appears. Forgeries exist for the scanner in app/support/src/jwt.rs; the zero-signature probe is new. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+    },
+    {
+      "id": "NX-5",
+      "epic": "NX — Fewer reasons to need Java (owner decision 2026-12-22)",
+      "priority": "P1",
+      "title": "Authorization matrix: replay requests as several identities and none",
+      "acceptance": "Given history items or a scope branch and named identities (cookies and headers), each request is sent as every identity and with no credential; each cell is enforced, bypassed or unclear, with both responses kept; state-changing methods are sent only when asked for; credentials are not shown in exports. Works from the desktop app, webprobe-headless and the agent tool catalog; loopback tests.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "Autorize and the base for Auth Analyzer. One engine shared with AC-5 (docs/specs/API-CLIENT-plan.md phase 5, on the 2026-12-22 roadmap). Response comparison exists in app/core/src/sitemap_compare.rs. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+    },
+    {
+      "id": "NX-6",
+      "epic": "NX — Fewer reasons to need Java (owner decision 2026-12-22)",
+      "priority": "P1",
+      "title": "Desktop authorization view that follows proxied traffic",
+      "acceptance": "With it switched on, each new in-scope proxied request is replayed for the configured identities and listed with its verdicts; off by default; its own requests are not replayed again; rows open both exchanges and can raise an issue; a UI test.",
+      "effort": "M",
+      "status": "todo",
+      "depends_on": [
+        "NX-5"
+      ],
+      "notes": "The Autorize way of working. Desktop only: headless and agent use NX-5. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+    },
+    {
+      "id": "NX-7",
+      "epic": "NX — Fewer reasons to need Java (owner decision 2026-12-22)",
+      "priority": "P2",
+      "title": "Per-identity session values in the authorization matrix",
+      "acceptance": "Each identity can take values (CSRF token, cookie, bearer token) from its own responses or a login macro and use them in its replays; a local app with per-session tokens gives the right verdicts. Works from the desktop app, webprobe-headless and the agent tool catalog; loopback tests.",
+      "effort": "M",
+      "status": "todo",
+      "depends_on": [
+        "NX-5"
+      ],
+      "notes": "Auth Analyzer. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+    },
+    {
+      "id": "NX-8",
+      "epic": "NX — Fewer reasons to need Java (owner decision 2026-12-22)",
+      "priority": "P1",
+      "title": "Guess parameters: cookies, any request, chosen location and word list, issues",
+      "acceptance": "Cookie names can be guessed; the desktop action is offered on a request in history and Repeater with location and word list; hits can be recorded as issues with their evidence. Works from the desktop app, webprobe-headless and the agent tool catalog; loopback tests.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "Param Miner. Engine: app/engine/src/param_discovery.rs. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+    },
+    {
+      "id": "NX-9",
+      "epic": "NX — Fewer reasons to need Java (owner decision 2026-12-22)",
+      "priority": "P1",
+      "title": "Convert a request body between form, JSON and XML",
+      "acceptance": "From the editor menu: URL-encoded, JSON and XML convert into one another with Content-Type and Content-Length set; a body that cannot be converted without loss is left alone with a message; round-trip tests. Works from the desktop app, webprobe-headless and the agent tool catalog; loopback tests.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "Content Type Converter. Extends toggle_body_encoding in app/src/repeater_ops.rs. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+    },
+    {
+      "id": "NX-10",
+      "epic": "NX — Fewer reasons to need Java (owner decision 2026-12-22)",
+      "priority": "P2",
+      "title": "Conversion tags expanded when a request is sent",
+      "acceptance": "Nestable tags for the Decoder operations are expanded by Repeater and Intruder sends and recalculate Content-Length; off unless switched on; text in a proxied or scanned message is never expanded; the history shows what was sent; a bad tag stops the send with a message. Works from the desktop app, webprobe-headless and the agent tool catalog; loopback tests.",
+      "effort": "L",
+      "status": "todo",
+      "notes": "Hackvertor, with WebProbe's own tag syntax. Scripted or custom tags are not part of this. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+    },
+    {
+      "id": "NX-11",
+      "epic": "NX — Fewer reasons to need Java (owner decision 2026-12-22)",
+      "priority": "P2",
+      "title": "JavaScript mining as a passive check: secrets, source maps, packages, cloud URLs",
+      "acceptance": "Scripts are read as they are captured and findings become issues with masked secrets; source maps are read into their files; npm package names, cloud storage URLs and subdomains are reported; any request to a third party such as a package registry is off by default. Works from the desktop app, webprobe-headless and the agent tool catalog; loopback tests.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "JS Miner. Builds on app/engine/src/js_recon.rs. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+    },
+    {
+      "id": "NX-12",
+      "epic": "NX — Fewer reasons to need Java (owner decision 2026-12-22)",
+      "priority": "P2",
+      "title": "Scan checks for named server vulnerabilities",
+      "acceptance": "Built-in non-destructive checks for Shellshock, Log4Shell (Collaborator) and the Struts header remote code execution bugs, each with a vulnerable and a safe loopback fixture and a switch in the scan configuration. Works from the desktop app, webprobe-headless and the agent tool catalog; loopback tests.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "Active Scan++. Probes are WebProbe's own, written from the public advisories. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+    },
+    {
+      "id": "NX-13",
+      "epic": "NX — Fewer reasons to need Java (owner decision 2026-12-22)",
+      "priority": "P2",
+      "title": "Smuggling: H2.CL and a probe of one chosen request",
+      "acceptance": "H2.CL is detected on a loopback downgrading pair and not on a strict one; an action on a request runs only the smuggling and desync checks and shows the attack and follow-up exchanges; it warns that other users of a shared server can be affected. Works from the desktop app, webprobe-headless and the agent tool catalog; loopback tests.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "HTTP Request Smuggler. Existing checks: app/engine/src/scan/timing. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+    },
+    {
+      "id": "NX-14",
+      "epic": "NX — Fewer reasons to need Java (owner decision 2026-12-22)",
+      "priority": "P2",
+      "title": "Logger filter expressions, highlight rules and regex columns without Java",
+      "acceptance": "A small expression language over tool, method, URL, status, headers and bodies filters the Logger and colours rows; a column can show a regex group; the same expression works in logger_rows; rows are not re-parsed every frame. Works from the desktop app, webprobe-headless and the agent tool catalog; loopback tests.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "Logger++. A Bambda does this today but needs a JVM. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+    },
+    {
+      "id": "NX-15",
+      "epic": "NX — Fewer reasons to need Java (owner decision 2026-12-22)",
+      "priority": "P2",
+      "title": "Logger continuous export to a file",
+      "acceptance": "When switched on, each new Logger row is appended to a CSV or JSON Lines file off the UI thread; write failures are reported once; headless and desktop. Works from the desktop app, webprobe-headless and the agent tool catalog; loopback tests.",
+      "effort": "S",
+      "status": "todo",
+      "notes": "Logger++ automatic export. Export to a search server is not included. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+    },
+    {
+      "id": "NX-16",
+      "epic": "NX — Fewer reasons to need Java (owner decision 2026-12-22)",
+      "priority": "P2",
+      "title": "GraphQL schema to operations",
+      "acceptance": "From an introspection answer or a schema file, list queries and mutations and build a request for each with placeholder variables; send them to Repeater, Intruder or a scan. Works from the desktop app, webprobe-headless and the agent tool catalog; loopback tests.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "InQL. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+    },
+    {
+      "id": "NX-17",
+      "epic": "NX — Fewer reasons to need Java (owner decision 2026-12-22)",
+      "priority": "P2",
+      "title": "GraphQL view in the message editor",
+      "acceptance": "A GraphQL request has a tab showing the query and variables formatted; edits are written back to the JSON, form or URL carrier; an unchanged message stays byte for byte the same; a UI test.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "InQL and GraphQL Raider. Parsing exists in app/engine/src/scan_checks/graphql.rs graphql_query. Desktop only. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+    },
+    {
+      "id": "NX-18",
+      "epic": "NX — Fewer reasons to need Java (owner decision 2026-12-22)",
+      "priority": "P2",
+      "title": "High-rate sending: reused and pipelined connections, gated bursts of generated payloads",
+      "acceptance": "A run sends one template with a word list over reused connections with optional pipelining, or holds the last part of N requests and releases them together; throughput and matching responses are reported; rate and count are bounded and cancel works. Works from the desktop app, webprobe-headless and the agent tool catalog; loopback tests.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "Turbo Intruder, the engine. Single-packet sending exists for Repeater groups (app/core/src/h2_group.rs). GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+    },
+    {
+      "id": "NX-19",
+      "epic": "NX — Fewer reasons to need Java (owner decision 2026-12-22)",
+      "priority": "P2",
+      "title": "Scripted attacks: a script queues requests and reacts to responses",
+      "acceptance": "A sandboxed script with no file or network access of its own queues requests on the NX-18 engine and decides from each response what to queue or keep; a race and a response-driven example run on a loopback fixture. Works from the desktop app, webprobe-headless and the agent tool catalog; loopback tests.",
+      "effort": "L",
+      "status": "todo",
+      "depends_on": [
+        "NX-18"
+      ],
+      "notes": "Turbo Intruder, the scripting. Share the script engine chosen for AC-3 (on the 2026-12-22 roadmap) instead of adding a second one. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
     }
   ],
   "order_note": "2026-11-18 (user): core features before deferrable extension work. Order after R-05/R-06: R-07, R-09, R-10, R-11, R-12, R-17, R-15, R-13, R-18, R-19, D-12, R-01 remainder; then the deferred extension items R-20, R-14, R-16."
