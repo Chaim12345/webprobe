@@ -14,6 +14,7 @@
 
 pub mod db;
 
+pub use crate::burp_origin::ProjectBurpOrigin;
 pub use crate::scan_config::{ProjectLibraryConfig, ProjectScanner};
 use std::io::Write;
 
@@ -233,7 +234,9 @@ const MIN_PROJECT_VERSION: u32 = 1;
 /// Floor 16: the tool settings (Sequencer live capture, embedded browser,
 /// Collaborator polling, new task auto-start, default Repeater tab group). An
 /// older build drops them on save, and each goes back to its default.
-pub const PROJECT_VERSION_FLOOR: u32 = 16;
+/// Floor 17: the Burp file a project was imported from. An older build drops
+/// it on save, and an export to Burp then appends the imported rows again.
+pub const PROJECT_VERSION_FLOOR: u32 = 17;
 
 fn is_zero_floor(value: &u32) -> bool {
     *value == 0
@@ -3062,6 +3065,9 @@ pub struct ProjectData {
         skip_serializing_if = "crate::tool_settings::ToolSettings::is_default"
     )]
     pub tool_settings: crate::tool_settings::ToolSettings,
+    /// Set by a Burp project import; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub burp_origin: Option<ProjectBurpOrigin>,
 }
 
 fn default_listener_port() -> u16 {
@@ -3144,6 +3150,7 @@ impl Default for ProjectData {
             comparer_view: ProjectComparerView::default(),
             api_client: ProjectApiClient::default(),
             tool_settings: Default::default(),
+            burp_origin: None,
         }
     }
 }
@@ -3311,6 +3318,7 @@ pub fn settings_only(data: &ProjectData) -> ProjectData {
         extension_data: Default::default(),
         // A settings file is not this project.
         project_id: String::new(),
+        burp_origin: None,
         intruder: blank.intruder,
         // #1253: saved attacks are project content.
         intruder_attacks: Vec::new(),
@@ -3879,6 +3887,7 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
         )),
         api_client: (*crate::api_client::current(shared)).clone(),
         tool_settings: crate::tool_settings::get(shared),
+        burp_origin: crate::burp_origin::origin(shared),
         ..Default::default()
     }
 }
@@ -3900,6 +3909,7 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
         websocket_services: now.websocket_services,
         cookie_jar: now.cookie_jar,
         api_client: now.api_client,
+        burp_origin: now.burp_origin.or_else(|| base.burp_origin.clone()),
         // #642: the id in force (an older file's migrated id included).
         project_id: crate::ext_calls::project_id(shared),
         ..base
@@ -4129,6 +4139,7 @@ pub fn apply_engine_content(shared: &crate::net::Shared, data: &ProjectData) {
     *shared.issues.lock() = data.issues.iter().map(ProjectIssue::to_issue).collect();
     ProjectAuditLogEntry::restore(shared, &data.audit_log);
     crate::api_client::replace(shared, data.api_client.clone());
+    crate::burp_origin::set_origin(shared, data.burp_origin.clone());
     shared
         .crawl
         .items
@@ -5504,6 +5515,14 @@ mod tests {
             },
             api_client: ProjectApiClient::default(),
             tool_settings: Default::default(),
+            burp_origin: Some(ProjectBurpOrigin {
+                path: "/home/user/engagement.burp".into(),
+                length: 524_288,
+                next_free: 453_879,
+                last_number: 9,
+                newest_time: 1_797_936_926,
+                imported: vec![(1, 9)],
+            }),
         }
     }
 
