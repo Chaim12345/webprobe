@@ -1,7 +1,7 @@
 //! Target > Site map without its drawing: the filter, the contents and
 //! their tree, and the issue markers.
 
-use crate::net::{HistEntry, Shared};
+use crate::net::{HistEntry, HistRow, Shared};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use webprobe_core::history::Cursor;
 
@@ -286,9 +286,9 @@ pub fn path_segments(path: &str) -> Vec<String> {
 /// history again.
 #[derive(Clone, Default)]
 pub struct SiteContents {
-    history: Vec<HistEntry>,
+    history: Vec<HistRow>,
     /// The crawler's items: they number independently of the history's.
-    crawl: Vec<HistEntry>,
+    crawl: Vec<HistRow>,
     /// Unrequested items (origin, path): the passive crawl's links, then
     /// the folders in `emptied`.
     pub links: Vec<(String, String)>,
@@ -297,6 +297,9 @@ pub struct SiteContents {
     pub tree: BTreeMap<String, MapNode>,
     /// Changes with the contents, for caches made from them.
     pub version: u64,
+    /// The version these contents started at. While it stays the same, items
+    /// are only added.
+    pub made: u64,
     history_at: Cursor,
     crawl_at: Cursor,
     /// The crawl's links and the folders `links` was made from, counted.
@@ -307,19 +310,18 @@ pub struct SiteContents {
 impl SiteContents {
     /// Take in what was recorded since the last call. `keeps_row` is the
     /// Bambda filter's verdict on a row id (`SITE_MAP_CRAWL_ID` marks the
-    /// crawler's). `rebuild` starts over: the filter, the scope or a row
-    /// already taken in changed.
+    /// crawler's). When the filter, the scope or a row already taken in
+    /// changed, follow with new contents ([`Self::in_place_of`]).
     pub fn follow(
         &mut self,
         shared: &Shared,
         filter: &SiteFilter,
         keeps_row: &dyn Fn(u64) -> bool,
-        rebuild: bool,
     ) {
         let links_len = shared.crawl.links.lock().len();
         // Links are only ever added, but for a deleted branch.
         let deleted = self.links_from.is_some_and(|(n, _)| links_len < n);
-        if rebuild || deleted {
+        if deleted {
             self.start_over();
         }
         let (mut new, mut crawled) = self.read(shared);
@@ -348,14 +350,31 @@ impl SiteContents {
         }
     }
 
-    fn start_over(&mut self) {
-        *self = SiteContents {
-            version: self.version + 1,
-            ..Default::default()
-        };
+    /// How many recorded items [`Self::follow`] has yet to take in; `None`
+    /// when it has to start over.
+    pub fn unread(&self, shared: &Shared) -> Option<usize> {
+        let links = shared.crawl.links.lock().len();
+        if self.links_from.is_some_and(|(n, _)| links < n) {
+            return None;
+        }
+        let history = shared.history.unread(&self.history_at)?;
+        Some(history + shared.crawl.items.unread(&self.crawl_at)?)
     }
 
-    fn read(&mut self, shared: &Shared) -> (Option<Vec<HistEntry>>, Option<Vec<HistEntry>>) {
+    /// Empty contents to follow the history anew, in place of `old`.
+    pub fn in_place_of(old: u64) -> Self {
+        SiteContents {
+            version: old + 1,
+            made: old + 1,
+            ..Default::default()
+        }
+    }
+
+    fn start_over(&mut self) {
+        *self = Self::in_place_of(self.version);
+    }
+
+    fn read(&mut self, shared: &Shared) -> (Option<Vec<HistRow>>, Option<Vec<HistRow>>) {
         // Proxied rows: a scan's requests listed in history (#1666) are not
         // site map contents. The crawler's are, from their own store (Burp
         // keeps them out of Proxy history but in the site map).
@@ -452,15 +471,32 @@ impl SiteContents {
     /// The items: the history's, then the crawler's, each oldest first,
     /// with whether the crawler requested it.
     pub fn entries(&self) -> impl Iterator<Item = (bool, &HistEntry)> {
-        let history = self.history.iter().map(|e| (false, e));
-        history.chain(self.crawl.iter().map(|e| (true, e)))
+        let history = self.history.iter().map(|e| (false, &**e));
+        history.chain(self.crawl.iter().map(|e| (true, &**e)))
+    }
+
+    /// How many items there are, of the history and of the crawler.
+    pub fn counts(&self) -> (usize, usize) {
+        (self.history.len(), self.crawl.len())
+    }
+
+    /// The items after the first `from` ([`Self::counts`]) in the order of
+    /// [`Self::entries`], each with its place among its kind.
+    pub fn after(&self, from: (usize, usize)) -> impl Iterator<Item = (bool, usize, &HistRow)> {
+        let of = |rows: &'_ [HistRow], from: usize| from.min(rows.len());
+        let (h, c) = (of(&self.history, from.0), of(&self.crawl, from.1));
+        let history = self.history[h..].iter().enumerate();
+        let crawl = self.crawl[c..].iter().enumerate();
+        history
+            .map(move |(i, e)| (false, h + i, e))
+            .chain(crawl.map(move |(i, e)| (true, c + i, e)))
     }
 
     /// The `i`th of [`Self::entries`].
     pub fn get(&self, i: usize) -> Option<(bool, &HistEntry)> {
         match self.history.get(i) {
             Some(e) => Some((false, e)),
-            None => self.crawl.get(i - self.history.len()).map(|e| (true, e)),
+            None => self.crawl.get(i - self.history.len()).map(|e| (true, &**e)),
         }
     }
 
@@ -469,7 +505,7 @@ impl SiteContents {
     /// (is_crawl, id).
     pub fn find(&self, (crawled, id): (bool, u64)) -> Option<&HistEntry> {
         let rows = if crawled { &self.crawl } else { &self.history };
-        webprobe_core::history::index_of(rows, id).map(|i| &rows[i])
+        webprobe_core::history::index_of(rows, id).map(|i| &*rows[i])
     }
 }
 
@@ -702,7 +738,7 @@ mod tests {
     /// The contents as a fresh reader builds them.
     fn anew(shared: &Shared, filter: &SiteFilter, keeps: &dyn Fn(u64) -> bool) -> SiteContents {
         let mut c = SiteContents::default();
-        c.follow(shared, filter, keeps, false);
+        c.follow(shared, filter, keeps);
         c
     }
 
@@ -749,25 +785,25 @@ mod tests {
                 .lock()
                 .insert(("http://a.test".into(), link));
             let before = c.version;
-            c.follow(&shared, &filter, &keeps, false);
+            c.follow(&shared, &filter, &keeps);
             assert!(c.version > before);
             assert_same(&c, &anew(&shared, &filter, &keeps), "new rows");
         }
         // Nothing new: nothing changes.
         let version = c.version;
-        c.follow(&shared, &filter, &keeps, false);
+        c.follow(&shared, &filter, &keeps);
         assert_eq!(c.version, version);
         // A tool's row is not site map contents.
         shared.history.push(HistEntry {
             source: crate::net::HistSource::Scanner,
             ..entry(id + 1, "/scanned", "200")
         });
-        c.follow(&shared, &filter, &keeps, false);
+        c.follow(&shared, &filter, &keeps);
         assert_eq!(c.version, version);
         // Rows deleted without a word, as many added: noticed all the same.
         shared.history.retain(|e| e.id != 2);
         shared.history.push(entry(id + 2, "/late", "200"));
-        c.follow(&shared, &filter, &keeps, false);
+        c.follow(&shared, &filter, &keeps);
         assert_same(&c, &anew(&shared, &filter, &keeps), "a removed row");
         // Links of a deleted branch leave the tree.
         shared
@@ -775,13 +811,14 @@ mod tests {
             .links
             .lock()
             .retain(|(_, p)| !p.starts_with("/link1/"));
-        c.follow(&shared, &filter, &keeps, false);
+        c.follow(&shared, &filter, &keeps);
         assert_same(&c, &anew(&shared, &filter, &keeps), "removed links");
         assert!(!c.tree["http://a.test"].children.contains_key("link1/"));
         // An edited row or a changed filter: the caller asks for a rebuild.
         filter.rules.only_commented = true;
         shared.history.update(3, |e| e.note = Some("n".into()));
-        c.follow(&shared, &filter, &keeps, true);
+        c = SiteContents::in_place_of(c.version);
+        c.follow(&shared, &filter, &keeps);
         assert_same(&c, &anew(&shared, &filter, &keeps), "another filter");
         assert_eq!(c.len(), 1);
     }

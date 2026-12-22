@@ -395,11 +395,16 @@ mod suite {
         }
     }
 
+    /// [`entry`] as the history holds it.
+    fn row(id: u64, host: &str) -> crate::net::HistRow {
+        entry(id, host).into()
+    }
+
     #[test]
     fn history_view_keeps_every_match_and_new_rows_go_on_top() {
         let history: Vec<_> = (1..=1500u64)
             .map(|id| {
-                entry(
+                row(
                     id,
                     if id == 1 {
                         "old.example"
@@ -430,7 +435,7 @@ mod suite {
         // update puts on top: the result equals a full rebuild.
         let mut grown = history.clone();
         grown.extend(
-            (1501..=1505u64).map(|id| entry(id, if id % 2 == 0 { "old.example" } else { "x" })),
+            (1501..=1505u64).map(|id| row(id, if id % 2 == 0 { "old.example" } else { "x" })),
         );
         let keep = |e: &crate::net::HistEntry| e.host.contains("old.example");
         let mut incremental = history_new_rows(&grown, history.len(), keep);
@@ -475,13 +480,13 @@ mod suite {
     #[test]
     fn a_row_in_the_cached_view_is_not_merged_twice() {
         let cached: std::collections::HashSet<u64> = [1, 2].into();
-        let fresh = vec![entry(2, "a.test"), entry(3, "a.test")];
+        let fresh = vec![row(2, "a.test"), row(3, "a.test")];
         let ids: Vec<u64> = history_drop_cached(&cached, fresh)
             .iter()
             .map(|e| e.id)
             .collect();
         assert_eq!(ids, [3]);
-        let ids: Vec<u64> = history_drop_cached(&Default::default(), vec![entry(4, "a.test")])
+        let ids: Vec<u64> = history_drop_cached(&Default::default(), vec![row(4, "a.test")])
             .iter()
             .map(|e| e.id)
             .collect();
@@ -494,7 +499,7 @@ mod suite {
     #[test]
     fn a_lower_id_appended_after_a_higher_one_is_kept() {
         let cached: std::collections::HashSet<u64> = [4, 6].into();
-        let ids: Vec<u64> = history_drop_cached(&cached, vec![entry(5, "a.test")])
+        let ids: Vec<u64> = history_drop_cached(&cached, vec![row(5, "a.test")])
             .iter()
             .map(|e| e.id)
             .collect();
@@ -510,10 +515,8 @@ mod suite {
         let mut max_id = 200_000u64;
         for i in 0..20_000u64 {
             let next = max_id + 1;
-            let kept = history_drop_cached(
-                &cached,
-                vec![entry(next, "a.test"), entry(next - 1, "a.test")],
-            );
+            let kept =
+                history_drop_cached(&cached, vec![row(next, "a.test"), row(next - 1, "a.test")]);
             assert_eq!(
                 kept.iter().map(|e| e.id).collect::<Vec<_>>(),
                 [next],
@@ -526,8 +529,8 @@ mod suite {
 
     #[test]
     fn history_sorts_by_method_before_limiting() {
-        let mut history: Vec<_> = (1..=5).map(|id| entry(id, "example.test")).collect();
-        history[0].method = "POST".to_string();
+        let mut history: Vec<_> = (1..=5).map(|id| row(id, "example.test")).collect();
+        std::sync::Arc::make_mut(&mut history[0]).method = "POST".to_string();
         let mut state = TableState::new();
         state.sort_col = 2; // Method (Burp column order: #, Host, Method, ...)
         state.sort_asc = true;
@@ -541,7 +544,7 @@ mod suite {
     /// text the script returned, not on the recorded message.
     #[test]
     fn history_sorts_by_the_bambda_custom_column() {
-        let history: Vec<_> = (1..=3).map(|id| entry(id, "example.test")).collect();
+        let history: Vec<_> = (1..=3).map(|id| row(id, "example.test")).collect();
         let mut state = TableState::new();
         state.sort_col = 19; // the custom column is appended after the 19 built-in ones
         state.sort_asc = true;
@@ -727,8 +730,8 @@ mod suite {
 
     #[test]
     fn a_sort_sees_the_whole_history() {
-        let mut history: Vec<_> = (1..=1500u64).map(|id| entry(id, "example.test")).collect();
-        history[0].method = "POST".to_string(); // the oldest entry
+        let mut history: Vec<_> = (1..=1500u64).map(|id| row(id, "example.test")).collect();
+        std::sync::Arc::make_mut(&mut history[0]).method = "POST".to_string(); // the oldest entry
         let mut state = TableState::new();
         state.sort_col = 2; // Method
         state.sort_asc = false; // POST first
@@ -1594,7 +1597,7 @@ fn organizer_and_assistant_hotkeys_take_the_history_selection() {
 #[test]
 #[ignore = "a measurement, not a check"]
 fn history_view_cost_at_50k_rows() {
-    let rows: Vec<net::HistEntry> = (0..50_000u64)
+    let rows: Vec<net::HistRow> = (0..50_000u64)
         .map(|i| net::HistEntry {
             id: i + 1,
             method: "GET".into(),
@@ -1607,6 +1610,7 @@ fn history_view_cost_at_50k_rows() {
             req_raw: b"GET / HTTP/1.1\r\nHost: h\r\n\r\n".to_vec().into(),
             ..Default::default()
         })
+        .map(net::HistRow::from)
         .collect();
     let time = |label: &str, state: &crate::table::TableState| {
         let t = std::time::Instant::now();
@@ -1646,7 +1650,7 @@ fn history_view_cost_at_50k_rows() {
 /// full rebuild gives, in the same order (ties: newest first).
 #[test]
 fn new_history_rows_merge_into_a_sorted_view_like_a_rebuild() {
-    let rows: Vec<net::HistEntry> = (0..300u64)
+    let rows: Vec<net::HistRow> = (0..300u64)
         .map(|i| net::HistEntry {
             id: i + 1,
             path: format!("/p{}", i * 37 % 11),
@@ -1654,8 +1658,9 @@ fn new_history_rows_merge_into_a_sorted_view_like_a_rebuild() {
             resp_len: (i * 13 % 5) as usize,
             ..Default::default()
         })
+        .map(net::HistRow::from)
         .collect();
-    let ids = |v: &[net::HistEntry]| v.iter().map(|e| e.id).collect::<Vec<_>>();
+    let ids = |v: &[net::HistRow]| v.iter().map(|e| e.id).collect::<Vec<_>>();
     for (col, asc) in [
         (3, true),
         (3, false),
@@ -2901,9 +2906,9 @@ mod manual_issue_ui_tests {
             ..Default::default()
         };
         let rows = vec![
-            mk(1, "/a", Some(&resp)),
-            mk(2, "/b", None),
-            mk(3, "/c", Some(&resp)),
+            mk(1, "/a", Some(&resp)).into(),
+            mk(2, "/b", None).into(),
+            mk(3, "/c", Some(&resp)).into(),
         ];
         let ids = vec![1, 2, 3];
         let (entries, messages) = super::super::history::issue_dialog_entries(&rows, &ids);

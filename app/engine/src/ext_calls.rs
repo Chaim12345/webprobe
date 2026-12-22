@@ -1178,7 +1178,7 @@ pub fn dispatch(
     match op {
         // The proxy's own rows: a Scanner or crawl request listed in HTTP
         // history (#1666) is not proxy history to an extension.
-        "proxy.history" => Ok(Value::Array(shared.history.with_rows(|rows| rows.iter().filter(|e| e.source.is_proxy()).map(entry_json).collect()))),
+        "proxy.history" => Ok(Value::Array(shared.history.with_rows(|rows| rows.iter().filter(|e| e.source.is_proxy()).map(|e| entry_json(e)).collect()))),
         // Messages only, as Burp lists them: text and binary, each with the
         // upgrade request of its socket and its annotations (golden
         // montoya-websocket).
@@ -1306,8 +1306,8 @@ pub fn dispatch(
             Ok(Value::Null)
         }
         "sitemap.items" => {
-            let mut v: Vec<Value> = shared.history.with_rows(|rows| rows.iter().filter(|e| e.source.is_proxy()).map(entry_json).collect());
-            v.extend(shared.crawl.items.with_rows(|rows| rows.iter().map(entry_json).collect::<Vec<_>>()));
+            let mut v: Vec<Value> = shared.history.with_rows(|rows| rows.iter().filter(|e| e.source.is_proxy()).map(|e| entry_json(e)).collect());
+            v.extend(shared.crawl.items.with_rows(|rows| rows.iter().map(|e| entry_json(e)).collect::<Vec<_>>()));
             Ok(Value::Array(v))
         }
         "sitemap.add" => {

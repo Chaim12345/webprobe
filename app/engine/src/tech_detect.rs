@@ -348,9 +348,13 @@ pub fn detect_all<'a>(responses: impl IntoIterator<Item = (&'a [u8], String)>) -
 
 /// The technologies seen in captured responses from `origin`
 /// (`scheme://host[:port]`), without sending anything.
-pub fn from_history(entries: &[crate::net::HistEntry], origin: &str) -> Vec<Tech> {
+pub fn from_history(
+    entries: &[impl std::borrow::Borrow<crate::net::HistEntry>],
+    origin: &str,
+) -> Vec<Tech> {
     let resps: Vec<(Vec<u8>, String)> = entries
         .iter()
+        .map(|e| e.borrow())
         .filter(|e| crate::net::history_host(e) == origin)
         .filter_map(|e| {
             let r = e.resp_raw.as_ref()?.to_vec();

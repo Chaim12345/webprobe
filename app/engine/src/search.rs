@@ -469,7 +469,7 @@ impl Run<'_> {
         let mut pos = 0usize;
         let mut seen: Vec<u64> = Vec::new();
         loop {
-            let batch: Vec<HistEntry> = shared.history.with_rows(|rows| {
+            let batch: Vec<crate::net::HistRow> = shared.history.with_rows(|rows| {
                 if let Some(&last) = seen.last()
                     && rows.get(pos.wrapping_sub(1)).map(|e| e.id) != Some(last)
                 {

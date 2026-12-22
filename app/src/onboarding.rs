@@ -45,13 +45,14 @@ fn is_real(e: &net::HistEntry) -> bool {
 }
 
 /// Real exchanges in history.
-pub fn real_count(history: &[net::HistEntry]) -> usize {
-    history.iter().filter(|e| is_real(e)).count()
+pub fn real_count(history: &[impl std::borrow::Borrow<net::HistEntry>]) -> usize {
+    history.iter().filter(|e| is_real((*e).borrow())).count()
 }
 
 /// Real exchanges that were intercepted over TLS.
-pub fn real_https_count(history: &[net::HistEntry]) -> usize {
-    history.iter().filter(|e| is_real(e) && e.https).count()
+pub fn real_https_count(history: &[impl std::borrow::Borrow<net::HistEntry>]) -> usize {
+    let rows = history.iter().map(|e| e.borrow());
+    rows.filter(|e| is_real(e) && e.https).count()
 }
 
 pub fn checks(app: &App) -> Vec<Check> {

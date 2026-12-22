@@ -7,6 +7,7 @@ use webprobe_core::analysis;
 use webprobe_core::burp_config;
 use webprobe_core::codec;
 mod analysis_ui;
+mod background_view;
 mod diag_state;
 mod file_chooser;
 mod live_task_ui;
@@ -109,6 +110,7 @@ mod settings_dialog;
 mod shortcuts;
 mod site_index;
 mod site_map;
+mod site_rows;
 mod sitemap_compare_ui;
 use webprobe_core::sync;
 use webprobe_core::tasks;
@@ -373,7 +375,9 @@ impl eframe::App for App {
         self.shell.toasts.tick(std::time::Instant::now());
         // Mirror new proxy traffic before drawing, so the Logger view and the
         // history table show the same frame's entries.
-        net::sync_logger(&self.shared);
+        if net::sync_logger_for_a_frame(&self.shared) {
+            ctx.request_repaint();
+        }
         // Collaborator refill and interaction matching run on the
         // collaborator-pump thread, not here. A minimized window does not
         // repaint, and a scan would otherwise skip its out-of-band probes.

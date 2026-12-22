@@ -116,12 +116,22 @@ impl Clone for MimeMemo {
 impl MimeMemo {
     /// The 48-bit signature of `resp`, never zero.
     fn signature(resp: &[u8]) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::hash::DefaultHasher::new();
-        resp.len().hash(&mut h);
-        resp[..resp.len().min(1024)].hash(&mut h);
-        resp[resp.len().saturating_sub(16)..].hash(&mut h);
-        (h.finish() & 0xFFFF_FFFF_FFFE) | 1
+        // Asked for every row of a table being built, so eight bytes at a
+        // time rather than the standard hasher.
+        let mut h = resp.len() as u64;
+        let ends = [
+            &resp[..resp.len().min(1024)],
+            &resp[resp.len().saturating_sub(16)..],
+        ];
+        for part in ends {
+            for word in part.chunks(8) {
+                let mut bytes = [0; 8];
+                bytes[..word.len()].copy_from_slice(word);
+                h = (h ^ u64::from_le_bytes(bytes)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                h ^= h >> 32;
+            }
+        }
+        (h & 0xFFFF_FFFF_FFFE) | 1
     }
 
     /// The code kept for `resp`, or what `work_out` gives, which is then
@@ -205,9 +215,28 @@ pub struct HistEntry {
 }
 
 impl HistEntry {
+    /// The response's MIME type, as a code of [`crate::mime`]; 0 without
+    /// a response.
+    pub fn mime_code(&self) -> u16 {
+        let Some(resp) = &self.resp_raw else {
+            return 0;
+        };
+        self.mime_memo.code_for(resp, || {
+            let parts = crate::util::parse_http(resp);
+            let types = parts
+                .headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case("Content-Type"))
+                .map(|(_, v)| v.as_str());
+            crate::mime::burp_mime_code_all(types, &resp[parts.head_len.min(resp.len())..])
+        })
+    }
+
     /// This entry with its bodies in the on-disk store, as Proxy history
-    /// keeps every entry (N-06).
+    /// keeps every entry (N-06), and its MIME type worked out, so that the
+    /// first table to list it does not have to.
     pub fn spilled(mut self) -> Self {
+        self.mime_code();
         self.req_raw = crate::body::spill(&self.req_raw);
         self.resp_raw = self.resp_raw.as_ref().map(crate::body::spill);
         self

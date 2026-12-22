@@ -14,6 +14,12 @@ pub struct LoggerState {
     pub on: bool,
     /// Highest history id already looked at.
     pub seen: u64,
+    /// Rows up to this id were looked at before the history was last read
+    /// from its start. Not `seen`: a request that ends after a later one
+    /// comes with a lower id than what was seen, and is new.
+    known: u64,
+    /// `ProxyHistory::loads` of the history followed.
+    loads: u64,
     at: webprobe_session::history::Cursor,
 }
 
@@ -23,6 +29,8 @@ impl Default for LoggerState {
             logger: Logger::default(),
             on: true,
             seen: 0,
+            known: 0,
+            loads: 0,
             at: Default::default(),
         }
     }
@@ -41,7 +49,19 @@ pub fn log_store(shared: &Shared) -> LogStore {
 
 /// Bring the Logger up to date with the HTTP history.
 pub fn sync_logger(shared: &Shared) {
-    log_store(shared).lock().follow(shared);
+    log_store(shared).lock().follow(shared, usize::MAX);
+}
+
+/// The most rows [`sync_logger_for_a_frame`] adds.
+const FRAME_ROWS: usize = 1_000;
+
+/// [`sync_logger`] for a front end that calls it on every frame: a project
+/// just loaded takes several calls. True while there is more to add.
+pub fn sync_logger_for_a_frame(shared: &Shared) -> bool {
+    let store = log_store(shared);
+    let mut state = store.lock();
+    state.follow(shared, FRAME_ROWS);
+    shared.history.unread(&state.at).is_none_or(|n| n > 0)
 }
 
 impl LoggerState {
@@ -51,30 +71,34 @@ impl LoggerState {
         (capture.capture_enabled && !capture.is_default()).then(|| capture.clone())
     }
 
-    /// Add a row for each proxied exchange that is new in the history. Costs
-    /// the new rows only.
-    fn follow(&mut self, shared: &Shared) {
-        // Loading a project replaces history with ids that can be lower
-        // than what was already mirrored; resync rather than go dark.
-        if shared.history.max_id() < self.seen {
-            self.seen = 0;
+    /// Add a row for each proxied exchange that is new in the history, of
+    /// the next `limit` rows. Costs the new rows only.
+    fn follow(&mut self, shared: &Shared, limit: usize) {
+        let (loads, max_id) = (shared.history.loads(), shared.history.max_id());
+        if max_id < self.seen {
+            // Another project's rows, all of them new, or the newest rows
+            // were deleted and their ids are given out again.
+            self.seen = if loads == self.loads { max_id } else { 0 };
         }
-        let (seen, on) = (self.seen, self.on);
-        let mut newest = seen;
-        let mut pick = |e: &HistEntry| {
+        self.loads = loads;
+        if shared.history.unread(&self.at).is_none() {
+            // Earlier rows changed: read again from the start.
+            self.at = Default::default();
+        }
+        if self.at == Default::default() {
+            self.known = self.seen;
+        }
+        let (known, on) = (self.known, self.on);
+        let mut newest = self.seen;
+        let mut pick = |e: &super::HistRow| {
             newest = newest.max(e.id);
             // #1666: a Scanner or crawl request listed in history has its
             // own row, from the send; its history row would list it twice.
-            (on && e.id > seen && e.source.is_proxy()).then(|| e.clone())
+            (on && e.id > known && e.source.is_proxy()).then(|| e.clone())
         };
-        let new = match shared.history.read_new(&mut self.at, &mut pick) {
-            Some(new) => new,
-            // Earlier rows changed: read again from the start.
-            None => shared
-                .history
-                .read_new(&mut self.at, &mut pick)
-                .unwrap_or_default(),
-        };
+        // `None`, rows removed just now, is for the next call to sort out.
+        let new = shared.history.read_some(&mut self.at, limit, &mut pick);
+        let new = new.unwrap_or_default();
         self.seen = newest;
         if new.is_empty() {
             return;
@@ -105,16 +129,16 @@ impl LoggerState {
                 tool: "Proxy".to_string(),
                 req_len: e.req_raw.len(),
                 resp_len: e.resp_raw.as_ref().map_or(e.resp_len, |r| r.len()),
-                method: e.method,
-                host: e.host,
+                method: e.method.clone(),
+                host: e.host.clone(),
                 port: e.port,
-                path: e.path,
-                status: e.status,
+                path: e.path.clone(),
+                status: e.status.clone(),
                 mime,
                 source: "proxy".to_string(),
                 hist_id: Some(e.id),
                 // F-26 (#1317): one exchange, one identity.
-                item_uuid: e.item_uuid,
+                item_uuid: e.item_uuid.clone(),
                 ..Default::default()
             });
         }
@@ -162,7 +186,7 @@ pub(super) fn log_send(
     row.response = response.map(|r| keep(r, response_cap));
     let mut state = store.lock();
     // The proxied exchanges that came first are listed first.
-    state.follow(shared);
+    state.follow(shared, usize::MAX);
     state.logger.push(row);
 }
 
@@ -299,6 +323,52 @@ mod tests {
         shared.push_history(item(3, "/later"));
         sync_logger(&shared);
         assert_eq!(paths(&shared), ["/proxied", "/sent", "/later"]);
+    }
+
+    #[test]
+    fn a_request_that_ends_after_a_later_one_is_logged() {
+        let shared = Shared::in_memory();
+        shared.push_history(item(2, "/quick"));
+        sync_logger(&shared);
+        shared.push_history(item(1, "/slow"));
+        sync_logger(&shared);
+        assert_eq!(paths(&shared), ["/quick", "/slow"]);
+    }
+
+    #[test]
+    fn deleting_history_rows_does_not_log_the_others_again() {
+        let shared = Shared::in_memory();
+        for id in 1..=4 {
+            shared.push_history(item(id, &format!("/{id}")));
+        }
+        sync_logger(&shared);
+        let all = ["/1", "/2", "/3", "/4"];
+        for gone in [4, 1] {
+            shared.history.remove_where(|e| e.id == gone);
+            sync_logger(&shared);
+            assert_eq!(paths(&shared), all, "after deleting {gone}");
+        }
+        // The next row takes the id of the deleted one, and is new.
+        shared.push_history(item(4, "/new"));
+        sync_logger(&shared);
+        assert_eq!(paths(&shared).last().unwrap(), "/new");
+        shared.history.clear();
+        sync_logger(&shared);
+        shared.push_history(item(1, "/first"));
+        sync_logger(&shared);
+        assert_eq!(paths(&shared).last().unwrap(), "/first");
+        assert_eq!(paths(&shared).len(), 6);
+    }
+
+    #[test]
+    fn a_long_history_is_taken_in_over_several_frames() {
+        let shared = Shared::in_memory();
+        let n = FRAME_ROWS as u64 + 10;
+        shared.history.extend((1..=n).map(|id| item(id, "/p")));
+        assert!(sync_logger_for_a_frame(&shared));
+        assert_eq!(paths(&shared).len(), FRAME_ROWS);
+        assert!(!sync_logger_for_a_frame(&shared));
+        assert_eq!(paths(&shared).len(), n as usize);
     }
 
     /// A stored message is cut at the capture size and says so.

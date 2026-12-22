@@ -97,7 +97,7 @@ fn heap_per_proxied_exchange_besides_the_bodies() {
     let per_row = (live() - before) / ROWS;
 
     // What the history rows themselves hold: the struct and its strings.
-    let rows = shared.history.snapshot();
+    let rows = shared.history.rows();
     let after_snapshot = live();
     let row = rows.last().expect("rows were recorded");
     let strings = [
@@ -124,7 +124,7 @@ fn heap_per_proxied_exchange_besides_the_bodies() {
         per_row.saturating_sub(entry + string_bytes)
     );
     println!(
-        "  one snapshot of the history (what a view copies): {} bytes per row",
+        "  what a view of the history holds: {} bytes per row",
         (after_snapshot.saturating_sub(before + per_row * ROWS)) / ROWS
     );
     // A regression guard, not a target. It was 1755 bytes when the issue

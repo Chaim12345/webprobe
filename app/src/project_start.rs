@@ -105,9 +105,8 @@ pub fn default_project_file(data_dir: &std::path::Path) -> std::path::PathBuf {
 }
 
 fn after_switch(app: &mut App, path: &str, what: &str) {
-    app.hist.cache_key.clear();
-    app.target.site_cache_key.clear();
-    app.hist.sel = None;
+    app.hist.start_over();
+    app.target.start_over();
     // The unit tests switch to throwaway projects in the temp folder; those
     // must not reach the user's recent list (~/.config/webprobe).
     if !cfg!(test) {
@@ -617,9 +616,8 @@ pub fn new_project(app: &mut App, path: Option<&str>) -> Result<(), String> {
         let _ = crate::project_io::save_project(app, true);
         after_switch(app, &target, "New project");
     } else {
-        app.hist.cache_key.clear();
-        app.target.site_cache_key.clear();
-        app.hist.sel = None;
+        app.hist.start_over();
+        app.target.start_over();
         app.proj.load_failed = false;
         app.proj.status = "temporary project".into();
         feedback::toast(Level::Success, "Temporary project started");

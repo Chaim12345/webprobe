@@ -121,13 +121,14 @@ struct Recorder {
 /// The rows the recorder lists: newest first, matching `filter` in the
 /// host, path or method, at most `limit`.
 pub fn recorder_rows(
-    rows: &[net::HistEntry],
+    rows: &[impl std::borrow::Borrow<net::HistEntry>],
     filter: &str,
     limit: usize,
 ) -> Vec<(u64, String, String)> {
     let f = filter.trim().to_ascii_lowercase();
     rows.iter()
         .rev()
+        .map(|e| e.borrow())
         .filter(|e| {
             f.is_empty()
                 || e.host.to_ascii_lowercase().contains(&f)

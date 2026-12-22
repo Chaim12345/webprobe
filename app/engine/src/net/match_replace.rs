@@ -85,7 +85,7 @@ impl LatestCookies {
     fn follow(&mut self, history: &webprobe_session::history::ProxyHistory) {
         // Proxied rows only: a cookie a Scanner request was answered with is
         // not the browser's session (#1666).
-        let response = |e: &HistEntry| e.resp_raw.clone().filter(|_| e.source.is_proxy());
+        let response = |e: &HistRow| e.resp_raw.clone().filter(|_| e.source.is_proxy());
         let rev = history.responses_rev();
         let mut new = None;
         if rev == self.rev {

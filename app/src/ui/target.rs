@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::dialog::WindowExt as _;
+use crate::site_rows::{SITE_KEY_CRAWL, site_key};
 
 /// Discover: WebProbe's own learning page (Burp's Discover tab slot). It
 /// scrolls, so the checklist and its buttons stay reachable in a short
@@ -736,13 +737,13 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         let key = format!(
                             "{:?}|{}|{card:?}|{listed}|{phases:?}|{}|{}",
                             history.stamp(),
-                            history.edits(),
+                            history.shown_edits(),
                             st.sort_col,
                             st.sort_asc
                         );
                         if app.dash.items_rows.0 != key {
                             let task_rows = task_rows(&app.shared.tasks.lock(), card);
-                            let mut rows: Vec<net::HistEntry> = history.with_rows(|h| {
+                            let mut rows: Vec<net::HistRow> = history.with_rows(|h| {
                                 h.iter()
                                     .rev()
                                     .filter(|e| card_row_matches(card, &task_rows, e))
@@ -1478,7 +1479,7 @@ fn crawl_summary(app: &mut App, ui: &mut Ui) {
                 // rows rebuild only when the history or the crawl's record
                 // changed: a frame does not walk the history (and hold its
                 // lock) for nothing.
-                type Cache = ((usize, u64, u64), std::sync::Arc<Vec<net::HistEntry>>);
+                type Cache = ((usize, u64, u64), std::sync::Arc<Vec<net::HistRow>>);
                 let cache_id = egui::Id::unique("dash_crawl_items_rows");
                 // #1329 r3: the record's stamp is its monotonic counter
                 // (its length saturates at the bound).
@@ -2258,8 +2259,8 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
             stamp,
             || {
                 webprobe_core::bambda_rows::site_map_snapshot(
-                    &shared.history.proxied_snapshot(),
-                    &shared.crawl.items.snapshot(),
+                    &shared.history.proxied_rows(),
+                    &shared.crawl.items.rows(),
                     &shared.issues.lock(),
                     webprobe_core::bambda::MAX_TABLE_ROWS,
                 )
@@ -2271,7 +2272,10 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
     // The site contents are rebuilt only when a row already in them, the
     // scope or the filter changed (a note is an edit, #952 review); what was
     // recorded since the last frame is added to them.
-    let edits = (app.shared.history.edits(), app.shared.crawl.items.edits());
+    let edits = (
+        app.shared.history.shown_edits(),
+        app.shared.crawl.items.shown_edits(),
+    );
     let scope_key = app.shared.scope.lock().cache_key();
     let key = format!(
         "{edits:?}|{}|{}|{}|{}|{:?}|{scope_key}",
@@ -2280,16 +2284,6 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
         app.target.site_filter.in_scope_only,
         app.target.site_filter.hide_unrequested,
         app.target.site_filter.rules
-    );
-    let rebuild = key != app.target.site_cache_key;
-    app.target.site_cache_key = key;
-    let bambda = app.bambdas.tables.site_map.filter.applied().cloned();
-    // Not shared between frames, so this is not a copy.
-    std::sync::Arc::make_mut(&mut app.target.site_cache).follow(
-        &app.shared,
-        &app.target.site_filter,
-        &|row| bambda.as_ref().is_none_or(|a| a.keeps(row)),
-        rebuild,
     );
     // Issue markers: the most severe issue under each node gets a dot.
     // Rebuilt when the issue list changes, not on every frame.
@@ -2314,13 +2308,70 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
     // Advanced mode narrows even with no enabled include rule (the scope
     // then holds nothing, #853); simple mode narrows only with includes.
     let scope_set = app.shared.scope.lock().narrows();
-    std::sync::Arc::make_mut(&mut app.target.site_cache).mark(
-        &app.target.issue_marks.1,
-        &format!("{issues_rev}|{scope_set}|{scope_key}"),
-        &|origin| !scope_set || net::in_scope(&app.shared, origin),
-    );
+    let marks_key = format!("{issues_rev}|{scope_set}|{scope_key}");
+    let bambda = app.bambdas.tables.site_map.filter.applied().cloned();
+    let follow = {
+        let (shared, filter) = (app.shared.clone(), app.target.site_filter.clone());
+        let marks = app.target.issue_marks.1.clone();
+        move |contents: &mut crate::site_map::SiteContents, stop: &crate::background_view::Stop| {
+            let keeps = |row| !stop.is_set() && bambda.as_ref().is_none_or(|a| a.keeps(row));
+            contents.follow(&shared, &filter, &keeps);
+            contents.mark(&marks, &marks_key, &|origin| {
+                !scope_set || net::in_scope(&shared, origin)
+            });
+        }
+    };
+    let unread = app.target.site_cache.unread(&app.shared);
+    let loading = if key != app.target.site_cache_key
+        || unread.is_none_or(|n| n > crate::background_view::FRAME_ROWS)
+    {
+        // Made anew. For a long history on a worker thread, and the site
+        // map on screen stays until the new one is there.
+        let version = app.target.site_cache.version;
+        let make = move |stop: &crate::background_view::Stop| {
+            let mut contents = crate::site_map::SiteContents::in_place_of(version);
+            follow(&mut contents, stop);
+            contents
+        };
+        let (history, items) = (&app.shared.history, &app.shared.crawl.items);
+        let build_key = format!(
+            "{key}|{}|{}",
+            history.responses_rev(),
+            items.responses_rev()
+        );
+        let rows = history.len() + items.len();
+        let built = (app.target.site_build).get(ui.ctx(), "site-map", &build_key, rows, make);
+        let loading = built.is_none();
+        if let Some(contents) = built {
+            let contents = std::sync::Arc::new(contents);
+            let old = std::mem::replace(&mut app.target.site_cache, contents);
+            let n = old.len();
+            crate::background_view::free(old, n);
+            app.target.site_cache_key = key;
+        }
+        loading
+    } else {
+        // Shared only while the selected node's rows are made from it: what
+        // was recorded meanwhile waits for that.
+        match std::sync::Arc::get_mut(&mut app.target.site_cache) {
+            Some(contents) => follow(contents, &Default::default()),
+            None => ui.ctx().request_repaint(),
+        }
+        false
+    };
     let contents = app.target.site_cache.clone();
     let links = &contents.links;
+    if loading && contents.len() == 0 {
+        ui.add_space(ui.available_height() * 0.25);
+        ui.vertical_centered(|ui| {
+            ui.label(
+                RichText::new("Loading the site map...")
+                    .size(12.5)
+                    .color(theme::ink_dim()),
+            );
+        });
+        return;
+    }
     if contents.len() == 0 && links.is_empty() {
         ui.add_space(ui.available_height() * 0.25);
         ui.vertical_centered(|ui| {
@@ -2426,29 +2477,39 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                 });
             });
             strip.cell(|ui| {
-                // The selected node's items, as indices into the cached
-                // contents, recomputed only when the contents or the node
-                // change (cloning every entry each frame cost ~40 ms at 10k).
+                // The selected node's items in table order. New items are put
+                // at their places; another node, order or site map makes the
+                // rows anew, on a worker thread when there are many.
                 let (origin, prefix) = app.target.node.clone().unwrap_or_default();
-                // The sort is part of the key: sorting builds a key string per
-                // row (the MIME column parses each response), which is far too
-                // much to redo on every frame.
-                let rows_key = format!(
-                    "{}|{origin}|{prefix}|{}|{}",
-                    contents.version, app.target.table.sort_col, app.target.table.sort_asc
-                );
-                if rows_key != app.target.site_rows_key {
-                    let mut at: Vec<usize> = contents
-                        .entries()
-                        .enumerate()
-                        .filter(|(_, (_, e))| origin.is_empty() || (crate::site_map::node_holds(&e.path, &prefix) && history_host(e) == origin))
-                        .map(|(i, _)| i)
-                        .collect();
-                    table::sort_rows(&mut at, &app.target.table, |&i, col| contents.get(i).map_or_else(String::new, |(_, e)| site_sort_key(e, col)));
-                    let keys = at.iter().filter_map(|&i| contents.get(i)).map(|(c, e)| site_key((c, e.id))).collect();
-                    app.target.site_rows = std::sync::Arc::new(crate::target_view::SiteRows { at, keys });
-                    app.target.site_rows_key = rows_key;
-                    app.target.site_multi.retain_visible(&app.target.site_rows.keys);
+                let shown = crate::site_rows::Shown {
+                    origin,
+                    prefix,
+                    sort_col: app.target.table.sort_col,
+                    sort_asc: app.target.table.sort_asc,
+                };
+                let frame_rows = crate::background_view::FRAME_ROWS;
+                match app.target.site_rows.unread(&shown, &contents) {
+                    Some(0) => {}
+                    Some(n) if n <= frame_rows => {
+                        // Not shared between frames.
+                        if let Some(rows) = std::sync::Arc::get_mut(&mut app.target.site_rows) {
+                            rows.take_in(&contents, &Default::default());
+                        }
+                    }
+                    _ => {
+                        let key = format!("{shown:?}|{}", contents.made);
+                        let (from, n) = (contents.clone(), contents.len());
+                        let make = move |stop: &crate::background_view::Stop| {
+                            crate::site_rows::SiteRows::new(shown, &from, stop)
+                        };
+                        let build = &mut app.target.site_rows_build;
+                        if let Some(rows) = build.get(ui.ctx(), "site-rows", &key, n, make) {
+                            app.target.site_multi.retain_visible(&rows.keys);
+                            let old = std::mem::replace(&mut app.target.site_rows, std::sync::Arc::new(rows));
+                            let n = old.keys.len();
+                            crate::background_view::free(old, n);
+                        }
+                    }
                 }
                 let rows = app.target.site_rows.clone();
                 let full_h = ui.available_height();
@@ -2470,8 +2531,8 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                             let mut click = None;
                             let mut menu: Option<(u64, &'static str)> = None;
 let view = st.view();
-                            table::table_body(ui, "site_contents", &cols, &rows.at, &mut st, 19.0, h, &mut |&at, ui| {
-                                let Some((is_crawl, e)) = contents.get(at) else { return };
+                            table::table_body(ui, "site_contents", &cols, &rows.rows, &mut st, 19.0, h, &mut |row, ui| {
+                                let (is_crawl, e) = (row.crawled, &*row.entry);
                                 let rr = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), 19.0));
                                 let key = site_key((is_crawl, e.id));
                                 if sel == Some((is_crawl, e.id)) || multi.ids.contains(&key) {
@@ -2532,7 +2593,7 @@ crate::table::copy_menu(ui);
                             }
                             if let Some((key, cmd)) = menu {
                                 let keys = app.target.site_multi.targets(order, key);
-                                let all: Vec<(bool, &net::HistEntry)> = rows.at.iter().filter_map(|&i| contents.get(i)).collect();
+                                let all: Vec<(bool, &net::HistEntry)> = rows.rows.iter().map(|r| (r.crawled, &*r.entry)).collect();
                                 let targets = site_selection_entries(&all, &keys);
                                 match cmd {
                                     "copy_url" => {
@@ -2638,33 +2699,6 @@ pub(crate) fn site_contents_columns() -> [table::Column; 10] {
     ]
 }
 
-/// What a site map Contents column sorts by: every column sorts (#952),
-/// numbers and times by value.
-pub(crate) fn site_sort_key(e: &net::HistEntry, col: usize) -> String {
-    match col {
-        0 => history_host(e),
-        1 => e.method.clone(),
-        2 => e.path.clone(),
-        3 => e.params.to_string(),
-        4 => e.status.clone(),
-        5 => format!("{:020}", e.resp_len),
-        6 => crate::history_filter::HistoryFilter::burp_mime_of(e).to_string(),
-        7 => e.title.clone(),
-        8 => e.note.clone().unwrap_or_default(),
-        9 => format!("{:020}", e.ts),
-        _ => String::new(),
-    }
-}
-
-/// #1335: one site map Contents row as a single `u64` for the table's
-/// multi-row selection. Proxy history and crawler items number
-/// independently, so the crawl flag takes the top bit.
-pub(crate) fn site_key((is_crawl, id): (bool, u64)) -> u64 {
-    if is_crawl { id | SITE_KEY_CRAWL } else { id }
-}
-
-const SITE_KEY_CRAWL: u64 = 1 << 63;
-
 /// The Contents row menu: label and command ("" is a separator), as in
 /// Proxy history's menu.
 const SITE_MENU: &[(&str, &str)] = &[
@@ -2745,6 +2779,7 @@ fn site_rows_command(app: &mut App, entries: &[net::HistEntry], cmd: &str) {
 mod site_selection_tests {
     use super::*;
     use crate::site_map::path_segments;
+    use crate::site_rows::site_sort_key;
 
     /// #951: query variants share one tree node and are its Contents rows.
     #[test]

@@ -38,9 +38,12 @@ pub(crate) fn history_patch_row(app: &mut App, id: u64, f: impl FnOnce(&mut net:
     if !app.hist.cache_ids.contains(&id) {
         return;
     }
+    if app.hist.build.is_running() {
+        app.hist.patched.push(id);
+    }
     let rows = std::sync::Arc::make_mut(&mut app.hist.cache);
     if let Some(row) = rows.iter_mut().find(|e| e.id == id) {
-        f(row);
+        f(std::sync::Arc::make_mut(row));
     }
 }
 
@@ -53,8 +56,8 @@ pub(crate) fn history_patch_row(app: &mut App, id: u64, f: impl FnOnce(&mut net:
 /// a lower id can be appended after a higher one and must still be kept.
 pub(crate) fn history_drop_cached(
     cached_ids: &std::collections::HashSet<u64>,
-    fresh: Vec<net::HistEntry>,
-) -> Vec<net::HistEntry> {
+    fresh: Vec<net::HistRow>,
+) -> Vec<net::HistRow> {
     if cached_ids.is_empty() {
         return fresh;
     }
@@ -66,6 +69,8 @@ pub(crate) fn history_drop_cached(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HistoryEmptyState {
+    /// The view of a long history is being built.
+    Loading,
     NoTraffic,
     NoMatches,
 }
@@ -98,8 +103,10 @@ fn history_row_background(
     }
 }
 
-fn history_empty_state(total_captured: usize) -> HistoryEmptyState {
-    if total_captured == 0 {
+fn history_empty_state(total_captured: usize, loading: bool) -> HistoryEmptyState {
+    if loading {
+        HistoryEmptyState::Loading
+    } else if total_captured == 0 {
         HistoryEmptyState::NoTraffic
     } else {
         HistoryEmptyState::NoMatches
@@ -110,10 +117,10 @@ fn history_empty_state(total_captured: usize) -> HistoryEmptyState {
 /// newest first: what goes on top of the view while the default newest-first
 /// order is in force, so streaming traffic never rebuilds the whole view.
 pub(crate) fn history_new_rows(
-    history: &[net::HistEntry],
+    history: &[net::HistRow],
     from: usize,
     keep: impl Fn(&net::HistEntry) -> bool,
-) -> Vec<net::HistEntry> {
+) -> Vec<net::HistRow> {
     history
         .get(from..)
         .unwrap_or_default()
@@ -229,7 +236,7 @@ pub(crate) fn history_menu_windows(app: &mut App, ctx: &egui::Context) {
             // and copying every entry under the history lock on every frame
             // held up the proxy threads that record traffic.
             // (row count, newest id, filter key) -> shared rows.
-            type RowsCache = ((usize, u64, String), std::rc::Rc<Vec<net::HistEntry>>);
+            type RowsCache = ((usize, u64, String), std::rc::Rc<Vec<net::HistRow>>);
             thread_local! {
                 static ROWS: std::cell::RefCell<RowsCache> = std::cell::RefCell::new(((usize::MAX, 0, String::new()), Default::default()));
             }
@@ -240,8 +247,7 @@ pub(crate) fn history_menu_windows(app: &mut App, ctx: &egui::Context) {
             let rows = ROWS.with(|c| {
                 let mut c = c.borrow_mut();
                 if c.0 != stamp {
-                    let snapshot: Vec<net::HistEntry> = app.shared.history.snapshot().iter().rev().cloned().collect();
-                    let rows: Vec<net::HistEntry> = snapshot.into_iter().filter(|e| q.is_empty() || history_url(e).to_ascii_lowercase().contains(&q)).collect();
+                    let rows: Vec<net::HistRow> = app.shared.history.rows().into_iter().rev().filter(|e| q.is_empty() || history_url(e).to_ascii_lowercase().contains(&q)).collect();
                     *c = (stamp, std::rc::Rc::new(rows));
                 }
                 c.1.clone()
@@ -360,15 +366,15 @@ pub(crate) fn history_sort_key(
 }
 
 pub(crate) fn history_view(
-    history: &[net::HistEntry],
+    history: &[net::HistRow],
     keep: impl Fn(&net::HistEntry) -> bool,
     sort: &table::TableState,
     // R-16: text of the Bambda custom column, when one is shown. It is the
     // sort key for a click on that last column; without it the column sorts
     // as an empty string and the row order is left alone.
     custom: Option<&dyn Fn(&net::HistEntry) -> String>,
-) -> (Vec<net::HistEntry>, bool) {
-    let mut rows: Vec<net::HistEntry> = history.iter().rev().filter(|e| keep(e)).cloned().collect();
+) -> (Vec<net::HistRow>, bool) {
+    let mut rows: Vec<net::HistRow> = history.iter().rev().filter(|e| keep(e)).cloned().collect();
     table::sort_rows(&mut rows, sort, |e, col| history_sort_key(e, col, custom));
     // Every matching row is kept: the table body is virtualised, so only the
     // visible rows are laid out (Burp shows the whole history too).
@@ -383,13 +389,13 @@ pub(crate) fn history_view(
 type DialogMessages = Vec<(Vec<u8>, Option<Vec<u8>>)>;
 
 pub(crate) fn issue_dialog_entries(
-    rows: &[net::HistEntry],
+    rows: &[net::HistRow],
     ids: &[u64],
 ) -> (Vec<net::HistEntry>, DialogMessages) {
     let entries: Vec<net::HistEntry> = rows
         .iter()
         .filter(|r| ids.contains(&r.id))
-        .cloned()
+        .map(|r| net::HistEntry::clone(r))
         .collect();
     let messages: Vec<(Vec<u8>, Option<Vec<u8>>)> = entries
         .iter()
@@ -409,9 +415,9 @@ const UNDO_HISTORY_DELETE: &str = "undo_history_delete";
 /// The rows a history delete removed, each with the index it had. The
 /// delete's toast holds them while it offers Undo (#1700).
 struct DeletedHistory {
-    history: Vec<(usize, net::HistEntry)>,
+    history: Vec<(usize, net::HistRow)>,
     /// The site map's crawler items, which have their own store.
-    crawl: Vec<(usize, net::HistEntry)>,
+    crawl: Vec<(usize, net::HistRow)>,
 }
 
 /// Delete the history rows with these ids and offer Undo in the toast.
@@ -625,6 +631,9 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
                 app.shared
                     .history
                     .update_where(|h| ids.contains(&h.id), |h| h.highlight = k);
+                for id in &ids {
+                    history_patch_row(app, *id, |h| h.highlight = k);
+                }
                 app.hist.cache_key.clear();
             }
         }
@@ -685,33 +694,73 @@ fn proxy_history_with_browser_launcher(
         app.bambdas.tables.history.column_version(),
         scope.as_ref(),
     );
-    if key != app.hist.cache_key || total < app.hist.cache_len {
-        let filter = app.hist.filter.compile(scope.as_ref());
-        let bambda_column = app.bambdas.tables.history.column_run();
-        let custom_column = |e: &net::HistEntry| {
-            crate::bambda_tables::cell_text(bambda_column.as_deref().and_then(|a| a.cell(e.id)))
+    // A long history is gone through on a worker thread, and the view on
+    // screen stays until the new one is there.
+    let behind = total.saturating_sub(app.hist.cache_len) > crate::background_view::FRAME_ROWS;
+    let loading = if key != app.hist.cache_key || total < app.hist.cache_len || behind {
+        let tables = &app.bambdas.tables.history;
+        let (bambda_filter, bambda_column) =
+            (tables.filter.applied().cloned(), tables.column_run());
+        let (shared, filter) = (app.shared.clone(), app.hist.filter.clone());
+        let (scope, sort) = (scope.clone(), app.hist.table.clone());
+        let make = move |stop: &crate::background_view::Stop| {
+            let filter = filter.compile(scope.as_ref());
+            let custom_column = |e: &net::HistEntry| {
+                crate::bambda_tables::cell_text(bambda_column.as_deref().and_then(|a| a.cell(e.id)))
+            };
+            // The rows are read once, so a row a proxy thread appends during
+            // the scan is not in the view and `scanned` does not count it:
+            // the incremental pass starts at it, and adds it once (#913).
+            let history = shared.history.rows();
+            let (rows, truncated) = history_view(
+                &history,
+                |e| {
+                    !stop.is_set()
+                        && filter.matches(e)
+                        && bambda_filter.as_ref().is_none_or(|a| a.keeps(e.id))
+                },
+                &sort,
+                Some(&custom_column),
+            );
+            let order: Vec<u64> = rows.iter().map(|e| e.id).collect();
+            crate::hist_view::BuiltHistory {
+                ids: order.iter().copied().collect(),
+                order,
+                rows,
+                truncated,
+                scanned: history.len(),
+            }
         };
-        // The row count is taken inside the same lock as the scan, so a row a
-        // proxy thread appends during the scan is in the cache and `cache_len`
-        // covers it; next frame's incremental pass starts after it instead of
-        // adding it a second time (#913).
-        let (rows, truncated, scanned) = {
-            app.shared.history.with_rows(|history| {
-                let scanned = history.len();
-                let (rows, truncated) = history_view(
-                    history,
-                    |e| filter.matches(e) && app.bambdas.tables.history.keeps(e.id),
-                    &app.hist.table,
-                    Some(&custom_column),
-                );
-                (rows, truncated, scanned)
-            })
-        };
-        app.hist.cache_ids = rows.iter().map(|e| e.id).collect();
-        app.hist.cache = std::sync::Arc::new(rows);
-        app.hist.cache_truncated = truncated;
-        app.hist.cache_key = key;
-        app.hist.cache_len = scanned;
+        // Rows removed since a build began make it start again.
+        let build_key = format!("{key}|{}", app.shared.history.responses_rev());
+        let hist = &mut app.hist;
+        if !hist.build.is_running() {
+            hist.patched.clear();
+        }
+        let built = hist
+            .build
+            .get(ui.ctx(), "history-view", &build_key, total, make);
+        let loading = built.is_none();
+        if let Some(mut built) = built {
+            let patched: std::collections::HashSet<u64> = hist.patched.drain(..).collect();
+            if !patched.is_empty() {
+                for row in built.rows.iter_mut().filter(|e| patched.contains(&e.id)) {
+                    if let Some(now) = app.shared.history.row(row.id) {
+                        *row = now;
+                    }
+                }
+            }
+            let old = std::mem::replace(&mut hist.cache, std::sync::Arc::new(built.rows));
+            let n = old.len();
+            crate::background_view::free(old, n);
+            hist.cache_order = std::sync::Arc::new(built.order);
+            hist.cache_ids = built.ids;
+            hist.cache_truncated = built.truncated;
+            hist.cache_key = key;
+            hist.cache_len = built.scanned;
+            hist.multi.retain_visible(&hist.cache_order);
+        }
+        loading
     } else if total > app.hist.cache_len {
         let filter = app.hist.filter.compile(scope.as_ref());
         let (fresh, scanned) = {
@@ -737,9 +786,13 @@ fn proxy_history_with_browser_launcher(
         let rows = table::merge_sorted_rows(old, fresh, &app.hist.table, |e, col| {
             history_sort_key(e, col, Some(&custom_column))
         });
+        app.hist.cache_order = std::sync::Arc::new(rows.iter().map(|e| e.id).collect());
         app.hist.cache = std::sync::Arc::new(rows);
         app.hist.cache_len = scanned;
-    }
+        false
+    } else {
+        false
+    };
     let (rows, truncated) = (app.hist.cache.clone(), app.hist.cache_truncated);
 
     // B-01 filter bar, between the sub-tabs and the table. An edit is picked up
@@ -852,8 +905,8 @@ fn proxy_history_with_browser_launcher(
         // A keyboard move is a click for the multi-row selection; with
         // Shift it extends the range from the anchor, as a Shift+click does.
         if let Some(id) = app.hist.sel {
-            let order: Vec<u64> = rows.iter().map(|r| r.id).collect();
             let shift = ui.input(|i| i.modifiers.shift);
+            let order = app.hist.cache_order.clone();
             app.hist.multi.click(&order, id, false, shift);
         }
     }
@@ -863,12 +916,11 @@ fn proxy_history_with_browser_launcher(
     if app
         .hist
         .sel
-        .is_some_and(|id| !rows.iter().any(|r| r.id == id))
+        .is_some_and(|id| !loading && !app.hist.cache_ids.contains(&id))
     {
         app.hist.sel = None;
     }
-    let order: Vec<u64> = rows.iter().map(|r| r.id).collect();
-    app.hist.multi.retain_visible(&order);
+    let order = app.hist.cache_order.clone();
     // Ctrl+A selects every visible row while no text field has the keyboard.
     if !ui.ctx().egui_wants_keyboard_input()
         && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::A))
@@ -900,7 +952,7 @@ fn proxy_history_with_browser_launcher(
     };
     // Context-menu commands captured during the frame, applied right after
     // table_body returns (the row closure cannot borrow `app` mutably).
-    let mut pending_menu: Option<(net::HistEntry, &'static str)> = None;
+    let mut pending_menu: Option<(net::HistRow, &'static str)> = None;
     let ext_shared = app.shared.clone();
     // R-16 custom column values; borrowed outside the closure, which must not
     // take `app` while `app.hist_table` is mutably borrowed.
@@ -1192,7 +1244,14 @@ fn proxy_history_with_browser_launcher(
         },
         &mut |ui| {
             ui.add_space(8.0);
-            match history_empty_state(total) {
+            match history_empty_state(total, loading) {
+                HistoryEmptyState::Loading => {
+                    ui.label(
+                        RichText::new("Loading the HTTP history...")
+                            .size(12.0)
+                            .color(theme::ink_faint()),
+                    );
+                }
                 HistoryEmptyState::NoTraffic => {
                     ui.label(
                         RichText::new("No HTTP traffic captured yet")
@@ -1284,7 +1343,7 @@ fn proxy_history_with_browser_launcher(
             let entries: Vec<net::HistEntry> = rows
                 .iter()
                 .filter(|r| ids.contains(&r.id))
-                .cloned()
+                .map(|r| net::HistEntry::clone(r))
                 .collect();
             bulk_history_command(app, &entries, cmd);
             if *cmd == "delete" {
@@ -1384,7 +1443,7 @@ fn proxy_history_with_browser_launcher(
             "csrf_poc" => app.hist.csrf_poc = Some(csrf_poc_html(&e)),
             "sequencer" => {
                 app.hist.sel = Some(e.id);
-                app.sequencer.requests.push(e.clone());
+                app.sequencer.requests.push(net::HistEntry::clone(&e));
                 app.sequencer.req_sel = Some(app.sequencer.requests.len() - 1);
                 app.tab = Tab::Sequencer;
             }
@@ -1403,6 +1462,7 @@ fn proxy_history_with_browser_launcher(
                     .is_some_and(|uuid| crate::team_ui::set_highlight(app, &[uuid], k));
                 if !handled {
                     app.shared.history.update(e.id, |h| h.highlight = k);
+                    history_patch_row(app, e.id, |h| h.highlight = k);
                     app.hist.cache_key.clear();
                 }
             }
@@ -1446,8 +1506,9 @@ mod microinteraction_tests {
 
     #[test]
     fn empty_history_state_distinguishes_no_traffic_from_filtered_results() {
-        assert_eq!(history_empty_state(0), HistoryEmptyState::NoTraffic);
-        assert_eq!(history_empty_state(4), HistoryEmptyState::NoMatches);
+        assert_eq!(history_empty_state(0, false), HistoryEmptyState::NoTraffic);
+        assert_eq!(history_empty_state(4, false), HistoryEmptyState::NoMatches);
+        assert_eq!(history_empty_state(4, true), HistoryEmptyState::Loading);
     }
 
     fn proxy_history_frame(
