@@ -1372,7 +1372,7 @@ pub fn into_project(burp: BurpProject) -> (ProjectData, ImportSummary) {
     data.site_links = burp
         .site_links
         .iter()
-        .map(|(s, path)| (origin(s), path.clone()))
+        .map(|(s, path)| (service_origin(s), path.clone()))
         .collect();
 
     for tab in &burp.repeater {
@@ -1585,7 +1585,7 @@ pub fn into_project(burp: BurpProject) -> (ProjectData, ImportSummary) {
     (data, summary)
 }
 
-fn origin(s: &BurpService) -> String {
+fn service_origin(s: &BurpService) -> String {
     let scheme = if s.https { "https" } else { "http" };
     if s.port == if s.https { 443 } else { 80 } {
         format!("{scheme}://{}", s.host)

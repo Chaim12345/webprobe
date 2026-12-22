@@ -5061,7 +5061,8 @@ mod repeater_editor_file_tests {
     fn repeater(request: &str) -> App {
         let mut app = App::new(net::Shared::in_memory());
         let tab = crate::repeater_ops::new_tab(TAB, "h.test", 80, false, request.into());
-        app.shared.repeaters.lock().push(tab);
+        // In place of the empty tab a new app opens with, which has id 1 too.
+        *app.shared.repeaters.lock() = vec![tab];
         app.repeater.sel = 0;
         app
     }
@@ -5115,6 +5116,21 @@ mod repeater_editor_file_tests {
             assert_eq!(request(&app), "GET / HTTP/1.1");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The tab a new app opens with has no host yet; its editor takes text.
+    #[test]
+    fn a_tab_without_a_target_takes_the_editor_commands() {
+        let mut app = App::new(net::Shared::in_memory());
+        let ctx = egui::Context::default();
+        apply_action(&mut app, &ctx, RepAction::InsertCollaboratorPayload);
+        assert!(app.collab_state.lock().latest_payload().is_some());
+        assert!(!request(&app).is_empty());
+        apply_action(&mut app, &ctx, RepAction::PasteFromFile);
+        assert!(crate::file_chooser::is_open(
+            &ctx,
+            &[crate::repeater_ops::PASTE_CHOOSER]
+        ));
     }
 
     #[test]

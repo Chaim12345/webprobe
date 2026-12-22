@@ -737,7 +737,14 @@ fn folders_below(
     }
     out.push(ids(origin, path));
     for (name, child) in &node.children {
-        folders_below(ids, origin, &format!("{path}{name}"), child, requested_only, out);
+        folders_below(
+            ids,
+            origin,
+            &format!("{path}{name}"),
+            child,
+            requested_only,
+            out,
+        );
     }
 }
 
