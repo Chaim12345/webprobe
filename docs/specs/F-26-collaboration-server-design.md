@@ -535,3 +535,43 @@ Source of truth: the CEO's decision comment on issue #1317 of
    `https://host:port` address and check the server certificate against
    the public roots plus `WEBPROBE_EXTRA_CA` (a private CA). Retention
    and the hash chain are still open.
+   *2026-12-22:* the hash chain and retention landed.
+   - *Hash chain (§7, R4).* Every audit record carries `prev`, the
+     SHA-256 of the line before it; the first record chains from a fixed
+     anchor that includes the project id. The project lock covers reading
+     the previous line and appending. `webprobe-server audit verify
+     PROJECT --data-dir DIR` walks the log and exits 1 at the first broken
+     link. The trust anchor R4 asks for is the exported head hash: verify
+     prints it, the operator keeps it off the server, and `--expect-head
+     HASH` fails when that record is no longer in the log. There is no
+     server signing key. A log from before the field reads as an unchained
+     prefix; the first new record chains from its last line.
+   - *Retention (§7).* `serve --audit-max-records N` (default: no cap).
+     Past N records the live log moves whole to
+     `audit-archive-<first seq>-<last seq>.jsonl` and restarts with a link
+     record whose `prev` is the archive's last hash, so one chain runs
+     through all files. Nothing is deleted; the read endpoint, the export
+     and verify follow the archives.
+   - *Still open in this slice:* op-log compaction (the op log still
+     refuses ops at its 256 MiB cap), and a way to publish the head hash
+     over the API so a client can keep it.
+6. Shared history ingest (the live history D5 left out of phase 1).
+   *Landed 2026-12-22, server and client library; the desktop does not
+   call it yet.* `POST /v1/team/projects/{id}/history` (annotator or
+   admin) takes a batch of items (`item_uuid`, method, host, port, tls,
+   path, status, timestamps, request and response bytes as base64, source
+   tool). Caps: 100 items and 16 MiB a batch, 4 MiB an item; past one the
+   batch is refused with 413. Items are de-duplicated by `item_uuid`
+   (first wins, D5: append-only). Each accepted batch is ONE op,
+   `history_added`, which carries only the identities, so the op log
+   keeps its total order, its 64 KiB record cap and its in-memory size;
+   the items go to a sibling log, `history.log`, written before the op.
+   The feed sends a `history` event with the items just before the op.
+   One audit record per batch: count and identities, never bodies.
+   `GET .../history?after=SEQ&limit=N` pages the added history for a
+   client that attaches later (the snapshot endpoint still returns the
+   upload as stored). Export merges the added items into the exported
+   document as history rows. Client: `TeamClient::push_history_all`,
+   `TeamClient::added_history`, `Attached::follow_team_events`
+   (`TeamEvent::HistoryAdded`). *Open:* the desktop wiring, delete
+   (D5's admin tombstone), and merging annotations into the export.

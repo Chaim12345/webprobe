@@ -7,6 +7,58 @@
 //! Phase 1 is online-only: when the server cannot be reached the calls
 //! here fail and the UI disables the annotation controls with the reason
 //! shown; there is no offline edit queue.
+//!
+//! # Shared history
+//!
+//! Traffic recorded after the upload reaches the other members as
+//! [`HistoryItem`]s. An item is identified by its `item_uuid`; the server
+//! keeps the first item it sees under an identity and drops repeats, so
+//! every call here is safe to retry. Wiring it into an application takes
+//! three calls:
+//!
+//! 1. **Send.** When the local history gains rows, convert each with
+//!    [`HistoryItem::from_entry`] (it needs the row's `item_uuid`; mint
+//!    one with `webprobe_support::ids::new_item_uuid` first) and call
+//!    [`TeamClient::push_history_all`]. It splits the rows into batches
+//!    that fit the server's caps ([`history::MAX_HISTORY_BATCH_ITEMS`]
+//!    items, [`history::MAX_HISTORY_BATCH_BYTES`] bytes a batch,
+//!    [`history::MAX_HISTORY_ITEM_BYTES`] bytes an item) and posts them in
+//!    order. The role must be annotator or admin; a viewer gets 403. An
+//!    item past the per-item cap makes its batch fail with
+//!    `ClientError::Http { status: 413, .. }`; the message names the item.
+//!
+//!    ```ignore
+//!    let items: Vec<HistoryItem> =
+//!        new_rows.iter().filter_map(HistoryItem::from_entry).collect();
+//!    for pushed in client.push_history_all(&project_id, &items)? {
+//!        if let Some(record) = pushed.record {
+//!            sequencer.push(record); // the same path as any other op
+//!        }
+//!    }
+//!    ```
+//!
+//! 2. **Catch up at attach.** The snapshot holds only what was uploaded.
+//!    After [`TeamClient::attach`], call [`TeamClient::added_history`]
+//!    with `after = 0` to receive every batch added since, oldest first,
+//!    and append the items to the history table
+//!    ([`HistoryItem::to_entry`], under a local row id).
+//!
+//! 3. **Receive live.** Follow with [`Attached::follow_team_events`]
+//!    in place of `follow_events`. A [`TeamEvent::HistoryAdded`] carries
+//!    the sequenced `record` (push it into the [`Sequencer`] like any op:
+//!    sequences are contiguous, and this op takes one) and the `batch`
+//!    with the items to append. `follow_events` still works and reports
+//!    the same op as a plain `Feed::Op`, without the items.
+//!
+//! An item can arrive twice: from step 2 and again from the feed when it
+//! was added between the attach and the first page, or as the feed's echo
+//! of the application's own push. Skip an item whose `item_uuid` the
+//! history table already holds. Annotation ops may name an added item
+//! from the sequence of its `history_added` op on.
+//!
+//! Not carried: notes and highlights (they are annotation ops) and the
+//! pre-edit "original" messages. Shared history is append-only; there is
+//! no delete.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -14,8 +66,10 @@ use std::time::Duration;
 
 // Re-exported so the desktop root crate needs only this crate: the op
 // shapes are the server's.
+pub use webprobe_teamserver::history;
+pub use webprobe_teamserver::history::{HistoryBatch, HistoryItem};
 pub use webprobe_teamserver::ops;
-use webprobe_teamserver::ops::{Annotation, OpRecord, OpRequest, ProjectRuntime};
+use webprobe_teamserver::ops::{Annotation, LogOp, OpRecord, OpRequest, ProjectRuntime};
 
 /// Loopback connects fail fast; there is no WAN in phase 1.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -68,6 +122,89 @@ struct RawResponse {
 pub enum Feed {
     Op(OpRecord),
     Resync(ProjectRuntime),
+}
+
+/// What [`Attached::follow_team_events`] reports: [`Feed`], plus the
+/// history other members add.
+pub enum TeamEvent {
+    /// One server-sequenced annotation op.
+    Op(OpRecord),
+    /// History items were added to the project. `record` is the sequenced
+    /// `history_added` op (it takes a sequence like any op, so a
+    /// [`Sequencer`] must be given it); `batch.items` are the items, in
+    /// the order the server stored them. `batch.items` is empty only when
+    /// the server no longer holds the bodies of that op; the identities
+    /// are still in `record`.
+    HistoryAdded {
+        record: OpRecord,
+        batch: HistoryBatch,
+    },
+    /// The requested range was compacted away: replace the state
+    /// wholesale (R2).
+    Resync(ProjectRuntime),
+}
+
+impl TeamEvent {
+    /// The sequenced record of an op or a history addition.
+    pub fn record(&self) -> Option<&OpRecord> {
+        match self {
+            TeamEvent::Op(record) | TeamEvent::HistoryAdded { record, .. } => Some(record),
+            TeamEvent::Resync(_) => None,
+        }
+    }
+}
+
+/// The server's answer to one pushed batch.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoryPushed {
+    /// The sequenced `history_added` op; `None` when the project already
+    /// held every item of the batch, so nothing was added.
+    pub record: Option<OpRecord>,
+    /// The identities stored by this push.
+    pub added: Vec<String>,
+    /// The identities the project already held (or that were repeated
+    /// inside the batch); they were dropped.
+    pub duplicates: Vec<String>,
+}
+
+/// One page of `GET .../history`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoryPage {
+    /// Whole batches, oldest first.
+    pub batches: Vec<HistoryBatch>,
+    /// The `after` of the next page; `None` on the last page.
+    pub next: Option<u64>,
+    /// The project's op sequence when the page was read.
+    pub seq: u64,
+}
+
+/// Split `items` into batches that fit the server's caps, keeping their
+/// order. An item that alone is past the per-item cap gets a batch of its
+/// own, so the server's 413 refuses that item and no other.
+pub fn history_batches(items: &[HistoryItem]) -> Vec<&[HistoryItem]> {
+    let mut batches = Vec::new();
+    let (mut start, mut bytes) = (0usize, 0usize);
+    for (index, item) in items.iter().enumerate() {
+        let size = item.byte_size();
+        let oversize = size > history::MAX_HISTORY_ITEM_BYTES;
+        let previous_oversize =
+            index > start && items[index - 1].byte_size() > history::MAX_HISTORY_ITEM_BYTES;
+        let full = index > start
+            && (oversize
+                || previous_oversize
+                || index - start >= history::MAX_HISTORY_BATCH_ITEMS
+                || bytes + size > history::MAX_HISTORY_BATCH_BYTES);
+        if full {
+            batches.push(&items[start..index]);
+            start = index;
+            bytes = 0;
+        }
+        bytes += size;
+    }
+    if start < items.len() {
+        batches.push(&items[start..]);
+    }
+    batches
 }
 
 /// A bearer-token client of one team server. Cheap to clone: the
@@ -293,6 +430,108 @@ impl TeamClient {
         serde_json::from_value(value["op"].clone()).map_err(|e| ClientError::Parse(e.to_string()))
     }
 
+    /// `POST /v1/team/projects/{id}/history`: share one batch of history
+    /// items (annotator or admin). The batch must fit the server's caps;
+    /// [`TeamClient::push_history_all`] splits a longer list. Safe to
+    /// retry: items the project already holds are dropped by `item_uuid`.
+    pub fn push_history(
+        &self,
+        project_id: &str,
+        items: &[HistoryItem],
+    ) -> Result<HistoryPushed, ClientError> {
+        self.push_history_as(project_id, &new_op_id(), items)
+    }
+
+    /// [`TeamClient::push_history`] under a chosen op id, for a caller
+    /// that retries a batch and wants the same sequenced op back.
+    pub fn push_history_as(
+        &self,
+        project_id: &str,
+        op_id: &str,
+        items: &[HistoryItem],
+    ) -> Result<HistoryPushed, ClientError> {
+        #[derive(serde::Serialize)]
+        struct Push<'a> {
+            op_id: &'a str,
+            items: &'a [HistoryItem],
+        }
+        let body = serde_json::to_vec(&Push { op_id, items })
+            .map_err(|e| ClientError::Parse(e.to_string()))?;
+        let value = self.call_json(
+            "POST",
+            &format!("/v1/team/projects/{project_id}/history"),
+            &body,
+        )?;
+        let parse = |e: serde_json::Error| ClientError::Parse(e.to_string());
+        Ok(HistoryPushed {
+            record: serde_json::from_value(value["op"].clone()).map_err(parse)?,
+            added: serde_json::from_value(value["added"].clone()).map_err(parse)?,
+            duplicates: serde_json::from_value(value["duplicates"].clone()).map_err(parse)?,
+        })
+    }
+
+    /// Share any number of history items: split into batches that fit the
+    /// server's caps ([`history_batches`]) and posted in order. Stops at
+    /// the first batch the server refuses; the batches before it are
+    /// stored, and calling again with the same items is safe.
+    pub fn push_history_all(
+        &self,
+        project_id: &str,
+        items: &[HistoryItem],
+    ) -> Result<Vec<HistoryPushed>, ClientError> {
+        history_batches(items)
+            .into_iter()
+            .map(|batch| self.push_history(project_id, batch))
+            .collect()
+    }
+
+    /// `GET /v1/team/projects/{id}/history?after=SEQ&limit=N`: one page of
+    /// the history added after the upload. `after` is an op sequence (0:
+    /// from the start), `limit` the most items (1 to 500; a page always
+    /// holds at least one whole batch).
+    pub fn history_page(
+        &self,
+        project_id: &str,
+        after: u64,
+        limit: usize,
+    ) -> Result<HistoryPage, ClientError> {
+        let value = self.call_json(
+            "GET",
+            &format!("/v1/team/projects/{project_id}/history?after={after}&limit={limit}"),
+            &[],
+        )?;
+        let parse = |e: serde_json::Error| ClientError::Parse(e.to_string());
+        Ok(HistoryPage {
+            batches: serde_json::from_value(value["batches"].clone()).map_err(parse)?,
+            next: serde_json::from_value(value["next"].clone()).map_err(parse)?,
+            seq: serde_json::from_value(value["seq"].clone()).map_err(parse)?,
+        })
+    }
+
+    /// Every batch added after op sequence `after`, oldest first, read
+    /// page by page and handed to `on_batch`. Returns the project's op
+    /// sequence as of the last page. With `after = 0` this is the catch-up
+    /// after an attach (see the crate text).
+    pub fn added_history(
+        &self,
+        project_id: &str,
+        after: u64,
+        mut on_batch: impl FnMut(HistoryBatch),
+    ) -> Result<u64, ClientError> {
+        let mut after = after;
+        loop {
+            let page = self.history_page(project_id, after, history::HISTORY_PAGE_MAX_ITEMS)?;
+            for batch in page.batches {
+                on_batch(batch);
+            }
+            match page.next {
+                // A cursor that does not move would loop for ever.
+                Some(next) if next > after => after = next,
+                _ => return Ok(page.seq),
+            }
+        }
+    }
+
     /// Attach to a project (section 9): the server's snapshot replaces
     /// client state wholesale - there is no merge. The caller must have
     /// closed any local project first (R8).
@@ -433,6 +672,19 @@ impl Attached {
         })
     }
 
+    /// Share history items from this session ([`TeamClient::push_history_all`])
+    /// and apply the sequenced ops to its state.
+    pub fn push_history(
+        &mut self,
+        items: &[HistoryItem],
+    ) -> Result<Vec<HistoryPushed>, ClientError> {
+        let pushed = self.client.push_history_all(&self.project_id, items)?;
+        for record in pushed.iter().filter_map(|p| p.record.as_ref()) {
+            self.apply(record);
+        }
+        Ok(pushed)
+    }
+
     /// Replace the local state wholesale from the server: the resync
     /// path when the feed says a requested range was compacted away
     /// (R2), and the reconnect baseline after any gap.
@@ -464,6 +716,23 @@ impl Attached {
         &mut self,
         mut on_event: impl FnMut(&Feed) -> bool,
     ) -> Result<(), ClientError> {
+        self.follow_team_events(|event| match event {
+            // Without the items a history addition is an op like any
+            // other: it takes a sequence, which a Sequencer must see.
+            TeamEvent::Op(record) | TeamEvent::HistoryAdded { record, .. } => {
+                on_event(&Feed::Op(record.clone()))
+            }
+            TeamEvent::Resync(runtime) => on_event(&Feed::Resync(runtime.state_clone())),
+        })
+    }
+
+    /// follow_events, plus the history other members add: each
+    /// `history_added` op arrives as [`TeamEvent::HistoryAdded`] with its
+    /// items (see the crate text for the wiring).
+    pub fn follow_team_events(
+        &mut self,
+        mut on_event: impl FnMut(&TeamEvent) -> bool,
+    ) -> Result<(), ClientError> {
         loop {
             if !self.follow_once(&mut on_event)? {
                 return Ok(());
@@ -476,7 +745,7 @@ impl Attached {
     /// the follow.
     fn follow_once(
         &mut self,
-        on_event: &mut impl FnMut(&Feed) -> bool,
+        on_event: &mut impl FnMut(&TeamEvent) -> bool,
     ) -> Result<bool, ClientError> {
         let mut stream = self.client.socket()?;
         let request = format!(
@@ -523,6 +792,9 @@ impl Attached {
 
         let mut event = String::new();
         let mut data = String::new();
+        // The items of a history_added op arrive in a `history` event
+        // just before the op itself.
+        let mut pending_history: Option<HistoryBatch> = None;
         for line in lines {
             let line = match line {
                 Ok(line) => line,
@@ -548,16 +820,36 @@ impl Attached {
                         let record: OpRecord = serde_json::from_str(&data)
                             .map_err(|e| ClientError::Parse(e.to_string()))?;
                         self.apply(&record);
-                        if !on_event(&Feed::Op(record)) {
+                        let event = if matches!(record.op, LogOp::HistoryAdded { .. }) {
+                            let batch = pending_history
+                                .take()
+                                .filter(|batch| batch.seq == record.seq)
+                                .unwrap_or_else(|| HistoryBatch {
+                                    seq: record.seq,
+                                    ts: record.ts,
+                                    user: record.user.clone(),
+                                    items: Vec::new(),
+                                });
+                            TeamEvent::HistoryAdded { record, batch }
+                        } else {
+                            TeamEvent::Op(record)
+                        };
+                        if !on_event(&event) {
                             return Ok(false);
                         }
+                    }
+                    "history" => {
+                        pending_history = Some(
+                            serde_json::from_str(&data)
+                                .map_err(|e| ClientError::Parse(e.to_string()))?,
+                        );
                     }
                     // The requested range was compacted: reload wholesale
                     // and reconnect from the fresh sequence (R2). A UI
                     // holding seeded state must be told.
                     "resync" => {
                         self.resync()?;
-                        if !on_event(&Feed::Resync(self.runtime.state_clone())) {
+                        if !on_event(&TeamEvent::Resync(self.runtime.state_clone())) {
                             return Ok(false);
                         }
                         return Ok(true);
@@ -1188,5 +1480,365 @@ mod tests {
         assert_eq!(annotation.highlight.as_deref(), Some("blue"));
         assert_eq!(ui.runtime().seq, 3);
         feed.join().expect("feed");
+    }
+    fn history_item(uuid: &str, request: &[u8], response: Option<&[u8]>) -> HistoryItem {
+        HistoryItem {
+            item_uuid: uuid.to_string(),
+            timestamp: 1_700_000_000,
+            method: "GET".to_string(),
+            host: "shop.test".to_string(),
+            port: 443,
+            tls: true,
+            path: format!("/{uuid}"),
+            status: "200".to_string(),
+            request: request.to_vec(),
+            response: response.map(<[u8]>::to_vec),
+            source: "proxy".to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn batches_follow_the_servers_caps_and_keep_the_order() {
+        assert!(history_batches(&[]).is_empty());
+        let small: Vec<HistoryItem> = (0..250)
+            .map(|n| history_item(&format!("s-{n}"), b"x", None))
+            .collect();
+        let batches = history_batches(&small);
+        assert_eq!(
+            batches.iter().map(|b| b.len()).collect::<Vec<_>>(),
+            [100, 100, 50]
+        );
+        assert_eq!(batches[1][0].item_uuid, "s-100");
+        for batch in &batches {
+            assert!(history::validate_batch(batch).is_ok());
+        }
+
+        // By bytes: each batch stays within the batch cap, and an item
+        // past the item cap travels alone.
+        let chunk = vec![0u8; history::MAX_HISTORY_ITEM_BYTES - 1024];
+        let mut heavy: Vec<HistoryItem> = (0..9)
+            .map(|n| history_item(&format!("h-{n}"), &chunk, None))
+            .collect();
+        heavy.insert(
+            4,
+            history_item(
+                "too-big",
+                &vec![0u8; history::MAX_HISTORY_ITEM_BYTES + 1],
+                None,
+            ),
+        );
+        let batches = history_batches(&heavy);
+        let order: Vec<&str> = batches
+            .iter()
+            .flat_map(|b| b.iter().map(|i| i.item_uuid.as_str()))
+            .collect();
+        assert_eq!(order.len(), 10);
+        assert_eq!(order[4], "too-big");
+        for batch in &batches {
+            let alone = batch.len() == 1 && batch[0].item_uuid == "too-big";
+            assert_eq!(history::validate_batch(batch).is_ok(), !alone);
+            assert!(!batch.iter().any(|i| i.item_uuid == "too-big") || alone);
+        }
+    }
+
+    /// Shared history end to end: a server on a loopback port and two
+    /// accounts. Ana pushes history items; Boaz, following the feed,
+    /// receives them with their exact bytes, and a client that attaches
+    /// later reads them from the history endpoint. The audit log names
+    /// each batch without its bodies, its hash chain verifies, and a
+    /// changed line makes the verification fail.
+    #[test]
+    fn history_one_member_pushes_reaches_the_other_and_the_audit_chain_verifies() {
+        use std::sync::{Arc, mpsc};
+
+        use webprobe_teamserver::{accounts, http, routes, store};
+
+        let dir = test_dir("history");
+        let ana = accounts::add(&dir.join(accounts::ACCOUNTS_FILE_NAME), "ana").expect("add ana");
+        let boaz =
+            accounts::add(&dir.join(accounts::ACCOUNTS_FILE_NAME), "boaz").expect("add boaz");
+        let vic = accounts::add(&dir.join(accounts::ACCOUNTS_FILE_NAME), "vic").expect("add vic");
+        let state = Arc::new(webprobe_teamserver::ServerState::new(dir.clone()));
+        let mut data = webprobe_engine::project::ProjectData::new_project();
+        let entry = webprobe_support::hist::HistEntry {
+            item_uuid: Some("item-a".to_string()),
+            ..Default::default()
+        };
+        data.history
+            .push(webprobe_engine::project::ProjectHistory::from_entry(&entry));
+        let created = routes::dispatch(
+            &routes::IncomingRequest {
+                method: "POST".to_string(),
+                path: "/v1/team/projects".to_string(),
+                headers: vec![
+                    ("Host".to_string(), "127.0.0.1".to_string()),
+                    ("Authorization".to_string(), format!("Bearer {ana}")),
+                ],
+                body: serde_json::to_vec(&data).expect("doc"),
+            },
+            &state,
+        );
+        assert_eq!(created.status, 201);
+        let body: serde_json::Value = serde_json::from_slice(&created.body).expect("json");
+        let id = body["project_id"].as_str().expect("id").to_string();
+        store::change_member(
+            &dir,
+            &id,
+            "(operator)",
+            "boaz",
+            Some(store::Role::Annotator),
+        )
+        .expect("boaz annotates");
+        store::change_member(&dir, &id, "(operator)", "vic", Some(store::Role::Viewer))
+            .expect("vic views");
+
+        let listener = http::bind("127.0.0.1:0".parse().expect("addr"), &dir).expect("bind");
+        let address = listener.local_addr().expect("addr").to_string();
+        webprobe_support::util::spawn_named("teamclient-history-serve", move || {
+            http::accept_loop(listener, state);
+        });
+
+        // Boaz attaches and follows; what the feed hands him goes to the
+        // test through a channel, as a desktop would hand it to its UI.
+        enum Seen {
+            History(OpRecord, HistoryBatch),
+            Op(OpRecord),
+        }
+        let mut boaz_session = TeamClient::new(address.clone(), boaz.as_str())
+            .attach(&id)
+            .expect("boaz attach");
+        let (tx, rx) = mpsc::channel::<Seen>();
+        let follower = webprobe_support::util::spawn_named("teamclient-history-boaz", move || {
+            boaz_session
+                .follow_team_events(|event| {
+                    let seen = match event {
+                        TeamEvent::HistoryAdded { record, batch } => {
+                            Seen::History(record.clone(), batch.clone())
+                        }
+                        TeamEvent::Op(record) => Seen::Op(record.clone()),
+                        TeamEvent::Resync(_) => panic!("nothing was compacted"),
+                    };
+                    // The follow ends after the annotation at seq 3.
+                    let last = matches!(&seen, Seen::Op(record) if record.seq == 3);
+                    let _ = tx.send(seen);
+                    !last
+                })
+                .expect("follow");
+            boaz_session
+        });
+
+        // Ana pushes 130 items: two batches by the item cap. One body is
+        // binary, one request carries a cookie that must not reach a log.
+        let secret =
+            b"GET /account HTTP/1.1\r\nHost: shop.test\r\nCookie: sid=TOP-SECRET-SID\r\n\r\n";
+        let binary: Vec<u8> = (0..=255u8).collect();
+        let mut items: Vec<HistoryItem> = (0..130)
+            .map(|n| history_item(&format!("new-{n:03}"), b"GET / HTTP/1.1\r\n\r\n", None))
+            .collect();
+        items[0] = history_item("new-000", secret, Some(&binary));
+        // An item the snapshot already holds is dropped, not stored twice.
+        items.push(history_item("item-a", b"again", None));
+        let ana_client = TeamClient::new(address.clone(), ana.as_str());
+        let mut ana_session = ana_client.attach(&id).expect("ana attach");
+        let pushed = ana_session.push_history(&items).expect("push");
+        assert_eq!(pushed.len(), 2);
+        assert_eq!(pushed[0].added.len(), 100);
+        assert_eq!(pushed[1].added.len(), 30);
+        assert_eq!(pushed[1].duplicates, ["item-a"]);
+        assert_eq!(
+            pushed
+                .iter()
+                .map(|p| p.record.as_ref().expect("sequenced").seq)
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
+        assert_eq!(ana_session.seq(), 2, "the pusher's own state moved on");
+        // Pushing the same items again adds nothing and takes no sequence.
+        let repeat = ana_client.push_history(&id, &items[..3]).expect("repeat");
+        assert_eq!(repeat.record, None);
+        assert_eq!(repeat.duplicates.len(), 3);
+        // The added item is annotated like any other.
+        ana_session
+            .set_highlight("new-000", Some("red"))
+            .expect("annotate an added item");
+
+        // Boaz receives both batches, in order, with the bytes intact.
+        let mut received: Vec<HistoryItem> = Vec::new();
+        let mut batch_seqs = Vec::new();
+        loop {
+            match rx
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .expect("the feed stalls")
+            {
+                Seen::History(record, batch) => {
+                    assert_eq!(record.seq, batch.seq);
+                    assert_eq!(record.user, "ana");
+                    assert_eq!(batch.user, "ana");
+                    let named = match &record.op {
+                        LogOp::HistoryAdded { item_uuids } => item_uuids.clone(),
+                        other => panic!("unexpected op {other:?}"),
+                    };
+                    let carried: Vec<String> =
+                        batch.items.iter().map(|i| i.item_uuid.clone()).collect();
+                    assert_eq!(named, carried, "the op names exactly the items sent");
+                    batch_seqs.push(batch.seq);
+                    received.extend(batch.items);
+                }
+                Seen::Op(record) => {
+                    assert_eq!(record.seq, 3);
+                    break;
+                }
+            }
+        }
+        assert_eq!(batch_seqs, [1, 2]);
+        assert_eq!(received.len(), 130);
+        assert_eq!(received, items[..130], "every field and byte as pushed");
+        assert_eq!(received[0].request, secret);
+        assert_eq!(received[0].response.as_deref(), Some(&binary[..]));
+        assert_eq!(received[0].url(), "https://shop.test/new-000");
+        let boaz_state = follower.join().expect("follower");
+        assert_eq!(boaz_state.seq(), 3);
+        assert_eq!(
+            boaz_state.annotations()["new-000"].highlight.as_deref(),
+            Some("red")
+        );
+        // An item converts to the history row a desktop shows.
+        let row = received[0].to_entry(77);
+        assert_eq!(
+            (row.id, row.host.as_str(), row.https),
+            (77, "shop.test", true)
+        );
+
+        // The older follow call still sees every sequence (as plain ops).
+        let mut legacy = TeamClient::new(address.clone(), boaz.as_str())
+            .attach(&id)
+            .expect("attach");
+        assert_eq!(legacy.seq(), 3);
+
+        // Boaz adds one too; a viewer cannot, and reads everything.
+        let boaz_client = TeamClient::new(address.clone(), boaz.as_str());
+        let from_boaz = boaz_client
+            .push_history(
+                &id,
+                &[history_item("boaz-1", b"GET /b HTTP/1.1\r\n\r\n", None)],
+            )
+            .expect("an annotator adds history");
+        assert_eq!(from_boaz.record.as_ref().expect("sequenced").seq, 4);
+        let mut legacy_seen = Vec::new();
+        legacy.resync().expect("resync");
+        assert_eq!(legacy.seq(), 4);
+        let vic_client = TeamClient::new(address.clone(), vic.as_str());
+        match vic_client.push_history(&id, &items[..1]) {
+            Err(ClientError::Http { status: 403, .. }) => {}
+            other => panic!("a viewer adds history: {other:?}"),
+        }
+        // Past a cap: 413 with a message that names the cap.
+        let too_many: Vec<HistoryItem> = (0..101)
+            .map(|n| history_item(&format!("m-{n}"), b"x", None))
+            .collect();
+        match ana_client.push_history(&id, &too_many) {
+            Err(ClientError::Http {
+                status: 413,
+                message,
+            }) => {
+                assert!(message.contains("100 items per batch"), "{message}");
+            }
+            other => panic!("an oversize batch: {other:?}"),
+        }
+
+        // A member who attaches later catches up from the history endpoint.
+        let mut late: Vec<HistoryItem> = Vec::new();
+        let seq = vic_client
+            .added_history(&id, 0, |batch| {
+                legacy_seen.push(batch.seq);
+                late.extend(batch.items);
+            })
+            .expect("catch up");
+        assert_eq!(seq, 4);
+        assert_eq!(legacy_seen, [1, 2, 4]);
+        assert_eq!(late.len(), 131);
+        assert_eq!(late[..130], items[..130]);
+        assert_eq!(late[130].item_uuid, "boaz-1");
+        let page = vic_client.history_page(&id, 1, 30).expect("page");
+        assert_eq!(page.batches.len(), 1, "whole batches: 30 items, then full");
+        assert_eq!((page.batches[0].seq, page.next), (2, Some(2)));
+
+        // The audit log: one record a batch, with the count and the
+        // identities; no body, no cookie, in any encoding.
+        let audit = vic_client
+            .audit(&id, "op=history_added&limit=500")
+            .expect("audit");
+        let records = audit["records"].as_array().expect("records");
+        let ok: Vec<&serde_json::Value> = records.iter().filter(|r| r["result"] == "ok").collect();
+        assert_eq!(ok.len(), 3, "{audit}");
+        assert_eq!(
+            ok.iter()
+                .map(|r| (r["user"].as_str(), r["count"].as_u64()))
+                .collect::<Vec<_>>(),
+            [
+                (Some("ana"), Some(100)),
+                (Some("ana"), Some(30)),
+                (Some("boaz"), Some(1))
+            ]
+        );
+        assert_eq!(ok[0]["item_uuids"].as_array().expect("uuids").len(), 100);
+        assert_eq!(ok[0]["item_uuids"][0], "new-000");
+        assert_eq!(
+            records.iter().filter(|r| r["result"] == "rejected").count(),
+            2
+        );
+        let pdir = store::projects_dir(&dir).join(&id);
+        let log_path = pdir.join("audit.log");
+        let log = std::fs::read_to_string(&log_path).expect("audit log");
+        assert!(
+            !log.contains("TOP-SECRET-SID"),
+            "a cookie reached the audit log"
+        );
+        assert!(!log.contains(&webprobe_support::util::b64_encode(secret)));
+        assert!(!log.contains(ana.as_str()) && !log.contains(boaz.as_str()));
+
+        // The exported project holds the added history.
+        let bundle = ana_client.export_with_audit(&id).expect("export");
+        let project = bundle["project"].as_str().expect("project text");
+        assert!(project.contains("new-129") && project.contains("boaz-1"));
+        assert!(
+            project.contains("TOP-SECRET-SID"),
+            "the export carries the bodies"
+        );
+
+        // The hash chain verifies, and a head kept now is found later.
+        let clean = store::verify_audit(&dir, &id, None).expect("verify");
+        assert!(clean.intact(), "{clean:?}");
+        assert_eq!(clean.unchained, 0);
+        let head = clean.head.clone().expect("head");
+        ana_session
+            .set_highlight("item-a", Some("blue"))
+            .expect("one more record");
+        let grown = store::verify_audit(&dir, &id, Some(&head)).expect("verify");
+        assert!(grown.intact());
+        assert_eq!(grown.records, clean.records + 1);
+
+        // Someone edits one line of the log: who added the first batch.
+        let log = std::fs::read_to_string(&log_path).expect("audit log");
+        let lines: Vec<&str> = log.lines().collect();
+        let target = lines
+            .iter()
+            .position(|line| line.contains("\"count\":100"))
+            .expect("the first batch's record");
+        let mut tampered: Vec<String> = lines.iter().map(|line| line.to_string()).collect();
+        tampered[target] = tampered[target].replace("\"user\":\"ana\"", "\"user\":\"vic\"");
+        assert_ne!(tampered[target], lines[target]);
+        std::fs::write(&log_path, tampered.join("\n") + "\n").expect("tamper");
+        let report = store::verify_audit(&dir, &id, Some(&head)).expect("verify");
+        assert!(!report.intact());
+        let broken = report.broken.expect("the first broken link");
+        assert_eq!(broken.file, "audit.log");
+        assert_eq!(
+            broken.line as usize,
+            target + 2,
+            "the record after the changed one"
+        );
+        assert!(report.head.is_none());
     }
 }
