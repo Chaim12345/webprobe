@@ -40,6 +40,8 @@ pub use webprobe_engine::ext_host;
 pub use webprobe_engine::forbidden_bypass;
 pub use webprobe_engine::fuzz;
 pub use webprobe_engine::js_recon;
+pub use webprobe_engine::log_expr;
+pub use webprobe_engine::logger_export;
 pub use webprobe_engine::mr_script;
 pub use webprobe_engine::param_discovery;
 pub use webprobe_engine::port_scan;
