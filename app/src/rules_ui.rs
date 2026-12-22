@@ -53,9 +53,14 @@ pub fn rules_editor(ui: &mut egui::Ui, rules: &mut Vec<MrRule>, request_side: bo
                 let mut edit: Option<RuleEdit> = None;
 
                 for (index, rule) in rules.iter_mut().enumerate() {
-                    // Include `request_side`: both sections render index 0, and
-                    // identical salts collide ("Second use of widget ID").
-                    grid_ui.push_id(("mr_rule", request_side, index), |row_ui| {
+                    // #1671: each widget is a cell of its own, so the
+                    // header labels stand over their columns. (The whole
+                    // row used to be one cell: the headers after "On" were
+                    // pushed past the right end of the rows.) The grids of
+                    // the two sides have their own ids, so index 0 of each
+                    // does not collide.
+                    {
+                        let row_ui = &mut *grid_ui;
                         row_ui
                             .checkbox(&mut rule.enabled, "")
                             .on_hover_text("Enable or disable this rule");
@@ -78,17 +83,19 @@ pub fn rules_editor(ui: &mut egui::Ui, rules: &mut Vec<MrRule>, request_side: bo
                             row_ui.label(grey(format!("Script ({lines} line{})", if lines == 1 { "" } else { "s" }), 12.0));
                             row_ui.label("");
                             row_ui.label("");
-                            row_ui.add(
-                                egui::TextEdit::singleline(&mut rule.comment)
-                                    .desired_width(160.0)
+                            // A grid cell is as narrow as it may be, so the width is asked for.
+row_ui.add_sized(
+[160.0, 20.0],
+egui::TextEdit::singleline(&mut rule.comment)
                                     .hint_text("Comment")
                                     .font(egui::TextStyle::Monospace),
                             );
                             row_ui.label(grey("Edit to change", 11.0));
                         } else {
-                        row_ui.add(
-                            egui::TextEdit::singleline(&mut rule.match_)
-                                .desired_width(200.0)
+                        // A grid cell is as narrow as it may be, so the width is asked for.
+row_ui.add_sized(
+[200.0, 20.0],
+egui::TextEdit::singleline(&mut rule.match_)
                                 .hint_text("Regex / text to match")
                                 .font(egui::TextStyle::Monospace),
                         );
@@ -97,16 +104,18 @@ pub fn rules_editor(ui: &mut egui::Ui, rules: &mut Vec<MrRule>, request_side: bo
                             egui::RichText::new("→").color(theme::accent()),
                         );
 
-                        row_ui.add(
-                            egui::TextEdit::singleline(&mut rule.replacement)
-                                .desired_width(160.0)
+                        // A grid cell is as narrow as it may be, so the width is asked for.
+row_ui.add_sized(
+[160.0, 20.0],
+egui::TextEdit::singleline(&mut rule.replacement)
                                 .hint_text("Replacement (empty match on a header scope adds it as a header)")
                                 .font(egui::TextStyle::Monospace),
                         );
 
-                        row_ui.add(
-                            egui::TextEdit::singleline(&mut rule.comment)
-                                .desired_width(160.0)
+                        // A grid cell is as narrow as it may be, so the width is asked for.
+row_ui.add_sized(
+[160.0, 20.0],
+egui::TextEdit::singleline(&mut rule.comment)
                                 .hint_text("Comment")
                                 .font(egui::TextStyle::Monospace),
                         );
@@ -165,7 +174,7 @@ pub fn rules_editor(ui: &mut egui::Ui, rules: &mut Vec<MrRule>, request_side: bo
                                 edit = Some(RuleEdit::Remove(index));
                             }
                         });
-                    });
+                    }
                     grid_ui.end_row();
                 }
 

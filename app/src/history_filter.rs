@@ -102,14 +102,35 @@ pub(crate) fn filter_strip(ui: &mut Ui, width: f32, label: &str, hover: &str) ->
         egui::Stroke::new(1.0, theme::line()),
         egui::StrokeKind::Outside,
     );
-    ui.painter().with_clip_rect(rect.shrink(2.0)).text(
-        egui::pos2(rect.left() + 8.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
+    // #1672: a summary longer than the strip ends in an ellipsis, not in
+    // the middle of a word at the strip's edge; the whole text is in the
+    // hover.
+    let galley = ui
+        .painter()
+        .layout_job(strip_job(label, rect.width() - 16.0));
+    let cut = galley.elided;
+    ui.painter().with_clip_rect(rect.shrink(2.0)).galley(
+        egui::pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        theme::ink_dim(),
+    );
+    if cut {
+        response.on_hover_text(format!("{label}\n\n{hover}"))
+    } else {
+        response.on_hover_text(hover)
+    }
+}
+
+/// The strip's text on one line, ending in an ellipsis when it is wider
+/// than `width`.
+fn strip_job(label: &str, width: f32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        label.to_owned(),
         egui::FontId::proportional(12.5),
         theme::ink_dim(),
     );
-    response.on_hover_text(hover)
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(1.0));
+    job
 }
 
 #[cfg(test)]
