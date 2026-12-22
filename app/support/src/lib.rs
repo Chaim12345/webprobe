@@ -38,6 +38,7 @@ pub mod mime;
 pub mod notice;
 pub mod organizer;
 pub mod paths;
+pub mod payload_lists;
 #[cfg(test)]
 mod property_tests;
 pub mod sandbox;

@@ -1,0 +1,32 @@
+C:\Windows\win.ini
+C:\Windows\system.ini
+C:\boot.ini
+C:\Windows\System32\drivers\etc\hosts
+C:\Windows\System32\drivers\etc\networks
+C:\Windows\System32\config\SAM
+C:\Windows\System32\config\SYSTEM
+C:\Windows\repair\SAM
+C:\Windows\repair\system
+C:\Windows\Panther\Unattend.xml
+C:\Windows\Panther\Unattended.xml
+C:\Windows\System32\sysprep\sysprep.xml
+C:\Windows\debug\NetSetup.log
+C:\Windows\WindowsUpdate.log
+C:\Windows\System32\inetsrv\config\applicationHost.config
+C:\Windows\Microsoft.NET\Framework64\v4.0.30319\Config\web.config
+C:\Windows\Microsoft.NET\Framework64\v4.0.30319\Config\machine.config
+C:\inetpub\wwwroot\web.config
+C:\inetpub\logs\LogFiles\W3SVC1\u_ex.log
+C:\ProgramData\MySQL\MySQL Server 8.0\my.ini
+C:\xampp\apache\conf\httpd.conf
+C:\xampp\apache\logs\access.log
+C:\xampp\apache\logs\error.log
+C:\xampp\mysql\bin\my.ini
+C:\xampp\php\php.ini
+C:\xampp\passwords.txt
+C:\Program Files\MySQL\MySQL Server 8.0\my.ini
+C:\Program Files\Apache Software Foundation\Tomcat 10.1\conf\tomcat-users.xml
+C:\ProgramData\ssh\sshd_config
+C:\Users\Administrator\.ssh\id_rsa
+C:\Users\Administrator\AppData\Roaming\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt
+C:\pagefile.sys
