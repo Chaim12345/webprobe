@@ -1,0 +1,4854 @@
+version = WebProbe (parity/2026-11-17)
+# MENU BAR
+  menu: WebProbe >
+  menu: WebProbe > Search
+  menu: WebProbe > Settings
+  menu: WebProbe > Configuration library
+  menu: WebProbe > WebProbe Infiltrator (disabled)
+  menu: WebProbe > WebProbe Clickbandit (disabled)
+  menu: WebProbe > WebProbe Collaborator client
+  menu: WebProbe > Exit
+  menu: Project >
+  menu: Project > New temporary project
+  menu: Project > New or open project…
+  menu: Project > Open recent project >
+  menu: Project > Open recent project > /root/.local/share/webprobe/webprobe-project.json
+  menu: Project > Rename (disabled)
+  menu: Project > Save copy
+  menu: Project > Import project file
+  menu: Project > Import Burp items (XML)
+  menu: Project > Project file…
+  menu: Intruder >
+  menu: Intruder > Start attack (disabled)
+  menu: Intruder > Open saved attack >
+  menu: Intruder > Open saved attack > No saved attacks (disabled)
+  menu: Intruder > Send to Repeater (disabled)
+  menu: Intruder > Save attack config >
+  menu: Intruder > Save attack config > With payload positions
+  menu: Intruder > Save attack config > Without payload positions
+  menu: Intruder > Load attack config >
+  menu: Intruder > Load attack config > With payload positions
+  menu: Intruder > Load attack config > Without payload positions
+  menu: Intruder > Copy attack config >
+  menu: Intruder > Copy attack config > With payload positions
+  menu: Intruder > Copy attack config > Without payload positions
+  menu: Intruder > New tab behavior >
+  menu: Intruder > New tab behavior > Use default attack configuration [x]
+  menu: Intruder > New tab behavior > Copy configuration from first tab [ ]
+  menu: Intruder > New tab behavior > Copy configuration from last tab [ ]
+  menu: Intruder > Replace base parameter value [x]
+  menu: Intruder > Append to base parameter value [ ]
+  menu: Intruder > Automatic payload positions
+  menu: Intruder > Configure predefined payload lists
+  menu: Intruder > Close attack results preferences
+  menu: Intruder > Scan defined insertion points >
+  menu: Intruder > Scan defined insertion points > Do passive scan
+  menu: Intruder > Scan defined insertion points > Do active scan
+  menu: Repeater >
+  menu: Repeater > Update Content-Length [x]
+  menu: Repeater > Unpack compressed responses [x] (disabled)
+  menu: Repeater > Follow redirections >
+  menu: Repeater > Follow redirections > Never [x]
+  menu: Repeater > Follow redirections > On-site only [ ]
+  menu: Repeater > Follow redirections > In-scope only [ ]
+  menu: Repeater > Follow redirections > Always [ ]
+  menu: Repeater > Process cookies in redirections [ ]
+  menu: Repeater > Enforce protocol choice on cross-domain redirections [ ]
+  menu: Repeater > Normalize HTTP/1 line endings [x]
+  menu: Repeater > Enable HTTP/1 connection reuse [ ]
+  menu: Repeater > Enable HTTP/2 connection reuse [x]
+  menu: Repeater > Strip Connection header over HTTP/2 [x]
+  menu: Repeater > Allow HTTP/2 ALPN override [ ]
+  menu: Repeater > Streaming response timeout >
+  menu: Repeater > Streaming response timeout > Streaming response timeout (seconds):
+  menu: Repeater > Action >
+  menu: Repeater > Action > Send request
+  menu: Repeater > Action > Send to Repeater >
+  menu: Repeater > Action > Send to Repeater > Open the request selected in Proxy history in a new tab
+  menu: View >
+  menu: View > Restore default tab layout
+  menu: View > Collaborator
+  menu: View > Comparer
+  menu: View > Dashboard
+  menu: View > Decoder
+  menu: View > Discover
+  menu: View > Extensions
+  menu: View > Intruder
+  menu: View > Logger
+  menu: View > Organizer
+  menu: View > Proxy
+  menu: View > Repeater
+  menu: View > Sequencer
+  menu: View > Target
+  menu: Help >
+  menu: Help > WebProbe documentation
+  menu: Help > Getting started
+  menu: Help > Using WebProbe (disabled)
+  menu: Help > Keyboard shortcuts
+  menu: Help > Support Center (disabled)
+  menu: Help > Release notes (disabled)
+  menu: Help > Report bug (disabled)
+  menu: Help > Diagnostics
+  menu: Help > Health check for WebProbe's browser
+  menu: Help > License
+  menu: Help > Check for updates (disabled)
+  menu: Help > Download other installers (disabled)
+  menu: Help > Clean WebProbe from computer (disabled)
+# TOP BAR
+## Window chrome
+  button: WebProbe
+  button: Project
+  button: Intruder
+  button: Repeater
+  button: View
+  button: Help
+  button:  WebProbe AI
+  button: 
+  button: 
+  button: 
+  button: 
+  button: Event log
+  button: All issues
+  label: Memory: 126.1MB of 15.61GB
+  label: 
+  label: Proxy 127.0.0.1:6566 · intercept off
+  tabs: Dashboard | Target | Proxy | Intruder | Repeater | Collaborator | Sequencer | Decoder | Comparer | Logger | Organizer | Extensions | Discover |
+# TAB Dashboard
+## Dashboard
+  tabs: Summary | Audit items | Issues | Event log | Logger | Audit log |
+  label: Tasks
+  button: New scan
+  button: New live task
+  button: New agent task
+  button: 
+  button: 
+  button: 
+  label:  Filter
+  field: 
+  item: 2. Live audit from Proxy (all traffic)
+  button: 
+  label: 2. Live audit from Proxy (all traffic)
+  label: Audit checks - passive
+  label: Capturing
+  toggle: Toggle [x]
+  label: Information issues: 4
+  label: Low issues: 1
+  label: Medium issues: 0
+  label: High issues: 0
+  label: Issues:
+  item: 1. Live passive crawl from Proxy (all traffic)
+  label: 1. Live passive crawl from Proxy (all traffic)
+  label: Add links. Add item itself, same domain and URLs in suite scope.
+  label: 
+  label: 
+  label: Most serious vulnerabilities found (live)
+  link: View all
+  label: Issue type
+  label: Host
+  label: Time
+  label: ●
+  label: Unencrypted communications
+  label: 127.0.0.1
+  label: 10:44:55
+  label: HTML does not specify charset
+  label: 10:44:56
+  label: 
+  label: Task configuration
+  link: View configuration
+  label: Task type:
+  label: Live audit
+  label: Scope:
+  label: Proxy (all traffic)
+  label: Configuration:
+  label: 
+  label: Task progress
+  label: Total audit items:
+  label: 9
+  label: Requests:
+  label: Audit items pending:
+  label: 0
+  label: Network errors:
+  label: Audit items in progress:
+  label: Audit items completed:
+  label: Task log
+  label: scan.issues.merged: Scanner reported new issues new=1 consolidated=1
+  label: scan.issues.merged: Scanner reported new issues new=2 consolidated=0
+  label: Proxied POST 127.0.0.1:8008/login -> 302
+  label: Proxied GET 127.0.0.1:8008/missing -> 404
+  label: Proxied GET 127.0.0.1:8008/admin -> 403
+  label: Proxied GET 127.0.0.1:8008/api/user?name=alice -> 200
+## Dashboard > Summary
+  tabs: Summary | Audit items | Issues | Event log | Logger | Audit log |
+  label: Tasks
+  button: New scan
+  button: New live task
+  button: New agent task
+  button: 
+  button: 
+  button: 
+  label:  Filter
+  field: 
+  item: 2. Live audit from Proxy (all traffic)
+  button: 
+  label: 2. Live audit from Proxy (all traffic)
+  label: Audit checks - passive
+  label: Capturing
+  toggle: Toggle [x]
+  label: Information issues: 4
+  label: Low issues: 1
+  label: Medium issues: 0
+  label: High issues: 0
+  label: Issues:
+  item: 1. Live passive crawl from Proxy (all traffic)
+  label: 1. Live passive crawl from Proxy (all traffic)
+  label: Add links. Add item itself, same domain and URLs in suite scope.
+  label: 
+  label: 
+  label: Most serious vulnerabilities found (live)
+  link: View all
+  label: Issue type
+  label: Host
+  label: Time
+  label: ●
+  label: Unencrypted communications
+  label: 127.0.0.1
+  label: 10:44:55
+  label: HTML does not specify charset
+  label: 10:44:56
+  label: 
+  label: Task configuration
+  link: View configuration
+  label: Task type:
+  label: Live audit
+  label: Scope:
+  label: Proxy (all traffic)
+  label: Configuration:
+  label: 
+  label: Task progress
+  label: Total audit items:
+  label: 9
+  label: Requests:
+  label: Audit items pending:
+  label: 0
+  label: Network errors:
+  label: Audit items in progress:
+  label: Audit items completed:
+  label: Task log
+  label: scan.issues.merged: Scanner reported new issues new=1 consolidated=1
+  label: scan.issues.merged: Scanner reported new issues new=2 consolidated=0
+  label: Proxied POST 127.0.0.1:8008/login -> 302
+  label: Proxied GET 127.0.0.1:8008/missing -> 404
+  label: Proxied GET 127.0.0.1:8008/admin -> 403
+  label: Proxied GET 127.0.0.1:8008/api/user?name=alice -> 200
+## Dashboard > Audit items
+  tabs: Summary | Audit items | Issues | Event log | Logger | Audit log |
+  label: Tasks
+  button: New scan
+  button: New live task
+  button: New agent task
+  button: 
+  button: 
+  button: 
+  label:  Filter
+  field: 
+  item: 2. Live audit from Proxy (all traffic)
+  button: 
+  label: 2. Live audit from Proxy (all traffic)
+  label: Audit checks - passive
+  label: Capturing
+  toggle: Toggle [x]
+  label: Information issues: 4
+  label: Low issues: 1
+  label: Medium issues: 0
+  label: High issues: 0
+  label: Issues:
+  item: 1. Live passive crawl from Proxy (all traffic)
+  label: 1. Live passive crawl from Proxy (all traffic)
+  label: Add links. Add item itself, same domain and URLs in suite scope.
+  label: 
+  label: 9
+  label: http://127.0.0.1:8008
+  label: POST
+  label: /login
+  label: 302
+  label: 8
+  label: GET
+  label: /missing
+  label: 404
+  label: 7
+  label: /admin
+  label: 403
+  label: 6
+  label: /api/user?name=alice
+  label: 200
+  label: 5
+  label: /logo.png
+  label: 4
+  label: /style.css
+  label: 3
+  label: /app.js
+  label: 2
+  label: /about.html
+  label: 1
+  label: /
+  context menu on row 'http://127.0.0.1:8008':
+    menu: Copy cell (Host)
+    menu: Copy row
+## Dashboard > Issues
+  tabs: Summary | Audit items | Issues | Event log | Logger | Audit log |
+  label: Tasks
+  button: New scan
+  button: New live task
+  button: New agent task
+  button: 
+  button: 
+  button: 
+  label:  Filter
+  field: 
+  item: 2. Live audit from Proxy (all traffic)
+  button: 
+  label: 2. Live audit from Proxy (all traffic)
+  label: Audit checks - passive
+  label: Capturing
+  toggle: Toggle [x]
+  label: Information issues: 4
+  label: Low issues: 1
+  label: Medium issues: 0
+  label: High issues: 0
+  label: Issues:
+  item: 1. Live passive crawl from Proxy (all traffic)
+  label: 1. Live passive crawl from Proxy (all traffic)
+  label: Add links. Add item itself, same domain and URLs in suite scope.
+  label: 
+  label: Scanner
+  label: Every proxied response is audited live (passive checks). Select a request in the history and press Run active scan to send light active probes (URL parameters, max 30).
+  label: Scan speed
+  combo: 
+  label: Scan accuracy
+  label: Concurrent requests
+  spinner: How many insertion points an active scan audits at once. 1 sends one request at a time, for targets that cannot take more.
+  check: WebProbe extra checks [ ]
+  button: Run active scan on selected request
+  check: live passive scan of proxied traffic [x]
+  button: Report issues
+  label: 5 issues
+  label: Severity
+  check: High [x]
+  check: Medium [x]
+  check: Low [x]
+  check: Information [x]
+  label: Confidence
+  check: Certain [x]
+  check: Firm [x]
+  check: Tentative [x]
+  check: False positives [x]
+  label: Group by
+  label: 5 rows
+  button: Columns
+  label: Information
+  label: Certain
+  label: HTML does not specify charset
+  label: 127.0.0.1
+  label: /
+  label: Low
+  label: Unencrypted communications
+  label: /about.html
+  label: /admin
+  label: /missing
+  context menu on row '127.0.0.1':
+    menu: Report selected issues
+    menu: Set severity >
+    menu: Set severity > High
+    menu: Set severity > Medium
+    menu: Set severity > Low
+    menu: Set severity > Information
+    menu: Set confidence >
+    menu: Set confidence > Certain
+    menu: Set confidence > Firm
+    menu: Set confidence > Tentative
+    menu: Mark as false positive
+    menu: Copy URL
+    menu: Delete issue
+    menu: Copy cell (Host)
+    menu: Copy row (disabled)
+## Dashboard > Event log
+  tabs: Summary | Audit items | Issues | Event log | Logger | Audit log |
+  label: Tasks
+  button: New scan
+  button: New live task
+  button: New agent task
+  button: 
+  button: 
+  button: 
+  label:  Filter
+  field: 
+  item: 2. Live audit from Proxy (all traffic)
+  button: 
+  label: 2. Live audit from Proxy (all traffic)
+  label: Audit checks - passive
+  label: Capturing
+  toggle: Toggle [x]
+  label: Information issues: 4
+  label: Low issues: 1
+  label: Medium issues: 0
+  label: High issues: 0
+  label: Issues:
+  item: 1. Live passive crawl from Proxy (all traffic)
+  label: 1. Live passive crawl from Proxy (all traffic)
+  label: Add links. Add item itself, same domain and URLs in suite scope.
+  label: 
+  label: Type:
+  check: Critical [x]
+  check: Error [x]
+  check: Info [x]
+  check: Debug [x]
+  label: 4 rows
+  button: Columns
+  label: 10:44:56 22 Dec 2026
+  label: Info
+  label: Scanner
+  label: scan.issues.merged: Scanner reported new issues new=1 consolidated=1
+  label: scan.issues.merged: Scanner reported new issues new=2 consolidated=0
+## Dashboard > Logger
+  tabs: Summary | Audit items | Issues | Event log | Logger | Audit log | Pretty | Raw | Hex | Pretty | Raw | Hex | Render |
+  label: Tasks
+  button: New scan
+  button: New live task
+  button: New agent task
+  button: 
+  button: 
+  button: 
+  label:  Filter
+  field: 
+  item: 2. Live audit from Proxy (all traffic)
+  button: 
+  label: 2. Live audit from Proxy (all traffic)
+  label: Audit checks - passive
+  label: Capturing
+  toggle: Toggle [x]
+  label: Information issues: 4
+  label: Low issues: 1
+  label: Medium issues: 0
+  label: High issues: 0
+  label: Issues:
+  item: 1. Live passive crawl from Proxy (all traffic)
+  label: 1. Live passive crawl from Proxy (all traffic)
+  label: Add links. Add item itself, same domain and URLs in suite scope.
+  label: 
+  button: Filter settings
+  label: Logging on
+  button: 
+  button: Export
+  label: Bambda (Logger):
+  combo: 
+  button: Apply (disabled)
+  label: Save scripts in Extensions > Bambda library.
+  label: 9
+  label: 10:44:55 22 Dec 2026
+  label: Proxy
+  label: POST
+  label: 127.0.0.1
+  label: /login
+  label: 302
+  label: 182
+  label: HTML
+  label: 8
+  label: GET
+  label: /missing
+  label: 404
+  label: 163
+  label: 7
+  label: /admin
+  label: 403
+  label: 6
+  label: /api/user?name=alice
+  label: 200
+  label: 176
+  label: JSON
+  label: 5
+  label: /logo.png
+  label: 178
+  label: PNG
+  label: 4
+  label: /style.css
+  label: 153
+  label: CSS
+  label: 3
+  label: /app.js
+  label: 170
+  label: script
+  label: 2
+  label: /about.html
+  label: 187
+  label: 1
+  label: /
+  label: Request
+  toggle: \n
+  toggle: wrap [x]
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  context menu on row '127.0.0.1':
+    menu: Add to scope
+    menu: Scan
+    menu: Passive scan selected message
+    menu: Send to Intruder Ctrl+I
+    menu: Send to Repeater Ctrl+R
+    menu: Send to Sequencer
+    menu: Send to Organizer Ctrl+O
+    menu: Send to Comparer (request)
+    menu: Send to Comparer (response)
+    menu: Add notes
+    menu: Highlight >
+    menu: Highlight > Red
+    menu: Highlight > Orange
+    menu: Highlight > Yellow
+    menu: Highlight > Green
+    menu: Highlight > Cyan
+    menu: Highlight > Blue
+    menu: Highlight > Pink
+    menu: Highlight > Magenta
+    menu: Highlight > Gray
+    menu: Highlight > None
+    menu: Copy URL
+    menu: Copy as curl command (bash)
+    menu: Copy cell (Host)
+    menu: Copy row
+    menu: ?
+    menu: ⚙
+    menu: ← (disabled)
+    menu: → (disabled)
+    menu: 0 highlights
+    menu: ?
+    menu: ⚙
+    menu: ← (disabled)
+    menu: → (disabled)
+    menu: 0 highlights
+## Dashboard > Logger > Pretty
+  tabs: Summary | Audit items | Issues | Event log | Logger | Audit log | Pretty | Raw | Hex | Pretty | Raw | Hex | Render |
+  label: Tasks
+  button: New scan
+  button: New live task
+  button: New agent task
+  button: 
+  button: 
+  button: 
+  label:  Filter
+  field: 
+  item: 2. Live audit from Proxy (all traffic)
+  button: 
+  label: 2. Live audit from Proxy (all traffic)
+  label: Audit checks - passive
+  label: Capturing
+  toggle: Toggle [x]
+  label: Information issues: 4
+  label: Low issues: 1
+  label: Medium issues: 0
+  label: High issues: 0
+  label: Issues:
+  item: 1. Live passive crawl from Proxy (all traffic)
+  label: 1. Live passive crawl from Proxy (all traffic)
+  label: Add links. Add item itself, same domain and URLs in suite scope.
+  label: 
+  button: Filter settings
+  label: Logging on
+  button: 
+  button: Export
+  label: Bambda (Logger):
+  combo: 
+  button: Apply (disabled)
+  label: Save scripts in Extensions > Bambda library.
+  label: 9
+  label: 10:44:55 22 Dec 2026
+  label: Proxy
+  label: POST
+  label: 127.0.0.1
+  label: /login
+  label: 302
+  label: 182
+  label: HTML
+  label: 8
+  label: GET
+  label: /missing
+  label: 404
+  label: 163
+  label: 7
+  label: /admin
+  label: 403
+  label: 6
+  label: /api/user?name=alice
+  label: 200
+  label: 176
+  label: JSON
+  label: 5
+  label: /logo.png
+  label: 178
+  label: PNG
+  label: 4
+  label: /style.css
+  label: 153
+  label: CSS
+  label: 3
+  label: /app.js
+  label: 170
+  label: script
+  label: 2
+  label: /about.html
+  label: 187
+  label: 1
+  label: /
+  label: Request
+  toggle: \n
+  toggle: wrap [x]
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  context menu on row '127.0.0.1':
+    menu: Add to scope
+    menu: Scan
+    menu: Passive scan selected message
+    menu: Send to Intruder Ctrl+I
+    menu: Send to Repeater Ctrl+R
+    menu: Send to Sequencer
+    menu: Send to Organizer Ctrl+O
+    menu: Send to Comparer (request)
+    menu: Send to Comparer (response)
+    menu: Add notes
+    menu: Highlight >
+    menu: Highlight > Red
+    menu: Highlight > Orange
+    menu: Highlight > Yellow
+    menu: Highlight > Green
+    menu: Highlight > Cyan
+    menu: Highlight > Blue
+    menu: Highlight > Pink
+    menu: Highlight > Magenta
+    menu: Highlight > Gray
+    menu: Highlight > None
+    menu: Copy URL
+    menu: Copy as curl command (bash)
+    menu: Copy cell (Host)
+    menu: Copy row
+## Dashboard > Logger > Raw
+  tabs: Summary | Audit items | Issues | Event log | Logger | Audit log | Pretty | Raw | Hex | Pretty | Raw | Hex | Render |
+  label: Tasks
+  button: New scan
+  button: New live task
+  button: New agent task
+  button: 
+  button: 
+  button: 
+  label:  Filter
+  field: 
+  item: 2. Live audit from Proxy (all traffic)
+  button: 
+  label: 2. Live audit from Proxy (all traffic)
+  label: Audit checks - passive
+  label: Capturing
+  toggle: Toggle [x]
+  label: Information issues: 4
+  label: Low issues: 1
+  label: Medium issues: 0
+  label: High issues: 0
+  label: Issues:
+  item: 1. Live passive crawl from Proxy (all traffic)
+  label: 1. Live passive crawl from Proxy (all traffic)
+  label: Add links. Add item itself, same domain and URLs in suite scope.
+  label: 
+  button: Filter settings
+  label: Logging on
+  button: 
+  button: Export
+  label: Bambda (Logger):
+  combo: 
+  button: Apply (disabled)
+  label: Save scripts in Extensions > Bambda library.
+  label: 9
+  label: 10:44:55 22 Dec 2026
+  label: Proxy
+  label: POST
+  label: 127.0.0.1
+  label: /login
+  label: 302
+  label: 182
+  label: HTML
+  label: 8
+  label: GET
+  label: /missing
+  label: 404
+  label: 163
+  label: 7
+  label: /admin
+  label: 403
+  label: 6
+  label: /api/user?name=alice
+  label: 200
+  label: 176
+  label: JSON
+  label: 5
+  label: /logo.png
+  label: 178
+  label: PNG
+  label: 4
+  label: /style.css
+  label: 153
+  label: CSS
+  label: 3
+  label: /app.js
+  label: 170
+  label: script
+  label: 2
+  label: /about.html
+  label: 187
+  label: 1
+  label: /
+  label: Request
+  toggle: \n
+  toggle: wrap [x]
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  context menu on row '127.0.0.1':
+    menu: Add to scope
+    menu: Scan
+    menu: Passive scan selected message
+    menu: Send to Intruder Ctrl+I
+    menu: Send to Repeater Ctrl+R
+    menu: Send to Sequencer
+    menu: Send to Organizer Ctrl+O
+    menu: Send to Comparer (request)
+    menu: Send to Comparer (response)
+    menu: Add notes
+    menu: Highlight >
+    menu: Highlight > Red
+    menu: Highlight > Orange
+    menu: Highlight > Yellow
+    menu: Highlight > Green
+    menu: Highlight > Cyan
+    menu: Highlight > Blue
+    menu: Highlight > Pink
+    menu: Highlight > Magenta
+    menu: Highlight > Gray
+    menu: Highlight > None
+    menu: Copy URL
+    menu: Copy as curl command (bash)
+    menu: Copy cell (Host)
+    menu: Copy row
+## Dashboard > Logger > Hex
+  tabs: Summary | Audit items | Issues | Event log | Logger | Audit log | Pretty | Raw | Hex | Pretty | Raw | Hex | Render |
+  label: Tasks
+  button: New scan
+  button: New live task
+  button: New agent task
+  button: 
+  button: 
+  button: 
+  label:  Filter
+  field: 
+  item: 2. Live audit from Proxy (all traffic)
+  button: 
+  label: 2. Live audit from Proxy (all traffic)
+  label: Audit checks - passive
+  label: Capturing
+  toggle: Toggle [x]
+  label: Information issues: 4
+  label: Low issues: 1
+  label: Medium issues: 0
+  label: High issues: 0
+  label: Issues:
+  item: 1. Live passive crawl from Proxy (all traffic)
+  label: 1. Live passive crawl from Proxy (all traffic)
+  label: Add links. Add item itself, same domain and URLs in suite scope.
+  label: 
+  button: Filter settings
+  label: Logging on
+  button: 
+  button: Export
+  label: Bambda (Logger):
+  combo: 
+  button: Apply (disabled)
+  label: Save scripts in Extensions > Bambda library.
+  label: 9
+  label: 10:44:55 22 Dec 2026
+  label: Proxy
+  label: POST
+  label: 127.0.0.1
+  label: /login
+  label: 302
+  label: 182
+  label: HTML
+  label: 8
+  label: GET
+  label: /missing
+  label: 404
+  label: 163
+  label: 7
+  label: /admin
+  label: 403
+  label: 6
+  label: /api/user?name=alice
+  label: 200
+  label: 176
+  label: JSON
+  label: 5
+  label: /logo.png
+  label: 178
+  label: PNG
+  label: 4
+  label: /style.css
+  label: 153
+  label: CSS
+  label: 3
+  label: /app.js
+  label: 170
+  label: script
+  label: 2
+  label: /about.html
+  label: 187
+  label: 1
+  label: /
+  label: Request
+  toggle: \n
+  toggle: wrap [x]
+  label: 0000 50 4f 53 54 20 2f 6c 6f 67 69 6e 20 48 54 54 50 |POST /login HTTP|
+  label: 0010 2f 31 2e 31 0d 0a 48 6f 73 74 3a 20 31 32 37 2e |/1.1..Host: 127.|
+  label: 0020 30 2e 30 2e 31 3a 38 30 30 38 0d 0a 55 73 65 72 |0.0.1:8008..User|
+  label: 0030 2d 41 67 65 6e 74 3a 20 63 75 72 6c 2f 38 2e 32 |-Agent: curl/8.2|
+  label: 0040 33 2e 30 0d 0a 41 63 63 65 70 74 3a 20 2a 2f 2a |3.0..Accept: */*|
+  label: 0050 0d 0a 43 6f 6e 74 65 6e 74 2d 4c 65 6e 67 74 68 |..Content-Length|
+  label: 0060 3a 20 32 35 0d 0a 43 6f 6e 74 65 6e 74 2d 54 79 |: 25..Content-Ty|
+  label: 0070 70 65 3a 20 61 70 70 6c 69 63 61 74 69 6f 6e 2f |pe: application/|
+  label: 0080 78 2d 77 77 77 2d 66 6f 72 6d 2d 75 72 6c 65 6e |x-www-form-urlen|
+  label: 0090 63 6f 64 65 64 0d 0a 0d 0a 75 73 65 72 6e 61 6d |coded....usernam|
+  label: 00a0 65 3d 61 6c 69 63 65 26 70 61 73 73 77 6f 72 64 |e=alice&password|
+  label: 00b0 3d 78 |=x|
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  context menu on row '127.0.0.1':
+    menu: Add to scope
+    menu: Scan
+    menu: Passive scan selected message
+    menu: Send to Intruder Ctrl+I
+    menu: Send to Repeater Ctrl+R
+    menu: Send to Sequencer
+    menu: Send to Organizer Ctrl+O
+    menu: Send to Comparer (request)
+    menu: Send to Comparer (response)
+    menu: Add notes
+    menu: Highlight >
+    menu: Highlight > Red
+    menu: Highlight > Orange
+    menu: Highlight > Yellow
+    menu: Highlight > Green
+    menu: Highlight > Cyan
+    menu: Highlight > Blue
+    menu: Highlight > Pink
+    menu: Highlight > Magenta
+    menu: Highlight > Gray
+    menu: Highlight > None
+    menu: Copy URL
+    menu: Copy as curl command (bash)
+    menu: Copy cell (Host)
+    menu: Copy row
+## Dashboard > Logger > Pretty
+  tabs: Summary | Audit items | Issues | Event log | Logger | Audit log | Pretty | Raw | Hex | Pretty | Raw | Hex | Render |
+  label: Tasks
+  button: New scan
+  button: New live task
+  button: New agent task
+  button: 
+  button: 
+  button: 
+  label:  Filter
+  field: 
+  item: 2. Live audit from Proxy (all traffic)
+  button: 
+  label: 2. Live audit from Proxy (all traffic)
+  label: Audit checks - passive
+  label: Capturing
+  toggle: Toggle [x]
+  label: Information issues: 4
+  label: Low issues: 1
+  label: Medium issues: 0
+  label: High issues: 0
+  label: Issues:
+  item: 1. Live passive crawl from Proxy (all traffic)
+  label: 1. Live passive crawl from Proxy (all traffic)
+  label: Add links. Add item itself, same domain and URLs in suite scope.
+  label: 
+  button: Filter settings
+  label: Logging on
+  button: 
+  button: Export
+  label: Bambda (Logger):
+  combo: 
+  button: Apply (disabled)
+  label: Save scripts in Extensions > Bambda library.
+  label: 9
+  label: 10:44:55 22 Dec 2026
+  label: Proxy
+  label: POST
+  label: 127.0.0.1
+  label: /login
+  label: 302
+  label: 182
+  label: HTML
+  label: 8
+  label: GET
+  label: /missing
+  label: 404
+  label: 163
+  label: 7
+  label: /admin
+  label: 403
+  label: 6
+  label: /api/user?name=alice
+  label: 200
+  label: 176
+  label: JSON
+  label: 5
+  label: /logo.png
+  label: 178
+  label: PNG
+  label: 4
+  label: /style.css
+  label: 153
+  label: CSS
+  label: 3
+  label: /app.js
+  label: 170
+  label: script
+  label: 2
+  label: /about.html
+  label: 187
+  label: 1
+  label: /
+  label: Request
+  toggle: \n
+  toggle: wrap [x]
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  context menu on row '127.0.0.1':
+    menu: Add to scope
+    menu: Scan
+    menu: Passive scan selected message
+    menu: Send to Intruder Ctrl+I
+    menu: Send to Repeater Ctrl+R
+    menu: Send to Sequencer
+    menu: Send to Organizer Ctrl+O
+    menu: Send to Comparer (request)
+    menu: Send to Comparer (response)
+    menu: Add notes
+    menu: Highlight >
+    menu: Highlight > Red
+    menu: Highlight > Orange
+    menu: Highlight > Yellow
+    menu: Highlight > Green
+    menu: Highlight > Cyan
+    menu: Highlight > Blue
+    menu: Highlight > Pink
+    menu: Highlight > Magenta
+    menu: Highlight > Gray
+    menu: Highlight > None
+    menu: Copy URL
+    menu: Copy as curl command (bash)
+    menu: Copy cell (Host)
+    menu: Copy row
+## Dashboard > Logger > Raw
+  tabs: Summary | Audit items | Issues | Event log | Logger | Audit log | Pretty | Raw | Hex | Pretty | Raw | Hex | Render |
+  label: Tasks
+  button: New scan
+  button: New live task
+  button: New agent task
+  button: 
+  button: 
+  button: 
+  label:  Filter
+  field: 
+  item: 2. Live audit from Proxy (all traffic)
+  button: 
+  label: 2. Live audit from Proxy (all traffic)
+  label: Audit checks - passive
+  label: Capturing
+  toggle: Toggle [x]
+  label: Information issues: 4
+  label: Low issues: 1
+  label: Medium issues: 0
+  label: High issues: 0
+  label: Issues:
+  item: 1. Live passive crawl from Proxy (all traffic)
+  label: 1. Live passive crawl from Proxy (all traffic)
+  label: Add links. Add item itself, same domain and URLs in suite scope.
+  label: 
+  button: Filter settings
+  label: Logging on
+  button: 
+  button: Export
+  label: Bambda (Logger):
+  combo: 
+  button: Apply (disabled)
+  label: Save scripts in Extensions > Bambda library.
+  label: 9
+  label: 10:44:55 22 Dec 2026
+  label: Proxy
+  label: POST
+  label: 127.0.0.1
+  label: /login
+  label: 302
+  label: 182
+  label: HTML
+  label: 8
+  label: GET
+  label: /missing
+  label: 404
+  label: 163
+  label: 7
+  label: /admin
+  label: 403
+  label: 6
+  label: /api/user?name=alice
+  label: 200
+  label: 176
+  label: JSON
+  label: 5
+  label: /logo.png
+  label: 178
+  label: PNG
+  label: 4
+  label: /style.css
+  label: 153
+  label: CSS
+  label: 3
+  label: /app.js
+  label: 170
+  label: script
+  label: 2
+  label: /about.html
+  label: 187
+  label: 1
+  label: /
+  label: Request
+  toggle: \n
+  toggle: wrap [x]
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  context menu on row '127.0.0.1':
+    menu: Add to scope
+    menu: Scan
+    menu: Passive scan selected message
+    menu: Send to Intruder Ctrl+I
+    menu: Send to Repeater Ctrl+R
+    menu: Send to Sequencer
+    menu: Send to Organizer Ctrl+O
+    menu: Send to Comparer (request)
+    menu: Send to Comparer (response)
+    menu: Add notes
+    menu: Highlight >
+    menu: Highlight > Red
+    menu: Highlight > Orange
+    menu: Highlight > Yellow
+    menu: Highlight > Green
+    menu: Highlight > Cyan
+    menu: Highlight > Blue
+    menu: Highlight > Pink
+    menu: Highlight > Magenta
+    menu: Highlight > Gray
+    menu: Highlight > None
+    menu: Copy URL
+    menu: Copy as curl command (bash)
+    menu: Copy cell (Host)
+    menu: Copy row
+## Dashboard > Logger > Hex
+  tabs: Summary | Audit items | Issues | Event log | Logger | Audit log | Pretty | Raw | Hex | Pretty | Raw | Hex | Render |
+  label: Tasks
+  button: New scan
+  button: New live task
+  button: New agent task
+  button: 
+  button: 
+  button: 
+  label:  Filter
+  field: 
+  item: 2. Live audit from Proxy (all traffic)
+  button: 
+  label: 2. Live audit from Proxy (all traffic)
+  label: Audit checks - passive
+  label: Capturing
+  toggle: Toggle [x]
+  label: Information issues: 4
+  label: Low issues: 1
+  label: Medium issues: 0
+  label: High issues: 0
+  label: Issues:
+  item: 1. Live passive crawl from Proxy (all traffic)
+  label: 1. Live passive crawl from Proxy (all traffic)
+  label: Add links. Add item itself, same domain and URLs in suite scope.
+  label: 
+  button: Filter settings
+  label: Logging on
+  button: 
+  button: Export
+  label: Bambda (Logger):
+  combo: 
+  button: Apply (disabled)
+  label: Save scripts in Extensions > Bambda library.
+  label: 9
+  label: 10:44:55 22 Dec 2026
+  label: Proxy
+  label: POST
+  label: 127.0.0.1
+  label: /login
+  label: 302
+  label: 182
+  label: HTML
+  label: 8
+  label: GET
+  label: /missing
+  label: 404
+  label: 163
+  label: 7
+  label: /admin
+  label: 403
+  label: 6
+  label: /api/user?name=alice
+  label: 200
+  label: 176
+  label: JSON
+  label: 5
+  label: /logo.png
+  label: 178
+  label: PNG
+  label: 4
+  label: /style.css
+  label: 153
+  label: CSS
+  label: 3
+  label: /app.js
+  label: 170
+  label: script
+  label: 2
+  label: /about.html
+  label: 187
+  label: 1
+  label: /
+  label: Request
+  toggle: \n
+  toggle: wrap [x]
+  label: 0000 50 4f 53 54 20 2f 6c 6f 67 69 6e 20 48 54 54 50 |POST /login HTTP|
+  label: 0010 2f 31 2e 31 0d 0a 48 6f 73 74 3a 20 31 32 37 2e |/1.1..Host: 127.|
+  label: 0020 30 2e 30 2e 31 3a 38 30 30 38 0d 0a 55 73 65 72 |0.0.1:8008..User|
+  label: 0030 2d 41 67 65 6e 74 3a 20 63 75 72 6c 2f 38 2e 32 |-Agent: curl/8.2|
+  label: 0040 33 2e 30 0d 0a 41 63 63 65 70 74 3a 20 2a 2f 2a |3.0..Accept: */*|
+  label: 0050 0d 0a 43 6f 6e 74 65 6e 74 2d 4c 65 6e 67 74 68 |..Content-Length|
+  label: 0060 3a 20 32 35 0d 0a 43 6f 6e 74 65 6e 74 2d 54 79 |: 25..Content-Ty|
+  label: 0070 70 65 3a 20 61 70 70 6c 69 63 61 74 69 6f 6e 2f |pe: application/|
+  label: 0080 78 2d 77 77 77 2d 66 6f 72 6d 2d 75 72 6c 65 6e |x-www-form-urlen|
+  label: 0090 63 6f 64 65 64 0d 0a 0d 0a 75 73 65 72 6e 61 6d |coded....usernam|
+  label: 00a0 65 3d 61 6c 69 63 65 26 70 61 73 73 77 6f 72 64 |e=alice&password|
+  label: 00b0 3d 78 |=x|
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  context menu on row '127.0.0.1':
+    menu: Add to scope
+    menu: Scan
+    menu: Passive scan selected message
+    menu: Send to Intruder Ctrl+I
+    menu: Send to Repeater Ctrl+R
+    menu: Send to Sequencer
+    menu: Send to Organizer Ctrl+O
+    menu: Send to Comparer (request)
+    menu: Send to Comparer (response)
+    menu: Add notes
+    menu: Highlight >
+    menu: Highlight > Red
+    menu: Highlight > Orange
+    menu: Highlight > Yellow
+    menu: Highlight > Green
+    menu: Highlight > Cyan
+    menu: Highlight > Blue
+    menu: Highlight > Pink
+    menu: Highlight > Magenta
+    menu: Highlight > Gray
+    menu: Highlight > None
+    menu: Copy URL
+    menu: Copy as curl command (bash)
+    menu: Copy cell (Host)
+    menu: Copy row
+## Dashboard > Logger > Render
+  tabs: Summary | Audit items | Issues | Event log | Logger | Audit log | Pretty | Raw | Hex | Pretty | Raw | Hex | Render |
+  label: Tasks
+  button: New scan
+  button: New live task
+  button: New agent task
+  button: 
+  button: 
+  button: 
+  label:  Filter
+  field: 
+  item: 2. Live audit from Proxy (all traffic)
+  button: 
+  label: 2. Live audit from Proxy (all traffic)
+  label: Audit checks - passive
+  label: Capturing
+  toggle: Toggle [x]
+  label: Information issues: 4
+  label: Low issues: 1
+  label: Medium issues: 0
+  label: High issues: 0
+  label: Issues:
+  item: 1. Live passive crawl from Proxy (all traffic)
+  label: 1. Live passive crawl from Proxy (all traffic)
+  label: Add links. Add item itself, same domain and URLs in suite scope.
+  label: 
+  button: Filter settings
+  label: Logging on
+  button: 
+  button: Export
+  label: Bambda (Logger):
+  combo: 
+  button: Apply (disabled)
+  label: Save scripts in Extensions > Bambda library.
+  label: 9
+  label: 10:44:55 22 Dec 2026
+  label: Proxy
+  label: POST
+  label: 127.0.0.1
+  label: /login
+  label: 302
+  label: 182
+  label: HTML
+  label: 8
+  label: GET
+  label: /missing
+  label: 404
+  label: 163
+  label: 7
+  label: /admin
+  label: 403
+  label: 6
+  label: /api/user?name=alice
+  label: 200
+  label: 176
+  label: JSON
+  label: 5
+  label: /logo.png
+  label: 178
+  label: PNG
+  label: 4
+  label: /style.css
+  label: 153
+  label: CSS
+  label: 3
+  label: /app.js
+  label: 170
+  label: script
+  label: 2
+  label: /about.html
+  label: 187
+  label: 1
+  label: /
+  label: Request
+  toggle: \n
+  toggle: wrap [x]
+  label: 0000 50 4f 53 54 20 2f 6c 6f 67 69 6e 20 48 54 54 50 |POST /login HTTP|
+  label: 0010 2f 31 2e 31 0d 0a 48 6f 73 74 3a 20 31 32 37 2e |/1.1..Host: 127.|
+  label: 0020 30 2e 30 2e 31 3a 38 30 30 38 0d 0a 55 73 65 72 |0.0.1:8008..User|
+  label: 0030 2d 41 67 65 6e 74 3a 20 63 75 72 6c 2f 38 2e 32 |-Agent: curl/8.2|
+  label: 0040 33 2e 30 0d 0a 41 63 63 65 70 74 3a 20 2a 2f 2a |3.0..Accept: */*|
+  label: 0050 0d 0a 43 6f 6e 74 65 6e 74 2d 4c 65 6e 67 74 68 |..Content-Length|
+  label: 0060 3a 20 32 35 0d 0a 43 6f 6e 74 65 6e 74 2d 54 79 |: 25..Content-Ty|
+  label: 0070 70 65 3a 20 61 70 70 6c 69 63 61 74 69 6f 6e 2f |pe: application/|
+  label: 0080 78 2d 77 77 77 2d 66 6f 72 6d 2d 75 72 6c 65 6e |x-www-form-urlen|
+  label: 0090 63 6f 64 65 64 0d 0a 0d 0a 75 73 65 72 6e 61 6d |coded....usernam|
+  label: 00a0 65 3d 61 6c 69 63 65 26 70 61 73 73 77 6f 72 64 |e=alice&password|
+  label: 00b0 3d 78 |=x|
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  label: Text view of the page: the visible text only. The page is not drawn, and no script or style runs.
+  context menu on row '127.0.0.1':
+    menu: Add to scope
+    menu: Scan
+    menu: Passive scan selected message
+    menu: Send to Intruder Ctrl+I
+    menu: Send to Repeater Ctrl+R
+    menu: Send to Sequencer
+    menu: Send to Organizer Ctrl+O
+    menu: Send to Comparer (request)
+    menu: Send to Comparer (response)
+    menu: Add notes
+    menu: Highlight >
+    menu: Highlight > Red
+    menu: Highlight > Orange
+    menu: Highlight > Yellow
+    menu: Highlight > Green
+    menu: Highlight > Cyan
+    menu: Highlight > Blue
+    menu: Highlight > Pink
+    menu: Highlight > Magenta
+    menu: Highlight > Gray
+    menu: Highlight > None
+    menu: Copy URL
+    menu: Copy as curl command (bash)
+    menu: Copy cell (Host)
+    menu: Copy row
+## Dashboard > Audit log
+  tabs: Summary | Audit items | Issues | Event log | Logger | Audit log |
+  label: Tasks
+  button: New scan
+  button: New live task
+  button: New agent task
+  button: 
+  button: 
+  button: 
+  label:  Filter
+  field: 
+  item: 2. Live audit from Proxy (all traffic)
+  button: 
+  label: 2. Live audit from Proxy (all traffic)
+  label: Audit checks - passive
+  label: Capturing
+  toggle: Toggle [x]
+  label: Information issues: 4
+  label: Low issues: 1
+  label: Medium issues: 0
+  label: High issues: 0
+  label: Issues:
+  item: 1. Live passive crawl from Proxy (all traffic)
+  label: 1. Live passive crawl from Proxy (all traffic)
+  label: Add links. Add item itself, same domain and URLs in suite scope.
+  label: 
+  label: Severity:
+  check: High [x]
+  check: Medium [x]
+  check: Low [x]
+  check: Information [x]
+  label: 5 rows
+  button: Columns
+  label: 5
+  label: 10:44:56 22 Dec 2026
+  label: Live audit
+  label: Issue found
+  label: HTML does not specify charset
+  label: 127.0.0.1
+  label: /missing
+  label: Information
+  label: Certain
+  label: 4
+  label: /admin
+  label: 3
+  label: /about.html
+  label: 2
+  label: Unencrypted communications
+  label: /
+  label: Low
+  label: 1
+  context menu on row '127.0.0.1':
+    menu: Add comment
+    menu: Report selected issues
+    menu: Set severity >
+    menu: Set severity > High
+    menu: Set severity > Medium
+    menu: Set severity > Low
+    menu: Set severity > Information
+    menu: Set confidence >
+    menu: Set confidence > Certain
+    menu: Set confidence > Firm
+    menu: Set confidence > Tentative
+    menu: Mark as false positive
+    menu: Copy URL
+    menu: Delete issue
+    menu: Copy cell (Host)
+    menu: Copy row (disabled)
+## Dashboard > New scan
+  button: Close window
+  label: Scan details
+  label: Scan type
+  radio: Crawl and audit [x]
+  radio: Crawl [ ]
+  radio: Audit selected items [ ]
+  radio: API-only scan [ ]
+  label: URLs to scan
+  field: 
+  label: Protocol settings
+  radio: Scan using HTTP & HTTPS [x]
+  radio: Scan using my specified protocols [ ]
+  label: Scan scope
+  label: Excluded URL prefixes
+  field: One per line. The crawl never requests a URL that starts with one of these; a prefix starting with / matches the path on any host.
+  label: Application login
+  label: Username
+  label: Password
+  label: With a username, the crawl first finds the site's login form, submits these credentials, and crawls and audits in that session. The credentials are not saved with the project.
+  label: Crawl and audit follows links, robots.txt and sitemap.xml from each URL on the same origin within the scan configuration's crawl limits, then audits every item found. Crawl does the same crawl and fills the site map without auditing anything. Audit selected items audits only the URLs listed.
+  label: Resource pool
+  radio: Use existing resource pool: Default resource pool (10 concurrent requests) [x]
+  radio: Create new resource pool, maximum concurrent requests: [ ]
+  spinner:  (disabled)
+  label: Scan configuration
+  label: Configurations are applied in order onto the current scan settings; where two set the same setting, the later one wins. The result becomes the current scan configuration (Settings > Scanner).
+  combo: 
+  button: Add (disabled)
+  button: OK
+  button: Cancel
+## Dashboard > New live task
+  button: Close window
+  toggle: 1. Task details [x]
+  toggle: 2. Scan configuration
+  toggle: 3. Resource pool
+  label: Task type
+  combo: 
+  radio: Live audit [x]
+  radio: Live passive crawl [ ]
+  label: Tools scope
+  check: Proxy [x]
+  check: Repeater [ ]
+  check: Intruder [ ]
+  label: URL scope
+  radio: Everything [x]
+  radio: Suite scope (defined in Target > Scope) [ ]
+  radio: Custom scope (one URL prefix per line) [ ]
+  check: Ignore duplicate items based on URL and parameter names [ ]
+  button: Back (disabled)
+  button: Next
+  button: OK
+  button: Cancel
+## Dashboard > New live task > 2. Scan configuration
+  radio: Audit checks - passive [x]
+  button: Back
+  button: Next
+  button: OK
+  button: Cancel
+## Dashboard > New agent task
+  button: Close window
+  label: Goal
+  field: 
+  label: Scope origins, one URL per line (the port is named)
+  label: Model: default at no AI endpoint configured - the task will fail its first model call - default budgets
+  button: Start task (disabled)
+  button: Cancel
+# TAB Target
+## Target
+  tabs: Site map | Scope | Issues | Pretty | Raw | Hex | Pretty | Raw | Hex | Render | Inspector |
+  button: URL view
+  button: Crawl paths view
+  label: 
+  field: 
+  check: Show only in-scope items [ ]
+  check: Hide unrequested items [ ]
+  button: Filter settings
+  label: Bambda (Site map):
+  combo: 
+  button: Apply (disabled)
+  label: Save scripts in Extensions > Bambda library.
+  toggle:  http://127.0.0.1:8008
+  label: ●
+  label: http://127.0.0.1:8008
+  label: GET
+  label: /
+  label: 200
+  label: 187
+  label: HTML
+  label: lab
+  label: 10:44:55 22 Dec 2026
+  label: /about.html
+  label: /app.js
+  label: 170
+  label: script
+  label: /api/user?name=alice
+  label: 
+  label: 176
+  label: JSON
+  label: POST
+  label: /login
+  label: 302
+  label: 182
+  label: Request
+  toggle: \n
+  toggle: wrap [x]
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  label: Inspector
+  label: Select a message to inspect it.
+  context menu on row 'http://127.0.0.1:8008':
+    menu: http://127.0.0.1:8008/
+    menu: Add to scope
+    menu: Scan
+    menu: Passive scan selected items
+    menu: Send to Intruder
+    menu: Send to Repeater
+    menu: Send to Organizer
+    menu: Send to Comparer (request)
+    menu: Send to Comparer (response)
+    menu: Copy URL
+    menu: Delete
+    menu: Record an issue >
+    menu: Record an issue > Create an issue
+    menu: Record an issue > Add to manually created issue
+    menu: Copy cell (Host)
+    menu: Copy row
+## Target > Site map
+  tabs: Site map | Scope | Issues | Pretty | Raw | Hex | Pretty | Raw | Hex | Render | Inspector |
+  button: URL view
+  button: Crawl paths view
+  label: 
+  field: 
+  check: Show only in-scope items [ ]
+  check: Hide unrequested items [ ]
+  button: Filter settings
+  label: Bambda (Site map):
+  combo: 
+  button: Apply (disabled)
+  label: Save scripts in Extensions > Bambda library.
+  toggle:  http://127.0.0.1:8008
+  label: ●
+  label: http://127.0.0.1:8008
+  label: GET
+  label: /
+  label: 200
+  label: 187
+  label: HTML
+  label: lab
+  label: 10:44:55 22 Dec 2026
+  label: /about.html
+  label: /app.js
+  label: 170
+  label: script
+  label: /api/user?name=alice
+  label: 
+  label: 176
+  label: JSON
+  label: POST
+  label: /login
+  label: 302
+  label: 182
+  label: Request
+  toggle: \n
+  toggle: wrap [x]
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  label: Inspector
+  label: Select a message to inspect it.
+  context menu on row 'http://127.0.0.1:8008':
+    menu: http://127.0.0.1:8008/
+    menu: Add to scope
+    menu: Scan
+    menu: Passive scan selected items
+    menu: Send to Intruder
+    menu: Send to Repeater
+    menu: Send to Organizer
+    menu: Send to Comparer (request)
+    menu: Send to Comparer (response)
+    menu: Copy URL
+    menu: Delete
+    menu: Record an issue >
+    menu: Record an issue > Create an issue
+    menu: Record an issue > Add to manually created issue
+    menu: Copy cell (Host)
+    menu: Copy row
+## Target > Scope
+  tabs: Site map | Scope | Issues |
+  check: Use advanced scope control [ ]
+  button: + scope rule
+  label: With no include rule nothing is in scope, as in Burp. A matching exclude rule always wins.
+  label: Out-of-scope request handling
+  check: Drop all out-of-scope requests [ ]
+  radio: Use suite scope [defined above] [x] (disabled)
+  radio: Use custom scope [ ] (disabled)
+  label: Sockets that an extension opens itself are not covered.
+## Target > Issues
+  tabs: Site map | Scope | Issues |
+  label: Issue definitions
+  label: Burp's issue descriptions (KnowledgeBase/Issues/*.json) not found (looked in: /root/.config/webprobe/KnowledgeBase/Issues, /root/.local/share/webprobe/KnowledgeBase/Issues). Report backgrounds and remediation are omitted. Extract resources/ from your burpsuite.jar and set WEBPROBE_BURP_RESOURCES to it, or set WEBPROBE_KB_DIR to the Issues directory.
+# TAB Proxy
+## Proxy
+  tabs: Intercept | HTTP history | WebSockets history | Match and replace |  Proxy settings | Pretty | Raw | Hex | Pretty | Raw | Hex | Render | Inspector | Notes |
+  button: Filter settings
+  field: 
+  toggle: Toggle [x]
+  label: Filter on
+  label: 6 shown of 9 captured
+  label: Bambda (HTTP history):
+  combo: 
+  button: Apply (disabled)
+  label: Save scripts in Extensions > Bambda library.
+  label: 9
+  label: http://127.0.0.1:8008
+  label: POST
+  label: /login
+  label: 
+  label: 302
+  label: 182
+  label: HTML
+  label: 127.0.0.1
+  label: sid=lab
+  label: 10:44:55 22 Dec 2026
+  label: 6566
+  label: Proxy
+  label: 8
+  label: GET
+  label: /missing
+  label: 404
+  label: 163
+  label: 7
+  label: /admin
+  label: 403
+  label: 6
+  label: /api/user?name=alice
+  label: 200
+  label: 176
+  label: JSON
+  label: 2
+  label: /about.html
+  label: 187
+  label: html
+  label: lab
+  label: 1
+  label: /
+  label: Request
+  toggle: \n
+  toggle: wrap [x]
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  label: Inspector
+  context menu on row 'http://127.0.0.1:8008':
+    menu: http://127.0.0.1:8008/login
+    menu: Add to scope
+    menu: Scan
+    menu: Passive scan selected message
+    menu: Active scan selected message
+    menu: Send to Intruder Ctrl+I
+    menu: Send to Repeater Ctrl+R
+    menu: Send to Sequencer
+    menu: Send to Organizer Ctrl+O
+    menu: Send to Comparer (request)
+    menu: Send to Comparer (response)
+    menu: Open response in browser
+    menu: Record an issue >
+    menu: Record an issue > Create an issue
+    menu: Record an issue > Add to manually created issue
+    menu: Request in browser
+    menu: Send to WebProbe AI
+    menu: Engagement tools >
+    menu: Engagement tools > Find references
+    menu: Engagement tools > Generate CSRF PoC
+    menu: Show new history window
+    menu: Add notes
+    menu: Highlight >
+    menu: Highlight > Red
+    menu: Highlight > Orange
+    menu: Highlight > Yellow
+    menu: Highlight > Green
+    menu: Highlight > Cyan
+    menu: Highlight > Blue
+    menu: Highlight > Pink
+    menu: Highlight > Magenta
+    menu: Highlight > Gray
+    menu: Highlight > None
+    menu: Delete item
+    menu: Clear history
+    menu: Copy URL
+    menu: Copy as curl command (bash)
+    menu: Copy links in response
+    menu: Save item
+    menu: Proxy history documentation
+    menu: Copy cell (Host)
+    menu: Copy row
+## Proxy > Intercept
+  tabs: Intercept | HTTP history | WebSockets history | Match and replace |  Proxy settings |
+  button:  Intercept off
+  button:  Forward (disabled)
+  button: ▾
+  button: Drop (disabled)
+  button: Edit target (disabled)
+  button: 
+  button: 
+  button:  Open browser
+  label: 
+  label: Intercept is off
+  label: If you turn Intercept on, messages between WebProbe's browser and your target servers are held here. This enables you to analyze and modify these messages, before you forward them.
+  button: Learn more
+  button: Open browser
+## Proxy > HTTP history
+  tabs: Intercept | HTTP history | WebSockets history | Match and replace |  Proxy settings | Pretty | Raw | Hex | Pretty | Raw | Hex | Render | Inspector | Notes |
+  button: Filter settings
+  field: 
+  toggle: Toggle [x]
+  label: Filter on
+  label: 6 shown of 9 captured
+  label: Bambda (HTTP history):
+  combo: 
+  button: Apply (disabled)
+  label: Save scripts in Extensions > Bambda library.
+  label: 9
+  label: http://127.0.0.1:8008
+  label: POST
+  label: /login
+  label: 
+  label: 302
+  label: 182
+  label: HTML
+  label: 127.0.0.1
+  label: sid=lab
+  label: 10:44:55 22 Dec 2026
+  label: 6566
+  label: Proxy
+  label: 8
+  label: GET
+  label: /missing
+  label: 404
+  label: 163
+  label: 7
+  label: /admin
+  label: 403
+  label: 6
+  label: /api/user?name=alice
+  label: 200
+  label: 176
+  label: JSON
+  label: 2
+  label: /about.html
+  label: 187
+  label: html
+  label: lab
+  label: 1
+  label: /
+  label: Request
+  toggle: \n
+  toggle: wrap [x]
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  label: Inspector
+  context menu on row 'http://127.0.0.1:8008': same as on row 'http://127.0.0.1:8008'
+    menu: http://127.0.0.1:8008/login
+    menu: Add to scope
+    menu: Scan
+    menu: Passive scan selected message
+    menu: Active scan selected message
+    menu: Send to Intruder Ctrl+I
+    menu: Send to Repeater Ctrl+R
+    menu: Send to Sequencer
+    menu: Send to Organizer Ctrl+O
+    menu: Send to Comparer (request)
+    menu: Send to Comparer (response)
+    menu: Open response in browser
+    menu: Record an issue >
+    menu: Record an issue > Create an issue
+    menu: Record an issue > Add to manually created issue
+    menu: Request in browser
+    menu: Send to WebProbe AI
+    menu: Engagement tools >
+    menu: Engagement tools > Find references
+    menu: Engagement tools > Generate CSRF PoC
+    menu: Show new history window
+    menu: Add notes
+    menu: Highlight >
+    menu: Highlight > Red
+    menu: Highlight > Orange
+    menu: Highlight > Yellow
+    menu: Highlight > Green
+    menu: Highlight > Cyan
+    menu: Highlight > Blue
+    menu: Highlight > Pink
+    menu: Highlight > Magenta
+    menu: Highlight > Gray
+    menu: Highlight > None
+    menu: Delete item
+    menu: Clear history
+    menu: Copy URL
+    menu: Copy as curl command (bash)
+    menu: Copy links in response
+    menu: Save item
+    menu: Proxy history documentation
+    menu: Copy cell (Host)
+    menu: Copy row
+## Proxy > WebSockets history
+  tabs: Intercept | HTTP history | WebSockets history | Match and replace |  Proxy settings |
+  button: Filter settings: Showing all items
+  check: Negative [ ]
+  check: Regex [ ]
+  check: Aa [ ]
+  field: 
+  label: Bambda (WebSockets history):
+  combo: 
+  button: Apply (disabled)
+  label: Save scripts in Extensions > Bambda library.
+  button: Columns
+  label: No WebSocket messages yet.
+## Proxy > Match and replace
+  tabs: Intercept | HTTP history | WebSockets history | Match and replace |  Proxy settings |
+  label: HTTP match and replace rules
+  label: Use these settings to automatically replace parts of HTTP requests and responses passing through the Proxy.
+  check: Only apply to in-scope items [ ]
+  label: Request rules
+  label: On
+  label: Direction
+  label: Match / regex
+  label: Replace
+  label: Comment
+  label: Regex
+  check: Enable or disable this rule [ ]
+  combo: 
+  field: 
+  label: →
+  check: Regex [x]
+  button: ↑ (disabled)
+  button: ↓
+  button: Edit
+  button: Remove
+  button: ↑
+  check: Regex [ ]
+  button: ↓ (disabled)
+  button: + request rule
+  button: Add…
+  label: Response rules
+  button: + response rule
+  label: WebSocket match and replace rules
+  label: Use these settings to automatically replace parts of WebSocket messages passing through the Proxy.
+  label: Enabled
+  label: Match
+  label: Type
+  button: Add
+## Proxy >  Proxy settings
+  tabs: Intercept | HTTP history | WebSockets history | Match and replace |  Proxy settings |
+  label: HTTP match and replace rules
+  label: Use these settings to automatically replace parts of HTTP requests and responses passing through the Proxy.
+  check: Only apply to in-scope items [ ]
+  label: Request rules
+  label: On
+  label: Direction
+  label: Match / regex
+  label: Replace
+  label: Comment
+  label: Regex
+  check: Enable or disable this rule [ ]
+  combo: 
+  field: 
+  label: →
+  check: Regex [x]
+  button: ↑ (disabled)
+  button: ↓
+  button: Edit
+  button: Remove
+  button: ↑
+  check: Regex [ ]
+  button: ↓ (disabled)
+  button: + request rule
+  button: Add…
+  label: Response rules
+  button: + response rule
+  label: WebSocket match and replace rules
+  label: Use these settings to automatically replace parts of WebSocket messages passing through the Proxy.
+  label: Enabled
+  label: Match
+  label: Type
+  button: Add
+  button: Close window
+  toggle: All [x]
+  toggle: User
+  toggle: Project
+  button: Manage settings
+  label: Tools
+  toggle: Proxy [x]
+  toggle: Intruder
+  toggle: Repeater
+  toggle: Sequencer
+  toggle: Comparer
+  label: Project
+  toggle: Scope
+  toggle: Collaborator
+  toggle: Tasks
+  toggle: Logging
+  label: Sessions
+  toggle: Sessions
+  label: Network
+  toggle: Connections
+  label: User interface
+  toggle: Appearance
+  toggle: Hotkeys
+  label: Suite
+  toggle: Project file
+  label: Extensions
+  toggle: Extensions
+  label: Configuration library
+  toggle: Configuration library
+  button: Close
+  label: Project setting
+  button: Restore defaults
+  label: Connection and listeners
+  label: Listen on
+  label: (127.0.0.1, default 8080)
+  button: Restart listener
+  label: Proxy listeners
+  label: Running
+  label: Interface
+  label: Invisible
+  label: Redirect
+  label: Certificate
+  label: TLS protocols
+  label: HTTP/2
+  label: 
+  label: 127.0.0.1:6566
+  label: HTTP
+  label: Per-host
+  label: Default
+  check: Support HTTP/2: HTTPS clients may negotiate h2 with this listener [x]
+  label: Bind to
+  label: port
+  button: Edit (disabled)
+  button: Remove (disabled)
+  label: Redirect the selected listener to
+  button: Set redirect (disabled)
+  button: Clear redirect (disabled)
+  label: CA certificate
+  label: Each installation has its own CA certificate, used to sign the per-host certificates of intercepted TLS connections.
+  label: Folder
+  button: Export certificate (PEM)
+  button: Export certificate (DER)
+  button: Regenerate CA certificate
+  button: 
+  label: Private key
+  button: Import certificate and key (disabled)
+  label: Regenerating or importing takes effect when WebProbe is restarted; browsers must then trust the new certificate.
+  label: Request interception rules
+  label: Use these settings to control which requests are stalled for viewing and editing in the Intercept tab.
+  label: Operator
+  label: Match type
+  label: Relationship
+  label: Condition
+  radio:  [ ]
+  check:  [x]
+  check:  [ ]
+  button: Up (disabled)
+  button: Down (disabled)
+  label: Response interception rules
+  check: Intercept responses based on the following rules [ ]
+  check:  [x] (disabled)
+  label: Content type header matches (disabled)
+  field:  (disabled)
+  check:  [ ] (disabled)
+  label: Or (disabled)
+  label: Request was modified (disabled)
+  label: Request was intercepted (disabled)
+  label: And (disabled)
+  label: Status code does not match (disabled)
+  label: URL is in target scope (disabled)
+  button: Restore defaults (disabled)
+  label: Response modification rules
+  label: Automatically modify HTML responses on their way to the browser.
+  check: Unhide hidden form fields [ ]
+  check: Prominently highlight unhidden fields [ ] (disabled)
+  check: Enable disabled form fields [ ]
+  check: Remove input field length limits [ ]
+  check: Remove JavaScript form validation [ ]
+  check: Remove all JavaScript [ ]
+  check: Remove <object> tags [ ]
+  check: Convert HTTPS links to HTTP [ ]
+  check: Remove secure flag from cookies [ ]
+  label: Redirections
+  label: The types of redirection the tools understand when they follow redirections.
+  check: 3xx status code with Location header [x]
+  check: Refresh header [x]
+  check: Meta refresh tag [x]
+  check: JavaScript-driven [ ]
+  check: Any status code with Location header [ ]
+  label: Miscellaneous
+  check: Strip Proxy-* headers in incoming requests [x]
+  check: Remove unsupported encodings from Accept-Encoding headers in incoming requests [x]
+  check: Suppress WebProbe error messages in browser [ ]
+  check: Set "Connection: close" on responses [ ]
+  check: Don't send items to Proxy history or live tasks [ ]
+  check: Don't send items to Proxy history or live tasks, if out of scope [ ]
+  check: Add scanner and crawler requests to HTTP history [x]
+  check: Use HTTP/1.0 in requests to server [ ]
+  check: Use HTTP/1.0 in responses to client [ ]
+  check: Unpack gzip / deflate in requests [ ]
+  check: Intercept requests based on the request interception rules [x]
+  check: Automatically update Content-Length header when the request is edited [x]
+  check: Automatically fix missing or superfluous new lines at end of request [ ]
+  check: Automatically update Content-Length header when the response is edited [x]
+  check: Unpack gzip / deflate in responses [x]
+  check: Disable web interface at http://webprobe [ ]
+  check: Use HTTP/1 keep-alive [x]
+  label: TLS pass through
+  label: TLS connections to these hosts are tunnelled without interception (one per line; *.example.com matches subdomains).
+  label: WebSockets
+  check: Intercept client-to-server messages [x]
+  check: Intercept server-to-client messages [x]
+  check: Only intercept in-scope messages [ ]
+  check: Strip Sec-WebSocket-Extensions headers in incoming requests [x]
+  label: WebSocket match and replace rules are on the Match and replace tab.
+  link: Open it
+  check: Enable HTTP/2 [x]
+  label: HTTP/3
+  check: Use HTTP/3 for servers that advertise it (Alt-Svc) [ ]
+  label: HTTP/1
+  check: Use keep-alive for HTTP/1 if the server supports it [ ]
+  label: Streaming responses
+  label: Use these settings to specify which URLs return "streaming" responses, which do not terminate. The Proxy passes these responses straight through to the client as data is received (response interception, match and replace and extension response handlers do not apply). Repeater updates the response as data arrives. Other tools ignore streaming responses and close the connection.
+  label: Streaming URL prefixes (one per line):
+  check: Treat responses with the text/event-stream MIME type as streaming [x]
+  check: Store streaming responses (may result in large temp files) [x]
+  check: Strip chunked encoding metadata in streaming responses [x]
+  label: connect timeout
+  label: 120 s (ProjectDefaults.json)
+  label: read timeout
+  label: open-ended response timeout
+  label: 10 s (ProjectDefaults.json)
+  label: history cap
+  label: none; all session entries retained
+  label: HTTPS
+  label: decrypted with per-host certificates signed by the local CA
+  label: For HTTPS without browser warnings, export and trust this CA in your browser or test profile. Its private key stays in memory and is never written to disk.
+  label: Upstream routing
+  toggle: direct [x]
+  toggle: HTTP proxy
+  toggle: SOCKS5
+  label: host
+  label: username
+  label: password
+  label: HTTP routing uses absolute-form requests and CONNECT for TLS; SOCKS5 supports username/password authentication.
+  label: Upstream proxy servers (per destination)
+  label: Destination host
+  label: Proxy host
+  label: Port
+  label: Username
+  label: Password
+  button: Add rule
+  label: New rules are enabled with an empty pattern, like the original.
+# TAB Intruder
+## Intruder
+  tabs: 1 | Payloads | Resource pool | Settings |
+  button: ×
+  button: +
+  button: 
+  combo: 
+  button:  Start attack
+  label: Target
+  field: 
+  check: Update Host header to match target [x]
+  label: Positions
+  button: Add §
+  button: Clear §
+  button: Auto §
+  field: Payload positions
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Length: 178
+  label: |
+  label: 0 payload positions
+  label: Payloads
+  button: 
+  label: 
+  label: To get started, highlight the part of the request or target you want to replace, then click Add § to set a payload position.
+  button: Close
+  context menu on tab header '1' (Intruder):
+    menu: Rename tab
+    menu: Close tab
+## Intruder > 1
+  tabs: 1 | Payloads | Resource pool | Settings |
+  button: ×
+  button: +
+  button: 
+  combo: 
+  button:  Start attack
+  label: Target
+  field: 
+  check: Update Host header to match target [x]
+  label: Positions
+  button: Add §
+  button: Clear §
+  button: Auto §
+  field: Payload positions
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Length: 178
+  label: |
+  label: 0 payload positions
+  label: Payloads
+  button: 
+  label: 
+  label: To get started, highlight the part of the request or target you want to replace, then click Add § to set a payload position.
+  button: Close
+## Intruder > Payloads
+  tabs: 1 | Payloads | Resource pool | Settings |
+  button: ×
+  button: +
+  button: 
+  combo: 
+  button:  Start attack
+  label: Target
+  field: 
+  check: Update Host header to match target [x]
+  label: Positions
+  button: Add §
+  button: Clear §
+  button: Auto §
+  field: Payload positions
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Length: 178
+  label: |
+  label: 0 payload positions
+## Intruder > Resource pool
+  tabs: 1 | Payloads | Resource pool | Settings |
+  button: ×
+  button: +
+  button: 
+  combo: 
+  button:  Start attack
+  label: Target
+  field: 
+  check: Update Host header to match target [x]
+  label: Positions
+  button: Add §
+  button: Clear §
+  button: Auto §
+  field: Payload positions
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Length: 178
+  label: |
+  label: 0 payload positions
+  label: Resource pool
+  button: 
+  label: Resource pools control the number of concurrent requests and the delay between requests. This attack uses its own pool.
+  label: Maximum concurrent requests:
+  spinner: 
+  check: Delay between requests: [ ]
+  spinner:  (disabled)
+  label: milliseconds (disabled)
+  radio: Fixed [x] (disabled)
+  radio: With random variations [ ] (disabled)
+  check: Increase delay in increments of [ ]
+  label: milliseconds
+  label: Retries
+  label: Automatic retries are disabled: a missing response may follow a processed request. Legacy retry settings are retained but not applied.
+  label: Number of retries on network failure:
+  label: Pause before retry (milliseconds):
+  label: The settings apply to the next attack you start.
+## Intruder > Settings
+  tabs: 1 | Payloads | Resource pool | Settings |
+  button: ×
+  button: +
+  button: 
+  combo: 
+  button:  Start attack
+  label: Target
+  field: 
+  check: Update Host header to match target [x]
+  label: Positions
+  button: Add §
+  button: Clear §
+  button: Auto §
+  field: Payload positions
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Length: 178
+  label: |
+  label: 0 payload positions
+  label: Settings
+  button: 
+  label: Grep - Match
+  label: These settings can be used to flag result items containing specified expressions.
+  check: Flag responses matching these expressions: [ ]
+  button: Paste (disabled)
+  button: Clear (disabled)
+  button: Restore defaults (disabled)
+  button:  (disabled)
+  label: error (disabled)
+  label: exception (disabled)
+  label: illegal (disabled)
+  label: invalid (disabled)
+  label: fail (disabled)
+  label: stack (disabled)
+  label: access (disabled)
+  label: directory (disabled)
+  label: file (disabled)
+  label: not found (disabled)
+  label: unknown (disabled)
+  label: uid= (disabled)
+  label: c:\ (disabled)
+  label: varchar (disabled)
+  label: ODBC (disabled)
+  label: SQL (disabled)
+  label: quotation mark (disabled)
+  label: syntax (disabled)
+  label: ORA- (disabled)
+  label: 111111 (disabled)
+  button: Add (disabled)
+  field:  (disabled)
+  label: Match type: (disabled)
+  radio: Simple string [x] (disabled)
+  radio: Regex [ ] (disabled)
+  check: Case sensitive match [ ] (disabled)
+  check: Exclude HTTP headers [x] (disabled)
+  label: Grep - Extract
+  label: These settings can be used to extract useful information from responses into the attack results table.
+  check: Extract the following items from responses: [ ]
+  label: Define extract grep item (disabled)
+  radio: Define start and end [x] (disabled)
+  radio: Extract from regex group [ ] (disabled)
+  radio: Start after expression: [x] (disabled)
+  radio: Start at offset: [ ] (disabled)
+  spinner:  (disabled)
+  radio: End at delimiter: [x] (disabled)
+  radio: End at fixed length: [ ] (disabled)
+  check: Case sensitive [ ] (disabled)
+  check: Exclude HTTP headers [ ] (disabled)
+  label: Maximum capture length: (disabled)
+  label: Payload encoding
+  label: This setting can be used to URL-encode selected characters within the final payload, for safe transmission within HTTP requests.
+  check: URL-encode these characters: [x]
+  check: Payloads are hex: send the decoded bytes [ ]
+  label: Grep - Payloads
+  label: These settings can be used to flag result items containing reflections of the submitted payload.
+  check: Search responses for payload strings [ ]
+  check: Match against pre-URL-encoded payloads [x] (disabled)
+  label: Auto-pause attack
+  label: Use this setting to automatically pause the attack when a specified expression appears or is missing in a response.
+  check: Enable auto-pause [ ]
+  radio: Pause if an expression in the list appears in a response [x] (disabled)
+  radio: Pause if an expression in the list is missing from a response [ ] (disabled)
+  check: Case-sensitive match [ ] (disabled)
+  label: Capture filter
+  label: Use this setting to keep only the results that match in the attack results. Every request is still sent; results that do not match are not stored.
+  check: Apply capture filter [ ]
+  label: Capture by status code: (disabled)
+  check: 2xx [x] (disabled)
+  check: 3xx [x] (disabled)
+  check: 4xx [x] (disabled)
+  check: 5xx [x] (disabled)
+  label: Capture by response type: (disabled)
+  check: HTML [x] (disabled)
+  check: Script [x] (disabled)
+  check: XML [x] (disabled)
+  check: CSS [x] (disabled)
+  check: Other text [x] (disabled)
+  check: Images [x] (disabled)
+  check: Flash [x] (disabled)
+  check: Other binary [x] (disabled)
+  label: Capture by search term: (disabled)
+  check: Regex [ ] (disabled)
+  check: Negative search [ ] (disabled)
+  check: Discard items without responses [ ] (disabled)
+  button: Show all (disabled)
+  button: Hide all (disabled)
+  button: Show last attack results
+# TAB Repeater
+## Repeater
+  tabs: 1 | 2 | Pretty | Raw | Hex | Pretty | Raw | Hex | Render | Inspector | Notes | Custom actions |
+  button: ×
+  button: +
+  button: Send
+  button: ▾
+  button: 
+  button: Cancel (disabled)
+  button: < (disabled)
+  button: > (disabled)
+  button: 
+  button: 
+  label: Target: http://127.0.0.1:8008
+  label: Request
+  label: 00000000
+  field: 
+  label: POST /login HTTP
+  label: 00000010
+  label: /1.1..Host: 127.
+  label: 00000020
+  label: 0.0.1:8008..User
+  label: 00000030
+  label: -Agent: curl/8.2
+  label: 00000040
+  label: 3.0..Accept: */*
+  label: 00000050
+  label: ..Content-Length
+  label: 00000060
+  label: : 25..Content-Ty
+  label: 00000070
+  label: pe: application/
+  label: 00000080
+  label: x-www-form-urlen
+  label: 00000090
+  label: coded....usernam
+  label: 000000a0
+  label: e=alice&password
+  label: 000000b0
+  label: =x
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  toggle: \n
+  toggle: wrap [x]
+  label: Custom actions
+  label: No custom actions yet. An action is a Bambda that runs on this tab's request and response; what it logs shows below.
+  button: New action
+  button: Reload
+  label: Ready
+  context menu on tab header '1' (Repeater):
+    menu: Rename tab
+    menu: Close tab
+    menu: Duplicate tab
+    menu: Close other tabs
+    menu: Close tabs to the left (disabled)
+    menu: Close tabs to the right
+    menu: Reopen closed tab (disabled)
+    menu: Tab view settings >
+    menu: Tab view settings > Scrolling view [ ]
+    menu: Tab view settings > Wrapped view [x]
+    menu: Add tab to new group...
+## Repeater > 1
+  tabs: 1 | 2 | Pretty | Raw | Hex | Pretty | Raw | Hex | Render | Inspector | Notes | Custom actions |
+  button: ×
+  button: +
+  button: Send
+  button: ▾
+  button: 
+  button: Cancel (disabled)
+  button: < (disabled)
+  button: > (disabled)
+  button: 
+  button: 
+  label: Target: Not specified
+  label: Request
+  label: 00000000
+  field: 
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  toggle: \n
+  toggle: wrap [x]
+  label: Custom actions
+  label: No custom actions yet. An action is a Bambda that runs on this tab's request and response; what it logs shows below.
+  button: New action
+  button: Reload
+  label: Ready
+## Repeater > Pretty
+  tabs: 1 | 2 | Pretty | Raw | Hex | Pretty | Raw | Hex | Render | Inspector | Notes | Custom actions |
+  button: ×
+  button: +
+  button: Send
+  button: ▾
+  button: 
+  button: Cancel (disabled)
+  button: < (disabled)
+  button: > (disabled)
+  button: 
+  button: 
+  label: Target: Not specified
+  label: Request
+  field: Request
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  toggle: \n
+  toggle: wrap [x]
+  label: Custom actions
+  label: No custom actions yet. An action is a Bambda that runs on this tab's request and response; what it logs shows below.
+  button: New action
+  button: Reload
+  label: Ready
+  context menu on editor:
+    menu: Do active scan
+    menu: Do passive scan
+    menu: Send to Intruder Ctrl+I
+    menu: Send to Repeater Ctrl+R
+    menu: Send to Sequencer
+    menu: Send to Comparer
+    menu: Send to Decoder
+    menu: Send to Organizer Ctrl+O
+    menu: Change request method
+    menu: Change body encoding
+    menu: Copy URL
+    menu: Copy as curl command (bash)
+    menu: Copy as Python requests
+    menu: Copy raw request
+    menu: Save item
+    menu: Paste URL as request
+    menu: URL-encode as you type [ ]
+    menu: Copy Ctrl+C (disabled)
+## Repeater > Raw
+  tabs: 1 | 2 | Pretty | Raw | Hex | Pretty | Raw | Hex | Render | Inspector | Notes | Custom actions |
+  button: ×
+  button: +
+  button: Send
+  button: ▾
+  button: 
+  button: Cancel (disabled)
+  button: < (disabled)
+  button: > (disabled)
+  button: 
+  button: 
+  label: Target: Not specified
+  label: Request
+  field: Request
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  toggle: \n
+  toggle: wrap [x]
+  label: Custom actions
+  label: No custom actions yet. An action is a Bambda that runs on this tab's request and response; what it logs shows below.
+  button: New action
+  button: Reload
+  label: Ready
+  context menu on editor: same as on editor
+    menu: Do active scan
+    menu: Do passive scan
+    menu: Send to Intruder Ctrl+I
+    menu: Send to Repeater Ctrl+R
+    menu: Send to Sequencer
+    menu: Send to Comparer
+    menu: Send to Decoder
+    menu: Send to Organizer Ctrl+O
+    menu: Change request method
+    menu: Change body encoding
+    menu: Copy URL
+    menu: Copy as curl command (bash)
+    menu: Copy as Python requests
+    menu: Copy raw request
+    menu: Save item
+    menu: Paste URL as request
+    menu: URL-encode as you type [ ]
+    menu: Copy Ctrl+C (disabled)
+## Repeater > Hex
+  tabs: 1 | 2 | Pretty | Raw | Hex | Pretty | Raw | Hex | Render | Inspector | Notes | Custom actions |
+  button: ×
+  button: +
+  button: Send
+  button: ▾
+  button: 
+  button: Cancel (disabled)
+  button: < (disabled)
+  button: > (disabled)
+  button: 
+  button: 
+  label: Target: Not specified
+  label: Request
+  label: 00000000
+  field: 
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  toggle: \n
+  toggle: wrap [x]
+  label: Custom actions
+  label: No custom actions yet. An action is a Bambda that runs on this tab's request and response; what it logs shows below.
+  button: New action
+  button: Reload
+  label: Ready
+## Repeater > Pretty
+  tabs: 1 | 2 | Pretty | Raw | Hex | Pretty | Raw | Hex | Render | Inspector | Notes | Custom actions |
+  button: ×
+  button: +
+  button: Send
+  button: ▾
+  button: 
+  button: Cancel (disabled)
+  button: < (disabled)
+  button: > (disabled)
+  button: 
+  button: 
+  label: Target: Not specified
+  label: Request
+  field: Request
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  toggle: \n
+  toggle: wrap [x]
+  label: Custom actions
+  label: No custom actions yet. An action is a Bambda that runs on this tab's request and response; what it logs shows below.
+  button: New action
+  button: Reload
+  label: Ready
+  context menu on editor: same as on editor
+    menu: Do active scan
+    menu: Do passive scan
+    menu: Send to Intruder Ctrl+I
+    menu: Send to Repeater Ctrl+R
+    menu: Send to Sequencer
+    menu: Send to Comparer
+    menu: Send to Decoder
+    menu: Send to Organizer Ctrl+O
+    menu: Change request method
+    menu: Change body encoding
+    menu: Copy URL
+    menu: Copy as curl command (bash)
+    menu: Copy as Python requests
+    menu: Copy raw request
+    menu: Save item
+    menu: Paste URL as request
+    menu: URL-encode as you type [ ]
+    menu: Copy Ctrl+C (disabled)
+## Repeater > Raw
+  tabs: 1 | 2 | Pretty | Raw | Hex | Pretty | Raw | Hex | Render | Inspector | Notes | Custom actions |
+  button: ×
+  button: +
+  button: Send
+  button: ▾
+  button: 
+  button: Cancel (disabled)
+  button: < (disabled)
+  button: > (disabled)
+  button: 
+  button: 
+  label: Target: Not specified
+  label: Request
+  field: Request
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  toggle: \n
+  toggle: wrap [x]
+  label: Custom actions
+  label: No custom actions yet. An action is a Bambda that runs on this tab's request and response; what it logs shows below.
+  button: New action
+  button: Reload
+  label: Ready
+  context menu on editor: same as on editor
+    menu: Do active scan
+    menu: Do passive scan
+    menu: Send to Intruder Ctrl+I
+    menu: Send to Repeater Ctrl+R
+    menu: Send to Sequencer
+    menu: Send to Comparer
+    menu: Send to Decoder
+    menu: Send to Organizer Ctrl+O
+    menu: Change request method
+    menu: Change body encoding
+    menu: Copy URL
+    menu: Copy as curl command (bash)
+    menu: Copy as Python requests
+    menu: Copy raw request
+    menu: Save item
+    menu: Paste URL as request
+    menu: URL-encode as you type [ ]
+    menu: Copy Ctrl+C (disabled)
+## Repeater > Hex
+  tabs: 1 | 2 | Pretty | Raw | Hex | Pretty | Raw | Hex | Render | Inspector | Notes | Custom actions |
+  button: ×
+  button: +
+  button: Send
+  button: ▾
+  button: 
+  button: Cancel (disabled)
+  button: < (disabled)
+  button: > (disabled)
+  button: 
+  button: 
+  label: Target: Not specified
+  label: Request
+  label: 00000000
+  field: 
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  toggle: \n
+  toggle: wrap [x]
+  label: Custom actions
+  label: No custom actions yet. An action is a Bambda that runs on this tab's request and response; what it logs shows below.
+  button: New action
+  button: Reload
+  label: Ready
+## Repeater > Render
+  tabs: 1 | 2 | Pretty | Raw | Hex | Pretty | Raw | Hex | Render | Inspector | Notes | Custom actions |
+  button: ×
+  button: +
+  button: Send
+  button: ▾
+  button: 
+  button: Cancel (disabled)
+  button: < (disabled)
+  button: > (disabled)
+  button: 
+  button: 
+  label: Target: Not specified
+  label: Request
+  label: 00000000
+  field: 
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  toggle: \n
+  toggle: wrap [x]
+  label: Custom actions
+  label: No custom actions yet. An action is a Bambda that runs on this tab's request and response; what it logs shows below.
+  button: New action
+  button: Reload
+  label: Ready
+## Repeater > Inspector
+  tabs: 1 | 2 | Pretty | Raw | Hex | Pretty | Raw | Hex | Render | Inspector | Notes | Custom actions |
+  button: ×
+  button: +
+  button: Send
+  button: ▾
+  button: 
+  button: Cancel (disabled)
+  button: < (disabled)
+  button: > (disabled)
+  button: 
+  button: 
+  label: Target: Not specified
+  label: Request
+  label: 00000000
+  field: 
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  toggle: \n
+  toggle: wrap [x]
+  label: Inspector
+  label: Select a message to inspect it.
+  label: Ready
+## Repeater > Notes
+  tabs: 1 | 2 | Pretty | Raw | Hex | Pretty | Raw | Hex | Render | Inspector | Notes | Custom actions |
+  button: ×
+  button: +
+  button: Send
+  button: ▾
+  button: 
+  button: Cancel (disabled)
+  button: < (disabled)
+  button: > (disabled)
+  button: 
+  button: 
+  label: Target: Not specified
+  label: Request
+  label: 00000000
+  field: 
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  toggle: \n
+  toggle: wrap [x]
+  label: Inspector
+  label: Select a message to inspect it.
+  label: Ready
+## Repeater > Custom actions
+  tabs: 1 | 2 | Pretty | Raw | Hex | Pretty | Raw | Hex | Render | Inspector | Notes | Custom actions |
+  button: ×
+  button: +
+  button: Send
+  button: ▾
+  button: 
+  button: Cancel (disabled)
+  button: < (disabled)
+  button: > (disabled)
+  button: 
+  button: 
+  label: Target: Not specified
+  label: Request
+  label: 00000000
+  field: 
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  toggle: \n
+  toggle: wrap [x]
+  label: Custom actions
+  label: No custom actions yet. An action is a Bambda that runs on this tab's request and response; what it logs shows below.
+  button: New action
+  button: Reload
+  label: Ready
+# TAB Collaborator
+## Collaborator
+  label: 
+  label: WebProbe Collaborator
+  label: Collaborator enables you to test whether you can induce an application to interact with an external service via DNS, HTTP, or SMTP. This type of testing makes it easier to discover blind or asynchronous vulnerabilities.
+  button: Learn more
+  button: Get started
+# TAB Sequencer
+## Sequencer
+  tabs: Live capture | Manual load |  Sequencer settings |
+  label: 
+  label: Select live capture request
+  label: Send requests here from other tools to configure a live capture. Select the request to use, configure the other options below, then click "Start live capture".
+  button: Remove
+  button: Clear
+  label: No requests yet. Send one here from Proxy or Repeater (Send to Sequencer).
+  button: Start live capture (disabled)
+  label: Stop after
+  spinner: 
+  label: tokens
+  check: Auto analyze [x]
+  label: Token location within response
+  label: Select the location in the response where the token appears.
+  radio: Cookie: [ ] (disabled)
+  combo:  (disabled)
+  radio: Form field: [ ] (disabled)
+  radio: Custom location: [ ] (disabled)
+  field:  (disabled)
+  button: Configure (disabled)
+## Sequencer > Live capture
+  tabs: Live capture | Manual load |  Sequencer settings |
+  label: 
+  label: Select live capture request
+  label: Send requests here from other tools to configure a live capture. Select the request to use, configure the other options below, then click "Start live capture".
+  button: Remove
+  button: Clear
+  label: No requests yet. Send one here from Proxy or Repeater (Send to Sequencer).
+  button: Start live capture (disabled)
+  label: Stop after
+  spinner: 
+  label: tokens
+  check: Auto analyze [x]
+  label: Token location within response
+  label: Select the location in the response where the token appears.
+  radio: Cookie: [ ] (disabled)
+  combo:  (disabled)
+  radio: Form field: [ ] (disabled)
+  radio: Custom location: [ ] (disabled)
+  field:  (disabled)
+  button: Configure (disabled)
+## Sequencer > Manual load
+  tabs: Live capture | Manual load |  Sequencer settings |
+  label: 
+  label: Manual load
+  label: Paste or load a list of tokens (one per line), then click "Analyze now".
+  button: Load ...
+  field: 
+  button: 
+  button: Clear
+  button: Analyze now (disabled)
+  label: 0 tokens
+## Sequencer >  Sequencer settings
+  tabs: Live capture | Manual load |  Sequencer settings |
+  label: 
+  label: Token handling
+  label: Settings applied to captured tokens.
+  check: Ignore tokens whose length deviates by more than 5 characters [x]
+  label: Pad short tokens at:
+  radio: Start [x]
+  radio: End [ ]
+  label: Pad with:
+  field: 
+  check: Base64-decode before analyzing [ ]
+  label: Token analysis
+  label: Character-level analysis:
+  check: Count [x]
+  check: Transitions [x]
+  label: Bit-level analysis:
+  check: FIPS monobit [x]
+  check: FIPS poker [x]
+  check: FIPS runs [x]
+  check: FIPS long runs [x]
+  check: Spectral [x]
+  check: Correlation [x]
+  check: Compression [x]
+# TAB Decoder
+## Decoder
+  field: 
+  radio: Text [x]
+  radio: Hex [ ]
+  button: 
+  combo: 
+  button: Smart decode
+  button: Clear
+# TAB Comparer
+## Comparer
+  label: Comparer
+  button: 
+  label: This function lets you do a word- or byte-level comparison between different data. You can load, paste, or send data here from other tools and then select the comparison you want to perform.
+  label: Select item 1:
+  label: 1
+  label: 178
+  label: POST /login HTTP/1.1 Host: 127.0.0.1:8008 User-Agent: curl/8.23.0 Accept: */* Content-Length: 25 Content-Type: application/x-www-form-urlencoded username=alice&password=x
+  label: 2
+  label: 182
+  label: HTTP/1.0 302 Found Server: BaseHTTP/0.6 Python/3.13.15 Date: Tue, 22 Dec 2026 10:44:55 GMT Content-Type: text/html Content-Length: 0 Location: / Set-Cookie: sid=lab; Path=/
+  label: Select item 2:
+  button: Paste
+  button: Load
+  field: 
+  button: 
+  button: Remove
+  button: Clear
+  label: Compare ...
+  button: Words
+  button: Bytes
+  button: Characters
+# TAB Logger
+## Logger
+  tabs: Pretty | Raw | Hex | Pretty | Raw | Hex | Render |
+  button: Filter settings
+  field: 
+  toggle: Toggle [x]
+  label: Logging on
+  button: 
+  button: Export
+  label: Bambda (Logger):
+  combo: 
+  button: Apply (disabled)
+  label: Save scripts in Extensions > Bambda library.
+  label: 9
+  label: 10:44:55 22 Dec 2026
+  label: Proxy
+  label: POST
+  label: 127.0.0.1
+  label: /login
+  label: 302
+  label: 182
+  label: HTML
+  label: 8
+  label: GET
+  label: /missing
+  label: 404
+  label: 163
+  label: 7
+  label: /admin
+  label: 403
+  label: 6
+  label: /api/user?name=alice
+  label: 200
+  label: 176
+  label: JSON
+  label: 5
+  label: /logo.png
+  label: 178
+  label: PNG
+  label: 4
+  label: /style.css
+  label: 153
+  label: CSS
+  label: 3
+  label: /app.js
+  label: 170
+  label: script
+  label: 2
+  label: /about.html
+  label: 187
+  label: 1
+  label: /
+  label: Request
+  toggle: \n
+  toggle: wrap [x]
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  label: Text view of the page: the visible text only. The page is not drawn, and no script or style runs.
+  context menu on row '127.0.0.1':
+    menu: Add to scope
+    menu: Scan
+    menu: Passive scan selected message
+    menu: Send to Intruder Ctrl+I
+    menu: Send to Repeater Ctrl+R
+    menu: Send to Sequencer
+    menu: Send to Organizer Ctrl+O
+    menu: Send to Comparer (request)
+    menu: Send to Comparer (response)
+    menu: Add notes
+    menu: Highlight >
+    menu: Highlight > Red
+    menu: Highlight > Orange
+    menu: Highlight > Yellow
+    menu: Highlight > Green
+    menu: Highlight > Cyan
+    menu: Highlight > Blue
+    menu: Highlight > Pink
+    menu: Highlight > Magenta
+    menu: Highlight > Gray
+    menu: Highlight > None
+    menu: Copy URL
+    menu: Copy as curl command (bash)
+    menu: Copy cell (Host)
+    menu: Copy row
+## Logger > Pretty
+  tabs: Pretty | Raw | Hex | Pretty | Raw | Hex | Render |
+  button: Filter settings
+  field: 
+  toggle: Toggle [x]
+  label: Logging on
+  button: 
+  button: Export
+  label: Bambda (Logger):
+  combo: 
+  button: Apply (disabled)
+  label: Save scripts in Extensions > Bambda library.
+  label: 9
+  label: 10:44:55 22 Dec 2026
+  label: Proxy
+  label: POST
+  label: 127.0.0.1
+  label: /login
+  label: 302
+  label: 182
+  label: HTML
+  label: 8
+  label: GET
+  label: /missing
+  label: 404
+  label: 163
+  label: 7
+  label: /admin
+  label: 403
+  label: 6
+  label: /api/user?name=alice
+  label: 200
+  label: 176
+  label: JSON
+  label: 5
+  label: /logo.png
+  label: 178
+  label: PNG
+  label: 4
+  label: /style.css
+  label: 153
+  label: CSS
+  label: 3
+  label: /app.js
+  label: 170
+  label: script
+  label: 2
+  label: /about.html
+  label: 187
+  label: 1
+  label: /
+  label: Request
+  toggle: \n
+  toggle: wrap [x]
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  label: Text view of the page: the visible text only. The page is not drawn, and no script or style runs.
+  context menu on row '127.0.0.1': same as on row '127.0.0.1'
+    menu: Add to scope
+    menu: Scan
+    menu: Passive scan selected message
+    menu: Send to Intruder Ctrl+I
+    menu: Send to Repeater Ctrl+R
+    menu: Send to Sequencer
+    menu: Send to Organizer Ctrl+O
+    menu: Send to Comparer (request)
+    menu: Send to Comparer (response)
+    menu: Add notes
+    menu: Highlight >
+    menu: Highlight > Red
+    menu: Highlight > Orange
+    menu: Highlight > Yellow
+    menu: Highlight > Green
+    menu: Highlight > Cyan
+    menu: Highlight > Blue
+    menu: Highlight > Pink
+    menu: Highlight > Magenta
+    menu: Highlight > Gray
+    menu: Highlight > None
+    menu: Copy URL
+    menu: Copy as curl command (bash)
+    menu: Copy cell (Host)
+    menu: Copy row
+## Logger > Raw
+  tabs: Pretty | Raw | Hex | Pretty | Raw | Hex | Render |
+  button: Filter settings
+  field: 
+  toggle: Toggle [x]
+  label: Logging on
+  button: 
+  button: Export
+  label: Bambda (Logger):
+  combo: 
+  button: Apply (disabled)
+  label: Save scripts in Extensions > Bambda library.
+  label: 9
+  label: 10:44:55 22 Dec 2026
+  label: Proxy
+  label: POST
+  label: 127.0.0.1
+  label: /login
+  label: 302
+  label: 182
+  label: HTML
+  label: 8
+  label: GET
+  label: /missing
+  label: 404
+  label: 163
+  label: 7
+  label: /admin
+  label: 403
+  label: 6
+  label: /api/user?name=alice
+  label: 200
+  label: 176
+  label: JSON
+  label: 5
+  label: /logo.png
+  label: 178
+  label: PNG
+  label: 4
+  label: /style.css
+  label: 153
+  label: CSS
+  label: 3
+  label: /app.js
+  label: 170
+  label: script
+  label: 2
+  label: /about.html
+  label: 187
+  label: 1
+  label: /
+  label: Request
+  toggle: \n
+  toggle: wrap [x]
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  label: Text view of the page: the visible text only. The page is not drawn, and no script or style runs.
+  context menu on row '127.0.0.1': same as on row '127.0.0.1'
+    menu: Add to scope
+    menu: Scan
+    menu: Passive scan selected message
+    menu: Send to Intruder Ctrl+I
+    menu: Send to Repeater Ctrl+R
+    menu: Send to Sequencer
+    menu: Send to Organizer Ctrl+O
+    menu: Send to Comparer (request)
+    menu: Send to Comparer (response)
+    menu: Add notes
+    menu: Highlight >
+    menu: Highlight > Red
+    menu: Highlight > Orange
+    menu: Highlight > Yellow
+    menu: Highlight > Green
+    menu: Highlight > Cyan
+    menu: Highlight > Blue
+    menu: Highlight > Pink
+    menu: Highlight > Magenta
+    menu: Highlight > Gray
+    menu: Highlight > None
+    menu: Copy URL
+    menu: Copy as curl command (bash)
+    menu: Copy cell (Host)
+    menu: Copy row
+## Logger > Hex
+  tabs: Pretty | Raw | Hex | Pretty | Raw | Hex | Render |
+  button: Filter settings
+  field: 
+  toggle: Toggle [x]
+  label: Logging on
+  button: 
+  button: Export
+  label: Bambda (Logger):
+  combo: 
+  button: Apply (disabled)
+  label: Save scripts in Extensions > Bambda library.
+  label: 9
+  label: 10:44:55 22 Dec 2026
+  label: Proxy
+  label: POST
+  label: 127.0.0.1
+  label: /login
+  label: 302
+  label: 182
+  label: HTML
+  label: 8
+  label: GET
+  label: /missing
+  label: 404
+  label: 163
+  label: 7
+  label: /admin
+  label: 403
+  label: 6
+  label: /api/user?name=alice
+  label: 200
+  label: 176
+  label: JSON
+  label: 5
+  label: /logo.png
+  label: 178
+  label: PNG
+  label: 4
+  label: /style.css
+  label: 153
+  label: CSS
+  label: 3
+  label: /app.js
+  label: 170
+  label: script
+  label: 2
+  label: /about.html
+  label: 187
+  label: 1
+  label: /
+  label: Request
+  toggle: \n
+  toggle: wrap [x]
+  label: 0000 50 4f 53 54 20 2f 6c 6f 67 69 6e 20 48 54 54 50 |POST /login HTTP|
+  label: 0010 2f 31 2e 31 0d 0a 48 6f 73 74 3a 20 31 32 37 2e |/1.1..Host: 127.|
+  label: 0020 30 2e 30 2e 31 3a 38 30 30 38 0d 0a 55 73 65 72 |0.0.1:8008..User|
+  label: 0030 2d 41 67 65 6e 74 3a 20 63 75 72 6c 2f 38 2e 32 |-Agent: curl/8.2|
+  label: 0040 33 2e 30 0d 0a 41 63 63 65 70 74 3a 20 2a 2f 2a |3.0..Accept: */*|
+  label: 0050 0d 0a 43 6f 6e 74 65 6e 74 2d 4c 65 6e 67 74 68 |..Content-Length|
+  label: 0060 3a 20 32 35 0d 0a 43 6f 6e 74 65 6e 74 2d 54 79 |: 25..Content-Ty|
+  label: 0070 70 65 3a 20 61 70 70 6c 69 63 61 74 69 6f 6e 2f |pe: application/|
+  label: 0080 78 2d 77 77 77 2d 66 6f 72 6d 2d 75 72 6c 65 6e |x-www-form-urlen|
+  label: 0090 63 6f 64 65 64 0d 0a 0d 0a 75 73 65 72 6e 61 6d |coded....usernam|
+  label: 00a0 65 3d 61 6c 69 63 65 26 70 61 73 73 77 6f 72 64 |e=alice&password|
+  label: 00b0 3d 78 |=x|
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  label: Text view of the page: the visible text only. The page is not drawn, and no script or style runs.
+  context menu on row '127.0.0.1': same as on row '127.0.0.1'
+    menu: Add to scope
+    menu: Scan
+    menu: Passive scan selected message
+    menu: Send to Intruder Ctrl+I
+    menu: Send to Repeater Ctrl+R
+    menu: Send to Sequencer
+    menu: Send to Organizer Ctrl+O
+    menu: Send to Comparer (request)
+    menu: Send to Comparer (response)
+    menu: Add notes
+    menu: Highlight >
+    menu: Highlight > Red
+    menu: Highlight > Orange
+    menu: Highlight > Yellow
+    menu: Highlight > Green
+    menu: Highlight > Cyan
+    menu: Highlight > Blue
+    menu: Highlight > Pink
+    menu: Highlight > Magenta
+    menu: Highlight > Gray
+    menu: Highlight > None
+    menu: Copy URL
+    menu: Copy as curl command (bash)
+    menu: Copy cell (Host)
+    menu: Copy row
+## Logger > Pretty
+  tabs: Pretty | Raw | Hex | Pretty | Raw | Hex | Render |
+  button: Filter settings
+  field: 
+  toggle: Toggle [x]
+  label: Logging on
+  button: 
+  button: Export
+  label: Bambda (Logger):
+  combo: 
+  button: Apply (disabled)
+  label: Save scripts in Extensions > Bambda library.
+  label: 9
+  label: 10:44:55 22 Dec 2026
+  label: Proxy
+  label: POST
+  label: 127.0.0.1
+  label: /login
+  label: 302
+  label: 182
+  label: HTML
+  label: 8
+  label: GET
+  label: /missing
+  label: 404
+  label: 163
+  label: 7
+  label: /admin
+  label: 403
+  label: 6
+  label: /api/user?name=alice
+  label: 200
+  label: 176
+  label: JSON
+  label: 5
+  label: /logo.png
+  label: 178
+  label: PNG
+  label: 4
+  label: /style.css
+  label: 153
+  label: CSS
+  label: 3
+  label: /app.js
+  label: 170
+  label: script
+  label: 2
+  label: /about.html
+  label: 187
+  label: 1
+  label: /
+  label: Request
+  toggle: \n
+  toggle: wrap [x]
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  label: Text view of the page: the visible text only. The page is not drawn, and no script or style runs.
+  context menu on row '127.0.0.1': same as on row '127.0.0.1'
+    menu: Add to scope
+    menu: Scan
+    menu: Passive scan selected message
+    menu: Send to Intruder Ctrl+I
+    menu: Send to Repeater Ctrl+R
+    menu: Send to Sequencer
+    menu: Send to Organizer Ctrl+O
+    menu: Send to Comparer (request)
+    menu: Send to Comparer (response)
+    menu: Add notes
+    menu: Highlight >
+    menu: Highlight > Red
+    menu: Highlight > Orange
+    menu: Highlight > Yellow
+    menu: Highlight > Green
+    menu: Highlight > Cyan
+    menu: Highlight > Blue
+    menu: Highlight > Pink
+    menu: Highlight > Magenta
+    menu: Highlight > Gray
+    menu: Highlight > None
+    menu: Copy URL
+    menu: Copy as curl command (bash)
+    menu: Copy cell (Host)
+    menu: Copy row
+## Logger > Raw
+  tabs: Pretty | Raw | Hex | Pretty | Raw | Hex | Render |
+  button: Filter settings
+  field: 
+  toggle: Toggle [x]
+  label: Logging on
+  button: 
+  button: Export
+  label: Bambda (Logger):
+  combo: 
+  button: Apply (disabled)
+  label: Save scripts in Extensions > Bambda library.
+  label: 9
+  label: 10:44:55 22 Dec 2026
+  label: Proxy
+  label: POST
+  label: 127.0.0.1
+  label: /login
+  label: 302
+  label: 182
+  label: HTML
+  label: 8
+  label: GET
+  label: /missing
+  label: 404
+  label: 163
+  label: 7
+  label: /admin
+  label: 403
+  label: 6
+  label: /api/user?name=alice
+  label: 200
+  label: 176
+  label: JSON
+  label: 5
+  label: /logo.png
+  label: 178
+  label: PNG
+  label: 4
+  label: /style.css
+  label: 153
+  label: CSS
+  label: 3
+  label: /app.js
+  label: 170
+  label: script
+  label: 2
+  label: /about.html
+  label: 187
+  label: 1
+  label: /
+  label: Request
+  toggle: \n
+  toggle: wrap [x]
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  label: Text view of the page: the visible text only. The page is not drawn, and no script or style runs.
+  context menu on row '127.0.0.1': same as on row '127.0.0.1'
+    menu: Add to scope
+    menu: Scan
+    menu: Passive scan selected message
+    menu: Send to Intruder Ctrl+I
+    menu: Send to Repeater Ctrl+R
+    menu: Send to Sequencer
+    menu: Send to Organizer Ctrl+O
+    menu: Send to Comparer (request)
+    menu: Send to Comparer (response)
+    menu: Add notes
+    menu: Highlight >
+    menu: Highlight > Red
+    menu: Highlight > Orange
+    menu: Highlight > Yellow
+    menu: Highlight > Green
+    menu: Highlight > Cyan
+    menu: Highlight > Blue
+    menu: Highlight > Pink
+    menu: Highlight > Magenta
+    menu: Highlight > Gray
+    menu: Highlight > None
+    menu: Copy URL
+    menu: Copy as curl command (bash)
+    menu: Copy cell (Host)
+    menu: Copy row
+## Logger > Hex
+  tabs: Pretty | Raw | Hex | Pretty | Raw | Hex | Render |
+  button: Filter settings
+  field: 
+  toggle: Toggle [x]
+  label: Logging on
+  button: 
+  button: Export
+  label: Bambda (Logger):
+  combo: 
+  button: Apply (disabled)
+  label: Save scripts in Extensions > Bambda library.
+  label: 9
+  label: 10:44:55 22 Dec 2026
+  label: Proxy
+  label: POST
+  label: 127.0.0.1
+  label: /login
+  label: 302
+  label: 182
+  label: HTML
+  label: 8
+  label: GET
+  label: /missing
+  label: 404
+  label: 163
+  label: 7
+  label: /admin
+  label: 403
+  label: 6
+  label: /api/user?name=alice
+  label: 200
+  label: 176
+  label: JSON
+  label: 5
+  label: /logo.png
+  label: 178
+  label: PNG
+  label: 4
+  label: /style.css
+  label: 153
+  label: CSS
+  label: 3
+  label: /app.js
+  label: 170
+  label: script
+  label: 2
+  label: /about.html
+  label: 187
+  label: 1
+  label: /
+  label: Request
+  toggle: \n
+  toggle: wrap [x]
+  label: 0000 50 4f 53 54 20 2f 6c 6f 67 69 6e 20 48 54 54 50 |POST /login HTTP|
+  label: 0010 2f 31 2e 31 0d 0a 48 6f 73 74 3a 20 31 32 37 2e |/1.1..Host: 127.|
+  label: 0020 30 2e 30 2e 31 3a 38 30 30 38 0d 0a 55 73 65 72 |0.0.1:8008..User|
+  label: 0030 2d 41 67 65 6e 74 3a 20 63 75 72 6c 2f 38 2e 32 |-Agent: curl/8.2|
+  label: 0040 33 2e 30 0d 0a 41 63 63 65 70 74 3a 20 2a 2f 2a |3.0..Accept: */*|
+  label: 0050 0d 0a 43 6f 6e 74 65 6e 74 2d 4c 65 6e 67 74 68 |..Content-Length|
+  label: 0060 3a 20 32 35 0d 0a 43 6f 6e 74 65 6e 74 2d 54 79 |: 25..Content-Ty|
+  label: 0070 70 65 3a 20 61 70 70 6c 69 63 61 74 69 6f 6e 2f |pe: application/|
+  label: 0080 78 2d 77 77 77 2d 66 6f 72 6d 2d 75 72 6c 65 6e |x-www-form-urlen|
+  label: 0090 63 6f 64 65 64 0d 0a 0d 0a 75 73 65 72 6e 61 6d |coded....usernam|
+  label: 00a0 65 3d 61 6c 69 63 65 26 70 61 73 73 77 6f 72 64 |e=alice&password|
+  label: 00b0 3d 78 |=x|
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  label: Text view of the page: the visible text only. The page is not drawn, and no script or style runs.
+  context menu on row '127.0.0.1': same as on row '127.0.0.1'
+    menu: Add to scope
+    menu: Scan
+    menu: Passive scan selected message
+    menu: Send to Intruder Ctrl+I
+    menu: Send to Repeater Ctrl+R
+    menu: Send to Sequencer
+    menu: Send to Organizer Ctrl+O
+    menu: Send to Comparer (request)
+    menu: Send to Comparer (response)
+    menu: Add notes
+    menu: Highlight >
+    menu: Highlight > Red
+    menu: Highlight > Orange
+    menu: Highlight > Yellow
+    menu: Highlight > Green
+    menu: Highlight > Cyan
+    menu: Highlight > Blue
+    menu: Highlight > Pink
+    menu: Highlight > Magenta
+    menu: Highlight > Gray
+    menu: Highlight > None
+    menu: Copy URL
+    menu: Copy as curl command (bash)
+    menu: Copy cell (Host)
+    menu: Copy row
+## Logger > Render
+  tabs: Pretty | Raw | Hex | Pretty | Raw | Hex | Render |
+  button: Filter settings
+  field: 
+  toggle: Toggle [x]
+  label: Logging on
+  button: 
+  button: Export
+  label: Bambda (Logger):
+  combo: 
+  button: Apply (disabled)
+  label: Save scripts in Extensions > Bambda library.
+  label: 9
+  label: 10:44:55 22 Dec 2026
+  label: Proxy
+  label: POST
+  label: 127.0.0.1
+  label: /login
+  label: 302
+  label: 182
+  label: HTML
+  label: 8
+  label: GET
+  label: /missing
+  label: 404
+  label: 163
+  label: 7
+  label: /admin
+  label: 403
+  label: 6
+  label: /api/user?name=alice
+  label: 200
+  label: 176
+  label: JSON
+  label: 5
+  label: /logo.png
+  label: 178
+  label: PNG
+  label: 4
+  label: /style.css
+  label: 153
+  label: CSS
+  label: 3
+  label: /app.js
+  label: 170
+  label: script
+  label: 2
+  label: /about.html
+  label: 187
+  label: 1
+  label: /
+  label: Request
+  toggle: \n
+  toggle: wrap [x]
+  label: 0000 50 4f 53 54 20 2f 6c 6f 67 69 6e 20 48 54 54 50 |POST /login HTTP|
+  label: 0010 2f 31 2e 31 0d 0a 48 6f 73 74 3a 20 31 32 37 2e |/1.1..Host: 127.|
+  label: 0020 30 2e 30 2e 31 3a 38 30 30 38 0d 0a 55 73 65 72 |0.0.1:8008..User|
+  label: 0030 2d 41 67 65 6e 74 3a 20 63 75 72 6c 2f 38 2e 32 |-Agent: curl/8.2|
+  label: 0040 33 2e 30 0d 0a 41 63 63 65 70 74 3a 20 2a 2f 2a |3.0..Accept: */*|
+  label: 0050 0d 0a 43 6f 6e 74 65 6e 74 2d 4c 65 6e 67 74 68 |..Content-Length|
+  label: 0060 3a 20 32 35 0d 0a 43 6f 6e 74 65 6e 74 2d 54 79 |: 25..Content-Ty|
+  label: 0070 70 65 3a 20 61 70 70 6c 69 63 61 74 69 6f 6e 2f |pe: application/|
+  label: 0080 78 2d 77 77 77 2d 66 6f 72 6d 2d 75 72 6c 65 6e |x-www-form-urlen|
+  label: 0090 63 6f 64 65 64 0d 0a 0d 0a 75 73 65 72 6e 61 6d |coded....usernam|
+  label: 00a0 65 3d 61 6c 69 63 65 26 70 61 73 73 77 6f 72 64 |e=alice&password|
+  label: 00b0 3d 78 |=x|
+  button: ?
+  button: ⚙
+  button: ← (disabled)
+  button: → (disabled)
+  field: Search
+  label: 0 highlights
+  label: Response
+  label: Text view of the page: the visible text only. The page is not drawn, and no script or style runs.
+  context menu on row '127.0.0.1': same as on row '127.0.0.1'
+    menu: Add to scope
+    menu: Scan
+    menu: Passive scan selected message
+    menu: Send to Intruder Ctrl+I
+    menu: Send to Repeater Ctrl+R
+    menu: Send to Sequencer
+    menu: Send to Organizer Ctrl+O
+    menu: Send to Comparer (request)
+    menu: Send to Comparer (response)
+    menu: Add notes
+    menu: Highlight >
+    menu: Highlight > Red
+    menu: Highlight > Orange
+    menu: Highlight > Yellow
+    menu: Highlight > Green
+    menu: Highlight > Cyan
+    menu: Highlight > Blue
+    menu: Highlight > Pink
+    menu: Highlight > Magenta
+    menu: Highlight > Gray
+    menu: Highlight > None
+    menu: Copy URL
+    menu: Copy as curl command (bash)
+    menu: Copy cell (Host)
+    menu: Copy row
+# TAB Organizer
+## Organizer
+  tabs: Contents |
+  label: Collections
+  button:  New
+  field: 
+  label:  Inbox
+  button: Export
+  combo: 
+  button: Delete (disabled)
+  label: 1
+  label: 11:38:04 22 Dec 2026
+  label: New
+  label: Proxy
+  label: POST
+  label: 127.0.0.1
+  label: /login
+  label: 2
+  label: 302
+  context menu on row '127.0.0.1':
+    menu: Passive scan selected message
+    menu: Active scan selected message
+    menu: Send to Intruder Ctrl+I
+    menu: Send to Repeater Ctrl+R
+    menu: Send to Sequencer
+    menu: Send to Organizer Ctrl+O
+    menu: Send to Comparer (request)
+    menu: Send to Comparer (response)
+    menu: Open response in browser
+    menu: Request in browser
+    menu: Add to scope
+    menu: Delete item
+    menu: Copy URL
+    menu: Copy as curl command (bash)
+    menu: Add notes
+    menu: Export as CSV
+    menu: Status >
+    menu: Status > New [x]
+    menu: Status > In progress
+    menu: Status > Postponed
+    menu: Status > Done
+    menu: Status > Ignored
+    menu: Highlight >
+    menu: Highlight > Red
+    menu: Highlight > Orange
+    menu: Highlight > Yellow
+    menu: Highlight > Green
+    menu: Highlight > Cyan
+    menu: Highlight > Blue
+    menu: Highlight > Pink
+    menu: Highlight > Magenta
+    menu: Highlight > Gray
+    menu: Highlight > None
+    menu: Move to
+    menu: Copy to
+    menu: Copy cell (Host)
+    menu: Copy row
+## Organizer > Contents
+  tabs: Contents |
+  label: Collections
+  button:  New
+  field: 
+  label:  Inbox
+  button: Export
+  combo: 
+  button: Delete (disabled)
+  label: 1
+  label: 11:38:04 22 Dec 2026
+  label: New
+  label: Proxy
+  label: POST
+  label: 127.0.0.1
+  label: /login
+  label: 2
+  label: 302
+  context menu on row '127.0.0.1': same as on row '127.0.0.1'
+    menu: Passive scan selected message
+    menu: Active scan selected message
+    menu: Send to Intruder Ctrl+I
+    menu: Send to Repeater Ctrl+R
+    menu: Send to Sequencer
+    menu: Send to Organizer Ctrl+O
+    menu: Send to Comparer (request)
+    menu: Send to Comparer (response)
+    menu: Open response in browser
+    menu: Request in browser
+    menu: Add to scope
+    menu: Delete item
+    menu: Copy URL
+    menu: Copy as curl command (bash)
+    menu: Add notes
+    menu: Export as CSV
+    menu: Status >
+    menu: Status > New [x]
+    menu: Status > In progress
+    menu: Status > Postponed
+    menu: Status > Done
+    menu: Status > Ignored
+    menu: Highlight >
+    menu: Highlight > Red
+    menu: Highlight > Orange
+    menu: Highlight > Yellow
+    menu: Highlight > Green
+    menu: Highlight > Cyan
+    menu: Highlight > Blue
+    menu: Highlight > Pink
+    menu: Highlight > Magenta
+    menu: Highlight > Gray
+    menu: Highlight > None
+    menu: Move to
+    menu: Copy to
+    menu: Copy cell (Host)
+    menu: Copy row
+# TAB Extensions
+## Extensions
+  tabs: Installed | BApp Store | APIs | Custom scan checks | Bambda library |  Extensions settings | Details | Output | Errors |
+  label: Total estimated system impact:
+  label: None
+  label: WebProbe extensions
+  label: Extensions let you customize WebProbe's behavior using your own or third-party code: WebProbe extensions (any program speaking the JSON-lines API, docs/extensions.md) and Montoya .jar extensions through the sidecar JVM.
+  label: Search:
+  field: 
+  button: Add
+  button: Remove
+  button: Up
+  button: Down
+  label: No extensions installed. Add one with the Add button.
+  label: Select an extension to see its details, output and errors.
+## Extensions > Installed
+  tabs: Installed | BApp Store | APIs | Custom scan checks | Bambda library |  Extensions settings | Details | Output | Errors |
+  label: Total estimated system impact:
+  label: None
+  label: WebProbe extensions
+  label: Extensions let you customize WebProbe's behavior using your own or third-party code: WebProbe extensions (any program speaking the JSON-lines API, docs/extensions.md) and Montoya .jar extensions through the sidecar JVM.
+  label: Search:
+  field: 
+  button: Add
+  button: Remove
+  button: Up
+  button: Down
+  label: No extensions installed. Add one with the Add button.
+  label: Select an extension to see its details, output and errors.
+## Extensions > BApp Store
+  tabs: Installed | BApp Store | APIs | Custom scan checks | Bambda library |  Extensions settings |
+  label: BApp Store
+  label: Extensions from PortSwigger's BApp Store. Install downloads the BApp, loads it, and keeps it in your extension list (Extensions > Installed).
+  button: Refresh
+  label: Updated 11:35:32 22 Dec 2026
+  link: Store web page
+  field: 
+  label: 451 rows
+  button: Columns
+  label: .NET Beautifier
+  label: ★★★★★
+  label: ▮▮▮▮▯▯▯▯
+  label: 23 Jan 2017
+  label: Java
+  label: Nadeem Douba
+  label: 403 Bypasser
+  label: ★★★★☆
+  label: ▮▮▮▮▮▯▯▯
+  label: 27 Sep 2022
+  label: Python
+  label: Gil Nothmann
+  label: 429 Bypasser
+  label: ▮▮▮▯▯▯▯▯
+  label: 3 Apr 2025
+  label: Iliya
+  label: 5GC API Parser
+  label: ▮▯▯▯▯▯▯▯
+  label: 23 Sep 2021
+  label: PentHertz
+  label: Active Scan++
+  label: ▮▮▮▮▮▮▮▯
+  label: 22 Oct 2026
+  label: James Kettle, PortSwigger
+  label: Add & Track Custom Issues
+  label: 25 Feb 2022
+  label: James Morris (@jamesm0rr1s), Central InfoSec
+  label: Add Custom Header
+  label: 8 Jul 2020
+  label: Lorenzo Grespan
+  label: Add to SiteMap+
+  label: 28 Nov 2022
+  label: quahac
+  label: Add to TLS Pass Through
+  label: ▮▮▯▯▯▯▯▯
+  label: 25 Jan 2024
+  label: Karl Schuttler
+  label: Additional CSRF Checks
+  label: 14 Dec 2018
+  label: Mikhail Egorov
+  label: Additional Scanner Checks
+  label: 21 Dec 2018
+  label: Thomas Patzke
+  label: Adhoc Payload Processors
+  label: 31 Jan 2022
+  label: Ruby
+  label: Geoff Walton
+  label: AES Killer, decrypt AES traffic on the fly
+  label: 13 May 2021
+  label: Abdul Wahab
+  label: AES Payloads
+  label: 4 Feb 2022
+  label: Luis Grangeia
+  label: Agartha
+  label: 31 Oct 2025
+  label: Volkan Dindar
+  label: AI Bambda Generator
+  label: ☆☆☆☆☆
+  label: ▯▯▯▯▯▯▯▯
+  label: 31 Jul 2026
+  label: Hannah L, PortSwigger
+  label: AI HTTP Analyzer
+  label: 12 Mar 2025
+  label: Alperen Ergel
+  label: AI Prompt Fuzzer
+  label: 4 Sep 2025
+  label: Mohamed Idris
+  label: AI Recon Assistant
+  label: ★★★☆☆
+  label: 15 Apr 2025
+  label: Fatih Tuzun
+  label: Select a BApp to see its details and install it.
+  toggle: Extensions in this installation
+## Extensions > APIs
+  tabs: Installed | BApp Store | APIs | Custom scan checks | Bambda library |  Extensions settings |
+  label: APIs
+  label: WebProbe extension API v1: any program speaking JSON lines on stdin/stdout can edit or drop requests and responses, report issues of its own declared types and show a tab (docs/extensions.md; example: extensions/examples/marker_reflection.py). Montoya API: Java extensions run against Burp's own Montoya classes through the sidecar JVM (initialize, logging, request/response continue-or-drop). Rust extensions implement ProxyHooks in-process.
+  link: Montoya API reference (javadoc, opens in your browser)
+  toggle: WebProbe extension API guide
+## Extensions > Custom scan checks
+  tabs: Installed | BApp Store | APIs | Custom scan checks | Bambda library |  Extensions settings |
+  label: Custom scan checks (BChecks)
+  label: BChecks are PortSwigger's definition language for custom scan checks (v2-beta). Loaded checks run in every audit: passive checks on the traffic, active checks per request, host, path and insertion point.
+  label: Search
+  field: 
+  button: 
+  button: Import
+  button: New
+  label: Enabled
+  label: Name
+  label: Type
+  label: Author
+  label: Tags
+  label: The library is empty: Import a .bcheck file or create one with New. Bambda scan checks saved in Extensions > Bambda library are listed here too.
+  label: Loaded in this project
+  label: No BChecks loaded.
+  label: File:
+  button: Load
+## Extensions > Bambda library
+  tabs: Installed | BApp Store | APIs | Custom scan checks | Bambda library |  Extensions settings |
+  label: Bambda library
+  label: Java filters, custom columns and scan checks (passive and active). Preview here; apply a saved filter or column to the HTTP history, Logger or WebSockets history table from that table's own Bambda row. A scan check can be run on history here, or enabled to run after every scan.
+  label: Scripts can access your files and network. Importing or saving never runs code. Only preview code you trust.
+  button: New
+  label: .bambda file:
+  field: 
+  button: 
+  button: Import
+  button: Open in editor
+  button: Reload library
+  label: Search:
+  label: Showing 0 of 0 saved scripts
+  label: Name
+  label: Function
+  label: Location
+  label: Date last modified
+  label: No saved scripts yet. Use New to write one, or Import a .bambda file.
+  label: Create a script, select one from the library, or import a .bambda file to begin.
+  label: Library: /root/.local/share/webprobe/bambda-library
+## Extensions >  Extensions settings
+  tabs: Installed | BApp Store | APIs | Custom scan checks | Bambda library |  Extensions settings |
+  label: Extensions settings
+  label: Java runtime for extensions: sidecar JVM against /root/.local/share/webprobe/maven/montoya-api-2026.7.jar
+  check: Automatically reload extensions on startup [x]
+  check: Hide the load dialog when an extension loads successfully [ ]
+  label: Java environment
+  label: Folder for loading library JAR files (optional)
+  field: 
+  label: Python environment
+  label: Location of Jython standalone JAR file
+  label: Folder for loading modules (optional)
+  label: Python (.py) extensions use the legacy Extender API and run in the Jython JAR you choose; WebProbe does not include or download Jython.
+# TAB Discover
+## Discover
+  label: WebProbe
+  label: Intercept, replay, fuzz and audit HTTP traffic from one window.
+  label: 
+  link: Documentation
+  label: WebProbe's own guides: customizing, headless runs, team server
+  link: Burp Suite documentation
+  label: For the tools WebProbe shares with Burp (opens the browser)
+  label: 
+  link: Keyboard shortcuts
+  label: Settings > Hotkeys
+  label: 
+  link: Command palette
+  label: Ctrl+K
+  button: Hide
+  label: Set up WebProbe
+  label: 2/4 steps done
+  label: 
+  label: Proxy listener is running
+  label: 127.0.0.1:6566
+  label: 
+  label: HTTPS interception working
+  label: visit http://webprobe through the proxy, then trust the CA
+  label: Traffic is flowing
+  label: 9 requests in history
+  label: Intercept holds messages
+  label: off (Ctrl+T toggles)
+  label: Point your browser at 127.0.0.1:6566, then open http://webprobe to download the CA certificate. Burp's own page is http://burpsuite; both are answered locally by the proxy.
+  button: Send sample traffic
+  button: Copy CA certificate
+  label: Folder
+  field: 
+  button: Export CA certificate
+  link: Install the CA (docs)
+  link: Proxy listener (docs)
+# SETTINGS
+## Settings (navigation)
+  page: Tools > Proxy
+  page: Tools > Intruder
+  page: Tools > Repeater
+  page: Tools > Sequencer
+  page: Tools > Comparer
+  page: Project > Scope
+  page: Project > Collaborator
+  page: Project > Tasks
+  page: Project > Logging
+  page: Sessions > Sessions
+  page: Network > Connections
+  page: User interface > Appearance
+  page: User interface > Hotkeys
+  page: Suite > Project file
+  page: Extensions > Extensions
+  page: Configuration library > Configuration library
+## Settings > Tools > Proxy
+  label: Project setting
+  button: Restore defaults
+  label: Connection and listeners
+  label: Listen on
+  field: 
+  label: (127.0.0.1, default 8080)
+  button: Restart listener
+  label: Proxy listeners
+  label: Running
+  label: Interface
+  label: Invisible
+  label: Redirect
+  label: Certificate
+  label: TLS protocols
+  label: HTTP/2
+  label: 
+  label: 127.0.0.1:6566
+  label: HTTP
+  label: Per-host
+  label: Default
+  check: Support HTTP/2: HTTPS clients may negotiate h2 with this listener [x]
+  label: Bind to
+  label: port
+  button: Add
+  button: Edit (disabled)
+  button: Remove (disabled)
+  label: Redirect the selected listener to
+  button: Set redirect (disabled)
+  button: Clear redirect (disabled)
+  label: CA certificate
+  label: Each installation has its own CA certificate, used to sign the per-host certificates of intercepted TLS connections.
+  label: Folder
+  button: Export certificate (PEM)
+  button: Export certificate (DER)
+  button: Regenerate CA certificate
+  button: 
+  label: Private key
+  button: Import certificate and key (disabled)
+  label: Regenerating or importing takes effect when WebProbe is restarted; browsers must then trust the new certificate.
+  label: Request interception rules
+  label: Use these settings to control which requests are stalled for viewing and editing in the Intercept tab.
+  label: Enabled
+  label: Operator
+  label: Match type
+  label: Relationship
+  label: Condition
+  radio:  [ ]
+  check:  [x]
+  combo: 
+  check:  [ ]
+  button: Up (disabled)
+  button: Down (disabled)
+  label: Response interception rules
+  check: Intercept responses based on the following rules [ ]
+  check:  [x] (disabled)
+  label: Content type header matches (disabled)
+  field:  (disabled)
+  check:  [ ] (disabled)
+  label: Or (disabled)
+  label: Request was modified (disabled)
+  label: Request was intercepted (disabled)
+  label: And (disabled)
+  label: Status code does not match (disabled)
+  label: URL is in target scope (disabled)
+  button: Restore defaults (disabled)
+  label: Response modification rules
+  label: Automatically modify HTML responses on their way to the browser.
+  check: Unhide hidden form fields [ ]
+  check: Prominently highlight unhidden fields [ ] (disabled)
+  check: Enable disabled form fields [ ]
+  check: Remove input field length limits [ ]
+  check: Remove JavaScript form validation [ ]
+  check: Remove all JavaScript [ ]
+  check: Remove <object> tags [ ]
+  check: Convert HTTPS links to HTTP [ ]
+  check: Remove secure flag from cookies [ ]
+  label: Redirections
+  label: The types of redirection the tools understand when they follow redirections.
+  check: 3xx status code with Location header [x]
+  check: Refresh header [x]
+  check: Meta refresh tag [x]
+  check: JavaScript-driven [ ]
+  check: Any status code with Location header [ ]
+  label: Miscellaneous
+  check: Strip Proxy-* headers in incoming requests [x]
+  check: Remove unsupported encodings from Accept-Encoding headers in incoming requests [x]
+  check: Suppress WebProbe error messages in browser [ ]
+  check: Set "Connection: close" on responses [ ]
+  check: Don't send items to Proxy history or live tasks [ ]
+  check: Don't send items to Proxy history or live tasks, if out of scope [ ]
+  check: Add scanner and crawler requests to HTTP history [x]
+  check: Use HTTP/1.0 in requests to server [ ]
+  check: Use HTTP/1.0 in responses to client [ ]
+  check: Unpack gzip / deflate in requests [ ]
+  check: Intercept requests based on the request interception rules [x]
+  check: Automatically update Content-Length header when the request is edited [x]
+  check: Automatically fix missing or superfluous new lines at end of request [ ]
+  check: Automatically update Content-Length header when the response is edited [x]
+  check: Unpack gzip / deflate in responses [x]
+  check: Disable web interface at http://webprobe [ ]
+  check: Use HTTP/1 keep-alive [x]
+  label: TLS pass through
+  label: TLS connections to these hosts are tunnelled without interception (one per line; *.example.com matches subdomains).
+  label: WebSockets
+  check: Intercept client-to-server messages [x]
+  check: Intercept server-to-client messages [x]
+  check: Only intercept in-scope messages [ ]
+  check: Strip Sec-WebSocket-Extensions headers in incoming requests [x]
+  label: WebSocket match and replace rules are on the Match and replace tab.
+  link: Open it
+  check: Enable HTTP/2 [x]
+  label: HTTP/3
+  check: Use HTTP/3 for servers that advertise it (Alt-Svc) [ ]
+  label: HTTP/1
+  check: Use keep-alive for HTTP/1 if the server supports it [ ]
+  label: Streaming responses
+  label: Use these settings to specify which URLs return "streaming" responses, which do not terminate. The Proxy passes these responses straight through to the client as data is received (response interception, match and replace and extension response handlers do not apply). Repeater updates the response as data arrives. Other tools ignore streaming responses and close the connection.
+  label: Streaming URL prefixes (one per line):
+  check: Treat responses with the text/event-stream MIME type as streaming [x]
+  check: Store streaming responses (may result in large temp files) [x]
+  check: Strip chunked encoding metadata in streaming responses [x]
+  label: connect timeout
+  label: 120 s (ProjectDefaults.json)
+  label: read timeout
+  label: open-ended response timeout
+  label: 10 s (ProjectDefaults.json)
+  label: history cap
+  label: none; all session entries retained
+  label: HTTPS
+  label: decrypted with per-host certificates signed by the local CA
+  label: For HTTPS without browser warnings, export and trust this CA in your browser or test profile. Its private key stays in memory and is never written to disk.
+  label: Upstream routing
+  toggle: direct [x]
+  toggle: HTTP proxy
+  toggle: SOCKS5
+  label: host
+  label: username
+  label: password
+  label: HTTP routing uses absolute-form requests and CONNECT for TLS; SOCKS5 supports username/password authentication.
+  label: Upstream proxy servers (per destination)
+  label: On
+  label: Destination host
+  label: Type
+  label: Proxy host
+  label: Port
+  label: Username
+  label: Password
+  button: Add rule
+  label: New rules are enabled with an empty pattern, like the original.
+## Settings > Tools > Intruder
+  label: Project setting
+  button: Restore defaults
+  label: Connection and listeners
+  label: Listen on
+  field: 
+  label: (127.0.0.1, default 8080)
+  button: Restart listener
+  label: Proxy listeners
+  label: Running
+  label: Interface
+  label: Invisible
+  label: Redirect
+  label: Certificate
+  label: TLS protocols
+  label: HTTP/2
+  label: 
+  label: 127.0.0.1:6566
+  label: HTTP
+  label: Per-host
+  label: Default
+  check: Support HTTP/2: HTTPS clients may negotiate h2 with this listener [x]
+  label: Bind to
+  label: port
+  button: Add
+  button: Edit (disabled)
+  button: Remove (disabled)
+  label: Redirect the selected listener to
+  button: Set redirect (disabled)
+  button: Clear redirect (disabled)
+  label: CA certificate
+  label: Each installation has its own CA certificate, used to sign the per-host certificates of intercepted TLS connections.
+  label: Folder
+  button: Export certificate (PEM)
+  button: Export certificate (DER)
+  button: Regenerate CA certificate
+  button: 
+  label: Private key
+  button: Import certificate and key (disabled)
+  label: Regenerating or importing takes effect when WebProbe is restarted; browsers must then trust the new certificate.
+  label: Request interception rules
+  label: Use these settings to control which requests are stalled for viewing and editing in the Intercept tab.
+  label: Enabled
+  label: Operator
+  label: Match type
+  label: Relationship
+  label: Condition
+  radio:  [ ]
+  check:  [x]
+  combo: 
+  check:  [ ]
+  button: Up (disabled)
+  button: Down (disabled)
+  label: Response interception rules
+  check: Intercept responses based on the following rules [ ]
+  check:  [x] (disabled)
+  label: Content type header matches (disabled)
+  field:  (disabled)
+  check:  [ ] (disabled)
+  label: Or (disabled)
+  label: Request was modified (disabled)
+  label: Request was intercepted (disabled)
+  label: And (disabled)
+  label: Status code does not match (disabled)
+  label: URL is in target scope (disabled)
+  button: Restore defaults (disabled)
+  label: Response modification rules
+  label: Automatically modify HTML responses on their way to the browser.
+  check: Unhide hidden form fields [ ]
+  check: Prominently highlight unhidden fields [ ] (disabled)
+  check: Enable disabled form fields [ ]
+  check: Remove input field length limits [ ]
+  check: Remove JavaScript form validation [ ]
+  check: Remove all JavaScript [ ]
+  check: Remove <object> tags [ ]
+  check: Convert HTTPS links to HTTP [ ]
+  check: Remove secure flag from cookies [ ]
+  label: Redirections
+  label: The types of redirection the tools understand when they follow redirections.
+  check: 3xx status code with Location header [x]
+  check: Refresh header [x]
+  check: Meta refresh tag [x]
+  check: JavaScript-driven [ ]
+  check: Any status code with Location header [ ]
+  label: Miscellaneous
+  check: Strip Proxy-* headers in incoming requests [x]
+  check: Remove unsupported encodings from Accept-Encoding headers in incoming requests [x]
+  check: Suppress WebProbe error messages in browser [ ]
+  check: Set "Connection: close" on responses [ ]
+  check: Don't send items to Proxy history or live tasks [ ]
+  check: Don't send items to Proxy history or live tasks, if out of scope [ ]
+  check: Add scanner and crawler requests to HTTP history [x]
+  check: Use HTTP/1.0 in requests to server [ ]
+  check: Use HTTP/1.0 in responses to client [ ]
+  check: Unpack gzip / deflate in requests [ ]
+  check: Intercept requests based on the request interception rules [x]
+  check: Automatically update Content-Length header when the request is edited [x]
+  check: Automatically fix missing or superfluous new lines at end of request [ ]
+  check: Automatically update Content-Length header when the response is edited [x]
+  check: Unpack gzip / deflate in responses [x]
+  check: Disable web interface at http://webprobe [ ]
+  check: Use HTTP/1 keep-alive [x]
+  label: TLS pass through
+  label: TLS connections to these hosts are tunnelled without interception (one per line; *.example.com matches subdomains).
+  label: WebSockets
+  check: Intercept client-to-server messages [x]
+  check: Intercept server-to-client messages [x]
+  check: Only intercept in-scope messages [ ]
+  check: Strip Sec-WebSocket-Extensions headers in incoming requests [x]
+  label: WebSocket match and replace rules are on the Match and replace tab.
+  link: Open it
+  check: Enable HTTP/2 [x]
+  label: HTTP/3
+  check: Use HTTP/3 for servers that advertise it (Alt-Svc) [ ]
+  label: HTTP/1
+  check: Use keep-alive for HTTP/1 if the server supports it [ ]
+  label: Streaming responses
+  label: Use these settings to specify which URLs return "streaming" responses, which do not terminate. The Proxy passes these responses straight through to the client as data is received (response interception, match and replace and extension response handlers do not apply). Repeater updates the response as data arrives. Other tools ignore streaming responses and close the connection.
+  label: Streaming URL prefixes (one per line):
+  check: Treat responses with the text/event-stream MIME type as streaming [x]
+  check: Store streaming responses (may result in large temp files) [x]
+  check: Strip chunked encoding metadata in streaming responses [x]
+  label: connect timeout
+  label: 120 s (ProjectDefaults.json)
+  label: read timeout
+  label: open-ended response timeout
+  label: 10 s (ProjectDefaults.json)
+  label: history cap
+  label: none; all session entries retained
+  label: HTTPS
+  label: decrypted with per-host certificates signed by the local CA
+  label: For HTTPS without browser warnings, export and trust this CA in your browser or test profile. Its private key stays in memory and is never written to disk.
+  label: Upstream routing
+  toggle: direct [x]
+  toggle: HTTP proxy
+  toggle: SOCKS5
+  label: host
+  label: username
+  label: password
+  label: HTTP routing uses absolute-form requests and CONNECT for TLS; SOCKS5 supports username/password authentication.
+  label: Upstream proxy servers (per destination)
+  label: On
+  label: Destination host
+  label: Type
+  label: Proxy host
+  label: Port
+  label: Username
+  label: Password
+  button: Add rule
+  label: New rules are enabled with an empty pattern, like the original.
+## Settings > Tools > Repeater
+  label: Project setting
+  button: Restore defaults
+  label: Connection and listeners
+  label: Listen on
+  field: 
+  label: (127.0.0.1, default 8080)
+  button: Restart listener
+  label: Proxy listeners
+  label: Running
+  label: Interface
+  label: Invisible
+  label: Redirect
+  label: Certificate
+  label: TLS protocols
+  label: HTTP/2
+  label: 
+  label: 127.0.0.1:6566
+  label: HTTP
+  label: Per-host
+  label: Default
+  check: Support HTTP/2: HTTPS clients may negotiate h2 with this listener [x]
+  label: Bind to
+  label: port
+  button: Add
+  button: Edit (disabled)
+  button: Remove (disabled)
+  label: Redirect the selected listener to
+  button: Set redirect (disabled)
+  button: Clear redirect (disabled)
+  label: CA certificate
+  label: Each installation has its own CA certificate, used to sign the per-host certificates of intercepted TLS connections.
+  label: Folder
+  button: Export certificate (PEM)
+  button: Export certificate (DER)
+  button: Regenerate CA certificate
+  button: 
+  label: Private key
+  button: Import certificate and key (disabled)
+  label: Regenerating or importing takes effect when WebProbe is restarted; browsers must then trust the new certificate.
+  label: Request interception rules
+  label: Use these settings to control which requests are stalled for viewing and editing in the Intercept tab.
+  label: Enabled
+  label: Operator
+  label: Match type
+  label: Relationship
+  label: Condition
+  radio:  [ ]
+  check:  [x]
+  combo: 
+  check:  [ ]
+  button: Up (disabled)
+  button: Down (disabled)
+  label: Response interception rules
+  check: Intercept responses based on the following rules [ ]
+  check:  [x] (disabled)
+  label: Content type header matches (disabled)
+  field:  (disabled)
+  check:  [ ] (disabled)
+  label: Or (disabled)
+  label: Request was modified (disabled)
+  label: Request was intercepted (disabled)
+  label: And (disabled)
+  label: Status code does not match (disabled)
+  label: URL is in target scope (disabled)
+  button: Restore defaults (disabled)
+  label: Response modification rules
+  label: Automatically modify HTML responses on their way to the browser.
+  check: Unhide hidden form fields [ ]
+  check: Prominently highlight unhidden fields [ ] (disabled)
+  check: Enable disabled form fields [ ]
+  check: Remove input field length limits [ ]
+  check: Remove JavaScript form validation [ ]
+  check: Remove all JavaScript [ ]
+  check: Remove <object> tags [ ]
+  check: Convert HTTPS links to HTTP [ ]
+  check: Remove secure flag from cookies [ ]
+  label: Redirections
+  label: The types of redirection the tools understand when they follow redirections.
+  check: 3xx status code with Location header [x]
+  check: Refresh header [x]
+  check: Meta refresh tag [x]
+  check: JavaScript-driven [ ]
+  check: Any status code with Location header [ ]
+  label: Miscellaneous
+  check: Strip Proxy-* headers in incoming requests [x]
+  check: Remove unsupported encodings from Accept-Encoding headers in incoming requests [x]
+  check: Suppress WebProbe error messages in browser [ ]
+  check: Set "Connection: close" on responses [ ]
+  check: Don't send items to Proxy history or live tasks [ ]
+  check: Don't send items to Proxy history or live tasks, if out of scope [ ]
+  check: Add scanner and crawler requests to HTTP history [x]
+  check: Use HTTP/1.0 in requests to server [ ]
+  check: Use HTTP/1.0 in responses to client [ ]
+  check: Unpack gzip / deflate in requests [ ]
+  check: Intercept requests based on the request interception rules [x]
+  check: Automatically update Content-Length header when the request is edited [x]
+  check: Automatically fix missing or superfluous new lines at end of request [ ]
+  check: Automatically update Content-Length header when the response is edited [x]
+  check: Unpack gzip / deflate in responses [x]
+  check: Disable web interface at http://webprobe [ ]
+  check: Use HTTP/1 keep-alive [x]
+  label: TLS pass through
+  label: TLS connections to these hosts are tunnelled without interception (one per line; *.example.com matches subdomains).
+  label: WebSockets
+  check: Intercept client-to-server messages [x]
+  check: Intercept server-to-client messages [x]
+  check: Only intercept in-scope messages [ ]
+  check: Strip Sec-WebSocket-Extensions headers in incoming requests [x]
+  label: WebSocket match and replace rules are on the Match and replace tab.
+  link: Open it
+  check: Enable HTTP/2 [x]
+  label: HTTP/3
+  check: Use HTTP/3 for servers that advertise it (Alt-Svc) [ ]
+  label: HTTP/1
+  check: Use keep-alive for HTTP/1 if the server supports it [ ]
+  label: Streaming responses
+  label: Use these settings to specify which URLs return "streaming" responses, which do not terminate. The Proxy passes these responses straight through to the client as data is received (response interception, match and replace and extension response handlers do not apply). Repeater updates the response as data arrives. Other tools ignore streaming responses and close the connection.
+  label: Streaming URL prefixes (one per line):
+  check: Treat responses with the text/event-stream MIME type as streaming [x]
+  check: Store streaming responses (may result in large temp files) [x]
+  check: Strip chunked encoding metadata in streaming responses [x]
+  label: connect timeout
+  label: 120 s (ProjectDefaults.json)
+  label: read timeout
+  label: open-ended response timeout
+  label: 10 s (ProjectDefaults.json)
+  label: history cap
+  label: none; all session entries retained
+  label: HTTPS
+  label: decrypted with per-host certificates signed by the local CA
+  label: For HTTPS without browser warnings, export and trust this CA in your browser or test profile. Its private key stays in memory and is never written to disk.
+  label: Upstream routing
+  toggle: direct [x]
+  toggle: HTTP proxy
+  toggle: SOCKS5
+  label: host
+  label: username
+  label: password
+  label: HTTP routing uses absolute-form requests and CONNECT for TLS; SOCKS5 supports username/password authentication.
+  label: Upstream proxy servers (per destination)
+  label: On
+  label: Destination host
+  label: Type
+  label: Proxy host
+  label: Port
+  label: Username
+  label: Password
+  button: Add rule
+  label: New rules are enabled with an empty pattern, like the original.
+## Settings > Tools > Sequencer
+  label: Project setting
+  label: Sequencer
+  label: Token handling for live capture and manual load.
+  check: Ignore tokens whose length deviates by more than 5 characters [x]
+## Settings > Tools > Comparer
+  label: User setting
+  label: Comparer
+  label: Comparer has no settings: choose Words, Bytes or Characters when you compare two items.
+## Settings > Project > Scope
+  label: Project setting
+  button: Restore defaults
+  label: Target scope
+  check: Use advanced scope control [ ]
+  button: + scope rule
+  label: With no include rule nothing is in scope, as in Burp. A matching exclude rule always wins.
+  label: Out-of-scope request handling
+  check: Drop all out-of-scope requests [ ]
+  radio: Use suite scope [defined above] [x] (disabled)
+  radio: Use custom scope [ ] (disabled)
+  label: Sockets that an extension opens itself are not covered.
+## Settings > Project > Collaborator
+  label: Project setting
+  button: Restore defaults
+  label: Target scope
+  check: Use advanced scope control [ ]
+  button: + scope rule
+  label: With no include rule nothing is in scope, as in Burp. A matching exclude rule always wins.
+  label: Out-of-scope request handling
+  check: Drop all out-of-scope requests [ ]
+  radio: Use suite scope [defined above] [x] (disabled)
+  radio: Use custom scope [ ] (disabled)
+  label: Sockets that an extension opens itself are not covered.
+## Settings > Project > Tasks
+  label: Project setting
+  button: Restore defaults
+  label: Target scope
+  check: Use advanced scope control [ ]
+  button: + scope rule
+  label: With no include rule nothing is in scope, as in Burp. A matching exclude rule always wins.
+  label: Out-of-scope request handling
+  check: Drop all out-of-scope requests [ ]
+  radio: Use suite scope [defined above] [x] (disabled)
+  radio: Use custom scope [ ] (disabled)
+  label: Sockets that an extension opens itself are not covered.
+## Settings > Project > Logging
+  label: Project setting
+  button: Restore defaults
+  label: Target scope
+  check: Use advanced scope control [ ]
+  button: + scope rule
+  label: With no include rule nothing is in scope, as in Burp. A matching exclude rule always wins.
+  label: Out-of-scope request handling
+  check: Drop all out-of-scope requests [ ]
+  radio: Use suite scope [defined above] [x] (disabled)
+  radio: Use custom scope [ ] (disabled)
+  label: Sockets that an extension opens itself are not covered.
+## Settings > Sessions > Sessions
+  label: Project setting
+  button: Restore defaults
+  label: Target scope
+  check: Use advanced scope control [ ]
+  button: + scope rule
+  label: With no include rule nothing is in scope, as in Burp. A matching exclude rule always wins.
+  label: Out-of-scope request handling
+  check: Drop all out-of-scope requests [ ]
+  radio: Use suite scope [defined above] [x] (disabled)
+  radio: Use custom scope [ ] (disabled)
+  label: Sockets that an extension opens itself are not covered.
+## Settings > Network > Connections
+  label: Project setting
+  button: Restore defaults
+  label: Target scope
+  check: Use advanced scope control [ ]
+  button: + scope rule
+  label: With no include rule nothing is in scope, as in Burp. A matching exclude rule always wins.
+  label: Out-of-scope request handling
+  check: Drop all out-of-scope requests [ ]
+  radio: Use suite scope [defined above] [x] (disabled)
+  radio: Use custom scope [ ] (disabled)
+  label: Sockets that an extension opens itself are not covered.
+## Settings > User interface > Appearance
+  label: User setting
+  button: Restore defaults
+  label: Appearance
+  toggle: dark
+  toggle: light [x]
+  toggle: high contrast
+  toggle: compact [x]
+  toggle: comfortable
+  label: Font size
+  spinner: ×
+  label: Colours
+  check: Accent [ ]
+  check: Background [ ]
+  check: Text [ ]
+  check: Borders [ ]
+  check: Selection [ ]
+  check: Table headers [ ]
+  check: Links [ ]
+  check: Selected text [ ]
+  check: Row under the pointer [ ]
+  check: Alternate rows [ ]
+  check: Editor and field background [ ]
+  check: Shade alternate table rows [x]
+  label: Issue severity colours
+  check: High [ ]
+  check: Medium [ ]
+  check: Low [ ]
+  check: Information [ ]
+  label: Message syntax colours
+  check: Request and status line [ ]
+  check: Header names [ ]
+  check: Header values [ ]
+  check: Parameter names [ ]
+  check: Parameter values [ ]
+  check: Quoted strings [ ]
+  label: More colours
+  check: Hints and captions [ ]
+  check: Secondary labels [ ]
+  check: Menu bar and status bar [ ]
+  check: Success [ ]
+  check: Warnings [ ]
+  check: Errors [ ]
+  check: Windows and menus [ ]
+  check: Buttons and controls [ ]
+  check: Control under the pointer [ ]
+  check: Text cursor [ ]
+  check: Line numbers [ ]
+  check: Line number rule [ ]
+  check: Search matches [ ]
+  check: Tab under the pointer [ ]
+  label: Shape and motion
+  check: Square corners [ ]
+  label: Corner radius
+  slider: 
+  spinner: 
+  label: Border width
+  label: Spacing
+  check: Scroll bar width [ ]
+  check: Scroll bars float over the content [ ]
+  check: Shadows under windows and menus [x]
+  check: Animations [x]
+  label: Tooltip delay
+  check: Blinking text cursor [x]
+  label: Text cursor width
+  label: Controls
+  check: Hand pointer over buttons and links [ ]
+  check: Frames around buttons [x]
+  check: Fill sliders up to the handle [ ]
+  check: Smooth scrolling [x]
+  label: Check box size
+  label: Indent of nested items
+  label: Hover growth
+  label: Panel edge grab width
+  label: Text sizes
+  label: Headings
+  label: Small text
+  label: Buttons
+  label: Message editor
+  label: 13.0 px
+  label: New message editors
+  label: Open in
+  combo: 
+  check: Wrap long lines [x]
+  check: Show non-printing characters [ ]
+  check: Case-sensitive search [ ]
+  label: Tool tabs
+  label: Open on
+  label: Shown in the tab row (a hidden tab stays in the command palette, Ctrl+K):
+  check: Dashboard [x]
+  check: Target [x]
+  check: Proxy [x]
+  check: Intruder [x]
+  check: Repeater [x]
+  check: Collaborator [x]
+  check: Sequencer [x]
+  check: Decoder [x]
+  check: Comparer [x]
+  check: Logger [x]
+  check: Organizer [x]
+  check: Extensions [x]
+  check: Discover [x]
+  label: Selected tab underline
+  check: Selected tab label in the accent colour [ ]
+  label: Tab names (blank keeps the default):
+  label: Dashboard
+  field: 
+  label: Target
+  label: Proxy
+  label: Intruder
+  label: Repeater
+  label: Collaborator
+  label: Sequencer
+  label: Decoder
+  label: Comparer
+  label: Logger
+  label: Organizer
+  label: Extensions
+  label: Discover
+  label: Tool tab row
+  label: Tab text size
+  label: Tab padding
+  label: Tab row height
+  check: Shade the tab under the pointer [x]
+  check: Selected tab marked along the top [ ]
+  check: Tab names in capitals [ ]
+  label: Tool bar
+  check: WebProbe AI [x]
+  check: Settings [x]
+  check: Search [x]
+  check: Command palette [x]
+  check: Browser [x]
+  label: Status bar
+  check: Hide the status bar [ ]
+  check: Status bar under the tool tabs [ ]
+  check: Clock (UTC) [ ]
+  label: Status bar height
+  check: Event log [x]
+  check: All issues [x]
+  check: Scan [x]
+  check: Memory [x]
+  label: Window
+  label: Title
+  label: {project} is replaced by the project's name.
+  label: Margin around the tools
+  check: Target site map Inspector open at start [x]
+  label: Notifications
+  check: Show notifications (errors always show) [x]
+  label: Corner
+  label: Shown for
+  label: At most
+  label: Tables
+  label: Cell text size
+  label: Header text size
+  check: Shade the row under the pointer [x]
+  check: Lines between header cells [x]
+  label: Times
+  label: Theme file
+  button: 
+  button: Export theme
+  button: Import theme
+  button: Reset all customizations (disabled)
+## Settings > User interface > Hotkeys
+  label: User setting
+  label: Hotkeys
+  label: User settings, like Burp: every hotkey includes Ctrl. Click a hotkey, press the new combination, then Apply. Escape cancels.
+  label: Send
+  label: Send to Repeater
+  button: Ctrl+R
+  button: Clear
+  label: Send to Intruder
+  button: Ctrl+I
+  label: Send to Organizer
+  button: Ctrl+O
+  label: Burp AI
+  label: Explain selected text
+  button: Ctrl+E
+  label: Intercept
+  label: Forward intercepted message
+  button: Ctrl+F
+  label: Toggle interception on/off
+  button: Ctrl+T
+  label: Repeater
+  label: Send Repeater request
+  button: Ctrl+Space
+  label: Switch tab
+  label: Go to Dashboard
+  button: Ctrl+Shift+D
+  label: Go to Target
+  button: Ctrl+Shift+T
+  label: Go to Proxy
+  button: Ctrl+Shift+P
+  label: Go to Intruder
+  button: Ctrl+Shift+I
+  label: Go to Repeater
+  button: Ctrl+Shift+R
+  label: Go to Logger
+  button: Ctrl+Shift+L
+  label: Go to Organizer
+  button: Ctrl+Shift+O
+  label: Tabs
+  label: Go to previous tab
+  button: Ctrl+Minus
+  label: Go to next tab
+  button: Ctrl+Equals
+  label: Open
+  label: Open command palette
+  button: Ctrl+K
+  label: Edit
+  label: Cut
+  button: Ctrl+X
+  label: Copy
+  button: Ctrl+C
+  label: Copy prettified
+  button: Ctrl+Alt+C
+  label: Paste
+  button: Ctrl+V
+  label: Undo
+  button: Ctrl+Z
+  label: Redo
+  button: Ctrl+Y
+  label: Select all
+  button: Ctrl+A
+  label: Search text
+  label: Search in editor
+  button: Ctrl+S
+  label: Previous search result in editor
+  button: Ctrl+Comma
+  label: Next search result in editor
+  button: Ctrl+Period
+  label: Decode
+  label: URL-decode
+  button: Ctrl+Shift+U
+  label: Encode
+  label: URL-encode key characters
+  button: Ctrl+U
+  label: HTML-decode
+  button: Ctrl+Shift+H
+  label: HTML-encode key characters
+  button: Ctrl+H
+  label: Base64-decode
+  button: Ctrl+Shift+B
+  label: Base64-encode
+  button: Ctrl+B
+  label: Backspace word
+  button: Ctrl+Backspace
+  label: Delete word
+  button: Ctrl+Delete
+  label: Delete line
+  button: Ctrl+D
+  label: Navigate text
+  label: Go to previous word
+  button: Ctrl+Left
+  label: Go to previous word (with text selection)
+  button: Ctrl+Shift+Left
+  label: Go to next word
+  button: Ctrl+Right
+  label: Go to next word (with text selection)
+  button: Ctrl+Shift+Right
+  label: Go to previous paragraph
+  button: Ctrl+Up
+  label: Go to previous paragraph (with text selection)
+  button: Ctrl+Shift+Up
+  label: Go to next paragraph
+  button: Ctrl+Down
+  label: Go to next paragraph (with text selection)
+  button: Ctrl+Shift+Down
+  label: Go to start of document
+  button: Ctrl+Home
+  label: Go to start of document (with text selection)
+  button: Ctrl+Shift+Home
+  label: Go to end of document
+  button: Ctrl+End
+  label: Go to end of document (with text selection)
+  button: Ctrl+Shift+End
+  label: Send to Burp AI
+  button: Ctrl+G
+  button: Ctrl+Shift+G
+  label: Hotkeys are user settings: they apply to every project on this machine.
+## Settings > Suite > Project file
+  label: User setting
+  label: Project file
+  label: The project is saved automatically every minute and on exit. Save it elsewhere or restore a saved file here.
+  field: 
+  button: 
+  button: Save project
+  button: Restore project
+  label: Imported listener/API connection settings require restarting WebProbe to replace an existing server.
+  label: Options JSON
+  button: Save project options
+  button: Load project options (disabled)
+  button: Save user options
+  button: Load user options (disabled)
+## Settings > Extensions > Extensions
+  tabs: Installed | BApp Store | APIs | Custom scan checks | Bambda library |  Extensions settings | Details | Output | Errors |
+  label: User setting
+  label: Total estimated system impact:
+  label: None
+  label: WebProbe extensions
+  label: Extensions let you customize WebProbe's behavior using your own or third-party code: WebProbe extensions (any program speaking the JSON-lines API, docs/extensions.md) and Montoya .jar extensions through the sidecar JVM.
+  label: Search:
+  field: 
+  button: Add
+  button: Remove
+  button: Up
+  button: Down
+  label: No extensions installed. Add one with the Add button.
+  label: Select an extension to see its details, output and errors.
+## Settings > Configuration library > Configuration library
+  label: User setting
+  label: Configuration library
+  label: Scan configurations: WebProbe's built-in ones, your own (kept with WebProbe) and the project's (kept in the project file). Built-in entries are read-only; duplicate one to change it. Settings WebProbe has no engine for are kept and listed as not applied.
+  button: New
+  button: Edit (disabled)
+  button: Duplicate (disabled)
+  button: Delete (disabled)
+  button: Reload
+  label: File
+  field: 
+  button: 
+  button: Import (disabled)
+  button: Export (disabled)
+  label: Name
+  label: Functions
+  label: Source
+  label: Not applied
+  toggle: Audit checks - all except JavaScript analysis
+  label: Auditing
+  label: Built-in
+  toggle: Audit checks - light active
+  toggle: Audit checks - medium active
+  toggle: Audit checks - passive
+  toggle: Audit coverage - fast
+  toggle: Audit coverage - maximum
+  toggle: Audit coverage - thorough
+  toggle: Crawl limit - 10 minutes
+  label: Crawling
+  toggle: Crawl limit - 30 minutes
+  toggle: Crawl limit - 60 minutes
+  toggle: Crawl strategy - faster
+  toggle: Crawl strategy - fastest
+  toggle: Crawl strategy - more complete
+  toggle: Crawl strategy - most complete
+  toggle: Lightweight crawl and audit
+  label: Crawling, Auditing
+  toggle: Minimize false negatives
+  toggle: Minimize false positives
+  toggle: Never stop audit due to application errors
+  toggle: Never stop crawl due to application errors
+inv.done = ok
