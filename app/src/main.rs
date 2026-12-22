@@ -1296,6 +1296,8 @@ fn main() {
     // for the pool instead of skipping out-of-band probes.
     shared.oob.set_supplier(true);
     net::start_proxy(shared.clone());
+    // UG-2: live active audits, those restored with a project included.
+    webprobe_core::live_active::ensure_feeder(&shared);
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder {

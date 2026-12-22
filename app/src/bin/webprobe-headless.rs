@@ -1382,6 +1382,8 @@ fn proxy(mut args: Vec<String>) {
     load_extensions_or_exit(&shared, &extensions, opened.as_ref());
     shared.listen.proxy_port.store(port, Ordering::SeqCst);
     net::start_proxy(shared.clone());
+    // UG-2: a project's live active audits run in this long-lived mode.
+    webprobe_core::live_active::ensure_feeder(&shared);
     let started = Instant::now();
     while !shared.listen.running.load(Ordering::SeqCst) {
         if started.elapsed() > Duration::from_secs(5) {
@@ -1457,6 +1459,9 @@ fn proxy(mut args: Vec<String>) {
     // before the issues are listed and saved.
     if !net::live_audit(&shared).wait_idle(Duration::from_secs(10)) {
         eprintln!("some passive audits were still running after 10 s; their issues are not listed");
+    }
+    if !webprobe_core::live_active::wait_idle(&shared, Duration::from_secs(60)) {
+        eprintln!("some items of live active audits were not audited before the run ended");
     }
     let issues = shared.issues.lock().clone();
     for i in &issues {
