@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use webprobe_support::hist::{HistEntry, HistSource};
+use webprobe_support::issues::ScanIssue;
 
 use super::{
     BurpMark, BurpService, BurpTools, HEADER_LEN, MAGIC, MAX_FORWARDS, ProjectBurpOrigin, entry_of,
@@ -25,9 +26,11 @@ use crate::burp_origin::digest;
 use crate::project::ProjectRepeater;
 
 mod annotate;
+mod issue;
 mod repeater;
 mod site;
 
+pub(super) use issue::issue_key;
 pub(super) use repeater::tab_key;
 
 /// Schema versions whose layout Burp has been seen to accept. A version is
@@ -92,12 +95,13 @@ pub struct Content<'a> {
     /// The crawled site map. History makes its own entries.
     pub crawl: &'a [HistEntry],
     pub repeaters: &'a [ProjectRepeater],
+    pub issues: &'a [ScanIssue],
 }
 
 impl Content<'_> {
     /// Whether there is anything the origin record keeps by digest.
     fn has_tools(&self) -> bool {
-        !self.repeaters.is_empty()
+        !(self.repeaters.is_empty() && self.issues.is_empty())
     }
 }
 
@@ -141,6 +145,7 @@ pub struct ExportReport {
     pub repeater_tabs: u64,
     /// Exchanges added to the site map.
     pub site_map: u64,
+    pub issues: u64,
     pub left_out: Vec<(String, u64)>,
     pub notes: Vec<String>,
     /// The origin to keep from now on: it remembers what the written file
@@ -178,6 +183,7 @@ impl ExportReport {
             (self.annotated, "changed note(s) or highlight(s)"),
             (self.repeater_tabs, "Repeater tab(s)"),
             (self.site_map, "site map entry(ies)"),
+            (self.issues, "issue(s)"),
         ]
         .iter()
         .filter(|(n, _)| *n > 0)
@@ -244,6 +250,10 @@ fn new_items<'e, T>(items: &'e [T], held: &[u64], key: impl Fn(&T) -> u64) -> Ve
         .collect()
 }
 
+fn key_of_issue(issue: &ScanIssue) -> u64 {
+    issue_key(issue.type_id, &issue.name, &issue.host, &issue.path)
+}
+
 /// How many items beside history an export would add to `base` now.
 pub fn pending_tools(
     content: &Content<'_>,
@@ -261,6 +271,7 @@ pub fn pending_tools(
         None => &none,
     };
     new_items(content.repeaters, &tools.repeater, tab_key).len()
+        + new_items(content.issues, &tools.issues, key_of_issue).len()
 }
 
 /// What `base` holds of this project: the imported file's record, or that of
@@ -461,7 +472,12 @@ pub fn export_content(
     if let Some(held) = held {
         target.annotate(content.history, held, &context, &mut report)?;
     }
-    let mut site = if written.is_empty() && content.crawl.is_empty() {
+    // A record without these was made by a build that did not keep them.
+    let mut tools = held.map_or_else(|| Some(BurpTools::default()), |held| held.tools.clone());
+    let issues = tools.as_ref().map_or_else(Vec::new, |tools| {
+        new_items(content.issues, &tools.issues, key_of_issue)
+    });
+    let mut site = if written.is_empty() && content.crawl.is_empty() && issues.is_empty() {
         None
     } else {
         target.site(&context, &mut report)?
@@ -471,14 +487,25 @@ pub fn export_content(
         let new = new.chain(content.crawl);
         target.site_entries(site, new, &mut context, &mut report)?;
     }
-    // A record without these was made by a build that did not keep them.
-    let mut tools = held.map_or_else(|| Some(BurpTools::default()), |held| held.tools.clone());
     match &mut tools {
         Some(tools) => {
             let tabs = new_items(content.repeaters, &tools.repeater, tab_key);
             tools
                 .repeater
                 .extend(target.repeaters(&tabs, &mut context, &mut report)?);
+            match &mut site {
+                Some(site) => {
+                    let traffic = content.history.iter().chain(content.crawl);
+                    let seen = issue::Seen::in_entries(traffic);
+                    let new = target.issues(&issues, &seen, site, &mut context, &mut report)?;
+                    tools.issues.extend(new);
+                }
+                None if !issues.is_empty() => report.leave_out_many(
+                    "issue: the base has no site map to put it in",
+                    issues.len(),
+                ),
+                None => {}
+            }
         }
         None if content.has_tools() => report.notes.push(
             "Only history is written: this project was imported by an earlier version, which did not record what else the file holds (import the file again)"
@@ -503,7 +530,7 @@ pub fn export_content(
     })?;
     report
         .notes
-        .push("Not written: issues, Organizer items and WebSocket messages".to_string());
+        .push("Not written: Organizer items and WebSocket messages".to_string());
     let path = std::fs::canonicalize(out).unwrap_or_else(|_| out.to_path_buf());
     record.path = path.display().to_string();
     for (entry, number) in written {
@@ -831,9 +858,13 @@ impl Target<'_> {
     }
 
     fn new_string(&mut self, text: &str) -> Result<Vec<u8>, BurpExportError> {
+        self.new_string_at(text).map(ptr)
+    }
+
+    fn new_string_at(&mut self, text: &str) -> Result<u64, BurpExportError> {
         let units: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
         let chars = self.new_array(units.len() / 2, &units)?;
-        Ok(ptr(self.new_record(0, &[(0, ptr(chars)), (1, int(0))])?))
+        self.new_record(0, &[(0, ptr(chars)), (1, int(0))])
     }
 
     /// A null pointer for empty text, as Burp's records have.

@@ -2092,3 +2092,137 @@ fn an_index_of_another_version_is_left_alone() {
     assert_eq!((report.items, report.site_map), (1, 0));
     assert!(report.notes.iter().any(|n| n.contains("hashes")));
 }
+
+// Issues.
+
+fn issue(name: &str, path: &str, type_id: u64) -> webprobe_support::issues::ScanIssue {
+    let request = format!("GET {path} HTTP/1.1\r\nHost: shop.test\r\n\r\n");
+    let evidence = webprobe_support::issues::ScanEvidence::new(
+        request.as_bytes(),
+        Some(&b"HTTP/1.1 200 OK\r\n\r\nproof"[..]),
+    );
+    webprobe_support::issues::ScanIssue {
+        id: 1,
+        sev: "high".into(),
+        name: name.into(),
+        host: "shop.test".into(),
+        path: path.split('?').next().unwrap().into(),
+        detail: webprobe_support::issues::untrusted_detail("<b>why</b>", "fix it"),
+        confidence: "Certain".into(),
+        ts: 1_798_000_000,
+        type_id,
+        evidence: vec![evidence],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn issues_read_back_and_are_written_once() {
+    let dir = Scratch::new("issues", &full_image());
+    let (history, origin) = imported(&dir);
+    let mut minor = issue("SQL injection", "/a/b", 0x0010_0200);
+    (minor.sev, minor.confidence) = ("low".into(), "Tentative".into());
+    let mut wrong = issue("Named by WebProbe", "/c", 0);
+    wrong.false_positive = true;
+    let mut elsewhere = issue("Named by WebProbe", "/", 0);
+    elsewhere.host = "never.seen".into();
+    let mut placed = issue("Named by WebProbe", "/", 0);
+    placed.host = "other.test".into();
+    placed.base_url = Some("http://other.test:81/x".into());
+    let issues = [
+        issue("Named by WebProbe", "/a/b?q=1", 0),
+        minor,
+        wrong,
+        elsewhere,
+        placed,
+    ];
+    let content = Content {
+        history: &history,
+        issues: &issues,
+        ..Default::default()
+    };
+    let out = dir.file("out.burp");
+    let report = export_content(&content, Some(&origin), None, &out).unwrap();
+    assert_eq!((report.items, report.issues), (0, 4), "{report:?}");
+    assert_eq!(report.left_out.len(), 1, "{report:?}");
+
+    let (_, flags) = checked_indexes(&out);
+    // High and certain wins over low and tentative, up to the host.
+    assert_eq!(flags["b"] & 0xfc, (4 << 5) | (3 << 2));
+    assert_eq!(flags["a"], (4 << 5) | (3 << 2) | 2);
+    assert_eq!(flags["https://shop.test:8443"], (4 << 5) | (3 << 2) | 2);
+    assert_eq!(flags["c"] >> 5, 7);
+
+    let burp = read(&out).unwrap();
+    assert_eq!(burp.issues.len(), 4, "{:?}", burp.report);
+    let find = |path: &str, type_index: u32| {
+        burp.issues
+            .iter()
+            .find(|i| i.path == path && i.type_index == type_index)
+            .unwrap()
+    };
+    let named = find("/a/b", 0x0800_0000);
+    assert_eq!(named.name.as_deref(), Some("Named by WebProbe"));
+    assert_eq!(named.detail.as_deref(), Some("<b>why</b>"));
+    assert_eq!(named.remediation.as_deref(), Some("fix it"));
+    assert_eq!((named.severity, named.confidence), (4, 3));
+    assert_eq!(named.service.port, 8443);
+    assert_eq!(named.evidence.len(), 1);
+    let proof = &issues[0].evidence[0];
+    assert_eq!(&named.evidence[0].request[..], &proof.request[..]);
+    assert_eq!(
+        named.evidence[0].response.as_deref(),
+        proof.response.as_deref()
+    );
+    // One of Burp's types brings its own name.
+    let known = find("/a/b", 0x0010_0200);
+    assert_eq!((known.name.as_deref(), known.severity), (None, 2));
+    assert_eq!(find("/c", 0x0800_0000).severity, -1);
+    let other = find("/", 0x0800_0000);
+    assert_eq!(other.service.host, "other.test");
+    assert_eq!((other.service.port, other.service.https), (81, false));
+
+    // The written file has them.
+    let again = dir.file("again.burp");
+    let report = export_content(&content, Some(&report.origin), Some(&out), &again).unwrap();
+    assert_eq!((report.issues, report.left_out.len()), (0, 1));
+    // So has a fresh import of it, whose issues carry the file's types.
+    let (data, _) = into_project(burp);
+    let origin = data.burp_origin.clone().unwrap();
+    let back: Vec<_> = data.issues.iter().map(ProjectIssue::to_issue).collect();
+    let content = Content {
+        issues: &back,
+        ..Default::default()
+    };
+    assert_eq!(pending_tools(&content, Some(&origin), Some(&out)), 0);
+}
+
+/// The Dashboard's list has a row for each issue, numbered from 0.
+#[test]
+fn an_issue_is_on_the_dashboard() {
+    let dir = Scratch::new("activity", &full_image());
+    let issues = ["One", "Two", "Three"].map(|name| issue(name, "/a", 0));
+    let history = [row(2, "shop.test", "/a")];
+    let content = Content {
+        history: &history,
+        issues: &issues,
+        ..Default::default()
+    };
+    let (base, out) = (dir.file("base.burp"), dir.file("out.burp"));
+    let report = export_content(&content, None, Some(&base), &out).unwrap();
+    assert_eq!((report.items, report.issues), (1, 3));
+    let image = std::fs::read(&out).unwrap();
+    let child = |record: usize, id: u8| word_in(&image, field_in(&image, record, id));
+    let list = child(child(word_in(&image, 64), 7), 3);
+    let pages = child(child(list, 2), 1) + 8;
+    for index in 0..3usize {
+        let page = word_in(&image, pages + 8 * (index / 2));
+        let activity = word_in(&image, page + 8 + 8 * (index % 2));
+        let number = field_in(&image, activity, 0);
+        assert_eq!(image[number..number + 4], int(index as i32)[..]);
+        assert_eq!(image[field_in(&image, activity, 1)], 1);
+        let issue = child(activity, 5);
+        assert_eq!(image[field_in(&image, issue, 6)], 4);
+    }
+    assert_eq!(read(&out).unwrap().issues.len(), 3);
+}
