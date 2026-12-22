@@ -224,7 +224,7 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                     let _ = ui.add(egui::Button::new(RichText::new(theme::icon::QUESTION).size(16.0)).frame(false)).on_hover_text(
                         "Sniper: one set, each position in turn. Battering ram: one set, all positions at once. Pitchfork: one set per position, in step. Cluster bomb: every combination.",
                     );
-                    let w = (ui.available_width() - 150.0).max(160.0);
+                    let w = (ui.available_width() - 300.0).max(160.0);
                     egui::ComboBox::from_id_salt("intr_attack_type")
                         .width(w)
                         .selected_text(app.intr.attack.label())
@@ -251,6 +251,7 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                             }
                         }
                     }
+                    crate::fast_send_ui::open_button(ui, &mut app.intr.x.fast);
                 });
                 ui.add_space(6.0);
                 let r = ui.cursor();
@@ -506,6 +507,55 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
 
     // Burp opens each attack in its own results window.
     crate::intruder_history::results_window(app, ui.ctx());
+    high_rate_window(app, ui.ctx());
+}
+
+/// The high-rate attack's window, with the shown tab's request and payloads.
+fn high_rate_window(app: &mut App, ctx: &egui::Context) {
+    use crate::fast_send_ui::{self as fast, Attack, Command};
+    let shared = app.shared.clone();
+    match fast::window(&mut app.intr.x.fast, &shared, ctx) {
+        None => {}
+        Some(Command::Repeater(row, target)) => {
+            let sent = webprobe_core::intruder_run::ResultRow {
+                number: row.number,
+                request: row.request.to_vec(),
+                ..Default::default()
+            };
+            crate::intruder_ui::send_row_to_repeater(app, &sent, &target);
+        }
+        Some(Command::Start) => {
+            let sources = crate::intruder_ui::effective_sources(app);
+            let kind = app.intr.attack;
+            let attack = Attack {
+                request: if app.intr.update_host {
+                    with_target_host(&app.intr.req, &app.intr.target)
+                } else {
+                    app.intr.req.clone()
+                },
+                target: app.intr.target.clone(),
+                kind,
+                encoding: app.intr.x.settings.encoding.clone(),
+                no_words: match sources.first() {
+                    Some(intruder::PayloadSource::SimpleList { items }) => items.is_empty(),
+                    first => first.is_none(),
+                },
+            };
+            let (rules, procs) = (app.intr.rules.clone(), app.intr.ext_proc.clone());
+            let session = shared.clone();
+            fast::start(
+                &mut app.intr.x.fast,
+                &shared,
+                attack,
+                move |request, template| {
+                    crate::intruder_ui::resolved_sets(
+                        &session, request, template, kind, sources, &rules, &procs,
+                    )
+                    .map(|(sets, _)| sets)
+                },
+            );
+        }
+    }
 }
 
 /// Burp's per-type payload configuration panels for the generated types.

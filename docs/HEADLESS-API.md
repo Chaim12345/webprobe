@@ -333,6 +333,45 @@ filtered as a soft 404. Other flags: `-t` threads (40), `--rate` requests per
 second, `--max-requests`, `--json`. The desktop covers the same ground in
 Intruder.
 
+## High-rate attacks
+
+`webprobe-headless fast`, the `fast_send_*` agent tools and the desktop's
+**Intruder > High-rate attack ...** send one request with many payloads over a
+few connections that stay open. `FUZZ` (or two section signs, as in Intruder)
+marks the place in the URL, headers, body or a `--request` file.
+
+- `--connections N` (5, at most 20) connections side by side
+- `--pipeline N` (1, at most 20) requests written on a connection before its
+  answers are read; over HTTP/2, streams opened together
+- `--gate N` (off, at most 30) holds back the end of N requests and releases
+  them together: the last byte of each over HTTP/1, on a connection of its own,
+  or the last DATA frame of each stream over HTTP/2, in one write. With
+  `--repeat N` that is a race on one request:
+  `fast --request redeem.txt --gate 20 --repeat 20`
+- `--learn N` (3) answers show what the usual one looks like, and later ones
+  that differ are marked; `--only-different` lists only those. With a word
+  list and GET, HEAD or OPTIONS these are extra requests with nonsense words
+- `--rate N` (20, at most 500) requests a second and `--max-requests N` (1,000,
+  at most 50,000) in all. Neither can be switched off, one run goes at a time,
+  and a gate or pipeline may not be larger than the rate
+
+Every request is checked against the scope as it goes: the named target, or the
+project's scope with `--project FILE`. The tools need the target both in the
+Target scope and in the call's origins. Requests go out as written: the cookie
+jar, session handling rules and extensions are not applied. A request without an
+answer is never sent again. A payload or script that would make two requests of
+one (a line break in the headers, a chunked body) is refused.
+
+`--script FILE.wat` (or `--example word-list|race|follow-up`) lets a WebAssembly
+text module queue the requests and react to each answer. It runs in the
+extension sandbox with no file or network access, 16 MiB of memory and half a
+second for each callback, under the same limits. The three examples, with
+comments, are in `app/wasmext/examples/attacks`; the functions a script can
+import are listed at the top of `app/wasmext/src/attack.rs`.
+
+A run started by `fast_send_start` goes on after the call, so use the tools
+with a process that stays (`api`, `mcp` or the desktop app).
+
 ## 401/403 bypass testing
 
 `webprobe-headless bypass URL [-H 'Name: value']...`, the `bypass_forbidden`
@@ -905,6 +944,10 @@ optional `delay_ms` between them).
 | `extension_list` | The loaded extensions: name, kind, source, whether enabled, and their last error lines. |
 | `extension_load` | Load an extension and wait for it to start: a Montoya .jar (kind java), a WebProbe API executable's command line (kind process) or an extension.toml (kind wasm). Refused unless the process was started with --allow-extension-load. |
 | `extension_unload` | Unload a loaded extension by name; its unloading handlers run first. |
+| `fast_send_cancel` | Cancel the high-rate attack, or hold it and let it go on with `pause`. |
+| `fast_send_results` | The high-rate attack's rows, or one row's request and response, credentials hidden. |
+| `fast_send_start` | Send one request with many payloads over reused connections, pipelined, through a gate or from a sandboxed script. In scope only; at most 500 requests a second and 50,000 in all. |
+| `fast_send_status` | How the high-rate attack stands: state, requests sent and answered, rate, limits and the script's log. |
 | `findings_write` | Write one issue into WebProbe's Issues list, citing history exchange ids this task touched. |
 | `fuzz` | Keyword fuzzing (ffuf style) with matchers, filters and auto-calibration. |
 | `get_worker_output` | The last result a worker wrote for one intent. |

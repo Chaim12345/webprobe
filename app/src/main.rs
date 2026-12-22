@@ -67,6 +67,7 @@ mod discovery;
 mod engagement;
 mod export_guard;
 mod ext_menu;
+mod fast_send_ui;
 mod feedback;
 use webprobe_core::interactsh;
 use webprobe_core::intercept_rules;

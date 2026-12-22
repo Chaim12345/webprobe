@@ -39,6 +39,9 @@ pub use webprobe_engine::discovery;
 pub use webprobe_engine::ext_ai;
 pub use webprobe_engine::ext_calls;
 pub use webprobe_engine::ext_host;
+#[cfg(feature = "wasm-ext")]
+pub mod fast_script;
+pub use webprobe_engine::fast_send;
 pub use webprobe_engine::forbidden_bypass;
 pub use webprobe_engine::fuzz;
 pub use webprobe_engine::graphql;
@@ -181,6 +184,8 @@ pub fn register_runtime() {
     headless::register_browser_crawl();
     bambda_scan::register_post_scan();
     bambda_import::register();
+    #[cfg(feature = "wasm-ext")]
+    fast_script::register();
     #[cfg(feature = "agent")]
     agent_tools::register();
 }

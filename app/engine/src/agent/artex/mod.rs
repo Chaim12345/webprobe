@@ -17,6 +17,7 @@ pub mod authz;
 pub mod catalog;
 pub mod collections;
 pub mod coordinator;
+pub mod fast_send;
 pub mod graph;
 pub mod graphql;
 pub mod jwt_ops;

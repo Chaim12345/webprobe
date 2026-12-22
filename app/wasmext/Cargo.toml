@@ -18,7 +18,8 @@ workspace = true
 default = []
 # The wasmtime host (design §5 alternative B, §6.7). Off, the crate stops at
 # manifest verification and a build carries no wasmtime at all.
-runtime = ["dep:wasmtime"]
+# `wat` reads the text form an attack script is written in.
+runtime = ["dep:wasmtime", "dep:wat"]
 
 [dependencies]
 serde.workspace = true
@@ -34,6 +35,9 @@ toml = "0.9"
 # deferred to slice d, design §6.7). The licence table for the whole tree is
 # in the slice PR; cargo deny/audit gate it in CI.
 wasmtime = { version = "48.0.12", optional = true, default-features = false, features = ["std", "runtime", "cranelift"] }
+# Attack scripts (ledger NX-19) are typed as WebAssembly text. It parses only:
+# the module it makes is validated by wasmtime like any other.
+wat = { version = "1", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
