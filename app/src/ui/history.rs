@@ -1223,6 +1223,9 @@ fn proxy_history_with_browser_launcher(
                     if menu_action(ui, "Guess parameters") {
                         pending_menu = Some((e.clone(), "guess_params"));
                     }
+                    if menu_action(ui, "GraphQL operations") {
+                        pending_menu = Some((e.clone(), "graphql"));
+                    }
                 });
                 ui.separator();
                 if menu_action(ui, "Show new history window") {
@@ -1495,6 +1498,7 @@ fn proxy_history_with_browser_launcher(
                 .eng
                 .guess
                 .open_for(e.https, &e.host, e.port, &e.req_raw),
+            "graphql" => app.eng.graphql.open_for(Some(&e), ""),
             "decoder" => entry_command(app, &e, "decoder", "Proxy"),
             "sequencer" => {
                 app.hist.sel = Some(e.id);

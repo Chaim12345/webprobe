@@ -81,9 +81,11 @@ fn negotiated_version(request: &Value) -> &'static str {
 
 /// Annotations for a tool, from what its name says it does.
 pub fn annotations(name: &str) -> Value {
-    const SENDS: [&str; 24] = [
+    const SENDS: [&str; 26] = [
         "api_request_send",
         "authz_run",
+        "graphql_operations",
+        "graphql_build_request",
         "scan_start",
         "crawl_start",
         "api_scan_start",
@@ -530,6 +532,8 @@ mod agent_surface_tests {
             ("api_collection_delete", false, true, false),
             ("api_environment_set", false, false, false),
             ("api_request_send", false, false, true),
+            ("graphql_operations", false, false, true),
+            ("graphql_build_request", false, false, true),
         ] {
             let hints = annotations(name);
             assert_eq!(hints["readOnlyHint"], read_only, "{name}");

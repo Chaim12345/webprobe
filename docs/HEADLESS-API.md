@@ -750,6 +750,20 @@ webprobe-headless tool api_request_send '{"collection": "ID", "request": "ID"}' 
   --origins https://api.test/ --api http://127.0.0.1:8080
 ```
 
+## GraphQL
+
+`graphql_operations` and `graphql_build_request` read a schema from an
+introspection answer: a response already in history (`history_id`), the JSON
+itself (`schema`) or a file of it (`path`), or the answer to an introspection
+query sent to `url`, which the call's `origins` must name. SDL files are not
+read. `graphql_build_request` with `"save": "scan"` queues an active scan of
+the built requests; a request it returns can go to `repeater_create`.
+
+```sh
+webprobe-headless tool graphql_operations '{"url": "https://api.test/graphql"}' \
+  --origins https://api.test/
+```
+
 ## API checks (extra checks)
 
 With extra checks on, three API checks in the manner of Akto's OWASP API
@@ -872,6 +886,8 @@ optional `delay_ms` between them).
 | `fuzz` | Keyword fuzzing (ffuf style) with matchers, filters and auto-calibration. |
 | `get_worker_output` | The last result a worker wrote for one intent. |
 | `graph_overview` | The whole task situation: goals and states, open/running/done intents, recent facts and findings. |
+| `graphql_build_request` | Build a request with placeholder variables for one GraphQL operation or all of them; optionally save them as an API collection, add them to the site map or queue a scan of them. |
+| `graphql_operations` | List a GraphQL schema's queries and mutations, from a history row, a document, a file or an introspection query sent to a URL in the call's origins. |
 | `history_annotate` | Set or clear the comment and highlight of one proxy history item. |
 | `history_list` | HTTP history rows in task scope, newest first, metadata only; each row ends with its source when that is not the proxy. source keeps one source's rows (proxy, scanner or crawler). |
 | `history_read` | One proxy history item in full and unredacted: the request and the response as text, or as base64 with base64 true. max_bytes bounds each. |

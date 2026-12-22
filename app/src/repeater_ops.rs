@@ -2091,6 +2091,11 @@ const ENGAGEMENT_MENU: &[MenuEntry] = &[
         RepAction::GuessParameters,
         Needs::Nothing,
     ),
+    Item(
+        "GraphQL operations",
+        RepAction::GraphqlOperations,
+        Needs::Nothing,
+    ),
 ];
 
 const ENCODING_MENU: &[MenuEntry] = &[
@@ -3205,7 +3210,8 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
         | RepAction::FindReferences
         | RepAction::DiscoverContent
         | RepAction::ScheduleTask
-        | RepAction::CsrfPoc => return false,
+        | RepAction::CsrfPoc
+        | RepAction::GraphqlOperations => return false,
     }
     true
 }

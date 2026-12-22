@@ -12,6 +12,8 @@ mod background_view;
 mod backup;
 mod diag_state;
 mod file_chooser;
+mod gql_tab;
+mod graphql_ui;
 mod live_task_ui;
 use diag_state::DiagState;
 mod project_view;
