@@ -29,8 +29,22 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
     });
     ui.label(RichText::new("This function lets you do a word- or byte-level comparison between different data. You can load, paste, or send data here from other tools and then select the comparison you want to perform.").size(12.5).color(theme::ink_dim()));
     ui.add_space(8.0);
-    let items = app.comparer.items.clone();
-    let lens: Vec<usize> = (0..items.len()).map(|i| app.comparer.len_of(i)).collect();
+    // The rows show, and sort by, the start of each item: an item can be a
+    // response of megabytes, and both tables are drawn on every frame.
+    let previews: Vec<String> = app
+        .comparer
+        .items
+        .iter()
+        .map(|d| {
+            d.chars()
+                .take(200)
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect()
+        })
+        .collect();
+    let lens: Vec<usize> = (0..previews.len())
+        .map(|i| app.comparer.len_of(i))
+        .collect();
     let cols = [
         table::Column::new("#", 70.0),
         table::Column::new("Length", 70.0),
@@ -56,8 +70,8 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                         app.comparer.sel2
                     };
                     let mut pick = None;
-                    let mut rows: Vec<(usize, String)> =
-                        items.iter().cloned().enumerate().collect();
+                    let mut rows: Vec<(usize, &str)> =
+                        previews.iter().map(String::as_str).enumerate().collect();
                     // #1703: an empty list says how to fill it.
                     st.empty_message = Some(
                         "No items yet. Paste or load one, or send it here from another tool (Send to Comparer)."
@@ -66,7 +80,7 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                     table::sort_rows(&mut rows, &st, |r, col| match col {
                         0 => format!("{:020}", r.0),
                         1 => format!("{:020}", lens.get(r.0).copied().unwrap_or(0)),
-                        _ => r.1.clone(),
+                        _ => r.1.to_string(),
                     });
                     let h = (full_h / 2.0 - 70.0).max(100.0);
                     ui.allocate_ui(egui::vec2(ui.available_width(), h + 28.0), |ui| {
@@ -87,11 +101,6 @@ let view = st.view();
                                 if sel == Some(*i) {
                                     ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
                                 }
-                                let preview: String = d
-                                    .chars()
-                                    .take(200)
-                                    .map(|c| if c.is_control() { ' ' } else { c })
-                                    .collect();
                                 // The row's click area is registered before its
                                 // cells, under an id unique to this table and row,
                                 // so a click lands even when press and release come
@@ -118,7 +127,7 @@ let view = st.view();
                                                     .to_string(),
                                                 None,
                                             ),
-                                            (2, preview, None),
+                                            (2, d.to_string(), None),
                                         ],
                                     );
                                 });
@@ -1895,7 +1904,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                     .vertical(|mut col| {
                         col.cell(|ui| {
                             let mut st = app.org.table.clone();
-                            let items = organizer_rows(&items, &st, &mut app.org.columns);
+                            let items = organizer_rows(items, &st, &mut app.org.columns);
                             let mut pick = None;
                             let mut act: Option<(u64, u8, u64)> = None;
                             // #271: status and highlight set from the row menu.
@@ -2127,15 +2136,15 @@ crate::table::copy_menu(ui);
                                 .size(egui_extras::Size::remainder())
                                 .horizontal(|mut s2| {
                                     let req = (!item.request.is_empty())
-                                        .then(|| item.request.clone().into_bytes());
+                                        .then(|| item.request.as_bytes());
                                     let resp = (!item.response.is_empty())
-                                        .then(|| item.response.clone().into_bytes());
+                                        .then(|| item.response.as_bytes());
                                     s2.cell(|ui| {
                                         crate::msgpane::message_pane(
                                             ui,
                                             "org_req",
                                             "Request",
-                                            req.as_deref(),
+                                            req,
                                             &mut app.org.req_pane,
                                             false,
                                             h,
@@ -2146,7 +2155,7 @@ crate::table::copy_menu(ui);
                                             ui,
                                             "org_resp",
                                             "Response",
-                                            resp.as_deref(),
+                                            resp,
                                             &mut app.org.resp_pane,
                                             true,
                                             h,
@@ -2414,7 +2423,7 @@ pub(crate) const ORGANIZER_COLUMNS: [(&str, f32); 10] = [
 /// The Contents table's rows: each item with its parsed columns (from
 /// `cache` when it has them), sorted as `state` says.
 pub(crate) fn organizer_rows(
-    items: &[crate::organizer::OrganizerItem],
+    items: Vec<crate::organizer::OrganizerItem>,
     state: &table::TableState,
     cache: &mut crate::organizer::ColumnCache,
 ) -> Vec<(
@@ -2425,7 +2434,7 @@ pub(crate) fn organizer_rows(
         cache.clear();
     }
     let mut rows: Vec<_> = items
-        .iter()
+        .into_iter()
         .map(|i| {
             let key = (i.request.len(), i.response.len());
             let cols = match cache.get(&i.id) {
@@ -2436,7 +2445,7 @@ pub(crate) fn organizer_rows(
                     c
                 }
             };
-            (i.clone(), cols)
+            (i, cols)
         })
         .collect();
     table::sort_rows(&mut rows, state, |(it, ic), col| {
@@ -2542,7 +2551,7 @@ mod organizer_column_tests {
             ..crate::table::TableState::sorted()
         };
         let mut cache = crate::organizer::ColumnCache::new();
-        let rows = super::organizer_rows(&org.items, &state, &mut cache);
+        let rows = super::organizer_rows(org.items, &state, &mut cache);
         let counts: Vec<usize> = rows.iter().map(|(_, c)| c.params).collect();
         assert_eq!(counts, [1, 2, 10]);
         assert_eq!(cache.len(), 3);

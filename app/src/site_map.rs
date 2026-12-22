@@ -355,7 +355,6 @@ impl SiteContents {
         };
     }
 
-    #[expect(clippy::type_complexity, reason = "the two stores' new rows, once")]
     fn read(&mut self, shared: &Shared) -> (Option<Vec<HistEntry>>, Option<Vec<HistEntry>>) {
         // Proxied rows: a scan's requests listed in history (#1666) are not
         // site map contents. The crawler's are, from their own store (Burp

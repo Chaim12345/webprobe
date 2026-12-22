@@ -115,7 +115,7 @@ pub fn add_owned_issues(shared: &Shared, found: Vec<(ScanIssue, Option<u64>)>) -
 pub use crate::net::issue_owners::{IssueOwners, issues_owned_by};
 
 /// The scan that reported each issue: see [`IssueOwners`].
-pub fn issue_owners(shared: &Shared) -> std::collections::HashMap<u64, u64> {
+pub fn issue_owners(shared: &Shared) -> Arc<std::collections::HashMap<u64, u64>> {
     let owners: IssueOwners = shared.tool_state.get_or_insert();
     owners.lock().clone()
 }
@@ -126,13 +126,14 @@ pub fn record_issue_owner(shared: &Shared, ids: &[u64], task: u64) {
         return;
     }
     let owners: IssueOwners = shared.tool_state.get_or_insert();
-    owners.lock().extend(ids.iter().map(|id| (*id, task)));
+    let mut owners = owners.lock();
+    Arc::make_mut(&mut owners).extend(ids.iter().map(|id| (*id, task)));
 }
 
 /// Forget which scan reported what (the issue list was replaced).
 pub fn clear_issue_owners(shared: &Shared) {
     let owners: IssueOwners = shared.tool_state.get_or_insert();
-    owners.lock().clear();
+    *owners.lock() = Default::default();
 }
 
 pub fn add_issues(shared: &Shared, issues: Vec<ScanIssue>) {
@@ -164,7 +165,7 @@ fn add_issues_owned_by(shared: &Shared, mut issues: Vec<ScanIssue>, owner: Optio
     // Before the issues lock goes (lock order: issues, then owners).
     if let Some(task) = owner {
         let owners: IssueOwners = shared.tool_state.get_or_insert();
-        owners.lock().extend(issues.iter().map(|i| (i.id, task)));
+        Arc::make_mut(&mut owners.lock()).extend(issues.iter().map(|i| (i.id, task)));
     }
     drop(iss);
     // #1324 item E: the Dashboard's Audit log records each found issue.

@@ -3,13 +3,16 @@
 //! the scanner.
 
 use super::Shared;
+use std::{collections::HashMap, sync::Arc};
 
 super::tool_slot!(
     /// Which scan reported an issue, by issue id: the scan task's id, or 0
     /// for an active scan started outside the task queue. Issues from the
     /// live passive audit are not in it. Session only (the Dashboard's task
     /// cards count their own findings with it).
-    pub IssueOwners(webprobe_support::sync::Mutex<std::collections::HashMap<u64, u64>>)
+    /// The map is shared with its readers and copied only when it changes
+    /// while one still holds it.
+    pub IssueOwners(webprobe_support::sync::Mutex<Arc<HashMap<u64, u64>>>)
 );
 
 /// How many of the listed issues scan `task` reported this session

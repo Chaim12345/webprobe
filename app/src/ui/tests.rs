@@ -4352,3 +4352,105 @@ mod history_mime_memo {
         assert_eq!(net::burp_mime_of(&e), "");
     }
 }
+
+/// The Dashboard keeps its Audit items rows between frames and still shows
+/// every change: a new row, an edited one, a removed one, a phase it is
+/// sorted by, a removed task.
+#[test]
+fn dashboard_audit_items_follow_every_change() {
+    use webprobe_core::scan::audit_record::{AuditRecords, Phase};
+    let shared = net::Shared::in_memory();
+    let row = |id: u64| net::HistEntry {
+        id,
+        host: "a.test".into(),
+        path: format!("/{id}"),
+        audited: true,
+        ..Default::default()
+    };
+    shared.history.extend([row(1), row(2)]);
+    let mut app = App::new(shared.clone());
+    app.tab = Tab::Dashboard;
+    app.dash.task = crate::dash_view::DashCard::Audit;
+    app.dash.sub = 1;
+    let ctx = egui::Context::default();
+    let ids = |app: &mut App| -> Vec<u64> {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1440.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        ctx.run_ui(raw, |ui| show(app, ui))
+            .drop_without_applying_deltas();
+        app.dash.items_rows.1.iter().map(|e| e.id).collect()
+    };
+    assert_eq!(ids(&mut app), [2, 1]);
+    let kept = app.dash.items_rows.1.clone();
+    ids(&mut app);
+    assert!(std::sync::Arc::ptr_eq(&kept, &app.dash.items_rows.1));
+    shared.history.push(row(3));
+    assert_eq!(ids(&mut app), [3, 2, 1]);
+    shared.history.update(2, |e| e.audited = false);
+    assert_eq!(ids(&mut app), [3, 1]);
+    // By active phase: "Done" sorts before "Queued".
+    app.dash.items_table.sort_col = 6;
+    app.dash.items_table.sort_asc = true;
+    let records = AuditRecords::of(&shared);
+    records.update(1, |r| r.active = Some(Phase::Done));
+    records.update(3, |r| r.active = Some(Phase::Queued));
+    assert_eq!(ids(&mut app), [1, 3]);
+    records.update(1, |r| r.active = Some(Phase::Running));
+    assert_eq!(ids(&mut app), [3, 1]);
+    shared.history.retain(|e| e.id != 1);
+    assert_eq!(ids(&mut app), [3]);
+
+    // A task's card lists the task's own items, though the Dashboard's copy
+    // of the task list leaves them out.
+    let task = crate::tasks::enqueue(
+        &shared,
+        "Audit one",
+        crate::tasks::TaskKind::Audit(vec![row(2)]),
+    );
+    app.dash.task = crate::dash_view::DashCard::Task(task);
+    assert_eq!(ids(&mut app), [2]);
+    shared.tasks.lock().retain(|t| t.id != task);
+    ids(&mut app);
+    assert!(app.dash.task == crate::dash_view::DashCard::Audit);
+}
+
+/// The Comparer lists and sorts by the start of each item, whatever its
+/// size, and says its full length.
+#[test]
+fn comparer_lists_large_items_by_their_start() {
+    let shared = net::Shared::in_memory();
+    let mut app = App::new(shared);
+    app.tab = Tab::Comparer;
+    app.comparer
+        .push_bytes(format!("bbb\n{}", "\u{e9}".repeat(5_000)).as_bytes());
+    app.comparer.push_bytes(b"aaa");
+    let ctx = egui::Context::default();
+    let mut texts: Vec<String> = Vec::new();
+    app.comparer.table1.sort_col = 2;
+    app.comparer.table1.sort_asc = true;
+    for _ in 0..3 {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1440.0, 900.0),
+            )),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| show(&mut app, ui));
+        texts.clear();
+        for cs in &out.shapes {
+            if let egui::epaint::Shape::Text(t) = &cs.shape {
+                texts.push(t.galley.text().to_string());
+            }
+        }
+        out.drop_without_applying_deltas();
+    }
+    let first = |needle: &str| texts.iter().position(|t| t.starts_with(needle)).unwrap();
+    assert!(first("aaa") < first("bbb "), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "10004"), "{texts:?}");
+}

@@ -185,8 +185,7 @@ impl ProxyHistory {
             .saturating_sub(self.tool_rows.load(Ordering::SeqCst))
     }
 
-    /// (number of entries, id of the newest): changes whenever entries are
-    /// added or removed, for caches keyed on the history.
+    /// Changes whenever entries already there were changed in place.
     pub fn edits(&self) -> u64 {
         self.edits.load(Ordering::SeqCst)
     }

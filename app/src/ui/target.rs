@@ -166,7 +166,9 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
     let has_active = scan_total > 0 || busy;
     // The selection is a DashCard: a fixed live card, or a queued task's
     // engine id (DashCard::Task).
-    let task_list: Vec<crate::tasks::ScanTask> = app.shared.tasks.lock().clone();
+    let task_list: Vec<crate::tasks::ScanTask> = (app.shared.tasks.lock().iter())
+        .map(|t| t.listed())
+        .collect();
     let issue_owners = crate::scan::issue_owners(&app.shared);
     let card_owns =
         |card: crate::dash_view::DashCard, issue: u64| match (card, issue_owners.get(&issue)) {
@@ -698,7 +700,6 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                             let own: Vec<_> = all_issues
                                 .iter()
                                 .filter(|i| card_owns(app.dash.task, i.id))
-                                .cloned()
                                 .collect();
                             dashboard_summary(app, ui, &own)
                         }
@@ -709,15 +710,6 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         // audit (and direct scan) audited rows, a queued
                         // task its own items or seed URLs.
                         let card = app.dash.task;
-                        let task_rows = task_rows(&app.shared.tasks.lock(), card);
-                        let rows: Vec<net::HistEntry> = app.shared.history.with_rows(|h| {
-                            h.iter()
-                                .rev()
-                                .filter(|e| card_row_matches(card, &task_rows, e))
-                                .take(2000)
-                                .cloned()
-                                .collect()
-                        });
                         // #1031: Burp's Passive phase / Active phase columns,
                         // and the selected row's base request, base response
                         // and insertion points below the table.
@@ -736,16 +728,40 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                             table::Column::new("Active phase", 100.0),
                         ];
                         let mut st = app.dash.items_table.clone();
-                        let mut rows = rows;
-                        table::sort_rows(&mut rows, &st, |e, col| match col {
-                            0 => format!("{:020}", e.id),
-                            1 => history_host(e),
-                            2 => e.method.clone(),
-                            3 => e.path.clone(),
-                            4 => e.status.clone(),
-                            5 => phase(records.get(e.id).and_then(|r| r.passive)),
-                            _ => phase(records.get(e.id).and_then(|r| r.active)),
-                        });
+                        // Copied and sorted once per change of the history,
+                        // the card, the sort, or (sorted by phase) a phase.
+                        let history = &app.shared.history;
+                        let listed = card_task(card).is_some();
+                        let phases = (st.sort_col >= 5).then(|| records.revision());
+                        let key = format!(
+                            "{:?}|{}|{card:?}|{listed}|{phases:?}|{}|{}",
+                            history.stamp(),
+                            history.edits(),
+                            st.sort_col,
+                            st.sort_asc
+                        );
+                        if app.dash.items_rows.0 != key {
+                            let task_rows = task_rows(&app.shared.tasks.lock(), card);
+                            let mut rows: Vec<net::HistEntry> = history.with_rows(|h| {
+                                h.iter()
+                                    .rev()
+                                    .filter(|e| card_row_matches(card, &task_rows, e))
+                                    .take(2000)
+                                    .cloned()
+                                    .collect()
+                            });
+                            table::sort_rows(&mut rows, &st, |e, col| match col {
+                                0 => format!("{:020}", e.id),
+                                1 => history_host(e),
+                                2 => e.method.clone(),
+                                3 => e.path.clone(),
+                                4 => e.status.clone(),
+                                5 => phase(records.get(e.id).and_then(|r| r.passive)),
+                                _ => phase(records.get(e.id).and_then(|r| r.active)),
+                            });
+                            app.dash.items_rows = (key, std::sync::Arc::new(rows));
+                        }
+                        let rows = app.dash.items_rows.1.clone();
                         if app
                             .dash
                             .items_sel
@@ -1169,14 +1185,14 @@ fn summary_card(
 
 /// Dashboard > Summary: "Most serious vulnerabilities found" plus the Task
 /// configuration / progress / log cards.
-pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[crate::scan::ScanIssue]) {
+pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[&crate::scan::ScanIssue]) {
     egui_extras::StripBuilder::new(ui)
         .size(egui_extras::Size::relative(0.5))
         .size(egui_extras::Size::remainder())
         .horizontal(|mut strip| {
             strip.cell(|ui| {
                 let view_all = summary_card(ui, "Most serious vulnerabilities found (live)", theme::icon::WARNING, Some("View all"), &mut |ui| {
-                    let mut v: Vec<&crate::scan::ScanIssue> = issues.iter().filter(|i| !i.false_positive).collect();
+                    let mut v: Vec<&crate::scan::ScanIssue> = issues.iter().copied().filter(|i| !i.false_positive).collect();
                     let rank = |s: &str| match s { "high" => 0, "medium" => 1, "low" => 2, _ => 3 };
                     v.sort_by_key(|i| (rank(&i.sev), std::cmp::Reverse(i.ts)));
                     egui::Frame::NONE.stroke(egui::Stroke::new(1.0, theme::line())).show(ui, |ui| {
@@ -1219,19 +1235,18 @@ pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[crate::sca
 /// The Summary's right-hand cards: Task configuration, Task progress
 /// and Task log for the selected task.
 fn task_side_cards(app: &mut App, ui: &mut Ui) {
-    let selected = {
-        match app.dash.task {
-            crate::dash_view::DashCard::Task(id) => {
-                app.shared.tasks.lock().iter().find(|t| t.id == id).cloned()
-            }
+    let cfg = {
+        let tasks = app.shared.tasks.lock();
+        let selected = match app.dash.task {
+            crate::dash_view::DashCard::Task(id) => tasks.iter().find(|t| t.id == id),
             _ => None,
-        }
+        };
+        crate::dash_view::task_configuration(
+            app.dash.task,
+            selected,
+            selected.and_then(|t| t.config_name.as_deref()),
+        )
     };
-    let cfg = crate::dash_view::task_configuration(
-        app.dash.task,
-        selected.as_ref(),
-        selected.as_ref().and_then(|t| t.config_name.as_deref()),
-    );
     let view_cfg = summary_card(
         ui,
         "Task configuration",
@@ -1697,13 +1712,9 @@ fn audit_log_tab(app: &mut App, ui: &mut Ui) {
         table::Column::new("Confidence", 80.0),
         table::Column::new("Comment", 120.0),
     ];
-    let live: std::collections::HashMap<u64, crate::scan::ScanIssue> = app
-        .shared
-        .issues
-        .lock()
-        .iter()
-        .map(|i| (i.id, i.clone()))
-        .collect();
+    let issues = app.shared.issues.snapshot();
+    let live: std::collections::HashMap<u64, &crate::scan::ScanIssue> =
+        issues.iter().map(|i| (i.id, i)).collect();
     let mut selected = app.dash.audit_sel;
     let mut comment: Option<(u64, String)> = None;
     let mut action: Option<(u64, crate::issue_view::IssueAction)> = None;

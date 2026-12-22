@@ -47,7 +47,13 @@ pub struct AuditRecord {
 
 /// The session's audit records, shared through its tool state.
 #[derive(Clone, Default)]
-pub struct AuditRecords(Arc<Mutex<BTreeMap<u64, AuditRecord>>>);
+pub struct AuditRecords(Arc<Mutex<Records>>);
+
+#[derive(Default)]
+struct Records {
+    by_id: BTreeMap<u64, AuditRecord>,
+    revision: u64,
+}
 
 impl AuditRecords {
     pub fn of(shared: &Shared) -> Self {
@@ -55,12 +61,19 @@ impl AuditRecords {
     }
 
     pub fn get(&self, id: u64) -> Option<AuditRecord> {
-        self.0.lock().get(&id).cloned()
+        self.0.lock().by_id.get(&id).cloned()
+    }
+
+    /// Changes with every [`Self::update`].
+    pub fn revision(&self) -> u64 {
+        self.0.lock().revision
     }
 
     /// Change item `id`'s record, creating it when it has none.
     pub fn update(&self, id: u64, f: impl FnOnce(&mut AuditRecord)) {
-        let mut map = self.0.lock();
+        let mut records = self.0.lock();
+        records.revision += 1;
+        let map = &mut records.by_id;
         f(map.entry(id).or_default());
         while map.len() > MAX_RECORDS {
             map.pop_first();
@@ -82,7 +95,8 @@ mod tests {
         for id in 0..(MAX_RECORDS as u64 + 5) {
             r.update(id + 10, |_| {});
         }
-        assert_eq!(r.0.lock().len(), MAX_RECORDS);
+        assert_eq!(r.revision(), MAX_RECORDS as u64 + 7);
+        assert_eq!(r.0.lock().by_id.len(), MAX_RECORDS);
         assert!(r.get(10).is_none(), "the oldest went first");
     }
 }
