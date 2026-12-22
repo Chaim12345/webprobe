@@ -1414,6 +1414,7 @@ pub(crate) fn start_with_processor_within(
     if positions == 0 {
         return Err("no payload positions: mark at least one with §".into());
     }
+    crate::conversion_tags::check_template(&shared, &template).map_err(|e| e.to_string())?;
     let sets = kind.sets_needed(positions);
     if specs.len() < sets {
         return Err(format!("{} needs {sets} payload set(s)", kind.label()).into());
@@ -1585,26 +1586,49 @@ fn execute_probe(
         .iter()
         .map(|p| p.as_deref().map(|v| state.settings.encoding.bytes(v)))
         .collect();
-    let request = state
-        .template
-        .render_bytes(&encoded.iter().map(|p| p.as_deref()).collect::<Vec<_>>());
-    let bytes = webprobe_support::util::update_content_length(
-        &webprobe_support::util::restore_binary_body(&request),
+    let request = crate::conversion_tags::place_payloads(
+        shared,
+        &state.template,
+        &encoded.iter().map(|p| p.as_deref()).collect::<Vec<_>>(),
     );
+    let restored = webprobe_support::util::restore_binary_body(&request);
+    // Conversion tags, after the payloads are in place. One that cannot be
+    // converted (a payload its operation refuses) stops this request.
+    let expansion = crate::conversion_tags::prepare(
+        shared,
+        crate::conversion_tags::TagTool::Intruder,
+        &restored,
+        false,
+    )
+    .map(crate::conversion_tags::changed);
+    let (converted, expanded, refused) = match expansion {
+        Ok(Some(out)) => (out, true, false),
+        Ok(None) => (restored, false, false),
+        Err(e) => {
+            shared.log(&format!("Intruder request {number} not sent: {e}"));
+            (restored, false, true)
+        }
+    };
+    let bytes = webprobe_support::util::update_content_length(&converted);
     let t0 = Instant::now();
-    let (resp, attempts) = send_with_retry(
-        &state.settings.retry,
-        || {
-            let up = if https {
-                net::send_tls_raw(shared, &host, port, &bytes)
-            } else {
-                net::send_raw(shared, &host, port, &bytes)
-            };
-            up.resp
-        },
-        |ms| nap(state, ms),
-        || state.stop.load(Ordering::SeqCst),
-    );
+    let (resp, attempts) = if refused {
+        (None, 0)
+    } else {
+        send_with_retry(
+            &state.settings.retry,
+            || {
+                let ctx = net::SendContext::capture().with_expanded_tags(expanded);
+                let up = if https {
+                    net::send_tls_raw_with(shared, &ctx, &host, port, &bytes, None)
+                } else {
+                    net::send_raw_with(shared, &ctx, &host, port, &bytes, None)
+                };
+                up.resp
+            },
+            |ms| nap(state, ms),
+            || state.stop.load(Ordering::SeqCst),
+        )
+    };
     let ms = t0.elapsed().as_millis();
     let status = resp
         .as_ref()

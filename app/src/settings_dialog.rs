@@ -331,6 +331,11 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
             ui.add_space(8.0);
             predefined_lists_panel(ui, &mut app.intr.x.settings.custom_lists_dir);
             ui.add_space(8.0);
+            crate::conversion_tags_ui::switch(
+                app,
+                ui,
+                webprobe_core::conversion_tags::TagTool::Intruder,
+            );
             crate::intruder_ui::settings_panel(ui, &mut app.intr.x);
         }
         SettingsPane::Repeater => {

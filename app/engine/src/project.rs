@@ -3560,6 +3560,7 @@ pub fn with_project_reset(current: &ProjectData, reset: ProjectReset) -> Project
     if reset.covers(ProjectReset::Repeater) {
         out.repeater_options = None;
         out.tool_settings.default_tab_group = String::new();
+        out.tool_settings.repeater_expand_tags = false;
     }
     if reset.covers(ProjectReset::Sequencer) {
         let d = crate::tool_settings::ToolSettings::default();
@@ -3568,6 +3569,7 @@ pub fn with_project_reset(current: &ProjectData, reset: ProjectReset) -> Project
         out.tool_settings.max_length_deviation = d.max_length_deviation;
     }
     if reset.covers(ProjectReset::Other) {
+        out.tool_settings.intruder_expand_tags = false;
         for section in [
             SettingsSection::Sessions,
             SettingsSection::Network,

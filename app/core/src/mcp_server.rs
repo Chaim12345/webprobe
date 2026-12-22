@@ -137,7 +137,7 @@ pub fn annotations(name: &str) -> Value {
         "ca_certificate",
     ];
     // The JWT tools only compute: nothing is stored or sent.
-    const READ_NAMES: [&str; 15] = [
+    const READ_NAMES: [&str; 16] = [
         "jwt_decode",
         "jwt_sign",
         "jwt_attack",
@@ -148,6 +148,7 @@ pub fn annotations(name: &str) -> Value {
         "target_analyze",
         "decode",
         "encode",
+        "tags_expand",
         "compare",
         "tasks_list",
         "target_scope_list",
