@@ -710,7 +710,8 @@ pub(crate) fn run_repeater_action(
         RepAction::FindReferences
         | RepAction::DiscoverContent
         | RepAction::ScheduleTask
-        | RepAction::CsrfPoc => {
+        | RepAction::CsrfPoc
+        | RepAction::GraphqlOperations => {
             let (Some(e), Some((req, service, _))) =
                 (tab_entry(app), crate::repeater_ops::current_tab(app))
             else {
@@ -737,6 +738,7 @@ pub(crate) fn run_repeater_action(
                 RepAction::ScheduleTask => {
                     app.eng.schedule.open_for(&request_url(&req, &service));
                 }
+                RepAction::GraphqlOperations => app.eng.graphql.open_for(Some(&e), ""),
                 _ => app.hist.csrf_poc = Some(crate::ui::csrf_poc_html(&e)),
             }
         }
@@ -822,6 +824,7 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
     // E-02: Repeater settings > Follow redirections / Process cookies.
     let (follow, cookies) = (app.rops.follow, app.rops.process_cookies);
     let enforce_protocol = app.rops.enforce_protocol_in_redirections;
+    let update_cl = app.repeater.update_cl;
     // HTTP/1 or HTTP/2 as the request says (Burp's protocol control).
     let mut h2 = crate::repeater_ops::http2_choice(
         &request,
@@ -863,6 +866,7 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
             follow,
             cookies,
             enforce_protocol,
+            update_cl,
             &stale,
             &progress,
         );
@@ -875,6 +879,9 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
             reusable: false,
         };
         let followed = fr.followed;
+        // Expanded conversion tags: history keeps what was sent, the editor
+        // keeps the tags.
+        let expanded = fr.expanded;
         let source = net::RepResponseSource {
             request: fr.request,
             service: webprobe_core::ext_host::HttpService::new(
@@ -897,7 +904,13 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
             let target = reps.iter_mut().find(|r| r.id == tab_id);
             if let Some(r) = target {
                 r.response = up.resp.clone();
-                let sent_req = request.clone();
+                let (sent_req, sent_body) = match &expanded {
+                    Some(out) => (
+                        String::from_utf8_lossy(out).into_owned(),
+                        util::binary_body_of_raw(out),
+                    ),
+                    None => (request.clone(), own_body),
+                };
                 r.result_line = match &up.resp {
                     Some(resp) => {
                         // Burp's Repeater status line: "Done" ... "1,976 bytes | 21 millis".
@@ -917,13 +930,17 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
                     }
                     None => format!("error: {}", up.error.clone().unwrap_or_default()),
                 };
+                if expanded.is_some() {
+                    r.result_line.push_str(" | ");
+                    r.result_line.push_str(webprobe_core::conversion_tags::MARK);
+                }
                 r.response_sources.resize_with(r.history.len(), || None);
                 r.response_sources.push(Some(source));
                 r.history.push(net::RepHistoryEntry {
                     request: sent_req,
                     response: r.response.clone(),
                     status: r.result_line.clone(),
-                    request_body: own_body,
+                    request_body: sent_body,
                 });
                 r.hist_pos = r.history.len() - 1;
             }

@@ -108,6 +108,29 @@ returns the decoded result; a tool error raises `WebProbeError`. The file
 is one module with no dependencies, and `python3 webprobe.py TOOL [JSON]`
 is a small command line over it.
 
+## Burp projects
+
+Start the proxy from a project Burp wrote, record traffic, and write a new
+`.burp` that Burp opens and continues from:
+
+```
+webprobe-headless proxy --burp-project base.burp --export-burp continued.burp --seconds 600
+```
+
+* `--burp-project FILE` imports the file at start: Proxy history, site map,
+  Repeater tabs, issues, Organizer items and target scope. The file is only
+  read. With `--project NEW.wpdb` the session is also saved as a WebProbe
+  project; an existing `--project` file is refused.
+* `--export-burp OUT` writes, when the run ends, a copy of the base with the
+  new Proxy history appended. `OUT` must not exist. `--burp-base BASE` names
+  the base for a session that was not imported from a `.burp`.
+* `scan --burp-project FILE` instead audits the file's history items.
+* The same two steps are the tools `burp_project_import` (`path`, `into`:
+  `new` or `current`) and `burp_project_export` (`out`, `base`).
+
+Only Proxy history is written back. Layout and limits:
+`docs/specs/BURP-PROJECT-FORMAT.md`.
+
 ## Who may call what
 
 The catalog is for a client that holds the API key or owns the process.
@@ -176,15 +199,22 @@ any random name.
 ## Hidden parameter discovery
 
 `webprobe-headless params URL` (or `params --request FILE [--https]`), the
-`discover_params` agent tool and the desktop's site-map menu item
-**Engagement tools > Guess parameters** look for parameters a page reads but
+`discover_params` agent tool and the desktop's menu item
+**Engagement tools > Guess parameters** (on the site map, and on a request in
+Proxy history or Repeater, where the location and word list are chosen) look for parameters a page reads but
 does not advertise, in the manner of x8 and Burp's Param Miner:
 
 1. Names come from the page itself first: form field names and ids, query
    keys in its links, JSON keys. Then, in the desktop and agent tool, names
    already seen on the host in captured traffic. Then the bundled SecLists
    list of 6,453 parameter names, or a list of 64 common headers for
-   `--location header`.
+   `--location header`, or common cookie names and then the 6,453 for
+   `--location cookie`. `--list NAME` takes a built-in payload list
+   instead, and `--wordlist FILE` a file.
+
+   The agent tool (`word_list`, `word_file`, `record_issues`) and the
+   desktop dialog record each name found as an Information issue with its
+   request and response.
 2. Names are sent in batches (128 per request, 32 for headers), each with
    a unique value. A batch whose response differs from the baseline (status,
    or word or line count beyond the noise between two identical requests) is
@@ -311,6 +341,45 @@ filtered as a soft 404. Other flags: `-t` threads (40), `--rate` requests per
 second, `--max-requests`, `--json`. The desktop covers the same ground in
 Intruder.
 
+## High-rate attacks
+
+`webprobe-headless fast`, the `fast_send_*` agent tools and the desktop's
+**Intruder > High-rate attack ...** send one request with many payloads over a
+few connections that stay open. `FUZZ` (or two section signs, as in Intruder)
+marks the place in the URL, headers, body or a `--request` file.
+
+- `--connections N` (5, at most 20) connections side by side
+- `--pipeline N` (1, at most 20) requests written on a connection before its
+  answers are read; over HTTP/2, streams opened together
+- `--gate N` (off, at most 30) holds back the end of N requests and releases
+  them together: the last byte of each over HTTP/1, on a connection of its own,
+  or the last DATA frame of each stream over HTTP/2, in one write. With
+  `--repeat N` that is a race on one request:
+  `fast --request redeem.txt --gate 20 --repeat 20`
+- `--learn N` (3) answers show what the usual one looks like, and later ones
+  that differ are marked; `--only-different` lists only those. With a word
+  list and GET, HEAD or OPTIONS these are extra requests with nonsense words
+- `--rate N` (20, at most 500) requests a second and `--max-requests N` (1,000,
+  at most 50,000) in all. Neither can be switched off, one run goes at a time,
+  and a gate or pipeline may not be larger than the rate
+
+Every request is checked against the scope as it goes: the named target, or the
+project's scope with `--project FILE`. The tools need the target both in the
+Target scope and in the call's origins. Requests go out as written: the cookie
+jar, session handling rules and extensions are not applied. A request without an
+answer is never sent again. A payload or script that would make two requests of
+one (a line break in the headers, a chunked body) is refused.
+
+`--script FILE.wat` (or `--example word-list|race|follow-up`) lets a WebAssembly
+text module queue the requests and react to each answer. It runs in the
+extension sandbox with no file or network access, 16 MiB of memory and half a
+second for each callback, under the same limits. The three examples, with
+comments, are in `app/wasmext/examples/attacks`; the functions a script can
+import are listed at the top of `app/wasmext/src/attack.rs`.
+
+A run started by `fast_send_start` goes on after the call, so use the tools
+with a process that stays (`api`, `mcp` or the desktop app).
+
 ## 401/403 bypass testing
 
 `webprobe-headless bypass URL [-H 'Name: value']...`, the `bypass_forbidden`
@@ -325,6 +394,48 @@ URL is asked for again in about 40 variants:
 
 A variant counts as a bypass when its answer is a 2xx (not HEAD or OPTIONS)
 that differs from the original answer and from the answer to a made-up path.
+
+## Request smuggling probe
+
+`webprobe-headless smuggling URL` (or `smuggling --request FILE [--https]`),
+the `smuggling_probe` agent tool and the desktop's menu item
+**Engagement tools > Smuggling probe** (on a request in Proxy history,
+Repeater or the site map's Contents) run the scanner's request smuggling and
+desync checks, and no others, on one request. Each technique gets a row with
+its verdict, the longest wait and every request and response it sent:
+
+1. CL.TE and TE.CL, each with seven ways to write the Transfer-Encoding
+   header.
+2. H2.TE (two ways) and H2.CL, over HTTPS to a server that speaks HTTP/2.
+   H2.CL declares a `content-length` one byte longer than the body it sends.
+   A front end that copies the header into an HTTP/1.1 request makes the back
+   end wait for the missing byte. The hang must repeat four times out of four
+   while the full request is answered, and then the short body with its true
+   length must be answered too.
+3. CL.0 and client-side desync, on a request without a body.
+
+**Other users of a shared server can be affected.** The techniques in 1 and 2
+carry no second request, but each hang holds a back-end connection until it
+times out. H2.CL never sends more than it declares, so it leaves nothing on
+that connection. The TE.CL attack ends in one extra byte, which would spoil
+the next request on a server that is open to CL.TE instead; CL.TE is
+therefore always tried first and a finding ends the run of techniques. The
+checks in 3 put a second request in a body and follow it at once with
+the request meant to receive its answer. Behind a front end that shares
+back-end connections, another user's request can come between the two.
+They are therefore left out unless asked for: `--follow-ups`
+(`follow_ups: true`, or the checkbox in the window). Once a technique in 1 or 2 is found, the rest of them and CL.0 are
+not sent.
+
+The probe keeps to Target scope, the scan resource pool and the scan
+configuration's switches for `request-smuggling-timeout` and
+`client-side-desync` (`--disable-check` on the command line), and records
+issues as a scan does. A server that answers its ordinary requests more slowly
+than the 9 s wait gets no verdict. On most hosts the client-side desync pause
+makes the run take about a minute. `--json` prints one object per row.
+
+In a scan, H2.CL runs only with the WebProbe extra checks on
+(`--extra-checks`), because Burp's scan does not send it.
 
 ## Subdomain enumeration
 
@@ -751,6 +862,20 @@ webprobe-headless tool api_request_send '{"collection": "ID", "request": "ID"}' 
   --origins https://api.test/ --api http://127.0.0.1:8080
 ```
 
+## GraphQL
+
+`graphql_operations` and `graphql_build_request` read a schema from an
+introspection answer: a response already in history (`history_id`), the JSON
+itself (`schema`) or a file of it (`path`), or the answer to an introspection
+query sent to `url`, which the call's `origins` must name. SDL files are not
+read. `graphql_build_request` with `"save": "scan"` queues an active scan of
+the built requests; a request it returns can go to `repeater_create`.
+
+```sh
+webprobe-headless tool graphql_operations '{"url": "https://api.test/graphql"}' \
+  --origins https://api.test/
+```
+
 ## API checks (extra checks)
 
 With extra checks on, three API checks in the manner of Akto's OWASP API
@@ -846,6 +971,9 @@ optional `delay_ms` between them).
 | `api_environment_set` | Create or replace an environment's variables, and make it active. |
 | `api_request_get` | One saved request and the variables in force, secrets masked. |
 | `api_request_send` | Send one saved request to a host named in the call's origins. |
+| `authz_identities_set` | Replace the authorization matrix's identities (name, cookies, headers, headers to remove, login request and value rules). |
+| `authz_results` | The authorization matrix's verdicts, or one request and response of it, credentials hidden. |
+| `authz_run` | Send history items or a scope branch again as every identity and with no credential, and compare. In scope only; GET, HEAD and OPTIONS unless state-changing methods are included. |
 | `bcheck_import` | Add a BCheck script to the scanner. Returns Burp's load status and any errors. |
 | `ca_certificate` | The proxy's CA certificate as PEM, for a client or browser to trust. |
 | `collaborator_interactions` | The DNS, HTTP and SMTP interactions seen so far for the given payload ids. |
@@ -866,10 +994,16 @@ optional `delay_ms` between them).
 | `extension_list` | The loaded extensions: name, kind, source, whether enabled, and their last error lines. |
 | `extension_load` | Load an extension and wait for it to start: a Montoya .jar (kind java), a WebProbe API executable's command line (kind process) or an extension.toml (kind wasm). Refused unless the process was started with --allow-extension-load. |
 | `extension_unload` | Unload a loaded extension by name; its unloading handlers run first. |
+| `fast_send_cancel` | Cancel the high-rate attack, or hold it and let it go on with `pause`. |
+| `fast_send_results` | The high-rate attack's rows, or one row's request and response, credentials hidden. |
+| `fast_send_start` | Send one request with many payloads over reused connections, pipelined, through a gate or from a sandboxed script. In scope only; at most 500 requests a second and 50,000 in all. |
+| `fast_send_status` | How the high-rate attack stands: state, requests sent and answered, rate, limits and the script's log. |
 | `findings_write` | Write one issue into WebProbe's Issues list, citing history exchange ids this task touched. |
 | `fuzz` | Keyword fuzzing (ffuf style) with matchers, filters and auto-calibration. |
 | `get_worker_output` | The last result a worker wrote for one intent. |
 | `graph_overview` | The whole task situation: goals and states, open/running/done intents, recent facts and findings. |
+| `graphql_build_request` | Build a request with placeholder variables for one GraphQL operation or all of them; optionally save them as an API collection, add them to the site map or queue a scan of them. |
+| `graphql_operations` | List a GraphQL schema's queries and mutations, from a history row, a document, a file or an introspection query sent to a URL in the call's origins. |
 | `history_annotate` | Set or clear the comment and highlight of one proxy history item. |
 | `history_list` | HTTP history rows in task scope, newest first, metadata only; each row ends with its source when that is not the proxy. source keeps one source's rows (proxy, scanner or crawler). |
 | `history_read` | One proxy history item in full and unredacted: the request and the response as text, or as base64 with base64 true. max_bytes bounds each. |
@@ -888,7 +1022,8 @@ optional `delay_ms` between them).
 | `list_facts` | Facts recorded by workers, newest first. |
 | `list_findings` | All confirmed findings in this task. |
 | `logger_rows` | The Logger: every exchange of the proxy and the tools (Repeater, Intruder, Scanner, extensions, the API's own sends), oldest first. The desktop app and a window-less instance keep the same rows: the last 5000, the oldest without their messages past the Logger's memory limit. tool and host filter; with messages true each row carries its request and response text. |
-| `logger_control` | Turn the Logger's capture on or off (`on`), or remove its rows (`clear`). Returns the state. |
+| `logger_control` | Turn the Logger's capture on or off (`on`), remove its rows (`clear`), or set the filter expression (`expression`), highlight rules (`highlights`) and regex columns (`columns`). Returns the state. |
+| `logger_export_set` | Switch the continuous export of new Logger rows to a CSV or JSON Lines file on or off (`on`, `path`, `bodies`). |
 | `node_detail` | Full detail and evidence for one graph node. |
 | `options_export` | The project settings WebProbe models, as Burp's project options JSON (proxy listener, HTTP, match and replace, scope, interception rules, response modification, sessions, timeouts, hostname resolution overrides, traffic logging files). paths narrows it, e.g. ["proxy.match_replace_rules"]. |
 | `options_import` | Apply Burp project options JSON to this session. Only the keys present change. Returns the event-log lines the import wrote, which name every setting that was applied, skipped or not modelled. |
@@ -904,6 +1039,7 @@ optional `delay_ms` between them).
 | `proxy_status` | Whether the proxy listener is running, its port, whether interception is on and how many items are held. |
 | `recon` | Subdomains, live sites, technologies, endpoints, secrets and (optionally) content in one run. A domain is sent to Cert Spotter and crt.sh. |
 | `record_fact` | Write one exploration fact back to the graph (summary + detail + confidence + evidence). |
+| `request_convert_body` | Convert a request body between URL-encoded form, JSON and XML; refused with the reason when something would be lost. |
 | `repeater_create` | Create a Repeater tab with a raw request. Returns the tab id. |
 | `repeater_delete` | Delete a Repeater tab by id. |
 | `repeater_list` | Open Repeater tabs and their targets. |
@@ -930,6 +1066,7 @@ optional `delay_ms` between them).
 | `set_goals` | Add goals the task must reach. |
 | `settings_get` | Current scan speed, accuracy, extra checks, concurrency, whether scanner and crawler requests are listed in HTTP history, proxy port and interception state. |
 | `settings_set` | Set scan speed (0-2), accuracy (0-2), extra checks, concurrency, and whether scanner and crawler requests are listed in HTTP history (`scanner_history`). |
+| `smuggling_probe` | Run only the request smuggling and desync checks on one request (URL, history item, Repeater tab or raw text); a row per technique with timing, verdict and messages. Other users of a shared server can be affected. |
 | `sitemap` | Unique host and path entries seen in proxy history. |
 | `target_scope_list` | The Target scope: the simple rules (scope_add, scope_remove), the advanced rules (scope_add_urls) and which of the two lists decides. |
 | `task_engine` | Read the task execution engine's state, or pause or resume every scan task at once. |

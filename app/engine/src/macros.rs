@@ -360,7 +360,7 @@ pub fn extract_value(response: &[u8], name: &str) -> Option<String> {
 /// macro updates (#894, Burp Suite Professional 2026.7.3, 2026-12-09):
 /// `A-Z a-z 0-9 * - . _ @` stay as they are, a space becomes `+`, and
 /// every other byte becomes lowercase `%xx`.
-fn url_encode(value: &str) -> String {
+pub(crate) fn url_encode(value: &str) -> String {
     let mut out = String::new();
     for b in value.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'*' | b'-' | b'.' | b'_' | b'@') {

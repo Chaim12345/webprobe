@@ -1,0 +1,185 @@
+//! The Authorization view, drawn and clicked, with a loopback site.
+
+use std::io::{Read, Write};
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+use webprobe_core::authz::{self, follow};
+
+use crate::authz_view::{FOLLOW_LABEL, SUB_TAB, parse_ids};
+use crate::{App, net};
+
+/// Answers the admin session only.
+fn site() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut s in listener.incoming().flatten() {
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let status = if String::from_utf8_lossy(&buf[..n]).contains("sid=admin-session") {
+                "200 OK"
+            } else {
+                "401 Unauthorized"
+            };
+            let _ = s.write_all(
+                format!("HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                    .as_bytes(),
+            );
+        }
+    });
+    port
+}
+
+type Painted = Vec<(String, egui::Pos2)>;
+
+fn frame(ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>) -> Painted {
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1800.0, 1000.0),
+        )),
+        events,
+        ..Default::default()
+    };
+    let out = ctx.run_ui(raw, |ui| super::authz_tab(app, ui));
+    let texts = out
+        .shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Text(t) => Some((
+                t.galley.text().to_string(),
+                t.visual_bounding_rect().center(),
+            )),
+            _ => None,
+        })
+        .collect();
+    out.drop_without_applying_deltas();
+    texts
+}
+
+fn click(ctx: &egui::Context, app: &mut App, label: &str) -> Painted {
+    let texts = frame(ctx, app, Vec::new());
+    let at = texts
+        .iter()
+        .find(|(t, _)| t == label)
+        .unwrap_or_else(|| panic!("{label:?} is not painted: {texts:?}"))
+        .1;
+    frame(ctx, app, vec![egui::Event::PointerMoved(at)]);
+    for pressed in [true, false] {
+        let press = egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(ctx, app, vec![press]);
+    }
+    frame(ctx, app, Vec::new())
+}
+
+#[test]
+fn switching_on_lists_proxied_requests_with_verdicts_and_a_cell_opens_its_messages() {
+    let port = site();
+    let mut app = App::new(net::Shared::in_memory());
+    app.proj.load_failed = true;
+    app.tab = crate::ui::Tab::Target;
+    app.target.sub = SUB_TAB;
+    assert!(
+        app.shared
+            .scope
+            .lock()
+            .add_url(&format!("http://127.0.0.1:{port}/"), true)
+    );
+    let (wake, woken) = std::sync::mpsc::channel();
+    app.shared.set_waker(std::sync::Arc::new(move || {
+        let _ = wake.send(());
+    }));
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut app, Vec::new());
+    assert!(!follow::status(&app.shared).enabled, "off by default");
+    click(&ctx, &mut app, FOLLOW_LABEL);
+    assert!(follow::status(&app.shared).enabled);
+
+    let request = format!(
+        "GET /admin HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: sid=admin-session\r\n\r\n"
+    );
+    app.shared.push_history(net::HistEntry {
+        id: 1,
+        method: "GET".into(),
+        host: "127.0.0.1".into(),
+        port,
+        path: "/admin".into(),
+        req_raw: request.into_bytes().into(),
+        resp_raw: Some(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+                .to_vec()
+                .into(),
+        ),
+        ..Default::default()
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while authz::current(&app.shared).rows.is_empty() {
+        assert!(Instant::now() < deadline, "the request was not replayed");
+        // The engine wakes the front end when a row is kept.
+        let _ = woken.recv_timeout(Duration::from_millis(50));
+    }
+    let texts = frame(&ctx, &mut app, Vec::new());
+    let texts = if texts.iter().any(|(t, _)| t == "401 Refused") {
+        texts
+    } else {
+        frame(&ctx, &mut app, Vec::new())
+    };
+    assert!(texts.iter().any(|(t, _)| t == "401 Refused"), "{texts:?}");
+    assert!(texts.iter().any(|(t, _)| t == "No credential"), "{texts:?}");
+
+    click(&ctx, &mut app, "401 Refused");
+    let none = authz::current(&app.shared).rows[0].cells[0]
+        .exchange
+        .as_ref()
+        .map(|e| e.id);
+    assert_eq!(app.target.authz.sel, none);
+    let texts = frame(&ctx, &mut app, Vec::new());
+    for want in ["Request", "Response", "Send to Repeater"] {
+        assert!(texts.iter().any(|(t, _)| t == want), "{want}: {texts:?}");
+    }
+    // Repeater starts with a tab of its own.
+    let tabs = app.shared.repeaters.lock().len();
+    click(&ctx, &mut app, "Send to Repeater");
+    let reps = app.shared.repeaters.lock();
+    assert_eq!(reps.len(), tabs + 1);
+    let sent = &reps[tabs].request;
+    assert!(sent.starts_with("GET /admin "), "{sent}");
+    assert!(!sent.contains("Cookie"), "{sent}");
+    drop(reps);
+
+    follow::set_enabled(&app.shared, false).unwrap();
+}
+
+#[test]
+fn the_identity_editor_opens_the_login_and_adds_a_rule() {
+    use crate::authz_session_ui::{ADD_RULE, BUTTON, KEEP_LABEL};
+    let mut app = App::new(net::Shared::in_memory());
+    app.proj.load_failed = true;
+    app.tab = crate::ui::Tab::Target;
+    app.target.sub = SUB_TAB;
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut app, Vec::new());
+    click(&ctx, &mut app, "Add identity");
+    click(&ctx, &mut app, BUTTON);
+    // A new window is measured in one frame and painted in the next.
+    frame(&ctx, &mut app, Vec::new());
+    click(&ctx, &mut app, KEEP_LABEL);
+    click(&ctx, &mut app, ADD_RULE);
+    let held = authz::current(&app.shared).identities.clone();
+    assert!(held[0].keep_login);
+    assert_eq!(held[0].rules.len(), 1);
+}
+
+#[test]
+fn history_item_numbers_and_ranges_are_read() {
+    assert_eq!(parse_ids("3, 5-7"), Some(vec![3, 5, 6, 7]));
+    assert_eq!(parse_ids("7-5"), None);
+    assert_eq!(parse_ids("a"), None);
+    assert_eq!(parse_ids(" "), None);
+}

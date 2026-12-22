@@ -66,6 +66,8 @@ pub struct TargetView {
     /// Contents menu > "Add notes", while its window is open.
     pub note_edit: Option<NoteEdit>,
     pub map_cache_len: usize,
+    /// Target > Authorization.
+    pub authz: crate::authz_view::AuthzView,
 }
 
 impl TargetView {
@@ -81,6 +83,7 @@ impl TargetView {
             self.window = Some(Default::default());
         }
         self.note_edit = None;
+        self.authz = Default::default();
     }
 
     /// Open the second site map window; an open one stays as it is.
@@ -189,6 +192,7 @@ impl Default for TargetView {
             window: None,
             note_edit: None,
             map_cache_len: usize::MAX,
+            authz: Default::default(),
         }
     }
 }

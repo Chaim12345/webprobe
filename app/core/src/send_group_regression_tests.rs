@@ -29,6 +29,7 @@ fn request(port: u16) -> GroupItem {
         http2: false,
         websocket: false,
         sni: None,
+        update_content_length: true,
     }
 }
 fn trusted() -> Arc<Shared> {

@@ -97,8 +97,12 @@ as issues.
   `engine/src/js_recon.rs` `Collector`. Tests `endpoints_and_secrets_from_a_script` there and
   `js_recon_reads_captured_scripts` (`engine/src/agent/artex/tests.rs`). The extended crawl
   setting follows `sourceMappingURL` (`engine/src/crawl_extended.rs`).
-- **Missing:** running by itself as traffic arrives, results as issues, reading source maps back
-  into their original files, npm dependency names, cloud storage URLs and subdomains as findings.
+- **Added (NX-11):** passive checks `passive.js-*` (`engine/src/scan/js_mining.rs`) report
+  secrets (masked), source map files, npm package names, cloud storage and API addresses,
+  subdomains and endpoints as issues while traffic arrives; endpoints also become unrequested
+  site map items. Like other WebProbe-only checks they need "WebProbe extra checks".
+- **Missing:** writing a source map's original files out; a source map is read only when it is in
+  the traffic audited.
 
 ### 4. JSON Web Tokens: partly
 
@@ -113,14 +117,14 @@ edited token.
 Guesses hidden parameters, headers and cookies, including unkeyed inputs behind web cache
 poisoning.
 
-- **Exists:** `engine/src/param_discovery.rs` (query, form, JSON and header names; cache buster;
-  names mined from the page), "Guess parameters" on the site map (`src/engagement.rs`
-  `guess_params`), `webprobe-headless params --location`, the `discover_params` agent tool and a
-  crawl option. Tests `finds_a_switch_and_a_reflected_name_in_few_requests` and
-  `discover_params_finds_a_hidden_switch`. Cache poisoning is a scan check
+- **Exists:** `engine/src/param_discovery.rs` (query, form, JSON, header and cookie names; cache
+  buster; names mined from the page), "Guess parameters" on the site map and, with a choice of
+  location and word list, on a request in Proxy history and Repeater (`src/param_guess_ui.rs`),
+  findings recorded as issues (`engine/src/param_issues.rs`), `webprobe-headless params`, the
+  `discover_params` agent tool and a crawl option. Cache poisoning is a scan check
   (`engine/src/scan_checks/cache_checks.rs`).
-- **Missing:** cookie names; in the desktop, only query parameters on a site map path (no choice
-  of location or word list, no run on a chosen request); findings are a result window, not issues.
+- **Missing:** running by itself on traffic as it arrives; issues from the site-map entry and from
+  `webprobe-headless params`.
 
 ### 6. Autorize: partly
 
@@ -150,8 +154,10 @@ well-known vulnerabilities such as Shellshock, Log4Shell and Struts.
   `suspicious_input_transformation_against_a_live_lab`), React2Shell
   (`request_checks.rs`). Log4Shell can be run as an imported BCheck
   (`engine/src/scan/bcheck_checks.rs`, test `burp_log4shell_example_reports_only_with_a_first_payload_interaction`).
-- **Missing:** built-in checks for Shellshock, Log4Shell, the Struts remote code execution bugs
-  and the other named CVE probes.
+- **Added (NX-12):** `active.shellshock`, `active.log4shell` (needs a Collaborator server) and
+  `active.struts-content-type` (`engine/src/scan_checks/named_vuln_checks.rs`), run with
+  "WebProbe extra checks" on.
+- **Missing:** the other named CVE probes; Log4Shell payloads in body parameters.
 
 ### 8. Retire.js: yes
 
@@ -176,9 +182,13 @@ responses, over reused or pipelined connections, and runs gated race-condition a
   `parallel_last_byte_synchronizes_twenty_senders`,
   `parallel_single_packet_one_connection_all_at_once`); keyword fuzzing
   (`engine/src/fuzz.rs`, headless and agent).
-- **Missing:** a script that queues requests and reacts to responses, pipelining, and a gated
-  burst of generated payloads (group send takes tabs written by hand). Intruder's throughput was
-  not measured here.
+- **Added for NX-18 and NX-19:** Intruder > High-rate attack, `webprobe-headless fast` and the
+  `fast_send_*` tools (`engine/src/fast_send/`): a word list or payload sets over reused
+  connections, HTTP/1.1 pipelining, gates over HTTP/1 and HTTP/2, and WebAssembly scripts
+  (`wasmext/src/attack.rs`). Tests in `engine/src/fast_send/tests.rs` and
+  `core/src/fast_script/tests.rs`.
+- **Limits:** scripts are WebAssembly text or modules, not Python; at most 500 requests a second;
+  an HTTP/2 gate holds up to 30 requests. Throughput was not measured.
 
 ### 10. HTTP Request Smuggler: partly
 
@@ -189,9 +199,15 @@ request.
   (`engine/src/scan/timing/smuggling.rs`), CL.0 (`cl0.rs`) and client-side desync including the
   pause-based pass (`client_desync.rs`). Tests `a_front_end_and_back_end_pair_is_found_and_consistent_ones_are_not`
   (`smuggling_tests.rs`), `h2_te_smuggling_is_found_on_a_downgrading_front_end`
-  (`engine/src/scan_checks/tests.rs`).
-- **Missing:** H2.CL; a "probe this request" action outside a scan; a follow-up that shows the
-  smuggled request poisoning another (a confirm or exploit helper).
+  (`engine/src/scan_checks/tests.rs`). H2.CL, by timeout and then a differential request (in a
+  scan only with the WebProbe extra checks on). "Smuggling probe" on one request in Proxy
+  history, Repeater and the site map, `webprobe-headless smuggling` and the `smuggling_probe`
+  agent tool (`engine/src/scan_checks/smuggling_probe.rs`), with the attack and follow-up
+  exchanges of every technique. Test
+  `h2_cl_is_found_on_a_front_end_that_trusts_the_clients_content_length`.
+- **Missing:** a follow-up that shows the smuggled request poisoning another (a confirm or exploit
+  helper). H2.CL is reported from timing alone on purpose: the poisoning form would leave a
+  prefix for whoever uses the connection next.
 
 ### 11. Logger++: partly
 
@@ -211,9 +227,9 @@ Converts a request body between form, JSON and XML so the same input can be trie
 parsers.
 
 - **Exists:** "Change body encoding" swaps URL-encoded and multipart in Repeater
-  (`src/repeater_ops.rs` `toggle_body_encoding`; test
-  `body_encoding_toggles_between_urlencoded_and_multipart`).
-- **Missing:** JSON and XML in either direction; a headless or agent form.
+  (`src/repeater_ops.rs`), "Convert body" converts between URL-encoded, JSON and XML in Repeater
+  and Intercept (`engine/src/body_convert.rs`), and the `request_convert_body` agent tool.
+- **Missing:** XML attributes and namespaces (such a body is refused).
 
 ### 13. Hackvertor: partly
 
@@ -223,7 +239,9 @@ is sent, from any tool.
 - **Exists:** Decoder with chained operations (`codec/src/decoder_ops.rs`; `decode` and `encode`
   agent tools), editor hotkeys that convert the selection (`src/msgpane.rs` `transform_text`;
   test `convert_selection_hotkeys_replace_only_the_selection`), Intruder payload processing.
-- **Missing:** the tags: nothing is expanded when a request is sent.
+- **Exists too:** conversion tags expanded when Repeater or Intruder sends, one for each Decoder
+  operation (`engine/src/conversion_tags.rs`, `docs/CONVERSION-TAGS.md`, the `tags_expand` tool).
+- **Missing:** tags with arguments (keys, encryption) and scripted or custom tags.
 
 ### 14. InQL - GraphQL Scanner: partly
 
@@ -234,8 +252,11 @@ editor, and attacks them.
   batching, depth and debug output (`engine/src/scan_checks/graphql.rs`,
   `graphql_extra_checks.rs`), and string arguments as insertion points
   (`engine/src/insertion.rs`; test `graphql_arguments_are_nested_points`).
-- **Missing:** reading a schema into a list of operations and generating requests; a GraphQL view
-  in the message editor.
+- **Exists too:** a schema read from an introspection answer or JSON file into a list of queries
+  and mutations, with a request for each to Repeater, Intruder, a scan, the site map or an API
+  collection (`engine/src/graphql`, Engagement tools > GraphQL operations, the tools
+  `graphql_operations` and `graphql_build_request`), and a "GraphQL" tab in the message editor.
+- **Missing:** SDL schema files, subscriptions, batched (array) requests in the editor tab.
 
 ### 15. Auth Analyzer: partly
 
@@ -327,7 +348,7 @@ limited.
 A message editor tab for GraphQL queries and variables, and scan insertion points inside them.
 
 - **Exists:** the insertion points (see InQL).
-- **Missing:** the editor tab (NX-17 would cover it).
+- **Exists too:** the editor tab (NX-17).
 
 ### 25. Bypass WAF: partly
 

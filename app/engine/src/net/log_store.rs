@@ -4,6 +4,7 @@
 //! project file and the agent tools all read this one store.
 
 use super::*;
+use crate::log_expr::{Compiled, Exchange, LoggerRules, RowVerdict};
 use webprobe_support::logger::{CaptureFilter, CaptureRow, LogEntry, Logger};
 
 /// The Logger and how far it has followed the HTTP history.
@@ -21,6 +22,12 @@ pub struct LoggerState {
     /// `ProxyHistory::loads` of the history followed.
     loads: u64,
     at: webprobe_session::history::Cursor,
+    /// NX-14: the filter expression, highlight rules and extra columns.
+    /// Shared so that a view can key its rows by them without a copy.
+    pub rules: Arc<LoggerRules>,
+    /// Bumped when the rows are replaced by a loaded project's, which are
+    /// not new traffic to the continuous export.
+    pub loaded: u64,
 }
 
 impl Default for LoggerState {
@@ -32,6 +39,8 @@ impl Default for LoggerState {
             known: 0,
             loads: 0,
             at: Default::default(),
+            rules: Default::default(),
+            loaded: 0,
         }
     }
 }
@@ -45,6 +54,26 @@ tool_slot!(
 /// The Logger of `shared`.
 pub fn log_store(shared: &Shared) -> LogStore {
     shared.tool_state.get_or_insert::<LogStore>()
+}
+
+/// What `compiled` says about `row`. A proxied row's messages are read from
+/// its history item, and only when the rules look at them. Call it without
+/// the Logger's lock: a stored body may be read from disk.
+pub fn evaluate_logger_row(shared: &Shared, compiled: &Compiled, row: &LogEntry) -> RowVerdict {
+    let item = row
+        .hist_id
+        .filter(|_| compiled.needs_history())
+        .and_then(|id| shared.history.get(id));
+    let exchange = match &item {
+        Some(i) => Exchange::new(row, i.https, Some(&i.req_raw), i.resp_raw.as_deref()),
+        None => Exchange::new(
+            row,
+            row.https,
+            row.request.as_deref(),
+            row.response.as_deref(),
+        ),
+    };
+    compiled.evaluate(&exchange)
 }
 
 /// Bring the Logger up to date with the HTTP history.

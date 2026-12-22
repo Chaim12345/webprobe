@@ -163,6 +163,7 @@ fn request() -> H2Request {
         body: b"hi\0".to_vec(),
         connection: None,
         verbatim: false,
+        declared_length: None,
     }
 }
 
@@ -233,6 +234,43 @@ fn hpack_verbatim_request_keeps_hop_headers_and_crlf_values() {
     .map(|(k, v)| (k.as_bytes().to_vec(), v.as_bytes().to_vec()))
     .collect();
     assert_eq!(decoded, expected);
+}
+
+/// NX-13 (H2.CL): a declared length goes out once, whatever the body is, and
+/// the DATA frames still carry the body alone, END_STREAM on the last.
+#[test]
+fn a_declared_length_changes_the_header_and_not_the_data_sent() {
+    let lengths = |req: &H2Request| -> Vec<Vec<u8>> {
+        Decoder::new()
+            .decode(&request_block(req))
+            .unwrap()
+            .into_iter()
+            .filter(|(k, _)| k == b"content-length")
+            .map(|(_, v)| v)
+            .collect()
+    };
+    let mut req = request();
+    req.verbatim = true;
+    req.declared_length = Some(4);
+    assert_eq!(lengths(&req), [b"4".to_vec()]);
+    let mut conn = Conn::new(Cursor::new(Vec::new()));
+    let burst = conn.burst_frames(std::slice::from_ref(&req)).unwrap();
+    let mut frames = Cursor::new(burst);
+    let mut data = Vec::new();
+    let mut ended = false;
+    while let Ok(f) = read_frame(&mut frames) {
+        if f.ty == FRAME_DATA {
+            data.extend_from_slice(&f.payload);
+            ended = f.flags & FLAG_END_STREAM != 0;
+        }
+    }
+    assert_eq!(data, b"hi\0");
+    assert!(ended, "the stream is closed: no byte follows later");
+    // Declared with no body at all, and not declared with none.
+    req.body.clear();
+    assert_eq!(lengths(&req), [b"4".to_vec()]);
+    req.declared_length = None;
+    assert!(lengths(&req).is_empty());
 }
 
 #[test]

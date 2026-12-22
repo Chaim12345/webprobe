@@ -473,6 +473,18 @@ mod tests {
     }
 
     #[test]
+    fn a_cleared_cache_makes_the_next_lookup_ask_again() {
+        let old: std::net::SocketAddr = "192.0.2.9:80".parse().unwrap();
+        cache_lock().get_or_insert_with(HashMap::new).insert(
+            ("cleared.invalid".to_string(), 80),
+            (Instant::now(), Ok(vec![old])),
+        );
+        assert_eq!(resolve("cleared.invalid", 80, 1000), Ok(vec![old]));
+        assert!(clear_cache() >= 1);
+        assert_ne!(resolve("cleared.invalid", 80, 1000), Ok(vec![old]));
+    }
+
+    #[test]
     fn zero_is_no_socket_timeout() {
         assert_eq!(socket_timeout(0), None);
         assert_eq!(socket_timeout(5), Some(Duration::from_millis(5)));

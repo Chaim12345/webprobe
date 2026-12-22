@@ -28,8 +28,28 @@ const HEADER_LEN: usize = 72;
 /// file written by 2026.11.3.
 const KNOWN_SCHEMAS: [u16; 2] = [226, 231];
 const MAX_FORWARDS: usize = 64;
-/// Longest name, comment or other text read from one record.
+/// Longest name, comment or other text read from one record, in characters.
 const MAX_TEXT: usize = 1 << 20;
+/// Longest host name kept. A host is copied into every row of its service,
+/// so a long one would be multiplied by the number of rows.
+const MAX_HOST: usize = 1024;
+/// The last millisecond of the year 9999: a later time is damage.
+const MAX_TIME_MS: u64 = 253_402_300_799_999;
+/// Most chunks of one comment followed: with the 100 characters of a chunk,
+/// more than [`MAX_TEXT`]. They can form a loop.
+const MAX_CHUNKS: usize = 1 << 14;
+/// More target scope rules than this are not a scope anyone wrote. None is
+/// taken then: leaving some out could put a host in scope.
+const MAX_SCOPE_RULES: usize = 10_000;
+/// Notes about single scope rules shown in a summary.
+const MAX_SCOPE_NOTES: usize = 20;
+/// Every item Burp stores takes at least this many bytes of the file (the
+/// smallest seen, a scope rule with its text, takes 77).
+const MIN_ITEM: u64 = 64;
+/// The keys of an issue's own texts (field 16), as an extension's issue has.
+const ISSUE_NAME: u64 = 0x0f;
+const ISSUE_DETAIL: u64 = 0x26;
+const ISSUE_REMEDIATION: u64 = 0x27;
 /// Split projects continue in `<file>.1.cont`, `<file>.2.cont`, ...
 const MAX_SEGMENTS: u64 = 4096;
 
@@ -145,6 +165,11 @@ pub struct BurpIssue {
     /// Burp's code: 1 tentative, 2 firm, 3 certain.
     pub confidence: u8,
     pub evidence: Vec<BurpExchange>,
+    /// The issue's own name, when it is not one of Burp's types.
+    pub name: Option<String>,
+    /// The issue's own detail and remediation: HTML from outside.
+    pub detail: Option<String>,
+    pub remediation: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -287,7 +312,10 @@ fn read_segments(parts: &[&[u8]], path: &Path) -> Result<BurpProject, BurpProjec
         copied: 0,
         referenced: 0,
         slot_budget: Cell::new(total / 2 + 1024),
-        text_budget: Cell::new(total.saturating_mul(2) + MAX_TEXT as u64),
+        text_budget: Cell::new(total.saturating_add(MAX_TEXT as u64)),
+        scan_budget: Cell::new(total.saturating_mul(2)),
+        item_budget: Cell::new(total / MIN_ITEM + 1024),
+        exhausted: Cell::new(false),
         bodies: HashMap::new(),
         out: BurpProject::default(),
     };
@@ -311,7 +339,7 @@ fn read_segments(parts: &[&[u8]], path: &Path) -> Result<BurpProject, BurpProjec
         next_free: reader.u64(56).unwrap_or(0),
     };
     reader.project(&root);
-    if reader.slot_budget.get() == 0 || reader.text_budget.get() == 0 {
+    if reader.exhausted.get() {
         reader
             .out
             .report
@@ -348,6 +376,13 @@ struct Reader<'a> {
     /// about once; a hostile one can share one list among millions of records.
     slot_budget: Cell<u64>,
     text_budget: Cell<u64>,
+    /// Bytes still to be searched for the end of a request line.
+    scan_budget: Cell<u64>,
+    /// Items still to be read. One takes far more memory than the 8-byte
+    /// slot that names it, and the records of a hostile file can overlap.
+    item_budget: Cell<u64>,
+    /// A budget ran out, so something was left unread.
+    exhausted: Cell<bool>,
     bodies: HashMap<u64, Body>,
     out: BurpProject,
 }
@@ -377,10 +412,10 @@ impl<'a> Reader<'a> {
 
     /// The record at `at`, following forward pointers.
     fn record(&mut self, mut at: u64) -> Option<Record> {
-        if at == 0 {
-            return None;
-        }
         for _ in 0..=MAX_FORWARDS {
+            if at == 0 {
+                return None;
+            }
             if self.u8(at)? & 1 == 0 {
                 let [_, variant, _, count] = self.fixed::<4>(at)?;
                 let table = self.bytes(at.checked_add(4)?, 3 * u64::from(count))?;
@@ -408,11 +443,20 @@ impl<'a> Reader<'a> {
     fn int(&self, r: &Record, id: u8) -> Option<i32> {
         self.i32(r.field(id)?)
     }
-    fn long(&self, r: &Record, id: u8) -> u64 {
+    /// A long that is not negative: Burp writes -1 for a time not measured.
+    fn long(&self, r: &Record, id: u8) -> Option<u64> {
         r.field(id)
             .and_then(|at| self.u64(at))
             .filter(|v| *v <= i64::MAX as u64)
-            .unwrap_or(0)
+    }
+    /// A time in epoch milliseconds, 0 when there is none.
+    fn time(&mut self, r: &Record, id: u8) -> u64 {
+        let time = self.long(r, id).unwrap_or(0);
+        if time > MAX_TIME_MS {
+            self.out.report.skip("time after the year 9999");
+            return 0;
+        }
+        time
     }
     fn short(&self, r: &Record, id: u8) -> u16 {
         r.field(id).and_then(|at| self.u16(at)).unwrap_or(0)
@@ -470,13 +514,22 @@ impl<'a> Reader<'a> {
         Some(body)
     }
 
-    fn keep(&mut self, bytes: &[u8]) -> Option<Body> {
-        let len = bytes.len() as u64;
+    /// Whether `len` more message bytes may be copied and handed out.
+    fn room(&mut self, len: u64) -> bool {
         if self.copied.saturating_add(len) > self.total.saturating_mul(2) {
             self.out.report.skip("message over the copy limit");
-            return None;
+            return false;
         }
-        if !self.refer(len) {
+        if self.referenced.saturating_add(len) > self.total.saturating_mul(4) {
+            self.out.report.skip("message referenced too often");
+            return false;
+        }
+        true
+    }
+
+    fn keep(&mut self, bytes: &[u8]) -> Option<Body> {
+        let len = bytes.len() as u64;
+        if !self.room(len) || !self.refer(len) {
             return None;
         }
         self.copied += len;
@@ -496,30 +549,45 @@ impl<'a> Reader<'a> {
     }
 
     /// Take `n` from a budget; false, and the budget spent, when it is short.
-    fn spend(budget: &Cell<u64>, n: u64) -> bool {
+    fn spend(&self, budget: &Cell<u64>, n: u64) -> bool {
         let left = budget.get().checked_sub(n);
         budget.set(left.unwrap_or(0));
+        if left.is_none() {
+            self.exhausted.set(true);
+        }
         left.is_some()
     }
 
+    /// Whether one more item may be read.
+    fn admit(&self) -> bool {
+        self.spend(&self.item_budget, 1)
+    }
+
     /// A byte array read as text, cut to [`MAX_TEXT`].
-    fn lossy(&self, bytes: &[u8]) -> String {
+    fn lossy(&mut self, bytes: &[u8]) -> String {
         let cut = &bytes[..bytes.len().min(MAX_TEXT)];
-        if Self::spend(&self.text_budget, cut.len() as u64) {
+        if cut.len() < bytes.len() {
+            self.out.report.skip("text cut at 1048576 characters");
+        }
+        if self.spend(&self.text_budget, cut.len() as u64) {
             String::from_utf8_lossy(cut).into_owned()
         } else {
             String::new()
         }
     }
 
-    /// The UTF-16BE characters of the array at `at`.
-    fn chars(&self, at: u64) -> Option<Vec<u16>> {
+    /// The UTF-16BE characters of the array at `at`, cut to [`MAX_TEXT`].
+    fn chars(&mut self, at: u64) -> Option<Vec<u16>> {
         let (data, count) = self.array(at, 2)?;
-        if count > MAX_TEXT as u64 || !Self::spend(&self.text_budget, count) {
+        let take = count.min(MAX_TEXT as u64);
+        if take < count {
+            self.out.report.skip("text cut at 1048576 characters");
+        }
+        if !self.spend(&self.text_budget, take) {
             return None;
         }
         Some(
-            self.bytes(data, count * 2)?
+            self.bytes(data, take * 2)?
                 .as_chunks::<2>()
                 .0
                 .iter()
@@ -528,57 +596,127 @@ impl<'a> Reader<'a> {
         )
     }
 
-    /// A string field.
+    /// A string field, empty when it is null or cannot be read.
     fn string(&mut self, r: &Record, id: u8) -> String {
-        self.child(r, id)
-            .and_then(|s| self.pointer(&s, 0))
-            .and_then(|at| self.chars(at))
-            .map(|c| String::from_utf16_lossy(&c))
-            .unwrap_or_default()
+        self.readable_string(r, id).unwrap_or_default()
+    }
+
+    /// A string field, empty when it is null; None (counted) when it is there
+    /// and cannot be read.
+    fn readable_string(&mut self, r: &Record, id: u8) -> Option<String> {
+        match self.pointer(r, id) {
+            Some(at) => self.string_at(at),
+            None => Some(String::new()),
+        }
+    }
+
+    /// The string record at `at`.
+    fn string_at(&mut self, at: u64) -> Option<String> {
+        let text = self.record(at).and_then(|s| match self.pointer(&s, 0) {
+            Some(chars) => self.chars(chars),
+            None => Some(Vec::new()),
+        });
+        if text.is_none() {
+            self.out.report.skip("unreadable text");
+        }
+        text.map(|c| String::from_utf16_lossy(&c))
     }
 
     /// An editable string field: names, methods, comments.
     fn text(&mut self, r: &Record, id: u8) -> Option<String> {
         let s = self.child(r, id)?;
-        let len = usize::try_from(self.int(&s, 0)?).ok()?.min(MAX_TEXT);
-        let chunks = self.pointer(&s, 3)?;
         let mut units = Vec::new();
+        if self.editable(&s, &mut units).is_none() {
+            // What was read before the damage is still shown.
+            self.out.report.skip("unreadable text");
+        }
+        (!units.is_empty()).then(|| String::from_utf16_lossy(&units))
+    }
+
+    /// The characters of an editable string; None when some are missing.
+    fn editable(&mut self, s: &Record, units: &mut Vec<u16>) -> Option<()> {
+        let declared = usize::try_from(self.int(s, 0)?).ok()?;
+        let len = declared.min(MAX_TEXT);
+        if len < declared {
+            self.out.report.skip("text cut at 1048576 characters");
+        }
+        if len == 0 {
+            return Some(());
+        }
+        let chunks = self.pointer(s, 3)?;
         for chunk in self.list(chunks) {
             if units.len() >= len {
                 break;
             }
             units.extend(self.chars(chunk)?);
         }
+        let whole = units.len() >= len;
         units.truncate(len);
-        (!units.is_empty()).then(|| String::from_utf16_lossy(&units))
+        whole.then_some(())
     }
 
-    /// The newer comment form.
+    /// The newer comment form. A comment is the chunk at field 2 and the
+    /// chunks after it; field 1 then stays on one empty text that all
+    /// records share. A text held in field 1 is read when field 2 is null.
     fn notes(&mut self, r: &Record, id: u8) -> Option<String> {
         let notes = self.child(r, id)?;
-        let text = self.child(&notes, 1)?;
-        let chunks = self.pointer(&text, 1)?;
         let mut units = Vec::new();
-        for at in self.paged(chunks) {
-            let chunk = self.record(at)?;
-            let mut part = self.pointer(&chunk, 1).and_then(|at| self.chars(at))?;
-            part.truncate(usize::try_from(self.int(&chunk, 2)?).ok()?);
-            units.extend(part);
-            if units.len() > MAX_TEXT {
+        let mut whole = true;
+        let mut next = self.pointer(&notes, 2);
+        let mut followed = 0;
+        while let Some(at) = next {
+            followed += 1;
+            if followed > MAX_CHUNKS {
+                whole = false;
                 break;
             }
+            next = self.chunk(at, &mut units);
+            whole &= next.is_some();
+            next = next.filter(|at| *at != 0);
+        }
+        let listed = match self.child(&notes, 1).and_then(|t| self.pointer(&t, 1)) {
+            Some(at) => self.paged(at),
+            None => Vec::new(),
+        };
+        if units.is_empty() {
+            for at in listed {
+                whole &= self.chunk(at, &mut units).is_some();
+            }
+        } else if !listed.is_empty() {
+            self.out
+                .report
+                .skip("comment with a second text: only the current one was read");
+        }
+        if !whole {
+            self.out.report.skip("unreadable text");
         }
         (!units.is_empty()).then(|| String::from_utf16_lossy(&units))
     }
 
-    /// Up to `size` slots of a pointer array from slot `from`, without the
-    /// empty ones.
+    /// Add one chunk of a comment to `units`; the address of the next chunk,
+    /// 0 after the last. None when the text cannot be read or is too long.
+    fn chunk(&mut self, at: u64, units: &mut Vec<u16>) -> Option<u64> {
+        if units.len() >= MAX_TEXT || !self.spend(&self.slot_budget, 1) {
+            return None;
+        }
+        let chunk = self.record(at)?;
+        let len = usize::try_from(self.int(&chunk, 2)?).ok()?;
+        if len > 0 {
+            let chars = self.pointer(&chunk, 1)?;
+            let part = self.chars(chars)?;
+            units.extend(part.get(..len)?);
+        }
+        Some(self.pointer(&chunk, 3).unwrap_or(0))
+    }
+
+    /// Up to `size` slots of a pointer array from slot `from`; an empty
+    /// slot is 0.
     fn slots(&self, at: u64, from: u64, size: u64) -> Option<Vec<u64>> {
         let (data, count) = self.array(at, 8)?;
         let from = from.min(count);
         let take = size.min(count - from);
         let data = data.checked_add(from * 8)?;
-        if !Self::spend(&self.slot_budget, take) {
+        if !self.spend(&self.slot_budget, take) {
             return None;
         }
         Some(
@@ -587,7 +725,6 @@ impl<'a> Reader<'a> {
                 .0
                 .iter()
                 .map(|c| u64::from_be_bytes(*c))
-                .filter(|p| *p != 0)
                 .collect(),
         )
     }
@@ -599,15 +736,26 @@ impl<'a> Reader<'a> {
         (size <= self.total / 8).then_some(size)
     }
 
-    /// The items of the plain list at `at`.
+    /// The items of the plain list at `at`, without the empty slots.
     fn list(&mut self, at: u64) -> Vec<u64> {
+        let mut items = self.list_slots(at);
+        items.retain(|p| *p != 0);
+        items
+    }
+
+    /// The slots of the plain list at `at`; an empty one is 0.
+    fn list_slots(&mut self, at: u64) -> Vec<u64> {
         let items = self.record(at).and_then(|r| {
             let size = self.size(&r, 0)?;
             if size == 0 {
                 return Some(Vec::new());
             }
             let array = self.pointer(&r, 1)?;
-            self.slots(array, 0, size)
+            let slots = self.slots(array, 0, size)?;
+            if (slots.len() as u64) < size {
+                self.out.report.skip("damaged list");
+            }
+            Some(slots)
         });
         items.unwrap_or_else(|| {
             self.out.report.skip("damaged list");
@@ -619,35 +767,54 @@ impl<'a> Reader<'a> {
     fn paged(&mut self, at: u64) -> Vec<u64> {
         // Field 3 is the slot the list starts at: items removed from the
         // front leave their slots behind.
-        let Some((size, pages, mut skip)) = self.record(at).and_then(|r| {
+        let Some((size, width, pages, mut skip)) = self.record(at).and_then(|r| {
             let size = self.size(&r, 0)?;
+            let width = self.int(&r, 1).and_then(|w| u64::try_from(w).ok());
             let start = self.int(&r, 3).and_then(|s| u64::try_from(s).ok());
-            Some((size, self.pointer(&r, 2), start.unwrap_or(0)))
+            let width = width.filter(|w| *w > 0);
+            Some((size, width, self.pointer(&r, 2), start.unwrap_or(0)))
         }) else {
             self.out.report.skip("damaged list");
             return Vec::new();
         };
         let mut out = Vec::new();
+        if size == 0 {
+            return out;
+        }
+        let pages = match pages {
+            Some(pages) => self.list_slots(pages),
+            None => Vec::new(),
+        };
+        // Slots, not items: an empty slot uses up the size, and a page that
+        // is empty or unreadable still holds its place in the list.
         let mut left = size;
-        if let Some(pages) = pages.filter(|_| size > 0) {
-            for page in self.list(pages) {
-                // Slots, not items: an empty slot still uses up the size.
-                let Some((_, count)) = self.array(page, 8) else {
-                    self.out.report.skip("damaged list");
-                    break;
-                };
-                if skip >= count {
-                    skip -= count;
-                    continue;
-                }
-                let take = left.min(count - skip);
-                out.extend(self.slots(page, skip, take).unwrap_or_default());
-                skip = 0;
-                left -= take;
-                if left == 0 {
-                    break;
-                }
+        for page in pages {
+            let held = match page {
+                0 => 0,
+                page => self.array(page, 8).map_or(0, |(_, count)| count),
+            };
+            let width = width.unwrap_or(held);
+            if skip >= width {
+                skip -= width;
+                continue;
             }
+            let take = left.min(width - skip);
+            let there = take.min(held.saturating_sub(skip));
+            if there < take {
+                self.out.report.skip("damaged list");
+            }
+            if there > 0 {
+                let slots = self.slots(page, skip, there).unwrap_or_default();
+                out.extend(slots.into_iter().filter(|p| *p != 0));
+            }
+            skip = 0;
+            left -= take;
+            if left == 0 {
+                break;
+            }
+        }
+        if left > 0 {
+            self.out.report.skip("damaged list");
         }
         out
     }
@@ -668,7 +835,16 @@ impl<'a> Reader<'a> {
 
     /// The `(key, value)` entries of the hash map or set field `id`.
     fn entries(&mut self, r: &Record, id: u8) -> Vec<(u64, u64)> {
-        let Some(mut set) = self.child(r, id) else {
+        match self.pointer(r, id) {
+            Some(at) => self.entries_at(at),
+            None => Vec::new(),
+        }
+    }
+
+    /// The `(key, value)` entries of the hash map or set at `at`.
+    fn entries_at(&mut self, at: u64) -> Vec<(u64, u64)> {
+        let Some(mut set) = self.record(at) else {
+            self.out.report.skip("damaged map");
             return Vec::new();
         };
         // A map is a record around its set.
@@ -692,6 +868,11 @@ impl<'a> Reader<'a> {
                     return None;
                 }
                 let data = self.bytes(array.checked_add(8)?, len)?;
+                // An entry is three slots wide. Every issue has a map, and
+                // they can all name one large bucket.
+                if !self.spend(&self.slot_budget, len / 8) {
+                    return None;
+                }
                 Some(
                     data.as_chunks::<24>()
                         .0
@@ -708,6 +889,7 @@ impl<'a> Reader<'a> {
                 None => self.out.report.skip("damaged map"),
             }
             if out.len() as u64 > self.total / 24 {
+                self.out.report.skip("damaged map");
                 break;
             }
         }
@@ -745,8 +927,13 @@ impl<'a> Reader<'a> {
     }
 
     fn service(&mut self, service: &Record) -> BurpService {
+        let mut host = self.string(service, 0);
+        if host.len() > MAX_HOST {
+            self.out.report.skip("host name too long");
+            host = String::new();
+        }
         BurpService {
-            host: self.string(service, 0),
+            host,
             port: self
                 .int(service, 1)
                 .and_then(|p| u16::try_from(p).ok())
@@ -776,7 +963,10 @@ impl<'a> Reader<'a> {
         }
         let mut fields = Vec::new();
         for at in pairs {
-            let pair = self.record(at)?;
+            let Some(pair) = self.record(at) else {
+                self.out.report.skip("unreadable HTTP/2 header");
+                return None;
+            };
             let name = self.raw(&pair, 1)?;
             let value = self.raw(&pair, 2).unwrap_or(&[]);
             fields.push((name, value));
@@ -788,8 +978,9 @@ impl<'a> Reader<'a> {
         }
         let bytes = self.raw(r, body).unwrap_or(&[]);
         let size: u64 = fields.iter().map(|(n, v)| (n.len() + v.len()) as u64).sum();
-        if size > self.total {
-            self.out.report.skip("HTTP/2 headers larger than the file");
+        // Checked before the message is built: many items can name the same
+        // large arrays, and each would be put together only to be refused.
+        if !self.room(size.saturating_add(bytes.len() as u64)) {
             return None;
         }
         let message = http2_message(&fields, bytes);
@@ -801,6 +992,9 @@ impl<'a> Reader<'a> {
 
     fn history(&mut self, proxy: &Record) {
         for at in self.union(proxy, 0, 1) {
+            if !self.admit() {
+                break;
+            }
             let Some(r) = self.record(at) else {
                 self.out.report.skip("unreadable history item");
                 continue;
@@ -821,8 +1015,11 @@ impl<'a> Reader<'a> {
             };
             let (service, path) = self.url(&r, 2);
             let comment = self.notes(&r, 27).or_else(|| self.text(&r, 12));
-            let start = self.long(&r, 28);
-            let end = self.long(&r, 29);
+            // 0 is a measured time: a local server answers within the
+            // millisecond.
+            let answered = response.sent().is_some();
+            let start = self.long(&r, 28).filter(|_| answered);
+            let end = self.long(&r, 29).filter(|_| answered);
             let item = BurpHistoryItem {
                 number: self
                     .int(&r, 0)
@@ -833,7 +1030,7 @@ impl<'a> Reader<'a> {
                 path,
                 status: self.short(&r, 6),
                 ip: self.string(&r, 4),
-                time_ms: self.long(&r, 11),
+                time_ms: self.time(&r, 11),
                 listener_port: self
                     .int(&r, 14)
                     .and_then(|p| u16::try_from(p).ok())
@@ -842,8 +1039,8 @@ impl<'a> Reader<'a> {
                 comment,
                 request,
                 response,
-                response_start_ms: (start > 0).then_some(start),
-                response_end_ms: (end > 0).then_some(end),
+                response_start_ms: start,
+                response_end_ms: end,
             };
             self.out.history.push(item);
         }
@@ -852,6 +1049,9 @@ impl<'a> Reader<'a> {
 
     fn websockets(&mut self, proxy: &Record) {
         for at in self.union(proxy, 2, 3) {
+            if !self.admit() {
+                break;
+            }
             let Some(r) = self.record(at) else {
                 self.out.report.skip("unreadable WebSocket message");
                 continue;
@@ -861,10 +1061,14 @@ impl<'a> Reader<'a> {
                 auto_modified: self.body(&r, 10),
                 edited: self.body(&r, 11),
             };
+            if payload.sent().is_none() {
+                self.out.report.skip("WebSocket message with no payload");
+                continue;
+            }
             let (service, _) = self.url(&r, 1);
             let item = BurpWebsocket {
                 service,
-                time_ms: self.long(&r, 4),
+                time_ms: self.time(&r, 4),
                 to_server: self.flag(&r, 8),
                 opcode: self
                     .int(&r, 3)
@@ -882,6 +1086,9 @@ impl<'a> Reader<'a> {
 
     fn repeater(&mut self, repeater: &Record) {
         for at in self.items(repeater, 1) {
+            if !self.admit() {
+                break;
+            }
             let Some(tab) = self.record(at) else {
                 self.out.report.skip("unreadable Repeater tab");
                 continue;
@@ -896,6 +1103,9 @@ impl<'a> Reader<'a> {
             };
             let mut history = Vec::new();
             for at in self.items(&tab, 2) {
+                if !self.admit() {
+                    break;
+                }
                 let Some(entry) = self.record(at) else {
                     self.out.report.skip("unreadable Repeater history entry");
                     continue;
@@ -903,6 +1113,10 @@ impl<'a> Reader<'a> {
                 if let Some(request) = self.message(&entry, 2, 10) {
                     let response = self.body(&entry, 3);
                     history.push(BurpExchange { request, response });
+                } else {
+                    self.out
+                        .report
+                        .skip("Repeater history entry with no request");
                 }
             }
             let service = self
@@ -931,6 +1145,9 @@ impl<'a> Reader<'a> {
         queue.retain(|at| seen.insert(*at));
         let mut issues = HashSet::new();
         while let Some(at) = queue.pop_front() {
+            if !self.admit() {
+                break;
+            }
             let Some(node) = self.record(at) else {
                 self.out.report.skip("unreadable site-map node");
                 continue;
@@ -962,12 +1179,15 @@ impl<'a> Reader<'a> {
                     let response = self.body(&m, 1);
                     let method = self.text(&m, 4).unwrap_or_default();
                     let comment = self.text(&m, 7);
+                    if self.int(&m, 8).is_some_and(|colour| colour != 0) {
+                        self.out.report.skip("highlight of a site-map item");
+                    }
                     let entry = BurpSiteEntry {
                         service,
                         path,
                         method,
                         status: self.short(&m, 5),
-                        time_ms: self.long(&m, 3),
+                        time_ms: self.time(&m, 3),
                         comment,
                         request,
                         response,
@@ -987,6 +1207,9 @@ impl<'a> Reader<'a> {
         };
         let mut evidence = Vec::new();
         for at in self.items(&r, 12) {
+            if !self.admit() {
+                break;
+            }
             let found = evidence.len();
             if let Some(entry) = self.record(at) {
                 for id in 32..=36 {
@@ -1003,21 +1226,51 @@ impl<'a> Reader<'a> {
             .unwrap_or_default();
         let path = self.raw(&r, 2).map(|p| self.lossy(p)).unwrap_or_default();
         let or = |over: u8, base: u8| if over != 0 { over } else { base };
+        let [name, detail, remediation] = self.issue_texts(&r);
+        // Field 15 held the type in every issue seen, and field 10 was 0.
+        let type_index = [15, 10]
+            .into_iter()
+            .filter_map(|id| u32::try_from(self.int(&r, id)?).ok())
+            .find(|t| *t != 0)
+            .unwrap_or(0);
+        if detail.is_none() {
+            self.out
+                .report
+                .skip("issue detail text (Burp generates it from the issue type)");
+        }
         let issue = BurpIssue {
             service,
             path,
-            type_index: self
-                .int(&r, 10)
-                .and_then(|t| u32::try_from(t).ok())
-                .unwrap_or(0),
+            type_index,
             severity: or(self.byte(&r, 8), self.byte(&r, 6)).cast_signed(),
             confidence: or(self.byte(&r, 9), self.byte(&r, 7)),
             evidence,
+            name,
+            detail,
+            remediation,
         };
-        self.out
-            .report
-            .skip("issue detail text (Burp generates it from the issue type)");
         self.out.issues.push(issue);
+    }
+
+    /// The name, detail and remediation an issue holds itself (field 16), as
+    /// one raised by an extension does.
+    fn issue_texts(&mut self, r: &Record) -> [Option<String>; 3] {
+        let mut texts = [None, None, None];
+        for (key, at) in self.entries(r, 16) {
+            let place = match key {
+                ISSUE_NAME => 0,
+                ISSUE_DETAIL => 1,
+                ISSUE_REMEDIATION => 2,
+                _ => {
+                    self.out
+                        .report
+                        .skip("issue text other than name, detail and remediation");
+                    continue;
+                }
+            };
+            texts[place] = self.string_at(at).filter(|t| !t.is_empty());
+        }
+        texts
     }
 
     /// Messages reached from evidence field `id`: a message record, or a
@@ -1040,6 +1293,9 @@ impl<'a> Reader<'a> {
             return;
         };
         for at in self.slots(array, 0, size).unwrap_or_default() {
+            if !self.admit() {
+                break;
+            }
             if let Some(found) = self.record(at).and_then(|r| self.exchange(&r)) {
                 out.push(found);
             }
@@ -1054,7 +1310,8 @@ impl<'a> Reader<'a> {
             .field(10)
             .and_then(|f| self.u64(f))
             .is_some_and(|p| p != 0);
-        if !h2 && !is_request(self.bytes(data, len)?) {
+        let bytes = self.bytes(data, len)?;
+        if !h2 && !self.starts_as_request(bytes) {
             return None;
         }
         let request = self.message(r, 2, 10)?;
@@ -1062,16 +1319,51 @@ impl<'a> Reader<'a> {
         Some(BurpExchange { request, response })
     }
 
+    /// Whether `bytes` start with a request line. The search for its end is
+    /// charged: many records can name one large array that has none.
+    fn starts_as_request(&mut self, bytes: &[u8]) -> bool {
+        let limit = usize::try_from(self.scan_budget.get()).unwrap_or(usize::MAX);
+        let seen = &bytes[..bytes.len().min(limit)];
+        let end = seen.iter().position(|b| *b == b'\r' || *b == b'\n');
+        if end.is_none() && seen.len() < bytes.len() {
+            self.exhausted.set(true);
+        }
+        let line = &seen[..end.unwrap_or(seen.len())];
+        self.spend(&self.scan_budget, line.len() as u64) && is_request(line)
+    }
+
     fn scope(&mut self, target: &Record) {
+        self.scope_lists(target);
+        // With an exclude rule missing the scope would be wider than Burp's.
+        if self.out.scope.len() > MAX_SCOPE_RULES || self.exhausted.get() {
+            self.out.scope = Vec::new();
+            self.out
+                .report
+                .skip("target scope with too many rules, or read in part: none was taken");
+        }
+    }
+
+    fn scope_lists(&mut self, target: &Record) {
         for (id, include) in [(27, true), (28, false)] {
             let Some(list) = self.child(target, id) else {
                 continue;
             };
             for at in self.items(&list, 1) {
+                if self.out.scope.len() > MAX_SCOPE_RULES {
+                    return;
+                }
                 let Some(r) = self.record(at) else {
                     self.out.report.skip("unreadable scope rule");
                     continue;
                 };
+                let texts = [2, 3, 4].map(|id| self.readable_string(&r, id));
+                // An empty expression matches anything. In an exclude that
+                // is the safe side; an include would take in every host.
+                if include && texts.iter().any(Option::is_none) {
+                    self.out.report.skip("unreadable scope rule");
+                    continue;
+                }
+                let [host, port, file] = texts.map(Option::unwrap_or_default);
                 let rule = BurpScopeRule::Advanced {
                     include,
                     enabled: self.flag(&r, 0),
@@ -1079,13 +1371,16 @@ impl<'a> Reader<'a> {
                         .int(&r, 1)
                         .and_then(|v| u8::try_from(v).ok())
                         .unwrap_or(u8::MAX),
-                    host: self.string(&r, 2),
-                    port: self.string(&r, 3),
-                    file: self.string(&r, 4),
+                    host,
+                    port,
+                    file,
                 };
                 self.out.scope.push(rule);
             }
             for at in self.items(&list, 2) {
+                if self.out.scope.len() > MAX_SCOPE_RULES {
+                    return;
+                }
                 let Some(r) = self.record(at) else {
                     self.out.report.skip("unreadable scope rule");
                     continue;
@@ -1103,6 +1398,9 @@ impl<'a> Reader<'a> {
 
     fn organizer(&mut self, organizer: &Record) {
         for at in self.paged_items(organizer, 2) {
+            if !self.admit() {
+                break;
+            }
             let Some(r) = self.record(at) else {
                 self.out.report.skip("unreadable Organizer item");
                 continue;
@@ -1123,7 +1421,7 @@ impl<'a> Reader<'a> {
                 tool,
                 comment,
                 highlight: highlight(self.byte(&r, 8)),
-                time_ms: self.long(&r, 13),
+                time_ms: self.time(&r, 13),
                 status: self.byte(&r, 14),
             };
             self.out.organizer.push(item);
@@ -1207,7 +1505,7 @@ impl ImportSummary {
                 .map(|(what, n)| format!("Not imported or changed: {what} ({n})")),
         );
         out.push(
-            "Never imported: Logger, Intruder, Sequencer, Comparer, Decoder, Collaborator, tasks, crawl data, settings other than target scope.".to_string(),
+            "Never imported: Logger, Intruder, Sequencer, Comparer, Decoder, Collaborator, tasks, crawl data, Organizer collections, settings other than target scope.".to_string(),
         );
         out
     }
@@ -1352,8 +1650,10 @@ pub fn into_project(burp: BurpProject) -> (ProjectData, ImportSummary) {
         .collect();
     for site in &burp.site_map {
         summary.site_map += 1;
-        // The same bytes are already a history row.
-        if known.contains(&(&site.request[..], site.response.as_ref().map(|r| &r[..]))) {
+        // The same bytes are already a history row, and nothing else is lost.
+        if site.comment.is_none()
+            && known.contains(&(&site.request[..], site.response.as_ref().map(|r| &r[..])))
+        {
             continue;
         }
         let mut e = entry_of(
@@ -1404,13 +1704,15 @@ pub fn into_project(burp: BurpProject) -> (ProjectData, ImportSummary) {
             })
             .collect();
         // A tab's head is text: bytes that are not UTF-8 get a history row.
+        // The name is cut: each of the tab's requests can add a row.
+        let shown_name: String = tab.name.chars().take(80).collect();
         for r in std::iter::once(&tab.request).chain(tab.history.iter().map(|h| &h.request)) {
             if !head_is_text(r) {
                 rows.keep(
                     &tab.service,
                     r,
                     None,
-                    format!("Exact bytes of Repeater tab \"{}\"", tab.name),
+                    format!("Exact bytes of Repeater tab \"{shown_name}\""),
                 );
             }
         }
@@ -1432,13 +1734,25 @@ pub fn into_project(burp: BurpProject) -> (ProjectData, ImportSummary) {
     summary.repeater_tabs = data.repeaters.len();
 
     for issue in &burp.issues {
-        let name = webprobe_support::issues::KB_ISSUE_TYPES
-            .iter()
-            .find(|(_, t)| *t == u64::from(issue.type_index))
-            .map_or_else(
-                || format!("Burp issue type {:#010x}", issue.type_index),
-                |(name, _)| (*name).to_string(),
-            );
+        let name = issue.name.clone().unwrap_or_else(|| {
+            webprobe_support::issues::KB_ISSUE_TYPES
+                .iter()
+                .find(|(_, t)| *t == u64::from(issue.type_index))
+                .map_or_else(
+                    || format!("Burp issue type {:#010x}", issue.type_index),
+                    |(name, _)| (*name).to_string(),
+                )
+        });
+        let remediation = issue.remediation.as_deref().unwrap_or_default();
+        let detail = match (&issue.detail, remediation) {
+            (None, "") => {
+                "Imported from a Burp project. Burp's detail text was not imported.".to_string()
+            }
+            (detail, _) => webprobe_support::issues::untrusted_detail(
+                detail.as_deref().unwrap_or_default(),
+                remediation,
+            ),
+        };
         data.issues.push(ProjectIssue {
             id: data.issues.len() as u64 + 1,
             severity: match issue.severity {
@@ -1451,8 +1765,7 @@ pub fn into_project(burp: BurpProject) -> (ProjectData, ImportSummary) {
             name,
             host: issue.service.host.clone(),
             path: issue.path.split('?').next().unwrap_or("").to_string(),
-            detail: "Imported from a Burp project. Burp's detail text was not imported."
-                .to_string(),
+            detail,
             false_positive: issue.severity == -1,
             confidence: match issue.confidence {
                 3 => "Certain",
@@ -1625,6 +1938,7 @@ fn scope_into(rules: &[BurpScopeRule], data: &mut ProjectData, summary: &mut Imp
         .iter()
         .any(|r| matches!(r, BurpScopeRule::Advanced { .. }));
     let (mut include, mut exclude) = (Vec::new(), Vec::new());
+    let mut left_out = 0usize;
     for rule in rules {
         let (is_include, value): (bool, Value) = match rule {
             BurpScopeRule::Simple {
@@ -1656,9 +1970,7 @@ fn scope_into(rules: &[BurpScopeRule], data: &mut ProjectData, summary: &mut Imp
                 )
             }
             BurpScopeRule::Simple { .. } => {
-                summary
-                    .notes
-                    .push("A simple scope rule beside advanced ones was left out".to_string());
+                left_out += 1;
                 continue;
             }
         };
@@ -1668,10 +1980,28 @@ fn scope_into(rules: &[BurpScopeRule], data: &mut ProjectData, summary: &mut Imp
             exclude.push(value);
         }
     }
+    if left_out > 0 {
+        summary.notes.push(format!(
+            "{left_out} simple scope rule(s) beside advanced ones left out"
+        ));
+    }
+    let taken = include.len() + exclude.len();
     let options = json!({"target": {"scope": {
         "advanced_mode": advanced, "include": include, "exclude": exclude,
     }}});
-    let Some(scope) = crate::burp_config::scope_from_options(&options, &mut summary.notes) else {
+    // A rule can have a note of its own, and a file many such rules.
+    let mut notes = Vec::new();
+    let scope = crate::burp_config::scope_from_options(&options, &mut notes);
+    let more = notes.len().saturating_sub(MAX_SCOPE_NOTES + 1);
+    if more > 0 {
+        // The last note can be about the scope as a whole: it stays.
+        let last = notes.split_off(notes.len() - 1);
+        notes.truncate(MAX_SCOPE_NOTES);
+        notes.push(format!("{more} more note(s) about scope rules"));
+        notes.extend(last);
+    }
+    summary.notes.extend(notes);
+    let Some(scope) = scope else {
         return;
     };
     data.scope_advanced_mode = scope.advanced_mode();
@@ -1690,7 +2020,7 @@ fn scope_into(rules: &[BurpScopeRule], data: &mut ProjectData, summary: &mut Imp
             is_regex: r.is_regex,
         })
         .collect();
-    summary.scope_rules = rules.len();
+    summary.scope_rules = taken;
 }
 
 fn top(ids: impl Iterator<Item = u64>) -> u64 {
@@ -1757,8 +2087,9 @@ pub fn merge(
             h.id += base;
             h
         }));
+    let mut links: HashSet<(String, String)> = current.site_links.iter().cloned().collect();
     for link in imported.site_links {
-        if !current.site_links.contains(&link) {
+        if links.insert(link.clone()) {
             current.site_links.push(link);
         }
     }
@@ -1808,6 +2139,15 @@ mod write;
 pub use write::{BurpExportError, ExportReport, WRITABLE_SCHEMAS, export, is_imported, pending};
 
 pub use crate::burp_origin::{ProjectBurpOrigin, origin, set_origin};
+
+/// Put an imported project into the session in place of its traffic and
+/// issues, and take the file's target scope when it has one. Settings stay.
+pub fn replace_session(shared: &Shared, data: &ProjectData) {
+    if !data.scope.is_empty() || !data.scope_advanced.is_empty() {
+        *shared.scope.lock() = scope_rules(data);
+    }
+    crate::project::apply_engine_content(shared, data);
+}
 
 /// The history items an export would append to `base` now.
 pub fn pending_count(shared: &Shared, base: Option<&Path>) -> usize {

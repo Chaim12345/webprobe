@@ -1030,13 +1030,17 @@ fn not_applied_impl(
                     "http.http2.enable_http2" | "http.http1.enable_keep_alive"
                 )
                 // The default resource pool is applied by `resource_pool`
-                // (it names an unknown key itself); custom pools only when
-                // there are none.
+                // (it names an unknown key itself), and so is every custom
+                // pool with a name: a task can be assigned to it.
                 || stripped.starts_with("resource_pools.default_resource_pool.")
                 || stripped == "resource_pools.custom_resource_pools"
                     && get_path(&c.tree, &p)
                         .and_then(Value::as_array)
-                        .is_some_and(Vec::is_empty)
+                        .is_some_and(|pools| {
+                            pools
+                                .iter()
+                                .all(|p| p.get("name").is_some_and(Value::is_string))
+                        })
                 || scope_applied
                     && (stripped == "target.scope" || stripped.starts_with("target.scope."));
             // Keys whose value is what WebProbe always does.

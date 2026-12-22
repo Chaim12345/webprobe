@@ -134,6 +134,12 @@ const JWK_KEY_DER_B64: &str = "MIIEpAIBAAKCAQEAyd89wvkrSRWpxKfx+PukXCG45HA2ov+tj
 const JWK_N: &str = "yd89wvkrSRWpxKfx-PukXCG45HA2ov-tjxdw4k-ma7yau3FxAEIEc1Dj0-yzuoaiBRpqpIin_qGSQayXUpKIJe4CM-cKkxDPH-WwL7F-MMAQejCKrtfnAp2gKZmrH9dOdnbE9Tg19ibkG7BDrN0hmYmw7Tzq2yBq45iVWXMjUFhT9qEmsiwzAhttVL-IlFu7ur2kcdChv5q8qw2FOq8tJJmeotAphCtCJV6TKHz_SIJPoE_YS1tLn8MQeO1XTRnarUw4JOa6MrmlSyzDVww6dB1HQXVfTnlCTZrOOBIoMD0T0hlaWuckIE719mEOxG8sWFjMmyORPttKk7ngvuYBsQ";
 pub const JWK_KID: &str = "webprobe-jwk-3f2c";
 
+/// WebProbe's test key, for tests that need an RSA private key.
+#[cfg(test)]
+pub(crate) fn test_rsa_key_b64() -> &'static str {
+    JWK_KEY_DER_B64
+}
+
 /// Case 3: alg RS256, the attacker's public key in "jwk", "kid" set when
 /// the token had none, signed with the matching private key.
 pub fn jwk_variant(t: &Jwt) -> Option<String> {
@@ -392,14 +398,14 @@ fn der_len(n: usize) -> Vec<u8> {
     }
 }
 
-fn der(tag: u8, body: &[u8]) -> Vec<u8> {
+pub(crate) fn der(tag: u8, body: &[u8]) -> Vec<u8> {
     let mut v = vec![tag];
     v.extend(der_len(body.len()));
     v.extend_from_slice(body);
     v
 }
 
-fn der_uint(b: &[u8]) -> Vec<u8> {
+pub(crate) fn der_uint(b: &[u8]) -> Vec<u8> {
     let b: Vec<u8> = b.iter().copied().skip_while(|&x| x == 0).collect();
     let mut body = Vec::with_capacity(b.len() + 1);
     if b.first().is_none_or(|&x| x & 0x80 != 0) {

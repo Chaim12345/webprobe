@@ -157,53 +157,68 @@ pub struct MacroStepResult {
 /// `noaccept` turn those off per step. Stops at the first step with no
 /// response.
 pub fn run_macro_text(shared: &Shared, text: &str) -> Vec<MacroStepResult> {
-    let mut results: Vec<MacroStepResult> = Vec::new();
-    for step in crate::macros::parse(text) {
-        let prior: Vec<Option<&[u8]>> = results.iter().map(|r| r.response.as_deref()).collect();
-        let (request, derived) = crate::macros::prepare_with(&step, &prior);
-        let p = util::parse_http(&request);
-        let (host, port) = host_of(&p, if step.https { 443 } else { 80 });
-        let https = step.https || port == 443;
-        let request = if step.use_cookies {
-            shared
-                .session
-                .cookie_jar
-                .lock()
-                .apply(&request, &host, https, util::now_secs())
-        } else {
-            request
-        };
-        // Explicit context: the guard no longer travels through a
-        // thread-local (AR-04), so nested sends cannot lose it.
-        let ctx = SendContext::capture().for_session();
-        let up = if https {
-            send_tls_raw_with(shared, &ctx, &host, port, &request, None)
-        } else {
-            send_raw_with(shared, &ctx, &host, port, &request, None)
-        };
-        if let Some(resp) = up.resp.as_ref().filter(|_| step.accept_cookies) {
-            shared.session.cookie_jar.lock().update_from_response(
-                &host,
-                &p.path,
-                resp,
-                util::now_secs(),
-            );
-        }
-        let failed = up.resp.is_none();
-        results.push(MacroStepResult {
-            request,
-            response: up.resp,
-            derived,
-        });
-        if failed {
-            break;
-        }
-    }
+    let results = run_macro_steps(
+        &crate::macros::parse(text),
+        &shared.session.cookie_jar,
+        &mut |host, port, https, request| {
+            // Explicit context: the guard no longer travels through a
+            // thread-local (AR-04), so nested sends cannot lose it.
+            let ctx = SendContext::capture().for_session();
+            if https {
+                send_tls_raw_with(shared, &ctx, host, port, request, None).resp
+            } else {
+                send_raw_with(shared, &ctx, host, port, request, None).resp
+            }
+        },
+    );
     if let Some(resp) = results.last().and_then(|r| r.response.clone()) {
         *shared
             .tool_state
             .get_or_insert::<MacroLastResponse>()
             .lock() = resp;
+    }
+    results
+}
+
+/// How a macro step is sent: host, port, whether to use TLS and the request;
+/// the response, or `None` to end the run.
+pub type MacroSend<'a> = dyn FnMut(&str, u16, bool, &[u8]) -> Option<Vec<u8>> + 'a;
+
+/// The steps of a macro against any cookie jar and any way of sending: the
+/// suite's macros use the shared jar, an authorization identity its own.
+/// `send` gets host, port, whether to use TLS and the request, and returns
+/// the response; `None` ends the run.
+pub fn run_macro_steps(
+    steps: &[crate::macros::Step],
+    jar: &Mutex<webprobe_session::cookie_jar::CookieJar>,
+    send: &mut MacroSend<'_>,
+) -> Vec<MacroStepResult> {
+    let mut results: Vec<MacroStepResult> = Vec::new();
+    for step in steps {
+        let prior: Vec<Option<&[u8]>> = results.iter().map(|r| r.response.as_deref()).collect();
+        let (request, derived) = crate::macros::prepare_with(step, &prior);
+        let p = util::parse_http(&request);
+        let (host, port) = host_of(&p, if step.https { 443 } else { 80 });
+        let https = step.https || port == 443;
+        let request = if step.use_cookies {
+            jar.lock().apply(&request, &host, https, util::now_secs())
+        } else {
+            request
+        };
+        let response = send(&host, port, https, &request);
+        if let Some(resp) = response.as_ref().filter(|_| step.accept_cookies) {
+            jar.lock()
+                .update_from_response(&host, &p.path, resp, util::now_secs());
+        }
+        let failed = response.is_none();
+        results.push(MacroStepResult {
+            request,
+            response,
+            derived,
+        });
+        if failed {
+            break;
+        }
     }
     results
 }

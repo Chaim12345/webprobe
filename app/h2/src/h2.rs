@@ -215,6 +215,11 @@ pub struct H2Request {
     /// a value with CRLF in it, which RFC 9113 forbids. Host and
     /// Content-Length are still taken from the request itself.
     pub verbatim: bool,
+    /// The `content-length` to declare when it must not be the length of
+    /// `body`: the scanner's H2.CL probe (NX-13). Only the header changes:
+    /// the DATA frames carry `body` and nothing else, END_STREAM on the
+    /// last. None declares the body's own length, as every other send does.
+    pub declared_length: Option<usize>,
 }
 
 /// Hop-by-hop headers that must not appear in HTTP/2 (RFC 9113 §8.2.2).
@@ -510,6 +515,15 @@ impl StreamRx {
     }
 }
 
+/// What [`Conn::gated_frames`] made: the frames to write now, the frames that
+/// complete every request, and the stream of each request in order.
+#[derive(Debug, Default)]
+pub struct GatedBurst {
+    pub held: Vec<u8>,
+    pub release: Vec<u8>,
+    pub ids: Vec<u32>,
+}
+
 /// One HTTP/2 connection: the single owner of the socket, both HPACK
 /// directions, connection-level flow control and the peer's SETTINGS.
 /// Streams get odd ids in allocation order; inbound frames are dispatched
@@ -689,17 +703,24 @@ impl<S: Read + Write> Conn<S> {
     /// HEADERS frame is a FRAME_SIZE_ERROR. Before the peer's SETTINGS the
     /// default 16 KiB (§6.5.2) is the only safe bound.
     fn head_frames(&mut self, id: u32, req: &H2Request) -> Result<Vec<u8>, StreamError> {
+        self.head_frames_ending(id, req, req.body.is_empty())
+    }
+
+    /// [`Conn::head_frames`] with END_STREAM set or not as `ends` says: a
+    /// gated request without a body leaves the stream open for its release.
+    fn head_frames_ending(
+        &mut self,
+        id: u32,
+        req: &H2Request,
+        ends: bool,
+    ) -> Result<Vec<u8>, StreamError> {
         let block = self.encode_headers(req);
         let max = if self.settings_seen {
             self.max_frame
         } else {
             DEFAULT_MAX_FRAME
         };
-        let end_stream = if req.body.is_empty() {
-            FLAG_END_STREAM
-        } else {
-            0
-        };
+        let end_stream = if ends { FLAG_END_STREAM } else { 0 };
         let mut out = Vec::new();
         let mut rest = block.as_slice();
         let mut first = true;
@@ -761,6 +782,73 @@ impl<S: Read + Write> Conn<S> {
         // every request head, so a later failure is an unknown outcome.
         self.committed = true;
         Ok(out)
+    }
+
+    /// A burst in two parts, for a gate: [`GatedBurst::held`] opens every
+    /// stream and sends all but its end, [`GatedBurst::release`] ends them
+    /// all. No request is complete at the server before the release, which
+    /// is ten bytes a stream at most and so fits one packet. Unlike
+    /// [`Conn::burst_frames`] it counts the bodies against the connection's
+    /// send window, so one connection can carry burst after burst.
+    pub fn gated_frames(&mut self, reqs: &[H2Request]) -> Result<GatedBurst, StreamError> {
+        let total: usize = reqs.iter().map(|r| r.body.len()).sum();
+        let largest = reqs.iter().map(|r| r.body.len()).max().unwrap_or(0);
+        if total as i64 > self.send_window || largest as i64 > self.peer_initial_window {
+            return Err(StreamError::fatal(format!(
+                "h2: the burst's bodies ({total} bytes) do not fit the server's flow-control window"
+            )));
+        }
+        self.start()?;
+        let max = if self.settings_seen {
+            self.max_frame
+        } else {
+            DEFAULT_MAX_FRAME
+        };
+        let mut burst = GatedBurst::default();
+        for req in reqs {
+            let made = self.gated_stream(req, max, &mut burst);
+            if let Err(e) = made {
+                // Streams were opened that will never be written.
+                self.retired = true;
+                return Err(e);
+            }
+        }
+        self.send_window -= total as i64;
+        self.committed = true;
+        Ok(burst)
+    }
+
+    /// One request of [`Conn::gated_frames`].
+    fn gated_stream(
+        &mut self,
+        req: &H2Request,
+        max: usize,
+        burst: &mut GatedBurst,
+    ) -> Result<(), StreamError> {
+        let data = |e: std::io::Error| StreamError::fatal(format!("h2 data: {e}"));
+        let id = self.alloc()?;
+        let head = self.head_frames_ending(id, req, false)?;
+        burst.held.extend_from_slice(&head);
+        let (early, last) = req.body.split_at(req.body.len().saturating_sub(1));
+        for chunk in early.chunks(max) {
+            write_frame(&mut burst.held, FRAME_DATA, 0, id, chunk).map_err(data)?;
+        }
+        write_frame(&mut burst.release, FRAME_DATA, FLAG_END_STREAM, id, last).map_err(data)?;
+        self.streams
+            .insert(id, StreamRx::new(self.peer_initial_window));
+        burst.ids.push(id);
+        Ok(())
+    }
+
+    /// Whether an open stream's response arrived whole: after a failed
+    /// [`Conn::pump_all`] some streams may be complete and others not.
+    pub fn stream_done(&self, id: u32) -> bool {
+        self.streams.get(&id).is_some_and(|s| s.done)
+    }
+
+    /// When the first HEADERS frame of an open stream's response arrived.
+    pub fn first_response_at(&self, id: u32) -> Option<std::time::Instant> {
+        self.streams.get(&id).and_then(|s| s.first_at)
     }
 
     /// Read frames until every open stream is done, feeding each frame to
@@ -929,11 +1017,11 @@ impl<S: Read + Write> Conn<S> {
         if let Some(c) = &req.connection {
             headers.push((b"connection".to_vec(), c.as_bytes().to_vec()));
         }
-        if !req.body.is_empty() {
-            headers.push((
-                b"content-length".to_vec(),
-                req.body.len().to_string().into_bytes(),
-            ));
+        let length = req
+            .declared_length
+            .or_else(|| (!req.body.is_empty()).then_some(req.body.len()));
+        if let Some(length) = length {
+            headers.push((b"content-length".to_vec(), length.to_string().into_bytes()));
         }
         if self.settings_seen {
             self.enc
@@ -1523,6 +1611,7 @@ pub fn request_from_raw(raw: &[u8], scheme: &str) -> Option<H2Request> {
         body,
         connection: None,
         verbatim: false,
+        declared_length: None,
     })
 }
 
@@ -1546,6 +1635,47 @@ mod tests {
         assert!(check_burst_window([]).is_ok());
     }
 
+    /// Nothing a gate holds back ends a stream; the release ends them all.
+    #[test]
+    fn a_gated_burst_ends_no_stream_before_its_release() {
+        let mk = |body: &[u8]| H2Request {
+            method: "POST".into(),
+            scheme: "https".into(),
+            authority: "h.test".into(),
+            path: "/".into(),
+            headers: Vec::new(),
+            body: body.to_vec(),
+            declared_length: None,
+            connection: None,
+            verbatim: false,
+        };
+        let flags = |mut bytes: &[u8]| {
+            let mut out = Vec::new();
+            while let Some((f, used)) = parse_frame(bytes, DEFAULT_MAX_FRAME).unwrap() {
+                out.push((
+                    f.ty,
+                    f.flags & FLAG_END_STREAM != 0,
+                    f.stream,
+                    f.payload.len(),
+                ));
+                bytes = &bytes[used..];
+            }
+            out
+        };
+        let mut conn = Conn::new(Cursor::new(Vec::new()));
+        let burst = conn.gated_frames(&[mk(b""), mk(b"code=1")]).unwrap();
+        assert_eq!(burst.ids, [1, 3]);
+        let held = flags(&burst.held);
+        assert!(held.iter().all(|(_, ends, _, _)| !ends), "{held:?}");
+        assert_eq!(held.last(), Some(&(FRAME_DATA, false, 3, 5)));
+        assert_eq!(
+            flags(&burst.release),
+            [(FRAME_DATA, true, 1, 0), (FRAME_DATA, true, 3, 1)]
+        );
+        // Bodies past what is left of the window are refused.
+        assert!(conn.gated_frames(&[mk(&[b'a'; 65_530])]).is_err());
+    }
+
     /// A body bigger than the peer's default SETTINGS_MAX_FRAME_SIZE
     /// (16,384) goes out as several DATA frames, END_STREAM on the last, or
     /// the burst earns a PROTOCOL_ERROR.
@@ -1560,6 +1690,7 @@ mod tests {
             body,
             connection: None,
             verbatim: false,
+            declared_length: None,
         };
         let mut conn = Conn::new(Cursor::new(Vec::new()));
         let burst = conn.burst_frames(&[mk(vec![7u8; 40_000])]).unwrap();
@@ -1727,6 +1858,7 @@ mod tests {
             body: Vec::new(),
             connection: None,
             verbatim: false,
+            declared_length: None,
         }
     }
 
@@ -2037,6 +2169,7 @@ mod tests {
             body,
             connection: None,
             verbatim: false,
+            declared_length: None,
         };
         let resp = exchange(&mut tcp, &req, None).expect("flow-controlled upload");
         t.join().unwrap();
@@ -2074,6 +2207,7 @@ mod tests {
             body: vec![],
             connection: None,
             verbatim: false,
+            declared_length: None,
         };
         let mut conn = Conn::new(Sink(Vec::new()));
         let want = conn.encode_headers(&req);

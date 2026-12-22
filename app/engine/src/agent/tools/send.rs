@@ -188,7 +188,7 @@ pub(super) fn request_bytes(args: &serde_json::Value) -> Option<Result<Vec<u8>, 
 /// Turn model text into a wire-legal request: unescape literal `\r\n`
 /// when the text holds no real newline, canonicalise every line break to
 /// CRLF, and close a head that is missing its final blank line.
-pub(super) fn normalize_request(text: &str) -> Vec<u8> {
+pub(crate) fn normalize_request(text: &str) -> Vec<u8> {
     let text = unescape_literal_newlines(text);
     let mut crlf = normalize_line_endings(&text);
     if crlf.contains("\r\n\r\n") {

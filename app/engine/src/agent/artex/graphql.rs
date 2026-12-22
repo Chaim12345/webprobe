@@ -1,0 +1,302 @@
+//! The GraphQL tools (NX-16): list a schema's operations and build the
+//! requests. Catalog only (REST, MCP, CLI), like the API client's tools.
+
+use serde_json::{Value, json};
+use webprobe_support::util;
+
+use crate::api_client;
+use crate::graphql::{
+    self, Built, DEFAULT_DEPTH, Endpoint, GraphqlError, OperationKind, SCHEMA_MAX_BYTES, Schema,
+};
+use crate::tasks::{self, TaskKind};
+
+use super::model::{ToolCall, ToolSpec};
+use super::suite::{ToolError, ToolReply};
+use super::tools::{ToolCtx, ToolOutcome};
+
+/// Requests one call returns in full; the rest are counted.
+const BUILD_ROWS: usize = 50;
+
+fn source_props() -> Value {
+    json!({
+        "history_id": {"type": "integer", "description": "a history row whose response is an introspection answer; its request gives the endpoint and headers"},
+        "url": {"type": "string", "description": "the GraphQL endpoint: where the built requests go, and, without another source, where the introspection query is sent (it must be in the call's origins)"},
+        "schema": {"type": "string", "description": "the introspection JSON itself (SDL is not read)"},
+        "path": {"type": "string", "description": "or a file holding it on the machine running WebProbe"},
+    })
+}
+
+fn schema_of(mut properties: Value, extra: Value) -> Value {
+    if let (Some(all), Value::Object(extra)) = (properties.as_object_mut(), extra) {
+        all.extend(extra);
+    }
+    json!({"type": "object", "properties": properties, "required": []})
+}
+
+pub fn specs() -> Vec<ToolSpec> {
+    vec![
+        ToolSpec::new(
+            "graphql_operations",
+            "List the queries and mutations of a GraphQL schema with their arguments and return types. The schema comes from history_id, schema or path, else from an introspection query sent to url.",
+            schema_of(source_props(), json!({})),
+        ),
+        ToolSpec::new(
+            "graphql_build_request",
+            "Build a request for one GraphQL operation, or for each of them, with placeholder variables of the right types and nested selection sets. Needs an endpoint (url, or the history row's). save: api_collection keeps them as a saved API collection, site_map adds them to the site map, scan queues an active scan of them (which sends them, mutations included; the url must be in the call's origins). Without scan no operation is sent.",
+            schema_of(
+                source_props(),
+                json!({
+                    "operation": {"type": "string", "description": "the operation's name (default: all of them)"},
+                    "kind": {"type": "string", "enum": ["query", "mutation"], "description": "when a query and a mutation share a name"},
+                    "depth": {"type": "integer", "description": "levels of nested selection sets, 1 to 6 (default 3)"},
+                    "save": {"type": "string", "enum": ["api_collection", "site_map", "scan"]},
+                }),
+            ),
+        ),
+    ]
+}
+
+/// Handle one of [`specs`]' tools; `None` means another module owns the name.
+pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
+    let result = match call.name.as_str() {
+        "graphql_operations" => operations(ctx, &call.args),
+        "graphql_build_request" => build(ctx, &call.args),
+        _ => return None,
+    };
+    Some(match result {
+        Ok(content) => ToolOutcome::ok(content),
+        Err(ToolError(why)) => ToolOutcome::err(why),
+    })
+}
+
+fn failed(e: GraphqlError) -> ToolError {
+    ToolError(e.to_string())
+}
+
+fn text<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+}
+
+/// The schema the call names, and the endpoint when it gives one.
+fn load(ctx: &ToolCtx<'_>, args: &Value) -> Result<(Schema, Option<Endpoint>), ToolError> {
+    let named = text(args, "url")
+        .map(Endpoint::from_url)
+        .transpose()
+        .map_err(failed)?;
+    if let Some(id) = args.get("history_id").and_then(Value::as_u64) {
+        let entry = ctx
+            .shared
+            .history
+            .get(id)
+            .ok_or_else(|| ToolError(format!("history id {id} does not exist")))?;
+        let resp = entry
+            .resp_raw
+            .as_ref()
+            .ok_or_else(|| ToolError(format!("history id {id} has no response")))?;
+        let schema = Schema::from_response(resp).map_err(failed)?;
+        let captured = Endpoint::from_request(&entry.req_raw, entry.https, &entry.host, entry.port);
+        return Ok((schema, named.or(Some(captured))));
+    }
+    if let Some(document) = text(args, "schema") {
+        return Ok((
+            Schema::from_document(document.as_bytes()).map_err(failed)?,
+            named,
+        ));
+    }
+    if let Some(path) = text(args, "path") {
+        let document = util::read_text_file_capped(std::path::Path::new(path), SCHEMA_MAX_BYTES)
+            .map_err(|e| ToolError(format!("could not read {path}: {e}")))?;
+        return Ok((
+            Schema::from_document(document.as_bytes()).map_err(failed)?,
+            named,
+        ));
+    }
+    let endpoint = named.ok_or("give history_id, schema, path or url")?;
+    let (_, response) =
+        graphql::fetch_introspection(ctx.shared, ctx.scope, &endpoint).map_err(failed)?;
+    Ok((
+        Schema::from_response(&response).map_err(failed)?,
+        Some(endpoint),
+    ))
+}
+
+fn operations(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
+    let (schema, endpoint) = load(ctx, args)?;
+    let rows: Vec<Value> = schema
+        .operations()
+        .iter()
+        .map(|o| {
+            json!({
+                "kind": o.kind.keyword(),
+                "name": o.name,
+                "args": o.args.iter().map(|a| json!({"name": a.name, "type": a.type_text, "required": a.required})).collect::<Vec<_>>(),
+                "returns": o.returns,
+            })
+        })
+        .collect();
+    Ok(json!({"url": endpoint.map(|e| e.url()), "operations": rows}).to_string())
+}
+
+fn build(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
+    let kind = match text(args, "kind") {
+        None => None,
+        Some(word) => Some(
+            OperationKind::parse(word)
+                .ok_or_else(|| ToolError(format!("unknown kind {word}: use query or mutation")))?,
+        ),
+    };
+    let save = text(args, "save");
+    if let Some(other) = save.filter(|s| !matches!(*s, "api_collection" | "site_map" | "scan")) {
+        return Err(format!("unknown save {other}: use api_collection, site_map or scan").into());
+    }
+    let (schema, endpoint) = load(ctx, args)?;
+    let endpoint = endpoint.ok_or("give url: where the requests go")?;
+    let depth = args
+        .get("depth")
+        .and_then(Value::as_u64)
+        .map_or(DEFAULT_DEPTH, |d| {
+            usize::try_from(d).unwrap_or(DEFAULT_DEPTH)
+        });
+    let wanted = text(args, "operation");
+    let built: Vec<Built> = schema
+        .operations()
+        .iter()
+        .filter(|o| wanted.is_none_or(|w| w == o.name) && kind.is_none_or(|k| k == o.kind))
+        .map(|o| schema.build(o.kind, &o.name, depth))
+        .collect::<Result<_, _>>()
+        .map_err(failed)?;
+    if built.is_empty() {
+        return Err(failed(GraphqlError::NoOperation(
+            wanted.unwrap_or("at all").to_string(),
+        )));
+    }
+    let requests: Vec<Value> = built
+        .iter()
+        .take(BUILD_ROWS)
+        .map(|b| {
+            json!({
+                "kind": b.kind.keyword(),
+                "name": b.name,
+                "query": b.query,
+                "variables": b.variables,
+                "request": String::from_utf8_lossy(&endpoint.request(b)),
+            })
+        })
+        .collect();
+    let mut out = json!({
+        "url": endpoint.url(),
+        "built": built.len(),
+        "truncated": built.len() > BUILD_ROWS,
+        "requests": requests,
+    });
+    match save {
+        Some("api_collection") => {
+            let collection = graphql::collection(&endpoint, &built);
+            let id = api_client::update(ctx.shared, |section| {
+                Ok::<_, ToolError>(api_client::add_collection(section, collection))
+            })?;
+            out["collection"] = id.into();
+        }
+        Some("scan") => {
+            let url = endpoint.url();
+            if !ctx.scope.in_scope_or_unscoped(&url) {
+                return Err(failed(GraphqlError::OutOfScope(url)));
+            }
+            let entries = built
+                .iter()
+                .map(|b| endpoint.entry(endpoint.request(b)))
+                .collect();
+            out["task_id"] =
+                tasks::enqueue(ctx.shared, "GraphQL operations", TaskKind::Audit(entries)).into();
+        }
+        Some(_) => {
+            out["added_to_site_map"] =
+                graphql::add_to_site_map(ctx.shared, &endpoint, &built).into();
+        }
+        None => {}
+    }
+    Ok(out.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::graphql::tests::{fixture, introspection_server};
+    use crate::net::Shared;
+
+    fn call(shared: &Arc<Shared>, origins: &[String], name: &str, args: Value) -> (bool, Value) {
+        let out = super::super::catalog::call(shared, 1, "test", "goal", origins, name, args);
+        let content = out["content"].as_str().unwrap_or_default().to_string();
+        (
+            out["ok"] == true,
+            serde_json::from_str(&content).unwrap_or(Value::String(content)),
+        )
+    }
+
+    #[test]
+    fn a_fetched_schema_is_listed_only_for_a_url_in_scope() {
+        let shared = Shared::in_memory();
+        let url = format!("http://127.0.0.1:{}/graphql", introspection_server());
+        let (ok, why) = call(
+            &shared,
+            &["http://other.test/".to_string()],
+            "graphql_operations",
+            json!({"url": url}),
+        );
+        assert!(
+            !ok && why.as_str().is_some_and(|w| w.contains("out of scope")),
+            "{why}"
+        );
+        let (ok, listed) = call(
+            &shared,
+            std::slice::from_ref(&url),
+            "graphql_operations",
+            json!({"url": url}),
+        );
+        assert!(ok, "{listed}");
+        assert_eq!(listed["operations"][1]["name"], "user");
+        assert_eq!(listed["operations"][1]["args"][0]["type"], "ID!");
+    }
+
+    #[test]
+    fn built_requests_are_returned_and_saved() {
+        let shared = Shared::in_memory();
+        let args = |save: &str| json!({"schema": fixture().to_string(), "url": "http://api.test/graphql", "save": save});
+        let (ok, built) = call(
+            &shared,
+            &[],
+            "graphql_build_request",
+            args("api_collection"),
+        );
+        assert!(ok, "{built}");
+        assert_eq!(built["built"], 5);
+        assert!(
+            built["requests"][0]["request"]
+                .as_str()
+                .is_some_and(|r| r.starts_with("POST /graphql HTTP/1.1\r\n"))
+        );
+        assert_eq!(api_client::current(&shared).collections.len(), 1);
+        let (ok, added) = call(&shared, &[], "graphql_build_request", args("site_map"));
+        assert!(ok, "{added}");
+        assert_eq!(added["added_to_site_map"], 5);
+        let (_, again) = call(&shared, &[], "graphql_build_request", args("site_map"));
+        assert_eq!(again["added_to_site_map"], 0);
+        let (ok, unknown) = call(
+            &shared,
+            &[],
+            "graphql_build_request",
+            json!({"schema": fixture().to_string(), "url": "http://api.test/", "operation": "nope"}),
+        );
+        assert!(!ok, "{unknown}");
+        // A scan sends the operations, so it needs the url in the origins.
+        let (ok, refused) = call(&shared, &[], "graphql_build_request", args("scan"));
+        assert!(
+            !ok && refused.as_str().is_some_and(|w| w.contains("out of scope")),
+            "{refused}"
+        );
+    }
+}

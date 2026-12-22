@@ -52,7 +52,7 @@ fn variable_help(ui: &mut Ui, tab: &RequestTab, names: &[String]) {
     }
 }
 
-fn environment_selector(view: &ApiView, shared: &net::Shared, ui: &mut Ui) {
+pub(super) fn environment_selector(view: &ApiView, shared: &net::Shared, ui: &mut Ui) {
     let active = view.active_environment.as_deref();
     let shown = view
         .environments

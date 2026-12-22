@@ -45,6 +45,12 @@ pub struct ToolSettings {
     /// The Repeater tab group new tabs join; empty for none. WebProbe's own
     /// key, `repeater.default_tab_group`.
     pub default_tab_group: String,
+    /// "Expand conversion tags" of the Repeater and of Intruder
+    /// (`conversion_tags`). WebProbe's own keys,
+    /// `misc.repeater_expand_conversion_tags` and
+    /// `misc.intruder_expand_conversion_tags`.
+    pub repeater_expand_tags: bool,
+    pub intruder_expand_tags: bool,
 }
 
 impl Default for ToolSettings {
@@ -59,6 +65,8 @@ impl Default for ToolSettings {
             collaborator_off: false,
             pause_new_tasks: false,
             default_tab_group: String::new(),
+            repeater_expand_tags: false,
+            intruder_expand_tags: false,
         }
     }
 }
@@ -177,6 +185,14 @@ pub fn add_options(options: &mut Value, settings: &ToolSettings) {
             collaborator.insert("type".into(), kind.into());
         }
         misc.insert("new_tasks_paused".into(), settings.pause_new_tasks.into());
+        misc.insert(
+            "repeater_expand_conversion_tags".into(),
+            settings.repeater_expand_tags.into(),
+        );
+        misc.insert(
+            "intruder_expand_conversion_tags".into(),
+            settings.intruder_expand_tags.into(),
+        );
     }
     if let Some(repeater) = section(root, "repeater") {
         repeater.insert(
@@ -243,6 +259,14 @@ pub fn apply_options(json: &Value, settings: &mut ToolSettings, notes: &mut Vec<
             &mut settings.collaborator_poll_http,
         ),
         ("/misc/new_tasks_paused", &mut settings.pause_new_tasks),
+        (
+            "/misc/repeater_expand_conversion_tags",
+            &mut settings.repeater_expand_tags,
+        ),
+        (
+            "/misc/intruder_expand_conversion_tags",
+            &mut settings.intruder_expand_tags,
+        ),
     ] {
         let Some(value) = find(path) else { continue };
         match value.as_bool() {
@@ -299,6 +323,8 @@ mod tests {
             collaborator_off: true,
             pause_new_tasks: true,
             default_tab_group: "Login".into(),
+            repeater_expand_tags: true,
+            intruder_expand_tags: true,
         };
         let mut tree = json!({});
         add_options(&mut tree, &want);

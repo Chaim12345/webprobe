@@ -473,8 +473,13 @@ pub fn catalog_specs() -> Vec<ToolSpec> {
     specs.extend(main_specs());
     specs.extend(proxy_specs());
     specs.extend(super::ops::specs());
+    specs.extend(super::jwt_ops::specs());
     specs.extend(super::suite::specs());
     specs.extend(super::collections::specs());
+    specs.extend(super::collection_runs::specs());
+    specs.extend(super::authz::specs());
+    specs.extend(super::fast_send::specs());
+    specs.extend(super::graphql::specs());
     specs.sort_by(|a, b| a.name.cmp(&b.name));
     specs.dedup_by(|a, b| a.name == b.name);
     specs
@@ -675,10 +680,25 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
     if let Some(outcome) = super::ops::execute(ctx, call) {
         return outcome;
     }
+    if let Some(outcome) = super::jwt_ops::execute(ctx, call) {
+        return outcome;
+    }
     if let Some(outcome) = super::suite::execute(ctx, call) {
         return outcome;
     }
+    if let Some(outcome) = super::authz::execute(ctx, call) {
+        return outcome;
+    }
+    if let Some(outcome) = super::fast_send::execute(ctx, call) {
+        return outcome;
+    }
     if let Some(outcome) = super::collections::execute(ctx, call) {
+        return outcome;
+    }
+    if let Some(outcome) = super::collection_runs::execute(ctx, call) {
+        return outcome;
+    }
+    if let Some(outcome) = super::graphql::execute(ctx, call) {
         return outcome;
     }
     match call.name.as_str() {

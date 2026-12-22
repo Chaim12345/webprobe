@@ -205,6 +205,8 @@ pub fn start(tab: &mut RequestTab, shared: &Arc<net::Shared>, allowed: &BTreeSet
                 );
             }
             tab.send.start(shared, request);
+            let ids = [tab.id.clone()];
+            engine::mark(shared, &tab.collection, &ids, engine::Reached::Sent);
         }
         Err(e) => {
             tab.send.response = None;

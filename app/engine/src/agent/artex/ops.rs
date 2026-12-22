@@ -102,9 +102,12 @@ pub fn specs() -> Vec<ToolSpec> {
                 json!({
                     "url": str_prop("URL to test with a GET (give this or history_id)"),
                     "history_id": int_prop("proxy history row whose request is the base (give this or url)"),
-                    "location": str_prop("where names go: query (default), body, json or header"),
-                    "words": arr_prop("names to guess (default: SecLists' 6,453 parameter names, or common headers for location header)", "string"),
-                    "batch": int_prop("names per request (default 128, 32 for headers)"),
+                    "location": str_prop("where names go: query (default), body, json, header or cookie"),
+                    "words": arr_prop("names to guess (default: SecLists' 6,453 parameter names, common headers for location header, common cookies then the parameter names for location cookie)", "string"),
+                    "word_list": str_prop("a built-in payload list to guess from, by its menu name (instead of words)"),
+                    "word_file": str_prop("a file with one name per line to guess from (instead of words); lines that do not look like names are left out"),
+                    "record_issues": bool_prop("record each name found as an Information issue with its request and response (default true)"),
+                    "batch": int_prop("names per request (default 128, 64 for cookies, 32 for headers)"),
                     "threads": int_prop("batches at once, 1-64 (default 8)"),
                     "max_requests": int_prop("request cap; 0 or absent means none"),
                     "cache_buster": bool_prop("add a fresh wpcb query parameter to every request so caches pass it through (default true)"),
@@ -197,6 +200,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 &["url"],
             ),
         ),
+        super::smuggling::spec(),
         ToolSpec::new(
             "enumerate_subdomains",
             "Passive subdomain enumeration and live-host probing (subfinder / httpx style): names from certificate-transparency logs (Cert Spotter, crt.sh), resolved, and probed over HTTPS and HTTP for status and title. Sends the domain to those two services.",
@@ -346,6 +350,14 @@ pub fn specs() -> Vec<ToolSpec> {
             ),
         ),
         ToolSpec::new(
+            "tags_expand",
+            "Expand conversion tags such as <@base64-encode>text</@base64-encode> (every Decoder operation by its name, nestable) and return the result. Sends nothing; Repeater and Intruder sends expand them only with their switch on (settings_set).",
+            schema(
+                json!({"text": str_prop("text or request holding tags")}),
+                &["text"],
+            ),
+        ),
+        ToolSpec::new(
             "repeater_create",
             "Create a Repeater tab with a raw request. Returns the tab id.",
             schema(
@@ -371,6 +383,19 @@ pub fn specs() -> Vec<ToolSpec> {
                     "request": str_prop("raw request bytes"),
                 }),
                 &[],
+            ),
+        ),
+        ToolSpec::new(
+            "request_convert_body",
+            "Convert a request body between URL-encoded form, JSON and XML, with Content-Type and Content-Length set. Refused, with the reason, when something would be lost. Sends nothing; a Repeater tab given by id is updated.",
+            schema(
+                json!({
+                    "to": str_prop("form, json or xml"),
+                    "request": str_prop("raw request (give this, history_id or id)"),
+                    "history_id": int_prop("proxy history row whose request to convert"),
+                    "id": int_prop("Repeater tab whose request to convert in place"),
+                }),
+                &["to"],
             ),
         ),
         ToolSpec::new(
@@ -403,7 +428,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         ToolSpec::new(
             "settings_set",
-            "Set scan speed (0-2), accuracy (0-2), extra checks, concurrency, whether crawls discover content and guess hidden parameters first, extended link discovery, and whether scanner and crawler requests are listed in HTTP history.",
+            "Set scan speed (0-2), accuracy (0-2), extra checks, concurrency, whether crawls discover content and guess hidden parameters first, extended link discovery, whether scanner and crawler requests are listed in HTTP history, and whether Repeater and Intruder expand conversion tags.",
             schema(
                 json!({
                     "speed": int_prop("0 fast, 1 normal, 2 thorough"),
@@ -416,6 +441,8 @@ pub fn specs() -> Vec<ToolSpec> {
                     "parallel_timing": bool_prop("time-based probes run beside the host's other scan requests instead of alone (WebProbe; faster, off by default as in Burp)"),
                     "keep_alive": bool_prop("reuse HTTP/1 connections (Burp's http.http1.enable_keep_alive; off by default)"),
                     "scanner_history": bool_prop("also list the Scanner's and its crawl's requests in HTTP history, each with its source (WebProbe; on by default)"),
+                    "repeater_expand_tags": bool_prop("Repeater sends expand conversion tags (off by default)"),
+                    "intruder_expand_tags": bool_prop("Intruder attacks expand conversion tags, after payload placement (off by default)"),
                     "disabled_checks": {"type": "array", "items": {"type": "string"}, "description": "check ids to leave out (replaces the list; [] runs every check), e.g. active.client-side-desync"},
                 }),
                 &[],
@@ -567,6 +594,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
         "js_recon" => js_recon(ctx, args),
         "fuzz" => fuzz(ctx, args),
         "bypass_forbidden" => bypass_forbidden(ctx, args),
+        super::smuggling::NAME => super::smuggling::run(ctx, args),
         "enumerate_subdomains" => enumerate_subdomains(ctx, args),
         "recon" => recon(ctx, args),
         "scan_status" => scan_status(ctx, args),
@@ -585,9 +613,11 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
         "burp_project_import" => burp_project_import(ctx, args),
         "burp_project_export" => burp_project_export(ctx, args),
         "decode" | "encode" => decode(ctx, args),
+        "tags_expand" => tags_expand(args),
         "repeater_create" => repeater_create(ctx, args),
         "repeater_send" => repeater_send(ctx, call),
         "repeater_delete" => repeater_delete(ctx, args),
+        "request_convert_body" => request_convert_body(ctx, args),
         "scope_add" => scope_add(ctx, args),
         "scope_remove" => scope_remove(ctx, args),
         "settings_get" => settings_get(ctx),
@@ -749,7 +779,7 @@ fn discover_content(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
 }
 
 fn discover_params(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
-    use crate::param_discovery::{self as pd, ParamConfig, ParamLocation};
+    use crate::param_discovery::{self as pd, ParamConfig, ParamLocation, WordList};
     let (origin, base) = if let Some(id) = as_u64(args.get("history_id")) {
         let Some(e) = ctx.shared.history.get(id) else {
             return ToolOutcome::err(format!("history id {id} does not exist"));
@@ -770,8 +800,9 @@ fn discover_params(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     } else {
         return ToolOutcome::err("discover_params needs url or history_id".into());
     };
-    if !ctx.scope.in_scope_or_unscoped(&format!("{origin}/")) {
-        return ToolOutcome::err(format!("{origin} is out of scope"));
+    let url = format!("{origin}{}", crate::param_issues::request_path(&base));
+    if !ctx.scope.in_scope_or_unscoped(&url) {
+        return ToolOutcome::err(format!("{url} is out of scope"));
     }
     let location = match as_str(args.get("location")) {
         None => ParamLocation::Query,
@@ -780,28 +811,30 @@ fn discover_params(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             None => return ToolOutcome::err(format!("unknown location {l}")),
         },
     };
+    let host = crate::discovery::parse_origin(&origin)
+        .map(|o| o.1)
+        .unwrap_or_default();
     let mut words = string_list(args.get("words"));
     if words.is_empty() {
-        // Names already seen on this host first, then the word list.
-        let host = crate::discovery::parse_origin(&origin)
-            .map(|o| o.1)
-            .unwrap_or_default();
-        if location != ParamLocation::Header {
-            words = ctx
-                .shared
-                .history
-                .with_rows(|rows| pd::observed_names(rows, &host));
+        let list = match (as_str(args.get("word_list")), as_str(args.get("word_file"))) {
+            (Some(_), Some(_)) => {
+                return ToolOutcome::err("give word_list or word_file, not both".into());
+            }
+            (Some(name), None) => WordList::BuiltIn(name.to_string()),
+            (None, Some(path)) => WordList::File(path.into()),
+            (None, None) => WordList::Default,
+        };
+        words = match list.words(location) {
+            Ok(w) => w,
+            Err(e) => return ToolOutcome::err(e.to_string()),
+        };
+        // What is in a file of the caller's choosing goes to the target, so
+        // only lines shaped like names do.
+        if matches!(list, WordList::File(_)) {
+            words.retain(|w| pd::plausible_name(w));
         }
-        words.extend(match location {
-            ParamLocation::Header => pd::DEFAULT_HEADER_WORDS
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            _ => pd::default_param_words()
-                .iter()
-                .map(|s| s.to_string())
-                .collect::<Vec<_>>(),
-        });
+        // Names already seen on this host first, then the word list.
+        words = pd::with_observed(ctx.shared, &host, location, words);
     }
     let num = |k: &str, d: u64| as_u64(args.get(k)).unwrap_or(d) as usize;
     let cfg = ParamConfig {
@@ -815,17 +848,70 @@ fn discover_params(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             .and_then(Value::as_bool)
             .unwrap_or(true),
     };
+    let record = args
+        .get("record_issues")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
     match pd::run_on(ctx.shared.clone(), &origin, &base, &cfg, ctx.cancel) {
-        Ok(done) => ToolOutcome::ok(
-            json!({
-                "parameters": done.hits,
-                "requests_sent": done.sent,
-                "stopped": done.stopped,
-            })
-            .to_string(),
-        ),
+        Ok(done) => {
+            let issues = if record {
+                crate::param_issues::record(ctx.shared, &host, &base, &done.hits)
+            } else {
+                0
+            };
+            ToolOutcome::ok(
+                json!({
+                    "parameters": done.hits,
+                    "requests_sent": done.sent,
+                    "stopped": done.stopped,
+                    "issues_recorded": issues,
+                })
+                .to_string(),
+            )
+        }
         Err(e) => ToolOutcome::err(e.to_string()),
     }
+}
+
+fn request_convert_body(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    use crate::body_convert::{self as bc, BodyFormat};
+    let Some(to) = as_str(args.get("to")).and_then(BodyFormat::parse) else {
+        return ToolOutcome::err("request_convert_body needs to: form, json or xml".into());
+    };
+    let mut tab = None;
+    let request = if let Some(raw) = as_str(args.get("request")) {
+        raw.to_string()
+    } else if let Some(id) = as_u64(args.get("history_id")) {
+        let Some(e) = ctx.shared.history.get(id) else {
+            return ToolOutcome::err(format!("history id {id} does not exist"));
+        };
+        match String::from_utf8(e.req_raw.to_vec()) {
+            Ok(text) => text,
+            Err(_) => return ToolOutcome::err("the request body is binary".into()),
+        }
+    } else if let Some(id) = as_u64(args.get("id")) {
+        let tabs = ctx.shared.repeaters.lock();
+        let Some(t) = tabs.iter().find(|t| t.id == id) else {
+            return ToolOutcome::err(format!("repeater tab {id} does not exist"));
+        };
+        if webprobe_support::util::binary_body_of(t.request.as_bytes()).is_some() {
+            return ToolOutcome::err("the request body is binary".into());
+        }
+        tab = Some(id);
+        t.request.clone()
+    } else {
+        return ToolOutcome::err("request_convert_body needs request, history_id or id".into());
+    };
+    let converted = match bc::convert_request(&request, to) {
+        Ok(c) => c,
+        Err(e) => return ToolOutcome::err(e.to_string()),
+    };
+    if let Some(id) = tab
+        && let Some(t) = ctx.shared.repeaters.lock().iter_mut().find(|t| t.id == id)
+    {
+        t.request = converted.clone();
+    }
+    ToolOutcome::ok(json!({"request": converted, "updated_tab": tab}).to_string())
 }
 
 fn scan_ports(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
@@ -1431,17 +1517,14 @@ fn burp_project_import(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         ctx.shared
             .log("Burp import: a scan was still stopping when the session was replaced");
     }
-    let data = if into_new {
+    if into_new {
         // The new session is not the project that is open.
         if let Err(e) = crate::project::recording::stop(ctx.shared.as_ref()) {
             return ToolOutcome::err(format!(
                 "burp_project_import: the project that is open was not written out: {e}. Nothing was imported: save the session with project_save, or import again to go on without"
             ));
         }
-        if !imported.scope.is_empty() || !imported.scope_advanced.is_empty() {
-            *ctx.shared.scope.lock() = crate::burp_project::scope_rules(&imported);
-        }
-        imported
+        crate::burp_project::replace_session(ctx.shared.as_ref(), &imported);
     } else {
         if summary.scope_rules > 0 {
             summary.scope_rules = 0;
@@ -1450,9 +1533,9 @@ fn burp_project_import(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
                 .push("The session's target scope was not changed".to_string());
         }
         let current = crate::project::capture_engine(ctx.shared.as_ref());
-        crate::burp_project::merge(current, imported, &mut summary)
-    };
-    crate::project::apply_engine_content(ctx.shared.as_ref(), &data);
+        let data = crate::burp_project::merge(current, imported, &mut summary);
+        crate::project::apply_engine_content(ctx.shared.as_ref(), &data);
+    }
     // The tool puts no tabs into a session; say so rather than count them.
     if summary.repeater_tabs + summary.organizer > 0 {
         summary.notes.push(format!(
@@ -1501,6 +1584,23 @@ fn decode(_ct: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     match webprobe_codec::decoder_ops::pipeline(input, &ops) {
         Ok(result) => ToolOutcome::ok(json!({"result": result}).to_string()),
         Err(e) => ToolOutcome::err(e),
+    }
+}
+
+fn tags_expand(args: &Value) -> ToolOutcome {
+    let Some(text) = as_str(args.get("text")) else {
+        return ToolOutcome::err("tags_expand needs text".into());
+    };
+    match crate::conversion_tags::expand(text.as_bytes()) {
+        Ok(out) => ToolOutcome::ok(
+            match std::str::from_utf8(&out) {
+                Ok(result) => json!({"result": result}),
+                // A decode can give bytes that are not text.
+                Err(_) => json!({"result_base64": webprobe_support::util::b64_encode(&out)}),
+            }
+            .to_string(),
+        ),
+        Err(e) => ToolOutcome::err(e.to_string()),
     }
 }
 
@@ -1579,17 +1679,48 @@ fn repeater_send(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
             )
         }
     };
+    // Conversion tags, when Repeater's switch is on. The tab keeps them;
+    // what goes out and is recorded is the expanded request.
+    let expanded = if crate::conversion_tags::switched_on(
+        ctx.shared,
+        crate::conversion_tags::TagTool::Repeater,
+    ) {
+        // Plain text gets its CRLF line endings first, as send_one would.
+        let wire = if request.contains("\r\n\r\n") {
+            request.clone().into_bytes()
+        } else {
+            crate::agent::tools::send::normalize_request(&request)
+        };
+        match crate::conversion_tags::prepare(
+            ctx.shared,
+            crate::conversion_tags::TagTool::Repeater,
+            &wire,
+            true,
+        )
+        .map(crate::conversion_tags::changed)
+        {
+            Ok(expanded) => expanded,
+            Err(e) => return ToolOutcome::err(e.to_string()),
+        }
+    } else {
+        None
+    };
     let send_args = json!({
         "https": https,
         "host": host,
         "port": port,
-        "request_b64": webprobe_support::util::b64_encode(request.as_bytes()),
+        "request_b64": webprobe_support::util::b64_encode(
+            expanded.as_deref().unwrap_or(request.as_bytes()),
+        ),
     });
     let send_ctx = super::tools::send_context(ctx);
     let outcome = super::tools::from_wp(
         crate::agent::tools::send::send_one(ctx.shared.as_ref(), &send_ctx, &send_args, &call.id),
         true,
     );
+    if expanded.is_some() {
+        crate::conversion_tags::mark_history(ctx.shared, &outcome.history);
+    }
     if let Some(id) = tab_id {
         let mut tabs = ctx.shared.repeaters.lock();
         if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == id) {
@@ -1607,6 +1738,7 @@ fn repeater_send(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
             "history_id": outcome.history.first(),
             "sends": outcome.sends,
             "detail": outcome.content,
+            "conversion_tags_expanded": expanded.is_some(),
         })
         .to_string(),
     )
@@ -1652,8 +1784,11 @@ fn scope_remove(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
 }
 
 fn settings_get(ctx: &mut ToolCtx<'_>) -> ToolOutcome {
+    let tools = crate::tool_settings::get(ctx.shared.as_ref());
     ToolOutcome::ok(
         json!({
+            "repeater_expand_tags": tools.repeater_expand_tags,
+            "intruder_expand_tags": tools.intruder_expand_tags,
             "speed": ctx.shared.scan_cfg.speed.load(Ordering::SeqCst),
             "accuracy": ctx.shared.scan_cfg.accuracy.load(Ordering::SeqCst),
             "extra_checks": ctx.shared.scan_cfg.extra_checks.load(Ordering::SeqCst),
@@ -1685,6 +1820,17 @@ fn settings_set(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             .scan_cfg
             .accuracy
             .store(accuracy.min(2) as u8, Ordering::SeqCst);
+    }
+    {
+        let mut tools = crate::tool_settings::get(ctx.shared.as_ref());
+        let switch = |key: &str| args.get(key).and_then(Value::as_bool);
+        let repeater = switch("repeater_expand_tags");
+        let intruder = switch("intruder_expand_tags");
+        if repeater.is_some() || intruder.is_some() {
+            tools.repeater_expand_tags = repeater.unwrap_or(tools.repeater_expand_tags);
+            tools.intruder_expand_tags = intruder.unwrap_or(tools.intruder_expand_tags);
+            crate::tool_settings::set(ctx.shared.as_ref(), tools);
+        }
     }
     if let Some(on) = args.get("scanner_history").and_then(Value::as_bool) {
         let mut edits = crate::net::incoming_request_edits(ctx.shared);

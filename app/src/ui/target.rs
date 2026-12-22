@@ -243,6 +243,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         app.dash.new_live_scope = 0;
                         app.dash.new_live_custom.clear();
                         app.dash.new_live_pool = None;
+                        app.dash.new_live_existing = None;
                         app.dash.new_live_open = true;
                     }
                     #[cfg(feature = "agent")]
@@ -946,19 +947,9 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                 ui.add_space(6.0);
                 ui.label(RichText::new("Crawl and audit follows links, robots.txt and sitemap.xml from each URL on the same origin within the scan configuration's crawl limits, then audits every item found. Crawl does the same crawl and fills the site map without auditing anything. Audit selected items audits only the URLs listed.").size(12.0).color(theme::ink_hint()));
                 ui.add_space(8.0);
-                // #1027: Burp's Resource pool. WebProbe has one default pool
-                // (Settings > Scanner's concurrent requests); a new pool sets
-                // this scan's own limit.
+                // #1027: Burp's Resource pool.
                 ui.label(RichText::new("Resource pool").strong().size(14.0));
-                let default_pool = app.shared.scan_cfg.concurrency();
-                ui.radio_value(&mut app.dash.new_scan_new_pool, false, format!("Use existing resource pool: Default resource pool ({default_pool} concurrent requests)"));
-                ui.horizontal(|ui| {
-                    ui.radio_value(&mut app.dash.new_scan_new_pool, true, "Create new resource pool, maximum concurrent requests:");
-                    ui.add_enabled(
-                        app.dash.new_scan_new_pool,
-                        egui::DragValue::new(&mut app.dash.new_scan_pool_concurrency).range(1..=webprobe_core::net::MAX_SCAN_CONCURRENCY),
-                    );
-                });
+                crate::pool_ui::new_scan_step(app, ui);
                 ui.add_space(8.0);
                 crate::scan_library_ui::launch_picker(app, ui);
                 ui.add_space(8.0);
@@ -968,9 +959,8 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         let urls: Vec<String> = app.dash.new_scan_urls.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
                         let urls = with_protocols(urls, app.dash.new_scan_both_protocols);
                         let (mut settings, applied) = crate::scan_library_ui::launch_settings(app);
-                        if app.dash.new_scan_new_pool {
-                            settings.concurrency = app.dash.new_scan_pool_concurrency.clamp(1, webprobe_core::net::MAX_SCAN_CONCURRENCY);
-                        }
+                        let (pool, added) = crate::pool_ui::new_scan_pool(app);
+                        settings.pool = pool.clone();
                         settings.config.crawl.exclude = exclude_prefixes(&app.dash.new_scan_exclude);
                         settings.config.crawl.login = new_scan_login(&app.dash);
                         if !applied.is_empty() {
@@ -979,6 +969,9 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         if api_scan {
                             if start_api_scan(app, &applied, settings) {
                                 app.dash.new_scan_open = false;
+                            } else if let Some(name) = pool.filter(|_| added) {
+                                // The dialog stays open: a retry adds it again.
+                                webprobe_core::resource_pool::remove_pool(&app.shared, &name);
                             }
                         } else {
                             start_url_scan(app, urls, &applied, settings);
@@ -2203,9 +2196,39 @@ pub(crate) fn start_url_scan(
     crate::tasks::set_config_name(&app.shared, id, Some(label));
 }
 
+/// Target > Authorization, and what it asks of the rest of the app.
+pub(crate) fn authz_tab(app: &mut App, ui: &mut Ui) {
+    use crate::authz_view::{Command, show};
+    let issue_menu = |ui: &mut Ui| crate::manual_issue_ui::record_menu(ui, true, true);
+    match show(&mut app.target.authz, &app.shared, &issue_menu, ui) {
+        Some(Command::Repeater(entry)) => send_entry_to_repeater(app, &entry),
+        Some(Command::Issue {
+            pick,
+            entry,
+            messages,
+        }) => {
+            let refs: Vec<(&[u8], Option<&[u8]>)> = messages
+                .iter()
+                .map(|(q, s)| (q.as_slice(), s.as_deref()))
+                .collect();
+            crate::manual_issue_ui::open_for_entries(app, pick, &entry, &refs);
+        }
+        None => {}
+    }
+}
+
+/// Proxy history rows sent to the authorization matrix.
+pub(crate) fn authz_run_items(app: &mut App, entries: Vec<net::HistEntry>) {
+    app.tab = Tab::Target;
+    app.target.sub = crate::authz_view::SUB_TAB;
+    crate::authz_view::run_items(&app.target.authz, &app.shared, entries);
+}
+
 pub(crate) fn target(app: &mut App, ui: &mut Ui) {
     // Burp's Target: Site map | Scope | Issues (live 52685 reference).
-    if let Some(v) = sub_tabs(ui, &["Site map", "Scope", "Issues"], app.target.sub) {
+    // "Authorization" is WebProbe's: what Autorize adds to Burp.
+    let labels = ["Site map", "Scope", "Issues", "Authorization"];
+    if let Some(v) = sub_tabs(ui, &labels, app.target.sub) {
         app.target.sub = v;
     }
     ui.add_space(6.0);
@@ -2220,6 +2243,10 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
             // #955: Burp's Target > Issues is the issue definitions
             // reference; the scanner panel is "All issues" (status bar).
             crate::issue_view::issue_definitions(app, ui);
+            return;
+        }
+        crate::authz_view::SUB_TAB => {
+            authz_tab(app, ui);
             return;
         }
         _ => {}
@@ -3144,6 +3171,18 @@ pub(crate) fn run_site_menu(
     let cmd = match pick {
         RowPick::Tool(crate::engagement::Tool::CsrfPoc) => {
             app.hist.csrf_poc = Some(csrf_poc_html(&clicked));
+            return;
+        }
+        RowPick::Tool(crate::engagement::Tool::SmugglingProbe) => {
+            let e = &clicked;
+            app.eng
+                .smuggling
+                .open_for(e.https, &e.host, e.port, &e.req_raw);
+            return;
+        }
+        // A row has its own message to read the schema and headers from.
+        RowPick::Tool(crate::engagement::Tool::GraphqlOperations) => {
+            app.eng.graphql.open_for(Some(&clicked), "");
             return;
         }
         RowPick::Tool(tool) => {
@@ -4371,8 +4410,9 @@ mod new_scan_tests {
         let d = crate::dash_view::DashView::default();
         assert!(d.new_scan_both_protocols);
         assert!(!d.new_scan_new_pool);
+        assert_eq!(d.new_scan_existing_pool, None);
         assert_eq!(
-            d.new_scan_pool_concurrency,
+            d.new_scan_pool.limit,
             webprobe_core::net::DEFAULT_SCAN_CONCURRENCY
         );
     }

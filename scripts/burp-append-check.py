@@ -42,6 +42,8 @@ ITEM = [(127, 4), (0, 4), (1, 8), (2, 8), (3, 8), (4, 8), (5, 1), (6, 2), (7, 2)
         (17, 8), (18, 8), (19, 8), (20, 8), (21, 8), (22, 8), (23, 8), (24, 1),
         (25, 1), (26, 1), (27, 8), (28, 8), (29, 8), (30, 8)]
 HTML = 0x0100
+# The most Burp adds to a project file at a time.
+GROWTH_STEP = 128 << 20
 
 
 class Project:
@@ -126,7 +128,7 @@ class Project:
         if end > len(self.data):
             size = len(self.data)
             while size < end:
-                size *= 2
+                size += min(size, GROWTH_STEP)
             self.data.extend(bytes(size - len(self.data)))
         self.data[at:end] = blob
         struct.pack_into(">Q", self.data, 56, end)
@@ -231,6 +233,20 @@ def service_for(project, host, port):
     return service
 
 
+def shared_empty_text(project, template):
+    """The text the first item's notes record points at, or 0 when it is not
+    empty: a new item pointing at it would show the first item's comment."""
+    notes = project.u64(template[27])
+    text = project.u64(project.record(notes)[1]) if notes else 0
+    if not text:
+        return 0
+    fields = project.record(text)
+    if 1 not in fields:
+        return 0
+    chunks = project.u64(fields[1])
+    return 0 if chunks and project.paged(chunks) else text
+
+
 def now_ms():
     return int(time.time() * 1000)
 
@@ -264,9 +280,9 @@ def add_item(project, proxy, service, template, spec):
         layout.insert(layout.index((13, 1)), (12, 8))
         values[12] = ptr(project.new_text(spec["comment"]))
     else:
-        notes = project.child(template, 27)
-        values[27] = ptr(project.new_record(
-            0, [(1, ptr(project.u64(notes[1]))), (2, ptr(0))]))
+        text = shared_empty_text(project, template)
+        if text:
+            values[27] = ptr(project.new_record(0, [(1, ptr(text)), (2, ptr(0))]))
     item = project.new_record(
         1, [(field, values.get(field, bytes(width))) for field, width in layout])
     # The history, then the filtered view the history table shows.

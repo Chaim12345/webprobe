@@ -7,7 +7,7 @@ use crate::dialog::WindowExt as _;
 use eframe::egui::{self, RichText, Ui};
 use webprobe_core::live_active;
 use webprobe_core::net::{self, LiveKind, LiveTask, LiveUrlScope};
-use webprobe_core::resource_pool::{NewPool, PoolOptions};
+use webprobe_core::resource_pool::PoolOptions;
 
 use crate::App;
 use crate::theme;
@@ -140,7 +140,8 @@ fn with_settings(app: &mut App, mut task: LiveTask) -> LiveTask {
         std::mem::swap(&mut app.dash.scan_lib.launch, &mut picked);
         let (settings, applied) = crate::scan_library_ui::launch_settings(app);
         std::mem::swap(&mut app.dash.scan_lib.launch, &mut picked);
-        live_active::configure(&mut task, &settings, app.dash.new_live_pool.as_ref());
+        let pool = crate::pool_ui::new_live_pool(app);
+        live_active::configure(&mut task, &settings, pool.as_ref());
         task.configs = applied;
     }
     task
@@ -233,7 +234,6 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
     if !app.dash.new_live_open {
         ctx.data_mut(|d| {
             d.remove::<usize>(step_id);
-            d.remove::<String>(codes_id());
         });
         return;
     }
@@ -497,7 +497,10 @@ fn pool_cells(name: &str, limit: usize, o: &PoolOptions) -> [String; 6] {
     } else {
         String::new()
     };
-    let random = if o.throttle_interval_enabled && o.throttle_random_enabled {
+    let random = if o.throttle_interval_enabled
+        && o.throttle_random_enabled
+        && !o.throttle_increment_enabled
+    {
         "Yes"
     } else {
         ""
@@ -520,15 +523,13 @@ fn pool_cells(name: &str, limit: usize, o: &PoolOptions) -> [String; 6] {
         concurrent,
         delay,
         random.to_string(),
-        // WebProbe's pools have no incremental delay.
-        String::new(),
+        if o.throttle_interval_enabled && o.throttle_increment_enabled {
+            format!("{} ms", o.throttle_increment_millis)
+        } else {
+            String::new()
+        },
         codes.join(", "),
     ]
-}
-
-/// Where the "Other" status codes are kept as typed.
-fn codes_id() -> egui::Id {
-    egui::Id::unique("new_live_pool_codes")
 }
 
 /// Step 3: the resource pool. Only an active audit sends requests, so only
@@ -538,7 +539,9 @@ fn pool_step(app: &mut App, ui: &mut Ui) {
     let active = app.dash.new_live.kind == LiveKind::Audit && app.dash.new_live.active;
     let limit = app.shared.scan_cfg.concurrency();
     let default = webprobe_core::resource_pool::pool_state(&app.shared).options();
-    let existing = !active || app.dash.new_live_pool.is_none();
+    let named = webprobe_core::resource_pool::named_pools(&app.shared);
+    let creating = active && app.dash.new_live_pool.is_some();
+    let chosen = app.dash.new_live_existing.as_deref().filter(|_| active);
     egui::Grid::new("new_live_pools")
         .striped(true)
         .show(ui, |ui| {
@@ -546,11 +549,19 @@ fn pool_step(app: &mut App, ui: &mut Ui) {
                 ui.label(RichText::new(name).strong().size(12.0));
             }
             ui.end_row();
-            ui.label(if existing { theme::icon::CHECK } else { "" });
-            for cell in pool_cells("Default resource pool", limit, &default) {
-                ui.label(RichText::new(cell).size(12.0));
+            let mut line = |name: &str, picked: bool, limit: usize, options: &PoolOptions| {
+                ui.label(if picked { theme::icon::CHECK } else { "" });
+                for cell in pool_cells(name, limit, options) {
+                    ui.label(RichText::new(cell).size(12.0));
+                }
+                ui.end_row();
+            };
+            let default_picked = !creating && chosen.is_none();
+            line("Default resource pool", default_picked, limit, &default);
+            for p in &named {
+                let picked = !creating && chosen == Some(p.name.as_str());
+                line(&p.name, picked, p.limit, &p.options);
             }
-            ui.end_row();
         });
     if !active {
         hint(
@@ -562,79 +573,21 @@ fn pool_step(app: &mut App, ui: &mut Ui) {
     let mut new = app.dash.new_live_pool.is_some();
     ui.radio_value(&mut new, false, "Use existing resource pool");
     ui.radio_value(&mut new, true, "Create new resource pool");
-    let pool = &mut app.dash.new_live_pool;
     if !new {
-        *pool = None;
+        app.dash.new_live_pool = None;
+        crate::pool_ui::pool_choice(
+            ui,
+            "new_live_existing_pool",
+            &named,
+            &mut app.dash.new_live_existing,
+        );
         return;
     }
-    let pool = pool.get_or_insert_with(|| NewPool {
-        name: "Live audit pool".to_string(),
-        limit: net::DEFAULT_SCAN_CONCURRENCY,
-        options: PoolOptions::default(),
-    });
-    new_pool_fields(ui, pool);
-}
-
-fn new_pool_fields(ui: &mut Ui, pool: &mut NewPool) {
-    let o = &mut pool.options;
-    ui.horizontal(|ui| {
-        ui.label("Name:");
-        ui.text_edit_singleline(&mut pool.name);
-    });
-    ui.horizontal(|ui| {
-        ui.checkbox(
-            &mut o.concurrent_request_limit_enabled,
-            "Maximum concurrent requests:",
-        );
-        ui.add_enabled(
-            o.concurrent_request_limit_enabled,
-            egui::DragValue::new(&mut pool.limit).range(1..=net::MAX_SCAN_CONCURRENCY),
-        );
-    });
-    ui.horizontal(|ui| {
-        ui.checkbox(&mut o.throttle_interval_enabled, "Delay between requests:");
-        ui.add_enabled(
-            o.throttle_interval_enabled,
-            egui::DragValue::new(&mut o.throttle_interval_millis).range(0..=3_600_000),
-        );
-        ui.label("milliseconds");
-    });
-    ui.add_enabled_ui(o.throttle_interval_enabled, |ui| {
-        ui.horizontal(|ui| {
-            ui.radio_value(&mut o.throttle_random_enabled, false, "Fixed");
-            ui.radio_value(
-                &mut o.throttle_random_enabled,
-                true,
-                "With random variations",
-            );
-        });
-    });
-    ui.checkbox(&mut o.auto_backoff, "Automatic throttling");
-    ui.add_enabled_ui(o.auto_backoff, |ui| {
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut o.auto_backoff_after_429_status_returned, "429");
-            ui.checkbox(&mut o.auto_backoff_after_503_status_returned, "503");
-            ui.checkbox(&mut o.custom_auto_backoff_status_codes_enabled, "Other");
-            // Kept as typed, so a trailing comma is not eaten.
-            let mut text: String = ui.data(|d| d.get_temp(codes_id())).unwrap_or_default();
-            if ui
-                .add_enabled(
-                    o.custom_auto_backoff_status_codes_enabled,
-                    egui::TextEdit::singleline(&mut text)
-                        .desired_width(160.0)
-                        .hint_text("CSV format (e.g. 504,505)"),
-                )
-                .changed()
-            {
-                o.custom_auto_backoff_status_codes = text
-                    .split([',', ' '])
-                    .filter_map(|c| c.trim().parse::<u16>().ok())
-                    .filter(|c| (100..=999).contains(c))
-                    .collect();
-                ui.data_mut(|d| d.insert_temp(codes_id(), text));
-            }
-        });
-    });
+    let pool = app
+        .dash
+        .new_live_pool
+        .get_or_insert_with(|| crate::pool_ui::blank_pool("Live audit pool"));
+    crate::pool_ui::pool_fields(ui, pool);
 }
 
 #[cfg(test)]

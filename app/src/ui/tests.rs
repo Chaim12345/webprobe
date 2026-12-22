@@ -5048,6 +5048,81 @@ mod api_tab_tests {
     }
 }
 
+/// The API tab's coverage columns and Runner view (phases 4 and 5).
+mod api_runner_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use webprobe_core::api_client::{self as engine, Item, Reached};
+
+    fn shop(url: &str) -> (App, String, String) {
+        let shared = net::Shared::in_memory();
+        let doc = serde_json::json!({
+            "info": {"name": "Shop API", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+            "item": [{"name": "Me", "request": {"method": "GET", "url": url}}],
+        });
+        crate::api_client::tree::import_text(&shared, &doc.to_string()).unwrap();
+        let section = engine::current(&shared);
+        let c = &section.collections[0];
+        let Item::Request(request) = &c.items[0] else {
+            panic!("a request")
+        };
+        let ids = (c.id.clone(), request.id.clone());
+        let mut app = App::new(shared);
+        app.tab = Tab::Api;
+        (app, ids.0, ids.1)
+    }
+
+    fn draw(app: &mut App, ctx: &egui::Context) -> Vec<(String, egui::Pos2)> {
+        painted_frame(ctx, Vec::new(), app, show);
+        painted_frame(ctx, Vec::new(), app, show)
+    }
+
+    #[test]
+    fn the_tree_has_coverage_columns_that_follow_what_was_done() {
+        let (mut app, collection, request) = shop("https://api.test/me");
+        let ctx = egui::Context::default();
+        let marks =
+            |texts: &[(String, egui::Pos2)]| texts.iter().filter(|(t, _)| t == "\u{2714}").count();
+        let texts = draw(&mut app, &ctx);
+        for want in ["Sent", "Scanned", "Matrix"] {
+            assert!(has_text(&texts, want), "{want:?} painted: {texts:?}");
+        }
+        assert_eq!(marks(&texts), 0);
+        engine::mark(&app.shared, &collection, &[request], Reached::Scanned);
+        assert_eq!(marks(&draw(&mut app, &ctx)), 2, "sent and scanned");
+    }
+
+    #[test]
+    fn a_run_fills_the_runner_table() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/me", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf);
+            s.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .unwrap();
+        });
+        let (mut app, collection, _) = shop(&url);
+        let ctx = egui::Context::default();
+        app.rops.api.runner.choose(&collection, "");
+        let texts = draw(&mut app, &ctx);
+        for want in ["Runner", "Run", "Scan", "No results yet."] {
+            assert!(has_text(&texts, want), "{want:?} painted: {texts:?}");
+        }
+        crate::api_client::runner::start_run(&mut app.rops.api, &app.shared);
+        server.join().unwrap();
+        let started = std::time::Instant::now();
+        while engine::last_run(&app.shared).rows.is_empty() || engine::run_is_going(&app.shared) {
+            assert!(started.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::yield_now();
+        }
+        let texts = draw(&mut app, &ctx);
+        assert_eq!(app.rops.api.runner.line_count(), 1);
+        assert!(has_text(&texts, "204"), "{texts:?}");
+    }
+}
+
 /// Repeater's "Paste text from file", "Save selected text to file" and
 /// "Insert Collaborator payload".
 mod repeater_editor_file_tests {
@@ -5100,7 +5175,10 @@ mod repeater_editor_file_tests {
         let dir = fresh_dir("refused");
         let large = dir.join("large.txt");
         // Two-byte characters after one byte: the limit cuts through one.
-        let text = format!("a{}", "é".repeat(crate::repeater_ops::PASTE_LIMIT as usize / 2));
+        let text = format!(
+            "a{}",
+            "é".repeat(crate::repeater_ops::PASTE_LIMIT as usize / 2)
+        );
         std::fs::write(&large, text).unwrap();
         let binary = dir.join("binary.bin");
         std::fs::write(&binary, [0xff, 0xfe, 0x00]).unwrap();
@@ -5152,7 +5230,11 @@ mod repeater_editor_file_tests {
         let mut app = repeater("GET /é?q=1 HTTP/1.1");
         // Characters, not bytes: the é before the end counts once.
         app.repeater.req_pane.sel = Some((4, 10));
-        apply_action(&mut app, &egui::Context::default(), RepAction::SaveSelection);
+        apply_action(
+            &mut app,
+            &egui::Context::default(),
+            RepAction::SaveSelection,
+        );
         let files = crate::save_as::take_asked();
         assert_eq!(
             files,
@@ -5169,14 +5251,9 @@ mod repeater_editor_file_tests {
     /// The request menu as Repeater draws it, running what is picked.
     fn menu(app: &mut App, ui: &mut egui::Ui) {
         let collaborator = !tool_settings::get(&app.shared).collaborator_off;
-        if let Some(action) = crate::repeater_ops::request_menu(
-            ui,
-            &mut app.rops,
-            false,
-            None,
-            false,
-            collaborator,
-        ) {
+        if let Some(action) =
+            crate::repeater_ops::request_menu(ui, &mut app.rops, false, None, false, collaborator)
+        {
             let ctx = ui.ctx().clone();
             crate::ui::run_repeater_action(app, &ctx, action);
         }
@@ -5280,7 +5357,13 @@ mod site_map_window_tests {
     ) -> Vec<(String, egui::Pos2)> {
         draw(app, ctx, what);
         click_text(ctx, app, what, label, egui::PointerButton::Secondary);
-        click_text(ctx, app, what, "Expand branch", egui::PointerButton::Primary);
+        click_text(
+            ctx,
+            app,
+            what,
+            "Expand branch",
+            egui::PointerButton::Primary,
+        );
         draw(app, ctx, what)
     }
 
@@ -5315,14 +5398,23 @@ mod site_map_window_tests {
         app.target.window.as_mut().unwrap().filter = " ALPHA ".into();
         let ctx = egui::Context::default();
         let texts = expand(&mut app, &ctx, window, &host("h.test"));
-        assert!(has_text(&texts, &format!("{} alpha", icon::FILE)), "{texts:?}");
+        assert!(
+            has_text(&texts, &format!("{} alpha", icon::FILE)),
+            "{texts:?}"
+        );
         assert!(!has_text(&texts, &host("api.test")), "{texts:?}");
-        assert!(!has_text(&texts, &format!("{} drop/", icon::FOLDER)), "{texts:?}");
+        assert!(
+            !has_text(&texts, &format!("{} drop/", icon::FOLDER)),
+            "{texts:?}"
+        );
 
         app.target.window.as_mut().unwrap().filter.clear();
         let texts = draw(&mut app, &ctx, window);
         assert!(has_text(&texts, &host("api.test")), "{texts:?}");
-        assert!(has_text(&texts, &format!("{} drop/", icon::FOLDER)), "{texts:?}");
+        assert!(
+            has_text(&texts, &format!("{} drop/", icon::FOLDER)),
+            "{texts:?}"
+        );
     }
 
     /// The menu of a host node with something under it.
@@ -5392,10 +5484,137 @@ mod site_map_window_tests {
         item(&app, 3, "api.test", "/elsewhere");
         let ctx = egui::Context::default();
         draw(&mut app, &ctx, host_menu);
-        click_text(&ctx, &mut app, host_menu, "Save items", egui::PointerButton::Primary);
+        click_text(
+            &ctx,
+            &mut app,
+            host_menu,
+            "Save items",
+            egui::PointerButton::Primary,
+        );
         let files = crate::save_as::take_asked();
         let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["item-1.http", "item-2.http"]);
         assert!(files[0].1.starts_with(b"GET /one HTTP/1.1"));
+    }
+}
+
+#[cfg(test)]
+mod jwt_tab_tests {
+    use crate::msgpane::{PaneState, editable_pane, message_pane};
+    use eframe::egui;
+
+    const ALICE: &str = concat!(
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+        ".",
+        "eyJzdWIiOiJhbGljZSIsImFkbWluIjpmYWxzZX0",
+        ".",
+        "p5Mus55cZcSzfRV3lM0GbOiQTAx1egOxVPXF1CIlARY"
+    );
+
+    fn frame(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        draw: &mut dyn FnMut(&mut egui::Ui),
+    ) -> Vec<(String, egui::Pos2)> {
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 1600.0));
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| draw(ui));
+        });
+        let texts = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) => Some((
+                    t.galley.text().to_string(),
+                    egui::Rect::from_min_size(t.pos, t.galley.size()).center(),
+                )),
+                _ => None,
+            })
+            .collect();
+        out.drop_without_applying_deltas();
+        texts
+    }
+
+    fn click(
+        ctx: &egui::Context,
+        label: &str,
+        draw: &mut dyn FnMut(&mut egui::Ui),
+    ) -> Vec<(String, egui::Pos2)> {
+        let texts = frame(ctx, Vec::new(), draw);
+        let at = texts
+            .iter()
+            .find(|(t, _)| t == label)
+            .unwrap_or_else(|| panic!("{label:?} is not painted: {texts:?}"))
+            .1;
+        frame(ctx, vec![egui::Event::PointerMoved(at)], draw);
+        for pressed in [true, false] {
+            let press = egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame(ctx, vec![press], draw);
+        }
+        frame(ctx, Vec::new(), draw)
+    }
+
+    fn painted(texts: &[(String, egui::Pos2)], part: &str) -> bool {
+        texts.iter().any(|(t, _)| t.contains(part))
+    }
+
+    fn request() -> String {
+        format!("GET / HTTP/1.1\r\nHost: h.test\r\nAuthorization: Bearer {ALICE}\r\n\r\n")
+    }
+
+    #[test]
+    fn the_tab_is_offered_only_for_a_message_that_holds_a_token() {
+        let ctx = egui::Context::default();
+        let mut st = PaneState {
+            view: 1,
+            ..Default::default()
+        };
+        let plain = b"GET / HTTP/1.1\r\nHost: h.test\r\n\r\n".to_vec();
+        let with = request().into_bytes();
+        let texts = frame(&ctx, Vec::new(), &mut |ui| {
+            message_pane(ui, "jwt", "Request", Some(&plain), &mut st, false, 1500.0);
+        });
+        assert!(!painted(&texts, "JSON Web Token"), "{texts:?}");
+        let mut draw = |ui: &mut egui::Ui| {
+            message_pane(ui, "jwt", "Request", Some(&with), &mut st, false, 1500.0);
+        };
+        let texts = click(&ctx, "JSON Web Token", &mut draw);
+        assert!(painted(&texts, "alice"), "{texts:?}");
+        assert!(painted(&texts, "Authorization bearer"), "{texts:?}");
+        assert!(painted(&texts, "read-only"), "{texts:?}");
+    }
+
+    #[test]
+    fn applying_from_the_tab_writes_the_token_back_and_leaves_an_unchanged_one() {
+        let ctx = egui::Context::default();
+        crate::jwt_tab::publish(&ctx, &webprobe_core::net::Shared::in_memory());
+        let mut st = PaneState {
+            view: 1,
+            ..Default::default()
+        };
+        let mut text = request();
+        let mut draw = |ui: &mut egui::Ui| {
+            editable_pane(ui, "jwt", "Request", &mut text, &mut st, 1500.0);
+        };
+        click(&ctx, "JSON Web Token", &mut draw);
+        let texts = click(&ctx, "Apply to message", &mut draw);
+        assert!(painted(&texts, "unchanged"), "{texts:?}");
+        click(&ctx, "None algorithm", &mut draw);
+        click(&ctx, "Apply to message", &mut draw);
+        assert!(text.starts_with("GET / HTTP/1.1\r\nHost: h.test\r\nAuthorization: Bearer "));
+        let found = webprobe_core::jwt_editor::find(text.as_bytes());
+        assert_eq!(found.len(), 1, "{text}");
+        assert_eq!(found[0].jwt.alg(), "none");
+        assert_eq!(found[0].jwt.signature_b64, "");
     }
 }

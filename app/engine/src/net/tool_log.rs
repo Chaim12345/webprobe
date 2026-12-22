@@ -187,6 +187,10 @@ pub fn jar_response(shared: &Shared, ctx: &SendContext, host: &str, request: &[u
     }
 }
 
+/// What a Logger row, a history entry or a status line says of a request
+/// whose conversion tags were expanded (`conversion_tags::MARK`).
+pub const TAGS_EXPANDED_NOTE: &str = "Conversion tags expanded";
+
 /// Marks the current thread as working for `tool` until the guard is dropped:
 /// every request it sends through `send_raw`/`send_tls_raw` is then recorded
 /// in the Logger under that name.
@@ -238,6 +242,13 @@ pub struct SendContext {
     /// tool's own (#1666): the Scanner's crawl sends as the Scanner and is
     /// listed as the Crawler. Set on an explicit context only.
     pub(crate) history_source: Option<webprobe_support::hist::HistSource>,
+    /// Send the request as written: no credential of WebProbe's own is
+    /// added to it. The authorization matrix compares who is let in, so
+    /// what goes out must be exactly who it says.
+    pub(crate) as_written: bool,
+    /// The request had its conversion tags expanded: the Logger row says
+    /// so. Set on an explicit context only.
+    pub(crate) expanded_tags: bool,
 }
 
 impl SendContext {
@@ -256,7 +267,19 @@ impl SendContext {
             task_timeouts: super::task_timeouts(),
             read_streams: false,
             history_source: None,
+            as_written: false,
+            expanded_tags: false,
         }
+    }
+
+    /// This context sending each request as written: under no tool, so that
+    /// the cookie jar, session handling rules and extensions leave it alone,
+    /// and without platform authentication.
+    pub fn as_written(mut self) -> Self {
+        self.tool = None;
+        self.extension_send = false;
+        self.as_written = true;
+        self
     }
 
     /// This context with its sends listed in HTTP history as `source`'s
@@ -270,6 +293,13 @@ impl SendContext {
     /// [`SendContext::read_streams`]).
     pub fn reading_streams(mut self) -> Self {
         self.read_streams = true;
+        self
+    }
+
+    /// This context saying whether its request's conversion tags were
+    /// expanded (see [`SendContext::expanded_tags`]).
+    pub fn with_expanded_tags(mut self, expanded: bool) -> Self {
+        self.expanded_tags = expanded;
         self
     }
 
@@ -438,6 +468,11 @@ pub fn log_tool_exchange(
             resp_len,
             mime,
             timing: up.timing,
+            note: if ctx.expanded_tags {
+                TAGS_EXPANDED_NOTE.to_string()
+            } else {
+                String::new()
+            },
             task: if tool == "Scanner" {
                 shared.scan.current_task()
             } else {
