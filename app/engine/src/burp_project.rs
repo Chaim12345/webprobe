@@ -1895,7 +1895,7 @@ pub fn into_project(burp: BurpProject) -> (ProjectData, ImportSummary) {
             .iter()
             .map(|i| write::issue_key(i.type_id, &i.name, &i.host, &i.path))
             .collect(),
-        ..Default::default()
+        organizer: data.organizer.iter().map(write::organizer_key).collect(),
     });
     data.burp_origin = Some(held);
     data.history = rows.0.into();
@@ -2084,6 +2084,7 @@ pub fn merge(
                 if let (Some(tools), Some(more)) = (&mut added.tools, &held.tools) {
                     tools.repeater.extend(&more.repeater);
                     tools.issues.extend(&more.issues);
+                    tools.organizer.extend(&more.organizer);
                 }
                 added.copies = std::mem::take(&mut held.copies);
                 added.newest_time = added.newest_time.max(held.newest_time);
@@ -2189,15 +2190,27 @@ struct Held {
     crawl: Vec<HistEntry>,
     repeaters: Vec<ProjectRepeater>,
     issues: std::sync::Arc<Vec<webprobe_support::issues::ScanIssue>>,
+    organizer: Vec<ProjectOrganizerItem>,
 }
 
 impl Held {
     fn of(shared: &Shared) -> Self {
+        // Each lock in a statement of its own: in one expression every guard
+        // would be held until its end.
+        let repeaters = shared.repeaters.lock().iter().map(saved_tab).collect();
+        let organizer = shared.organizer();
+        let organizer = organizer
+            .lock()
+            .items
+            .iter()
+            .map(saved_organizer_item)
+            .collect();
         Held {
             history: shared.history.snapshot(),
             crawl: shared.crawl.items.snapshot(),
-            repeaters: shared.repeaters.lock().iter().map(saved_tab).collect(),
+            repeaters,
             issues: shared.issues.snapshot(),
+            organizer,
         }
     }
 
@@ -2207,7 +2220,28 @@ impl Held {
             crawl: &self.crawl,
             repeaters: &self.repeaters,
             issues: &self.issues,
+            organizer: &self.organizer,
         }
+    }
+}
+
+fn saved_organizer_item(item: &webprobe_support::organizer::OrganizerItem) -> ProjectOrganizerItem {
+    ProjectOrganizerItem {
+        id: item.id,
+        timestamp: item.created,
+        title: item.name.clone(),
+        host: String::new(),
+        path: String::new(),
+        request: item.request.to_string(),
+        response: Some(item.response.to_string()),
+        comment: item.note.clone(),
+        collection: item.collection,
+        status: item.status.name().to_string(),
+        highlight: item.highlight,
+        service_host: item.service_host.clone(),
+        service_port: item.service_port,
+        service_https: item.service_https,
+        tool: item.tool.clone(),
     }
 }
 
@@ -2269,6 +2303,8 @@ pub fn export_opened(
     if let Some(opened) = opened {
         held.repeaters
             .splice(0..0, opened.repeaters.iter().cloned());
+        held.organizer
+            .splice(0..0, opened.organizer.iter().cloned());
         origin = origin.or_else(|| opened.burp_origin.clone());
     }
     let report = export_content(&held.content(), origin.as_ref(), base, out)?;

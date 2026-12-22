@@ -167,8 +167,8 @@ pub fn burp_export_window_id() -> egui::Id {
     egui::Id::unique("burp_project_export_window")
 }
 
-/// Project > Export as Burp project file (.burp): append the history Burp
-/// does not have to a copy of the project it came from, or of one named
+/// Project > Export as Burp project file (.burp): add what Burp does not
+/// have to a copy of the project it came from, or of one named
 /// here. The writing runs on a worker thread; its report is shown in the
 /// same dialog an import uses.
 pub fn burp_export_window(app: &mut App, ctx: &egui::Context) {
@@ -195,10 +195,13 @@ pub fn burp_export_window(app: &mut App, ctx: &egui::Context) {
         .data_mut(|d| d.get_temp(base_id))
         .unwrap_or_else(|| origin.as_ref().map(|o| o.path.clone()).unwrap_or_default());
     let mut out: String = ctx.data_mut(|d| d.get_temp(out_id)).unwrap_or_default();
-    let rows = app.shared.history.len();
+    let tabs = app.shared.repeaters.lock().len();
+    let issues = app.shared.issues.lock().len();
+    let pinned = app.shared.organizer().lock().items.len();
+    let rows = app.shared.history.len() + tabs + issues + pinned;
     let mut start = false;
     crate::dialog::window("Export as Burp project").default_pos(crate::theme::window_pos(ctx)).resizable(false).show_dialog(ctx, &mut open, |ui| {
-        ui.label(RichText::new("Appends the history Burp does not have to a copy of a Burp project. The base file is only read. Repeater tabs, issues, the site map and Organizer items are not written.").size(12.5).color(theme::ink_dim()));
+        ui.label(RichText::new("Adds what Burp does not have to a copy of a Burp project: history, site map entries, changed notes and highlights, Repeater tabs, issues and Organizer items. The base file is only read.").size(12.5).color(theme::ink_dim()));
         ui.add_space(4.0);
         ui.label("Base project");
         crate::file_chooser::path_field(ui, "burp_export_base", &mut base, "/path/to/project.burp", 420.0, crate::file_chooser::Mode::Open);
