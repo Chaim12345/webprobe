@@ -3180,6 +3180,13 @@ pub(crate) fn run_site_menu(
             app.hist.csrf_poc = Some(csrf_poc_html(&clicked));
             return;
         }
+        RowPick::Tool(crate::engagement::Tool::SmugglingProbe) => {
+            let e = &clicked;
+            app.eng
+                .smuggling
+                .open_for(e.https, &e.host, e.port, &e.req_raw);
+            return;
+        }
         // A row has its own message to read the schema and headers from.
         RowPick::Tool(crate::engagement::Tool::GraphqlOperations) => {
             app.eng.graphql.open_for(Some(&clicked), "");

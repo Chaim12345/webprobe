@@ -126,6 +126,7 @@ mod site_index;
 mod site_map;
 mod site_rows;
 mod sitemap_compare_ui;
+mod smuggling_probe_ui;
 use webprobe_core::sync;
 use webprobe_core::tasks;
 mod tab_order;

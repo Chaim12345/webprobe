@@ -8,8 +8,8 @@ use crate::scan::timing::code::{code_time_detail, run_code_time_check};
 use crate::scan::timing::os::{os_time_detail, run_os_time_check};
 use crate::scan::timing::payload_html;
 use crate::scan::timing::smuggling::{
-    ATTACK_TIMEOUT, H2Send, H2Sent, RawSend, SmuggleOutcome, h2_text, run_h2_smuggling_timeout,
-    run_smuggling_timeout,
+    ATTACK_TIMEOUT, H2Send, H2Sent, RawSend, SmuggleHit, SmuggleOutcome, Variant, h2_text,
+    run_h2_cl, run_h2_smuggling_timeout, run_smuggling_timeout,
 };
 use crate::scan::timing::sql::{point_speed, run_sql_time_check, timing_sentence};
 use crate::scan::timing::ssjs::{self, ValueKind, run_ssjs_check, ssjs_detail};
@@ -365,8 +365,14 @@ impl PointCheck for ServerSideJsInjection {
 
 /// Sends a smuggling probe on a new HTTP/1 connection that is not pooled
 /// afterwards, so a hung back-end cannot poison a pooled connection.
-struct FreshH1<'a> {
-    cx: &'a ScanCtx,
+///
+/// A control waits no longer than an attack does (Burp gives it the scan's
+/// own timeout). With a longer wait, a server that is merely slow, answering
+/// everything after ten seconds, leaves every attack unanswered and answers
+/// every control, which is the pattern of a vulnerable one.
+pub(super) struct FreshH1<'a> {
+    pub(super) cx: &'a ScanCtx,
+    pub(super) control_wait: Duration,
 }
 
 impl RawSend for FreshH1<'_> {
@@ -387,7 +393,7 @@ impl RawSend for FreshH1<'_> {
                     client_header: false,
                 },
             }),
-            response_timeout_ms: timeout.map(|t| t.as_millis() as u64),
+            response_timeout_ms: Some(timeout.unwrap_or(self.control_wait).as_millis() as u64),
             ..crate::net::SendContext::capture()
         };
         let up = self.cx.exchange_with(req.as_bytes(), &ctx);
@@ -397,13 +403,11 @@ impl RawSend for FreshH1<'_> {
     }
 }
 
-/// The response timeout of an H2_TE control: Burp uses the scan's default;
-/// a control that does not answer in this long counts as unanswered.
-const H2_CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Sends an H2_TE probe on a new HTTP/2 connection that is not pooled.
-struct FreshH2<'a> {
-    cx: &'a ScanCtx,
+/// Sends an H2_TE or H2.CL probe on a new HTTP/2 connection that is not
+/// pooled. `control_wait` is as in [`FreshH1`].
+pub(super) struct FreshH2<'a> {
+    pub(super) cx: &'a ScanCtx,
+    pub(super) control_wait: Duration,
 }
 
 impl H2Send for FreshH2<'_> {
@@ -428,15 +432,22 @@ impl H2Send for FreshH2<'_> {
             &self.cx.host,
             self.cx.port,
             req,
-            timeout.unwrap_or(H2_CONTROL_TIMEOUT),
+            timeout.unwrap_or(self.control_wait),
         );
         if got.not_h2 {
             return H2Sent::NotH2;
+        }
+        // A stop cuts the send short; that is no answer from the server.
+        if self.cx.stopped() {
+            return H2Sent::Stopped;
         }
         let resp = got.response.unwrap_or_default();
         crate::resource_pool::run_pool_state(&self.cx.shared).observe(&resp);
         let text = h2_text(req);
         let ev = ScanEvidence::new(text.as_bytes(), (!resp.is_empty()).then_some(&resp[..]));
+        if resp.is_empty() && !got.timed_out {
+            return H2Sent::Refused(ev);
+        }
         H2Sent::Answered(resp, ev)
     }
 }
@@ -454,6 +465,76 @@ fn crawler_metadata(path: &str) -> bool {
         path.as_str(),
         "/robots.txt" | "/sitemap.xml" | "/favicon.ico"
     ) || path.starts_with("/.well-known/")
+}
+
+/// The host the scanned request names, else the one it goes to.
+pub(super) fn request_host(cx: &ScanCtx) -> String {
+    cx.req
+        .split("\r\n")
+        .skip(1)
+        .take_while(|l| !l.is_empty())
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.trim()
+                .eq_ignore_ascii_case("host")
+                .then(|| v.trim().to_string())
+        })
+        .unwrap_or_else(|| cx.host.clone())
+}
+
+/// The issue for a TIMEOUT hit.
+pub(super) fn timeout_issue(cx: &ScanCtx, hit: SmuggleHit<ScanEvidence>) -> ScanIssue {
+    // Burp's variants: the technique and variant are the issue's variant and
+    // flag in Burp; the issue text does not name them. H2.CL is not one of
+    // them, so it says what was seen.
+    let detail = if hit.variant == Variant::H2Cl {
+        let path = cx.req.split(' ').nth(1).unwrap_or("/");
+        format!(
+            "The front-end accepts HTTP/2 and appears to pass requests on as HTTP/1.1 with the content-length header the client sent, without checking it against the body (H2.CL). A POST request to the path '{}' that declared one byte more than it sent got no answer each of the four times it was sent. The same request with the missing byte was answered, and so was the short one when it declared its true length. Only requests no longer than they declare were sent: smuggling a request to another user was not attempted.",
+            webprobe_support::util::html_encode(path)
+        )
+    } else {
+        String::new()
+    };
+    let mut i = mk("medium", "HTTP request smuggling", &cx.entry, detail);
+    i.confidence = "Tentative".into();
+    i.with_evidence(vec![hit.control, hit.attack])
+}
+
+/// The issue for a CL.0 hit.
+pub(super) fn cl0_issue(
+    cx: &ScanCtx,
+    hit: crate::scan::timing::cl0::Cl0Hit<ScanEvidence>,
+) -> ScanIssue {
+    let path = cx.req.split(' ').nth(1).unwrap_or("/");
+    let detail = format!(
+        "The server appears to be vulnerable to CL.0 request smuggling. A POST request was sent to the path '{}' with a partial second request as its body. The server answered without reading the body, which was then taken as the start of the next request on the connection: the follow-up request received the response meant for the smuggled one. This was confirmed twice.",
+        webprobe_support::util::html_encode(path)
+    );
+    let mut i = mk("high", "HTTP request smuggling", &cx.entry, detail);
+    i.confidence = "Firm".into();
+    i.with_evidence(vec![hit.e1, hit.e2])
+}
+
+/// The issue for a client-side desync hit.
+pub(super) fn desync_issue(
+    cx: &ScanCtx,
+    hit: crate::scan::timing::client_desync::Hit<ScanEvidence>,
+) -> ScanIssue {
+    use crate::scan::timing::client_desync::{Confidence, detail};
+    let path = cx.req.split(' ').nth(1).unwrap_or("/");
+    let mut i = mk(
+        "high",
+        "Client-side desync",
+        &cx.entry,
+        detail(path, hit.pause, hit.confidence),
+    );
+    i.confidence = match hit.confidence {
+        Confidence::Firm => "Firm",
+        Confidence::Tentative => "Tentative",
+    }
+    .into();
+    i.with_evidence(vec![hit.e1, hit.e2])
 }
 
 /// HTTP request smuggling, Burp's TIMEOUT detection (`Zg3d`), once per
@@ -480,49 +561,34 @@ impl RequestCheck for RequestSmugglingTimeout {
         {
             return;
         }
-        let mut sender = FreshH1 { cx };
-        // The technique and variant are the issue's variant and flag in Burp;
-        // the issue text does not name them.
-        let mut outcome = run_smuggling_timeout(&mut sender, &cx.req, ATTACK_TIMEOUT);
+        let control_wait = ATTACK_TIMEOUT;
+        let mut outcome =
+            run_smuggling_timeout(&mut FreshH1 { cx, control_wait }, &cx.req, ATTACK_TIMEOUT);
         // H2_TE (#1300): only over TLS, to a host that negotiates HTTP/2.
         if matches!(outcome, SmuggleOutcome::Miss) && cx.entry.https {
-            outcome = run_h2_smuggling_timeout(&mut FreshH2 { cx }, &cx.req, ATTACK_TIMEOUT);
+            let mut sender = FreshH2 { cx, control_wait };
+            outcome = run_h2_smuggling_timeout(&mut sender, &cx.req, ATTACK_TIMEOUT);
+            // H2.CL is not among Burp's TIMEOUT permutations: an extra.
+            if matches!(outcome, SmuggleOutcome::Miss)
+                && crate::scan_config::run_extra_checks(&cx.shared)
+            {
+                outcome = run_h2_cl(&mut sender, &cx.req, ATTACK_TIMEOUT);
+            }
         }
         if let SmuggleOutcome::Hit(hit) = outcome {
-            let mut i = mk("medium", "HTTP request smuggling", &cx.entry, String::new());
-            i.confidence = "Tentative".into();
-            cx.report(vec![i.with_evidence(vec![hit.control, hit.attack])]);
+            cx.report(vec![timeout_issue(cx, hit)]);
         } else if !crate::scan::timing::client_desync::has_body(&cx.req) {
             // CL.0: the endpoint answers without reading its declared body,
             // so the body becomes the next request on the connection.
-            let host = cx
-                .req
-                .split("\r\n")
-                .skip(1)
-                .take_while(|l| !l.is_empty())
-                .find_map(|l| {
-                    let (k, v) = l.split_once(':')?;
-                    k.trim()
-                        .eq_ignore_ascii_case("host")
-                        .then(|| v.trim().to_string())
-                })
-                .unwrap_or_else(|| cx.host.clone());
             let mut rnd = |n| crate::scan::active_checks::rnd_lower(n);
             if let Some(hit) = crate::scan::timing::cl0::run_cl0(
                 &mut DesyncSender { cx },
                 &cx.req,
-                &host,
+                &request_host(cx),
                 Duration::from_secs(5),
                 &mut rnd,
             ) {
-                let path = cx.req.split(' ').nth(1).unwrap_or("/");
-                let detail = format!(
-                    "The server appears to be vulnerable to CL.0 request smuggling. A POST request was sent to the path '{}' with a partial second request as its body. The server answered without reading the body, which was then taken as the start of the next request on the connection: the follow-up request received the response meant for the smuggled one. This was confirmed twice.",
-                    webprobe_support::util::html_encode(path)
-                );
-                let mut i = mk("high", "HTTP request smuggling", &cx.entry, detail);
-                i.confidence = "Firm".into();
-                cx.report(vec![i.with_evidence(vec![hit.e1, hit.e2])]);
+                cx.report(vec![cl0_issue(cx, hit)]);
             }
         }
         cx.progress();
@@ -531,8 +597,14 @@ impl RequestCheck for RequestSmugglingTimeout {
 
 /// Sends client-side desync pairs on one new connection each, and gadget
 /// probes as ordinary scanner requests.
-struct DesyncSender<'a> {
-    cx: &'a ScanCtx,
+///
+/// A pair's body can hold a second request, so the request meant to receive
+/// its answer follows at once on the same connection, which is then closed:
+/// on a server reached directly nothing outlives the pair. Behind a front-end
+/// that shares back-end connections between users that cannot be promised,
+/// which is why the smuggling probe warns first and can leave these out.
+pub(super) struct DesyncSender<'a> {
+    pub(super) cx: &'a ScanCtx,
 }
 
 impl crate::scan::timing::client_desync::PairSend for DesyncSender<'_> {
@@ -614,9 +686,7 @@ impl RequestCheck for ClientSideDesync {
         true
     }
     fn run(&self, cx: &ScanCtx) {
-        use crate::scan::timing::client_desync::{
-            Confidence, GadgetCache, Waits, detail, has_body, run_client_desync,
-        };
+        use crate::scan::timing::client_desync::{GadgetCache, Waits, has_body, run_client_desync};
         let (scheme, _) = origin_of(cx);
         let key = format!("csd|{scheme}://{}:{}", cx.host, cx.port);
         if cx.stopped()
@@ -627,42 +697,17 @@ impl RequestCheck for ClientSideDesync {
             cx.progress();
             return;
         }
-        let host = cx
-            .req
-            .split("\r\n")
-            .skip(1)
-            .take_while(|l| !l.is_empty())
-            .find_map(|l| {
-                let (k, v) = l.split_once(':')?;
-                k.trim()
-                    .eq_ignore_ascii_case("host")
-                    .then(|| v.trim().to_string())
-            })
-            .unwrap_or_else(|| cx.host.clone());
-        let mut sender = DesyncSender { cx };
         let mut cache = GadgetCache::default();
         let mut rnd = |n| crate::scan::active_checks::rnd_lower(n);
         if let Some(hit) = run_client_desync(
-            &mut sender,
+            &mut DesyncSender { cx },
             &cx.req,
-            &host,
+            &request_host(cx),
             Waits::BURP,
             &mut cache,
             &mut rnd,
         ) {
-            let path = cx.req.split(' ').nth(1).unwrap_or("/");
-            let mut i = mk(
-                "high",
-                "Client-side desync",
-                &cx.entry,
-                detail(path, hit.pause, hit.confidence),
-            );
-            i.confidence = match hit.confidence {
-                Confidence::Firm => "Firm",
-                Confidence::Tentative => "Tentative",
-            }
-            .into();
-            cx.report(vec![i.with_evidence(vec![hit.e1, hit.e2])]);
+            cx.report(vec![desync_issue(cx, hit)]);
         }
         cx.progress();
     }

@@ -562,6 +562,7 @@ fn ops_tools_cover_scan_decode_scope_repeater_and_project() {
         "js_recon",
         "fuzz",
         "bypass_forbidden",
+        "smuggling_probe",
         "enumerate_subdomains",
         "recon",
         "scan_status",

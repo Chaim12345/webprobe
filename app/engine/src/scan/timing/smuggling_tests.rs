@@ -523,3 +523,103 @@ fn same_parsing_backend() -> u16 {
     });
     port
 }
+
+/// NX-13: whatever the request, an H2.CL probe never sends a byte past the
+/// length it declares, so nothing can be left over for another user's
+/// request, and only the attack's length is wrong.
+#[test]
+fn h2_cl_requests_never_send_more_than_they_declare() {
+    for req in [
+        REQ,
+        "POST /a HTTP/1.1\r\nHost: h\r\nKeep-Alive: 5\r\n\r\nq",
+        "POST /a HTTP/2\r\nHost: h\r\nContent-Type: application/json\r\n\r\n{\"a\":\"\u{e9}\"}",
+    ] {
+        let r = h2_cl_requests(req).unwrap();
+        for sent in [&r.control, &r.attack, &r.truthful] {
+            assert!(sent.body.len() <= sent.declared_length.unwrap(), "{req}");
+            assert!(sent.verbatim);
+            assert!(sent.headers.iter().all(|(k, _)| {
+                !webprobe_h2::h2::is_connection_header(&k.to_ascii_lowercase())
+                    && !k.eq_ignore_ascii_case("content-length")
+            }));
+        }
+        let n = r.control.body.len();
+        assert_eq!(r.control.declared_length, Some(n));
+        assert_eq!((r.attack.body.len(), r.attack.declared_length), (n - 1, Some(n)));
+        assert_eq!(r.attack.headers, r.control.headers);
+        assert_eq!(r.attack.path, r.control.path);
+        assert_eq!(r.truthful.body, r.attack.body);
+        assert_eq!(r.truthful.declared_length, Some(n - 1));
+        // The evidence shows the length that was declared.
+        assert!(h2_text(&r.attack).contains(&format!("Content-Length: {n}\r\n")));
+    }
+}
+
+/// How [`ScriptH2`] treats a request.
+#[derive(Clone, Copy)]
+enum Says {
+    Answer,
+    Nothing,
+    Reset,
+}
+
+struct ScriptH2<F: Fn(&H2Request) -> Says> {
+    says: F,
+    sent: usize,
+}
+
+impl<F: Fn(&H2Request) -> Says> H2Send for ScriptH2<F> {
+    type Evidence = ();
+    fn send_h2(&mut self, req: &H2Request, _: Option<Duration>) -> H2Sent<()> {
+        self.sent += 1;
+        match (self.says)(req) {
+            Says::Answer => H2Sent::Answered(b"HTTP/1.1 200 OK\r\n\r\n".to_vec(), ()),
+            Says::Nothing => H2Sent::Answered(Vec::new(), ()),
+            Says::Reset => H2Sent::Refused(()),
+        }
+    }
+}
+
+#[test]
+fn h2_cl_needs_a_hang_on_the_wrong_length_and_an_answer_to_the_true_one() {
+    let short = |r: &H2Request| r.declared_length != Some(r.body.len());
+    let mut vulnerable = ScriptH2 {
+        says: |r: &H2Request| if short(r) { Says::Nothing } else { Says::Answer },
+        sent: 0,
+    };
+    let SmuggleOutcome::Hit(hit) = run_h2_cl(&mut vulnerable, REQ, ATTACK_TIMEOUT) else {
+        panic!("expected a hit")
+    };
+    assert_eq!(hit.variant, Variant::H2Cl);
+    assert_eq!(vulnerable.sent, SEQUENCE.len() + 1, "the differential comes last");
+
+    // A stream reset is a refusal: one attack settles it.
+    let mut strict = ScriptH2 {
+        says: |r: &H2Request| if short(r) { Says::Reset } else { Says::Answer },
+        sent: 0,
+    };
+    assert!(matches!(
+        run_h2_cl(&mut strict, REQ, ATTACK_TIMEOUT),
+        SmuggleOutcome::Miss
+    ));
+    assert_eq!(strict.sent, 1);
+
+    // A server that hangs on the shorter body whatever its length says.
+    let full = std::cell::Cell::new(0);
+    let mut picky = ScriptH2 {
+        says: |r: &H2Request| {
+            full.set(full.get().max(r.declared_length.unwrap_or(0)));
+            if r.body.len() < full.get() {
+                Says::Nothing
+            } else {
+                Says::Answer
+            }
+        },
+        sent: 0,
+    };
+    assert!(matches!(
+        run_h2_cl(&mut picky, REQ, ATTACK_TIMEOUT),
+        SmuggleOutcome::Miss
+    ));
+    assert_eq!(picky.sent, SEQUENCE.len() + 1);
+}

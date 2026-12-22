@@ -215,6 +215,11 @@ pub struct H2Request {
     /// a value with CRLF in it, which RFC 9113 forbids. Host and
     /// Content-Length are still taken from the request itself.
     pub verbatim: bool,
+    /// The `content-length` to declare when it must not be the length of
+    /// `body`: the scanner's H2.CL probe (NX-13). Only the header changes:
+    /// the DATA frames carry `body` and nothing else, END_STREAM on the
+    /// last. None declares the body's own length, as every other send does.
+    pub declared_length: Option<usize>,
 }
 
 /// Hop-by-hop headers that must not appear in HTTP/2 (RFC 9113 §8.2.2).
@@ -929,11 +934,11 @@ impl<S: Read + Write> Conn<S> {
         if let Some(c) = &req.connection {
             headers.push((b"connection".to_vec(), c.as_bytes().to_vec()));
         }
-        if !req.body.is_empty() {
-            headers.push((
-                b"content-length".to_vec(),
-                req.body.len().to_string().into_bytes(),
-            ));
+        let length = req
+            .declared_length
+            .or_else(|| (!req.body.is_empty()).then_some(req.body.len()));
+        if let Some(length) = length {
+            headers.push((b"content-length".to_vec(), length.to_string().into_bytes()));
         }
         if self.settings_seen {
             self.enc
@@ -1523,6 +1528,7 @@ pub fn request_from_raw(raw: &[u8], scheme: &str) -> Option<H2Request> {
         body,
         connection: None,
         verbatim: false,
+        declared_length: None,
     })
 }
 
@@ -1560,6 +1566,7 @@ mod tests {
             body,
             connection: None,
             verbatim: false,
+            declared_length: None,
         };
         let mut conn = Conn::new(Cursor::new(Vec::new()));
         let burst = conn.burst_frames(&[mk(vec![7u8; 40_000])]).unwrap();
@@ -1727,6 +1734,7 @@ mod tests {
             body: Vec::new(),
             connection: None,
             verbatim: false,
+            declared_length: None,
         }
     }
 
@@ -2037,6 +2045,7 @@ mod tests {
             body,
             connection: None,
             verbatim: false,
+            declared_length: None,
         };
         let resp = exchange(&mut tcp, &req, None).expect("flow-controlled upload");
         t.join().unwrap();
@@ -2074,6 +2083,7 @@ mod tests {
             body: vec![],
             connection: None,
             verbatim: false,
+            declared_length: None,
         };
         let mut conn = Conn::new(Sink(Vec::new()));
         let want = conn.encode_headers(&req);

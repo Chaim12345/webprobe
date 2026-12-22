@@ -200,6 +200,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 &["url"],
             ),
         ),
+        super::smuggling::spec(),
         ToolSpec::new(
             "enumerate_subdomains",
             "Passive subdomain enumeration and live-host probing (subfinder / httpx style): names from certificate-transparency logs (Cert Spotter, crt.sh), resolved, and probed over HTTPS and HTTP for status and title. Sends the domain to those two services.",
@@ -593,6 +594,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
         "js_recon" => js_recon(ctx, args),
         "fuzz" => fuzz(ctx, args),
         "bypass_forbidden" => bypass_forbidden(ctx, args),
+        super::smuggling::NAME => super::smuggling::run(ctx, args),
         "enumerate_subdomains" => enumerate_subdomains(ctx, args),
         "recon" => recon(ctx, args),
         "scan_status" => scan_status(ctx, args),

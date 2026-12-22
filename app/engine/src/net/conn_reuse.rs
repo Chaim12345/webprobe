@@ -1258,6 +1258,10 @@ pub struct H2Probe {
     pub not_sent: Option<String>,
     /// The server did not agree to HTTP/2 (ALPN), so nothing was sent.
     pub not_h2: bool,
+    /// No response came in the whole wait. False when the server ended the
+    /// exchange itself: a strict front-end resets a stream whose
+    /// content-length is wrong (RFC 9113 8.1.1), which is no hang.
+    pub timed_out: bool,
 }
 
 /// HTTP request smuggling over HTTP/2 (#1300, Burp `H2_TE`): one request on
@@ -1328,8 +1332,14 @@ pub fn send_h2_probe(
         return not_sent("response timeout not applied".into());
     };
     let mut conn = webprobe_h2::h2::Conn::new(io);
+    let started = std::time::Instant::now();
+    let answer = conn.exchange(req, None);
+    // The connection goes with `stream` at the end of this function and is
+    // never pooled, so nothing the probe left on it meets another request.
     H2Probe {
-        response: conn.exchange(req, None).ok().filter(|r| !r.is_empty()),
+        timed_out: matches!(&answer, Err(webprobe_h2::h2::StreamError::Failed(_)))
+            && started.elapsed() >= timeout.mul_f64(0.9),
+        response: answer.ok().filter(|r| !r.is_empty()),
         ..H2Probe::default()
     }
 }
