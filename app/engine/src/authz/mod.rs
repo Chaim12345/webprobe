@@ -480,7 +480,12 @@ pub fn parse_identities(value: &Value) -> Result<Vec<Identity>, AuthzError> {
             cookies: text("cookies").to_string(),
             ..Identity::default()
         };
-        for h in row.get("headers").and_then(Value::as_array).into_iter().flatten() {
+        for h in row
+            .get("headers")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             let field = match h.as_str() {
                 Some(line) => line.split_once(':').map(|(name, value)| HeaderField {
                     name: name.trim().to_string(),
@@ -492,8 +497,15 @@ pub fn parse_identities(value: &Value) -> Result<Vec<Identity>, AuthzError> {
                 .headers
                 .push(field.ok_or_else(|| bad("a header is {name, value} or \"Name: value\""))?);
         }
-        for name in row.get("remove").and_then(Value::as_array).into_iter().flatten() {
-            let name = name.as_str().ok_or_else(|| bad("remove lists header names"))?;
+        for name in row
+            .get("remove")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let name = name
+                .as_str()
+                .ok_or_else(|| bad("remove lists header names"))?;
             identity.remove.push(name.trim().to_string());
         }
         out.push(identity);
@@ -668,7 +680,11 @@ impl<'a> Job<'a> {
         let url = history_host(e) + &target;
         let refusal = self.refusal(e, &method, &url, &raw);
         let mut notes = Vec::new();
-        let mut original = e.resp_raw.as_deref().map(<[u8]>::to_vec).unwrap_or_default();
+        let mut original = e
+            .resp_raw
+            .as_deref()
+            .map(<[u8]>::to_vec)
+            .unwrap_or_default();
         let mut original_request = raw.clone();
         let recorded = message::status(&original);
         if refusal.is_none() && (recorded < 200 || recorded == 304) && !self.spent() {

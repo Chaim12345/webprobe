@@ -18,8 +18,7 @@ fn server() -> (u16, mpsc::Receiver<String>) {
             let Ok(mut s) = stream else { continue };
             let mut got = Vec::new();
             let mut buf = [0u8; 4096];
-            loop {
-                let Ok(n @ 1..) = s.read(&mut buf) else { break };
+            while let Ok(n @ 1..) = s.read(&mut buf) {
                 got.extend_from_slice(&buf[..n]);
                 let text = String::from_utf8_lossy(&got);
                 if let Some((head, body)) = text.split_once("\r\n\r\n") {
@@ -34,9 +33,8 @@ fn server() -> (u16, mpsc::Receiver<String>) {
                 }
             }
             let _ = tx.send(String::from_utf8_lossy(&got).into_owned());
-            let _ = s.write_all(
-                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
-            );
+            let _ =
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
         }
     });
     (port, rx)
@@ -72,12 +70,18 @@ fn a_converted_repeater_request_is_sent_with_its_new_type_and_length() {
     ))["id"]
         .as_u64()
         .unwrap();
-    let done = content(&call("request_convert_body", json!({"id": id, "to": "json"})));
+    let done = content(&call(
+        "request_convert_body",
+        json!({"id": id, "to": "json"}),
+    ));
     assert_eq!(done["updated_tab"], id, "{done}");
     let sent = call("repeater_send", json!({"id": id}));
     assert_eq!(sent["ok"], true, "{sent}");
     let seen = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
-    assert!(seen.contains("Content-Type: application/json\r\n"), "{seen}");
+    assert!(
+        seen.contains("Content-Type: application/json\r\n"),
+        "{seen}"
+    );
     assert!(seen.contains("Content-Length: 16\r\n"), "{seen}");
     assert!(seen.ends_with(r#"{"a":{"b":"12"}}"#), "{seen}");
 

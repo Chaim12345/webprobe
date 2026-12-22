@@ -207,7 +207,11 @@ mod tests {
         assert_eq!(rows[0].cells.last().unwrap().identity, NONE_LABEL);
         assert_eq!(rows[0].cells.last().unwrap().verdict, Verdict::Refused);
         drain(&shared);
-        assert_eq!(current(&shared).rows.len(), 1, "its own requests are not taken");
+        assert_eq!(
+            current(&shared).rows.len(),
+            1,
+            "its own requests are not taken"
+        );
         assert_eq!(shared.history.len(), 2, "replays are not in HTTP history");
     }
 

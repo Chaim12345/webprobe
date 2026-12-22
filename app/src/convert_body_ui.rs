@@ -74,7 +74,8 @@ mod tests {
 
     #[test]
     fn a_refused_conversion_leaves_the_editor_text_alone() {
-        let before = "POST / HTTP/1.1\r\nHost: h.test\r\nContent-Type: application/json\r\n\r\n{\"a\":null}";
+        let before =
+            "POST / HTTP/1.1\r\nHost: h.test\r\nContent-Type: application/json\r\n\r\n{\"a\":null}";
         let mut text = before.to_string();
         assert!(!apply(&mut text, BodyFormat::Form));
         assert_eq!(text, before);

@@ -245,7 +245,11 @@ fn form_decode(s: &str) -> Result<String, ConvertError> {
 
 /// `a[b][]` as the path `a`, `b` and "add to a list".
 fn key_path(name: &str) -> Result<(Vec<String>, bool), ConvertError> {
-    let bad = || lossy(format!("the name '{name}' is empty or has unmatched brackets"));
+    let bad = || {
+        lossy(format!(
+            "the name '{name}' is empty or has unmatched brackets"
+        ))
+    };
     let (first, mut rest) = name.split_at(name.find('[').unwrap_or(name.len()));
     if first.is_empty() || first.contains(']') {
         return Err(bad());
@@ -405,9 +409,7 @@ fn write_form(members: &[(String, Node)]) -> Result<String, ConvertError> {
 
 fn xml_name(name: &str) -> bool {
     let mut chars = name.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_alphabetic() || c == '_')
+    chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
         && chars.all(|c| c.is_alphanumeric() || "_-.".contains(c))
 }
 
@@ -524,7 +526,9 @@ impl<'a> Xml<'a> {
             return Ok((name, Node::Text(text)));
         }
         if !text.trim().is_empty() {
-            return Err(lossy("text mixed with elements has no place in the other formats"));
+            return Err(lossy(
+                "text mixed with elements has no place in the other formats",
+            ));
         }
         Ok((name, grouped(children)?))
     }
@@ -758,9 +762,7 @@ pub fn convert_request(request: &str, to: BodyFormat) -> Result<String, ConvertE
         return Ok(request.to_string());
     }
     let new_body = convert_body(body, from, to).map_err(|e| match e {
-        ConvertError::Lossy(why) => {
-            lossy(format!("{why} ({} to {})", from.label(), to.label()))
-        }
+        ConvertError::Lossy(why) => lossy(format!("{why} ({} to {})", from.label(), to.label())),
         other => other,
     })?;
     let mut out: Vec<String> = Vec::new();
@@ -821,8 +823,14 @@ mod tests {
     #[test]
     fn xml_has_one_root_element_and_comes_back_the_same() {
         for (json, xml) in [
-            (r#"{"order":{"id":"7","item":["a","b"]}}"#, "<order><id>7</id><item>a</item><item>b</item></order>"),
-            (r#"{"a":"1","b":"<&>"}"#, "<root><a>1</a><b>&lt;&amp;&gt;</b></root>"),
+            (
+                r#"{"order":{"id":"7","item":["a","b"]}}"#,
+                "<order><id>7</id><item>a</item><item>b</item></order>",
+            ),
+            (
+                r#"{"a":"1","b":"<&>"}"#,
+                "<root><a>1</a><b>&lt;&amp;&gt;</b></root>",
+            ),
             (r#"{"root":{"a":"1"}}"#, "<root><a>1</a></root>"),
             (r#"{"root":"x"}"#, "<root><root>x</root></root>"),
         ] {
@@ -870,7 +878,10 @@ mod tests {
         }
         for (body, from) in [("{", Json), ("<a></b>", Xml), ("<a/><b/>", Xml)] {
             assert!(
-                matches!(convert_body(body, from, Form), Err(ConvertError::Invalid(..))),
+                matches!(
+                    convert_body(body, from, Form),
+                    Err(ConvertError::Invalid(..))
+                ),
                 "{body}"
             );
         }

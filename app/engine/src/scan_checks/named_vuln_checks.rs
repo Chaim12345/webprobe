@@ -100,8 +100,7 @@ impl RequestCheck for Shellshock {
             &format!("echo Content-Type: text/plain; echo; echo wpss$(({a}*{b}))"),
         );
         let answer = burp_send(cx, &probe);
-        let echoed = answer
-            .filter(|r| String::from_utf8_lossy(r).contains(&proof));
+        let echoed = answer.filter(|r| String::from_utf8_lossy(r).contains(&proof));
         let (probe, resp, confidence, how) = if let Some(resp) = echoed {
             (
                 probe,
@@ -137,7 +136,9 @@ impl RequestCheck for Shellshock {
             ),
         );
         i.confidence = confidence.into();
-        cx.report(vec![i.with_evidence(vec![ScanEvidence::new(&probe, Some(&resp))])]);
+        cx.report(vec![
+            i.with_evidence(vec![ScanEvidence::new(&probe, Some(&resp))]),
+        ]);
     }
 }
 
@@ -225,7 +226,12 @@ impl RequestCheck for Log4Shell {
             .collect();
         if payloads.is_empty() {
             // Once per scan run: every audited request would say the same.
-            if cx.state().openapi_hosts.lock().insert("log4shell|skipped".into()) {
+            if cx
+                .state()
+                .openapi_hosts
+                .lock()
+                .insert("log4shell|skipped".into())
+            {
                 cx.shared.log(
                     "Scanner: Log4Shell check skipped, no Collaborator server is configured (or it gave no payload)",
                 );
@@ -295,8 +301,7 @@ impl RequestCheck for StrutsContentType {
             let expression = format!(
                 "{mark}{{#context['com.opensymphony.xwork2.dispatcher.HttpServletResponse'].addHeader('{STRUTS_HEADER}',\"\"+({a}*{b}))}}.multipart/form-data"
             );
-            let probe =
-                util::replace_or_add_header(cx.req.as_bytes(), "Content-Type", &expression);
+            let probe = util::replace_or_add_header(cx.req.as_bytes(), "Content-Type", &expression);
             let Some(resp) = burp_send(cx, &probe) else {
                 continue;
             };
@@ -314,7 +319,9 @@ impl RequestCheck for StrutsContentType {
                 ),
             );
             i.confidence = "Certain".into();
-            cx.report(vec![i.with_evidence(vec![ScanEvidence::new(&probe, Some(&resp))])]);
+            cx.report(vec![
+                i.with_evidence(vec![ScanEvidence::new(&probe, Some(&resp))]),
+            ]);
             return;
         }
     }

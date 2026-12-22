@@ -286,13 +286,24 @@ mod tests {
         ));
         assert!(keys.add("bad", "not a key", false, false).is_err());
 
-        let listed = json!(keys.keys.iter().map(JwtKey::public_info).collect::<Vec<_>>());
+        let listed = json!(
+            keys.keys
+                .iter()
+                .map(JwtKey::public_info)
+                .collect::<Vec<_>>()
+        );
         let text = format!("{listed} {keys:?}");
         assert!(!text.contains("correct horse"), "{text}");
-        assert!(!text.contains("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE"), "the private scalar: {text}");
+        assert!(
+            !text.contains("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE"),
+            "the private scalar: {text}"
+        );
         assert_eq!(listed[0]["type"], "secret");
         assert_eq!(listed[1]["type"], "EC P-256");
-        assert_eq!(listed[1]["public_jwk"]["x"], "axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpY");
+        assert_eq!(
+            listed[1]["public_jwk"]["x"],
+            "axfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpY"
+        );
 
         assert_eq!(keys.find("hmac").unwrap().id, secret);
         assert_eq!(keys.find(&ec).unwrap().name, "ec");

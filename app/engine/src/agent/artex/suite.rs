@@ -587,7 +587,9 @@ fn logger_rules_from(
                     .iter()
                     .position(|c| c.eq_ignore_ascii_case(&name))
                     .ok_or_else(|| {
-                        ToolError(format!("logger_control: \"{name}\" is not a highlight colour"))
+                        ToolError(format!(
+                            "logger_control: \"{name}\" is not a highlight colour"
+                        ))
                     })?;
                 Ok(HighlightRule {
                     expression: text(item, "expression"),

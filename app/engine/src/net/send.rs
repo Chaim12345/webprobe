@@ -103,8 +103,7 @@ pub fn send_raw_with(
     }
     let mut preempted = false;
     if !ctx.as_written
-        && let Some(authed) =
-            super::platform_auth::preemptive(shared, host, port, false, &request)
+        && let Some(authed) = super::platform_auth::preemptive(shared, host, port, false, &request)
     {
         request = std::borrow::Cow::Owned(authed);
         preempted = true;

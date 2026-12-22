@@ -180,8 +180,12 @@ fn sec1(der: &[u8], curve: Option<Curve>) -> Result<Key, SignError> {
     }))
 }
 
+/// An algorithm identifier: its OID, the curve parameter of an EC one, and
+/// what follows the identifier.
+type Algorithm<'a> = (&'a [u8], Option<&'a [u8]>, &'a [u8]);
+
 /// The algorithm identifier's OID and, for EC, its curve parameter.
-fn algorithm(body: &[u8]) -> Option<(&[u8], Option<&[u8]>, &[u8])> {
+fn algorithm(body: &[u8]) -> Option<Algorithm<'_>> {
     let (alg, rest) = tlv(body, 0x30)?;
     let (oid, params) = tlv(alg, 0x06)?;
     Some((oid, tlv(params, 0x06).map(|(c, _)| c), rest))
@@ -214,7 +218,11 @@ fn spki(der: &[u8]) -> Result<Key, SignError> {
     match oid {
         OID_RSA => {
             let (n, e) = pkcs1_numbers(key, false).ok_or_else(bad)?;
-            Ok(Key(Material::Rsa { n, e, private: None }))
+            Ok(Key(Material::Rsa {
+                n,
+                e,
+                private: None,
+            }))
         }
         OID_EC => Ok(Key(Material::Ec {
             curve: curve
@@ -324,7 +332,11 @@ pub fn parse_key(text: &str) -> Result<Key, SignError> {
         "PUBLIC KEY" => spki(&der),
         "RSA PUBLIC KEY" => {
             let (n, e) = pkcs1_numbers(&der, false).ok_or_else(|| unreadable("RSA public key"))?;
-            Ok(Key(Material::Rsa { n, e, private: None }))
+            Ok(Key(Material::Rsa {
+                n,
+                e,
+                private: None,
+            }))
         }
         _ => Err("unsupported PEM block (encrypted keys are not supported)".into()),
     }
@@ -493,7 +505,8 @@ mod tests {
     // DER below were made with Python's cryptography package; the RS256 and
     // PS256 signatures with it and WebProbe's own test key.
     const ES256_INPUT: &str = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiJhIn0";
-    const ES256_SIG: &str = "PhmxAfSHCEISFVDm2qMZk6yHlUXDUk2vGXUtgDyE8-kejfola11J5okxtOodB3NDt1tfXTMlkU86xn0rrbqv5A";
+    const ES256_SIG: &str =
+        "PhmxAfSHCEISFVDm2qMZk6yHlUXDUk2vGXUtgDyE8-kejfola11J5okxtOodB3NDt1tfXTMlkU86xn0rrbqv5A";
     const ES384_INPUT: &str = "eyJhbGciOiJFUzM4NCJ9.eyJzdWIiOiJhIn0";
     const ES384_SIG: &str = "OiogRvIqMTC8jbbWYvmDDR5e9LyarA0LD8bbiAq3YasfnTWYz-diGuXYikC3bM6ELVDHvfVV1vOq5KZUKSG1eyqYUitNN46aVEAQIYLN-g9i4laAUwOqwb9k4stL7mlT";
     const SEC1_256: &str = "MHcCAQEEIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABoAoGCCqGSM49AwEHoUQDQgAEaxfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5RdiYwpZP40Li/hp/m47n60p8D54WK84zV2sxXs7LtkBoN79R9Q==";
@@ -538,10 +551,16 @@ mod tests {
             let private = parse_key(&pem("EC PRIVATE KEY", sec1)).unwrap();
             let public = parse_key(&pem("PUBLIC KEY", spki)).unwrap();
             let their = B64.decode(their).unwrap();
-            assert!(public.verify(alg, input.as_bytes(), &their).unwrap(), "{alg}");
+            assert!(
+                public.verify(alg, input.as_bytes(), &their).unwrap(),
+                "{alg}"
+            );
             assert!(!public.verify(alg, b"other", &their).unwrap(), "{alg}");
             let ours = private.sign(alg, input.as_bytes()).unwrap();
-            assert!(public.verify(alg, input.as_bytes(), &ours).unwrap(), "{alg}");
+            assert!(
+                public.verify(alg, input.as_bytes(), &ours).unwrap(),
+                "{alg}"
+            );
             assert!(public.sign(alg, b"x").is_err(), "a public key cannot sign");
         }
     }
@@ -552,14 +571,23 @@ mod tests {
         let key = parse_key(&pem).unwrap();
         let input = b"eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJhIn0";
         let got = key.sign("RS256", input).unwrap();
-        assert_eq!(B64.encode(&got), "JK8DBnFjXHeXKXUG8t5VfjpnkaMgSWWYhxYaj80rl9pbisuaoj9mBizDlzXYK0VDgjH1-dS3ArY8rg7DEo0atUVGdzXJvjS8hBpYlJ23X0eDZVrn06Xdbkf9_Y3NyTZU9j8XvpaZoBDhlRgtl9Z7pHfZPyjRWrHbtm3_IFQBvkQZxJn7ETw0pbpyJG-RzlggKqphZHWxU4ftKvkOMcA486YG3l0sCX3D1dLPES0dRnwzkhy4Mq7EDPaUZ5r3FNKonSytfQrcfk9Tpu_7T8lHviUloDcnk7bQJzboip0eersyL2iWelYJsMmSB_OC9otzAuNI8VDigy7-U3Qy0TlXcA");
+        assert_eq!(
+            B64.encode(&got),
+            "JK8DBnFjXHeXKXUG8t5VfjpnkaMgSWWYhxYaj80rl9pbisuaoj9mBizDlzXYK0VDgjH1-dS3ArY8rg7DEo0atUVGdzXJvjS8hBpYlJ23X0eDZVrn06Xdbkf9_Y3NyTZU9j8XvpaZoBDhlRgtl9Z7pHfZPyjRWrHbtm3_IFQBvkQZxJn7ETw0pbpyJG-RzlggKqphZHWxU4ftKvkOMcA486YG3l0sCX3D1dLPES0dRnwzkhy4Mq7EDPaUZ5r3FNKonSytfQrcfk9Tpu_7T8lHviUloDcnk7bQJzboip0eersyL2iWelYJsMmSB_OC9otzAuNI8VDigy7-U3Qy0TlXcA"
+        );
         assert!(key.verify("RS256", input, &got).unwrap());
         let pss = B64.decode("GsNqeLW-ZhYIeprVNorDoOwR2u8n4qy7_59Du-CYT5_5AyRUZvPxKexasqDU2e_0c0nIqYCM312c2UxEGq6XYCLax0RBMBRmDC5dMKACccG7-eSc_dt09NlX3lC4sEfmFSB9qKk9JlkE30FCZ7qGWrNDpq9aEWz-5czEbbBzj0QGKeIpQMl6fS95MOdS99pK4KbOzpORKwgq6jDCLTwYPt9ytAYm-dTICQjbZLN9hHhIwK2053gNXeJQntl5r0oPoKwJ65-TnDxlzB003dTZSV_pJF6NTJZriHn2Ym6VBFP8DbQxRY6I7ExgVXMWC7iSs-iMm6UeLcmn1WT6pB8gTQ").unwrap();
         let pinput = b"eyJhbGciOiJQUzI1NiJ9.eyJzdWIiOiJhIn0";
         assert!(key.verify("PS256", pinput, &pss).unwrap());
         assert!(!key.verify("PS256", input, &pss).unwrap());
-        assert!(key.sign("ES256", input).is_err(), "an RSA key is not an EC key");
-        assert!(key.public_pem().starts_with("-----BEGIN PUBLIC KEY-----\nMIIBIjAN"));
+        assert!(
+            key.sign("ES256", input).is_err(),
+            "an RSA key is not an EC key"
+        );
+        assert!(
+            key.public_pem()
+                .starts_with("-----BEGIN PUBLIC KEY-----\nMIIBIjAN")
+        );
         // The same key as a public JWK verifies what the private one signed.
         let public = parse_key(&key.public_jwk().to_string()).unwrap();
         assert!(public.verify("RS256", input, &got).unwrap());

@@ -32,9 +32,13 @@ pub const SCHEMA_MAX_BYTES: usize = 32 << 20;
 /// Why a schema could not be read or a request could not be made.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum GraphqlError {
-    #[error("the schema is not JSON: {0} (SDL files are not supported: use an introspection answer)")]
+    #[error(
+        "the schema is not JSON: {0} (SDL files are not supported: use an introspection answer)"
+    )]
     NotJson(String),
-    #[error("there is no __schema here: it is not an introspection answer (introspection may be turned off)")]
+    #[error(
+        "there is no __schema here: it is not an introspection answer (introspection may be turned off)"
+    )]
     NoSchema,
     #[error("the schema has no query or mutation named {0}")]
     NoOperation(String),

@@ -11,8 +11,8 @@ use std::path::Path;
 
 use base64::Engine;
 pub use webprobe_support::jose::{Key, parse_key};
-use webprobe_support::jwt::{self, SignError};
 pub use webprobe_support::jwt::Jwt;
+use webprobe_support::jwt::{self, SignError};
 
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
@@ -89,9 +89,8 @@ fn token_in(message: &[u8], mut start: usize, end: usize) -> Option<(usize, usiz
         start += 2;
     }
     // A name before the token ("v2.eyJ..") is left out.
-    let from = (start..end.saturating_sub(2)).find(|&i| {
-        message[i..].starts_with(b"ey") && (i == start || message[i - 1] == b'.')
-    })?;
+    let from = (start..end.saturating_sub(2))
+        .find(|&i| message[i..].starts_with(b"ey") && (i == start || message[i - 1] == b'.'))?;
     let mut to = end;
     loop {
         let text = std::str::from_utf8(&message[from..to]).ok()?;
@@ -151,9 +150,7 @@ fn location(message: &[u8], head_len: usize, start: usize) -> Location {
     }
     let (header, value) = before.split_once(':').unwrap_or((before.as_ref(), ""));
     let header = header.trim();
-    if header.eq_ignore_ascii_case("authorization")
-        && value.trim().eq_ignore_ascii_case("bearer")
-    {
+    if header.eq_ignore_ascii_case("authorization") && value.trim().eq_ignore_ascii_case("bearer") {
         return Location::Bearer;
     }
     if (header.eq_ignore_ascii_case("cookie") || header.eq_ignore_ascii_case("set-cookie"))
@@ -386,8 +383,14 @@ pub enum Signer<'a> {
     Keep,
     /// alg "none" and an empty signature.
     Unsigned,
-    Secret { alg: &'a str, secret: &'a [u8] },
-    Key { alg: &'a str, key: &'a Key },
+    Secret {
+        alg: &'a str,
+        secret: &'a [u8],
+    },
+    Key {
+        alg: &'a str,
+        key: &'a Key,
+    },
 }
 
 fn hmac_alg(alg: &str) -> bool {
@@ -750,7 +753,10 @@ mod tests {
         let signed = Jwt::parse(&signed).unwrap();
         assert_eq!(signed.alg(), "ES256");
         assert!(verify_key(&signed, &key).unwrap());
-        assert!(verify_key(&t, &key).is_err(), "HS256 does not fit an EC key");
+        assert!(
+            verify_key(&t, &key).is_err(),
+            "HS256 does not fit an EC key"
+        );
     }
 
     #[test]

@@ -289,7 +289,8 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
         net::InterceptKind::Request { .. } | net::InterceptKind::Response { .. }
     );
     let mut convert = None;
-    let mut menu = |ui: &mut Ui, _sel: Option<String>| crate::convert_body_ui::menu(ui, &mut convert);
+    let mut menu =
+        |ui: &mut Ui, _sel: Option<String>| crate::convert_body_ui::menu(ui, &mut convert);
     let request = matches!(kind, net::InterceptKind::Request { .. });
     crate::msgpane::editable_pane_ex(
         ui,

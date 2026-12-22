@@ -403,14 +403,29 @@ mod tests {
             &AtomicBool::new(false),
         )
         .unwrap();
-        assert!(done.hits.iter().any(|h| h.name == "debug"), "{}", done.summary);
-        assert!(shared.issues.lock().iter().any(|i| i.name == "Hidden cookie"));
+        assert!(
+            done.hits.iter().any(|h| h.name == "debug"),
+            "{}",
+            done.summary
+        );
+        assert!(
+            shared
+                .issues
+                .lock()
+                .iter()
+                .any(|i| i.name == "Hidden cookie")
+        );
     }
 
     #[test]
     fn a_post_is_warned_about() {
         let mut state = State::default();
-        state.open_for(true, "h.test", 443, b"POST /a HTTP/1.1\r\nHost: h.test\r\n\r\n");
+        state.open_for(
+            true,
+            "h.test",
+            443,
+            b"POST /a HTTP/1.1\r\nHost: h.test\r\n\r\n",
+        );
         let d = state.dialog.as_ref().unwrap();
         assert_eq!(d.unsafe_method.as_deref(), Some("POST"));
         assert_eq!(d.url, "https://h.test:443/a");

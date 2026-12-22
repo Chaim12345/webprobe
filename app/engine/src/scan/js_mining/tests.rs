@@ -62,9 +62,17 @@ fn secrets_are_reported_masked_in_the_text_and_the_evidence() {
     let found = only(&js(&body), CH_JS_SECRETS);
     assert_eq!(found.len(), 1);
     let issue = &found[0];
-    assert!(issue.detail.contains("AWS access key id"), "{}", issue.detail);
+    assert!(
+        issue.detail.contains("AWS access key id"),
+        "{}",
+        issue.detail
+    );
     assert!(issue.detail.contains("Private key"), "{}", issue.detail);
-    assert!(issue.detail.contains("AKIA************Q7Q7"), "{}", issue.detail);
+    assert!(
+        issue.detail.contains("AKIA************Q7Q7"),
+        "{}",
+        issue.detail
+    );
     let evidence = evidence_text(issue);
     for text in [&issue.detail, &evidence] {
         assert!(!text.contains(&key), "{text}");
@@ -105,7 +113,11 @@ fn a_source_map_seen_first_has_its_files_listed_on_the_script() {
         &state,
     );
     assert_eq!(found.len(), 1);
-    assert!(found[0].detail.contains("src/admin.ts (8 bytes of source included)"));
+    assert!(
+        found[0]
+            .detail
+            .contains("src/admin.ts (8 bytes of source included)")
+    );
 }
 
 #[test]
@@ -136,12 +148,23 @@ fn packages_are_listed_from_imports_requires_and_source_maps() {
     let body = r#"import {a} from "@h-test/ui/button"; const b = require('left-pad'); import("lazy-mod"); require("fs"); import c from "./local";"#;
     let found = only(&js(body), CH_JS_NPM_PACKAGES);
     let detail = &found[0].detail;
-    for name in ["<li>@h-test/ui</li>", "<li>left-pad</li>", "<li>lazy-mod</li>"] {
+    for name in [
+        "<li>@h-test/ui</li>",
+        "<li>left-pad</li>",
+        "<li>lazy-mod</li>",
+    ] {
         assert!(detail.contains(name), "{name}: {detail}");
     }
-    assert!(!detail.contains("<li>fs</li>") && !detail.contains("local"), "{detail}");
+    assert!(
+        !detail.contains("<li>fs</li>") && !detail.contains("local"),
+        "{detail}"
+    );
     let map = exchange("/a.js.map", "application/json", MAP);
-    assert!(only(&map, CH_JS_NPM_PACKAGES)[0].detail.contains("@h-test/auth"));
+    assert!(
+        only(&map, CH_JS_NPM_PACKAGES)[0]
+            .detail
+            .contains("@h-test/auth")
+    );
     let none = js(r#"var from = "here"; require("./x"); require(7)"#);
     assert!(only(&none, CH_JS_NPM_PACKAGES).is_empty());
 }
@@ -171,7 +194,10 @@ fn other_hosts_of_the_domain_are_listed() {
     );
     let detail = &found[0].detail;
     assert!(detail.contains("<li>admin.h.test</li>"), "{detail}");
-    assert!(!detail.contains("app.h.test") && !detail.contains("other.test"), "{detail}");
+    assert!(
+        !detail.contains("app.h.test") && !detail.contains("other.test"),
+        "{detail}"
+    );
     assert!(only(&js(r#"x="app.h.test""#), CH_JS_SUBDOMAINS).is_empty());
 }
 
@@ -210,11 +236,8 @@ fn a_scan_mines_scripts_only_with_the_webprobe_extra_checks() {
         .extra_checks
         .store(true, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(names(crate::scan::passive_check_for(&shared, &e)), 1);
-    assert!(
-        shared
-            .crawl
-            .links
-            .lock()
-            .contains(&("https://app.h.test".to_string(), "/api/v2/orders".to_string()))
-    );
+    assert!(shared.crawl.links.lock().contains(&(
+        "https://app.h.test".to_string(),
+        "/api/v2/orders".to_string()
+    )));
 }

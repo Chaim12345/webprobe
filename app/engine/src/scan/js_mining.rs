@@ -443,10 +443,42 @@ pub fn source_map(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
 
 /// Modules that come with Node.js, so they are not registry packages.
 const NODE_MODULES: &[&str] = &[
-    "assert", "buffer", "child_process", "cluster", "console", "constants", "crypto", "dgram",
-    "dns", "domain", "events", "fs", "http", "http2", "https", "module", "net", "os", "path",
-    "perf_hooks", "process", "punycode", "querystring", "readline", "repl", "stream",
-    "string_decoder", "timers", "tls", "tty", "url", "util", "v8", "vm", "worker_threads", "zlib",
+    "assert",
+    "buffer",
+    "child_process",
+    "cluster",
+    "console",
+    "constants",
+    "crypto",
+    "dgram",
+    "dns",
+    "domain",
+    "events",
+    "fs",
+    "http",
+    "http2",
+    "https",
+    "module",
+    "net",
+    "os",
+    "path",
+    "perf_hooks",
+    "process",
+    "punycode",
+    "querystring",
+    "readline",
+    "repl",
+    "stream",
+    "string_decoder",
+    "timers",
+    "tls",
+    "tty",
+    "url",
+    "util",
+    "v8",
+    "vm",
+    "worker_threads",
+    "zlib",
 ];
 
 /// The package of an import specifier: `@scope/name` or `name`, without
@@ -460,7 +492,11 @@ fn package_of(specifier: &str) -> Option<String> {
         return None;
     }
     let parts = if specifier.starts_with('@') { 2 } else { 1 };
-    let name = specifier.split('/').take(parts).collect::<Vec<_>>().join("/");
+    let name = specifier
+        .split('/')
+        .take(parts)
+        .collect::<Vec<_>>()
+        .join("/");
     (NAME.is_match(&name) && !NODE_MODULES.contains(&name.as_str())).then_some(name)
 }
 
@@ -667,11 +703,8 @@ pub fn endpoints(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
         return;
     }
     let origin = crate::net::history_host(cx.e);
-    let mut paths = webprobe_crawl::crawl::resolve_links(
-        &origin,
-        &cx.e.path,
-        js_recon::endpoints_in(&s.text),
-    );
+    let mut paths =
+        webprobe_crawl::crawl::resolve_links(&origin, &cx.e.path, js_recon::endpoints_in(&s.text));
     paths.truncate(500);
     if paths.is_empty() {
         return;

@@ -142,8 +142,7 @@ pub fn format_query(doc: &str) -> String {
                 let tight = matches!(p.text, "(" | "[" | "{" | "$" | "@" | "...")
                     || matches!(t.text, ")" | "]" | "}" | ":" | "!" | "(");
                 if !tight {
-                    let separate =
-                        ends_value(p) && !matches!(t.text, "@" | "=" | "|" | "&");
+                    let separate = ends_value(p) && !matches!(t.text, "@" | "=" | "|" | "&");
                     out.push_str(if separate { ", " } else { " " });
                 }
             } else if t.text == "{" {

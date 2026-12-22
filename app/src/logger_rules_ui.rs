@@ -283,7 +283,10 @@ fn export_rows(ui: &mut Ui, shared: &Arc<net::Shared>, state: &mut RulesUi) {
         ui.checkbox(&mut state.export_bodies, "Include requests and responses");
     });
     let mut on = status.on;
-    if ui.checkbox(&mut on, "Export new rows to this file").changed() {
+    if ui
+        .checkbox(&mut on, "Export new rows to this file")
+        .changed()
+    {
         if on {
             let path = state.export_path.trim();
             match logger_export::start(shared, path, state.export_bodies) {
@@ -340,8 +343,7 @@ mod tests {
                 ..Default::default()
             };
             let out = ctx.run_ui(raw, |ui| {
-                egui::CentralPanel::default()
-                    .show(ui, |ui| crate::ui::views::logger_view(app, ui));
+                egui::CentralPanel::default().show(ui, |ui| crate::ui::logger_view(app, ui));
             });
             texts.clear();
             for cs in &out.shapes {
@@ -378,10 +380,7 @@ mod tests {
         assert!(!texts.contains("/hidden"), "{texts}");
         assert!(texts.lines().any(|l| l == "Order"), "{texts}");
         assert!(texts.lines().any(|l| l == "4711"), "{texts}");
-        assert_eq!(
-            app.log.rules_ui.verdict(1).and_then(|v| v.colour),
-            Some(4)
-        );
+        assert_eq!(app.log.rules_ui.verdict(1).and_then(|v| v.colour), Some(4));
     }
 
     #[test]

@@ -388,7 +388,10 @@ fn body(ui: &mut Ui, app_shared: &Arc<crate::net::Shared>, w: &mut Window) -> Op
     });
     ui.horizontal(|ui| {
         if ui
-            .add_enabled(w.fetching.is_none(), egui::Button::new("Fetch introspection"))
+            .add_enabled(
+                w.fetching.is_none(),
+                egui::Button::new("Fetch introspection"),
+            )
             .clicked()
         {
             w.fetch(app_shared);

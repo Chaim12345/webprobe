@@ -111,7 +111,10 @@ fn an_error_names_the_place_and_what_was_expected() {
         assert!(e.expected.starts_with(expected), "{text}: {e}");
     }
     let deep = format!("{}status == 1", "NOT ".repeat(200));
-    assert_eq!(Expr::parse(&deep).expect_err("deep").expected, "less nesting");
+    assert_eq!(
+        Expr::parse(&deep).expect_err("deep").expected,
+        "less nesting"
+    );
 }
 
 #[test]
@@ -160,7 +163,8 @@ fn rules_filter_colour_by_the_first_match_and_fill_regex_columns() {
 #[test]
 fn a_chunked_body_is_read_as_its_content() {
     let entry = row();
-    let response = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nsec\r\n3\r\nret\r\n0\r\n\r\n";
+    let response =
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nsec\r\n3\r\nret\r\n0\r\n\r\n";
     let exchange = Exchange::new(&entry, false, None, Some(response));
     let found = Expr::parse("response.body == \"secret\"").unwrap();
     assert!(found.matches(&exchange));

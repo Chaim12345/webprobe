@@ -114,8 +114,7 @@ fn slot(shared: &Shared) -> ExportSlot {
 pub fn status(shared: &Shared) -> ExportStatus {
     let slot = slot(shared);
     let status = slot.lock().status.clone();
-    let status = status.lock().clone();
-    status
+    status.lock().clone()
 }
 
 /// Stop the export: the rows logged until now are written and the file is
@@ -236,7 +235,11 @@ impl Sink {
             };
             if let Err(e) = self.drain(&shared, last) {
                 let path = self.status.lock().path.clone();
-                report(&shared, &self.status, format!("could not write {path}: {e}"));
+                report(
+                    &shared,
+                    &self.status,
+                    format!("could not write {path}: {e}"),
+                );
                 return;
             }
             if last {
@@ -381,10 +384,8 @@ mod tests {
     use crate::net::event_log_rows;
 
     fn scratch(name: &str) -> String {
-        let path = std::env::temp_dir().join(format!(
-            "wp-logger-export-{}-{name}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("wp-logger-export-{}-{name}", std::process::id()));
         let _ = std::fs::remove_file(&path);
         path.to_string_lossy().into_owned()
     }

@@ -1494,10 +1494,7 @@ fn proxy_history_with_browser_launcher(
                 app.search.start(&app.shared);
             }
             "csrf_poc" => app.hist.csrf_poc = Some(csrf_poc_html(&e)),
-            "guess_params" => app
-                .eng
-                .guess
-                .open_for(e.https, &e.host, e.port, &e.req_raw),
+            "guess_params" => app.eng.guess.open_for(e.https, &e.host, e.port, &e.req_raw),
             "graphql" => app.eng.graphql.open_for(Some(&e), ""),
             "decoder" => entry_command(app, &e, "decoder", "Proxy"),
             "sequencer" => {

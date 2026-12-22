@@ -1938,7 +1938,11 @@ fn logger_tools_take_expressions_rules_and_the_export_switch() {
             req_raw: format!("{method} /p{id} HTTP/1.1\r\nHost: api.test\r\n\r\n")
                 .into_bytes()
                 .into(),
-            resp_raw: Some(b"HTTP/1.1 200 OK\r\nX-Id: n-77\r\n\r\nmarker".to_vec().into()),
+            resp_raw: Some(
+                b"HTTP/1.1 200 OK\r\nX-Id: n-77\r\n\r\nmarker"
+                    .to_vec()
+                    .into(),
+            ),
             ..Default::default()
         });
     }
@@ -1962,7 +1966,10 @@ fn logger_tools_take_expressions_rules_and_the_export_switch() {
             "columns": [{"name": "id", "field": "response.header.x-id", "pattern": "n-(\\d+)"}],
         }),
     );
-    assert!(ok && state["rules"]["highlights"][0]["colour"] == 0, "{state}");
+    assert!(
+        ok && state["rules"]["highlights"][0]["colour"] == 0,
+        "{state}"
+    );
     let (_, rows) = call("logger_rows", serde_json::json!({}));
     assert!(rows["rows"][0]["highlight"].is_null(), "{rows}");
     assert_eq!(rows["rows"][1]["highlight"], "red");

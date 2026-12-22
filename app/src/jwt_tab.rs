@@ -28,7 +28,7 @@ const STORE: &str = "webprobe-jwt-keys";
 /// not the session.
 pub fn publish(ctx: &egui::Context, shared: &webprobe_core::net::Shared) {
     let store = jwt_keys::store(shared);
-    ctx.data_mut(|d| d.insert_temp(egui::Id::new(STORE), store));
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(STORE), store));
 }
 
 /// The tokens of the message a pane shows. A token cut off by the preview
@@ -196,7 +196,7 @@ impl Pane {
         let tokens = self.tokens.clone();
         self.pick = self.pick.min(tokens.len().saturating_sub(1));
         let found = tokens.get(self.pick)?;
-        let store: Option<JwtKeyStore> = ui.ctx().data(|d| d.get_temp(egui::Id::new(STORE)));
+        let store: Option<JwtKeyStore> = ui.ctx().data(|d| d.get_temp(egui::Id::unique(STORE)));
         let keys = store.as_ref().map(JwtKeyStore::keys).unwrap_or_default();
         let mut write = None;
         ui.push_id((id, "jwt"), |ui| {
@@ -212,16 +212,16 @@ impl Pane {
                                 ui.selectable_value(&mut self.pick, i, name(f));
                             }
                         });
-                    ui.label(plurals(format!("{} token(s) in this message", tokens.len())));
+                    ui.label(plurals(format!(
+                        "{} token(s) in this message",
+                        tokens.len()
+                    )));
                 } else {
                     ui.label(name(found));
                 }
             });
             // A pick made just now shows on the next frame.
-            let fresh = self
-                .draft
-                .as_ref()
-                .is_none_or(|d| d.token != found.jwt.raw);
+            let fresh = self.draft.as_ref().is_none_or(|d| d.token != found.jwt.raw);
             if fresh {
                 self.draft = Some(Box::new(Draft::of(found)));
             }
@@ -348,9 +348,10 @@ fn key_picker(ui: &mut Ui, keys: &ProjectJwtKeys, picked: &mut String) {
             .unwrap_or_default();
     }
     let name = |k: &JwtKey| format!("{} ({})", k.name, k.kind);
-    let shown = keys
-        .find(picked)
-        .map_or_else(|| "No key yet: add one under Project keys".to_string(), name);
+    let shown = keys.find(picked).map_or_else(
+        || "No key yet: add one under Project keys".to_string(),
+        name,
+    );
     egui::ComboBox::from_id_salt("key")
         .selected_text(shown)
         .show_ui(ui, |ui| {
@@ -681,9 +682,7 @@ fn weak_secret(ui: &mut Ui, frame: &Frame<'_>, form: &mut Form, draft: &mut Draf
             webprobe_core::util::spawn_contained("jwt-weak-secret", move || {
                 let path = (!path.is_empty()).then(|| std::path::PathBuf::from(path));
                 let done = match editor::crack(&jwt, path.as_deref()) {
-                    Ok(c) => c
-                        .secret
-                        .map_or(Cracked::NotFound(c.words), Cracked::Secret),
+                    Ok(c) => c.secret.map_or(Cracked::NotFound(c.words), Cracked::Secret),
                     Err(e) => Cracked::Failed(e.to_string()),
                 };
                 *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(done);
@@ -703,7 +702,7 @@ fn project_keys(ui: &mut Ui, frame: &Frame<'_>, form: &mut Form, draft: &mut Dra
     };
     ui.separator();
     egui::CollapsingHeader::new("Project keys").show(ui, |ui| {
-        let confirm = egui::Id::new((frame.id, "jwt-remove-key"));
+        let confirm = egui::Id::unique((frame.id, "jwt-remove-key"));
         for key in &frame.keys.keys {
             ui.horizontal(|ui| {
                 let half = if key.private { "" } else { ", public only" };

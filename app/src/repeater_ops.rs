@@ -1886,6 +1886,8 @@ pub enum RepAction {
     BodyEncoding(BodyEncoding),
     /// "Convert body": form, JSON and XML into one another.
     ConvertBody(BodyFormat),
+    /// Engagement tools > GraphQL operations, for the tab's request.
+    GraphqlOperations,
     /// Engagement tools > Guess parameters, on this request.
     GuessParameters,
     ConvertSelection(Transform),

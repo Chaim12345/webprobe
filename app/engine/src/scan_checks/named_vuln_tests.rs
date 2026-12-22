@@ -18,9 +18,7 @@ fn response(extra: &str, body: &str) -> String {
 }
 
 /// A lab answering with `handler(request)`, keeping every request.
-fn lab(
-    handler: impl Fn(&str) -> String + Send + Sync + 'static,
-) -> (u16, Arc<Mutex<Vec<String>>>) {
+fn lab(handler: impl Fn(&str) -> String + Send + Sync + 'static) -> (u16, Arc<Mutex<Vec<String>>>) {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = seen.clone();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -52,8 +50,9 @@ fn scan(port: u16, check: &str, target: &str, oob: &Oob) -> Arc<crate::net::Shar
         path: target.into(),
         ..Default::default()
     };
-    e.req_raw =
-        format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").into_bytes().into();
+    e.req_raw = format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+        .into_bytes()
+        .into();
     crate::scan::start_active_scan(shared.clone(), e, oob, &[]);
     shared.scan.wait_idle(None);
     shared
@@ -136,7 +135,12 @@ fn struts_is_reported_when_the_expression_sets_a_response_header() {
             _ => response("", "ok"),
         }
     });
-    let shared = scan(port, "active.struts-content-type", "/upload.action", &Vec::new());
+    let shared = scan(
+        port,
+        "active.struts-content-type",
+        "/upload.action",
+        &Vec::new(),
+    );
     assert_eq!(
         issues(&shared),
         [(STRUTS_ISSUE.to_string(), "Certain".to_string())]
@@ -146,7 +150,12 @@ fn struts_is_reported_when_the_expression_sets_a_response_header() {
 #[test]
 fn a_server_that_ignores_the_content_type_has_no_struts_issue() {
     let (port, seen) = lab(|raw| response("", raw));
-    let shared = scan(port, "active.struts-content-type", "/upload.action", &Vec::new());
+    let shared = scan(
+        port,
+        "active.struts-content-type",
+        "/upload.action",
+        &Vec::new(),
+    );
     assert!(issues(&shared).is_empty(), "{:?}", issues(&shared));
     assert_eq!(seen.lock().len(), 3, "baseline and both expression marks");
 }
@@ -220,7 +229,11 @@ fn log4shell_is_skipped_and_says_so_without_a_collaborator_server() {
 
 #[test]
 fn the_named_probes_send_nothing_without_the_webprobe_extra_checks() {
-    for check in ["active.shellshock", "active.struts-content-type", LOG4SHELL_ID] {
+    for check in [
+        "active.shellshock",
+        "active.struts-content-type",
+        LOG4SHELL_ID,
+    ] {
         let (port, seen) = lab(|_| response("", "ok"));
         let shared = crate::net::Shared::in_memory();
         let mut cfg = crate::scan_config::ScanConfig::default();
@@ -237,8 +250,9 @@ fn the_named_probes_send_nothing_without_the_webprobe_extra_checks() {
             path: "/".into(),
             ..Default::default()
         };
-        e.req_raw =
-            format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").into_bytes().into();
+        e.req_raw = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+            .into_bytes()
+            .into();
         crate::scan::start_active_scan(shared.clone(), e, &collaborator("oast.test"), &[]);
         shared.scan.wait_idle(None);
         assert_eq!(seen.lock().len(), 1, "{check}");

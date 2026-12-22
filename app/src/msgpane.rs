@@ -72,9 +72,9 @@ pub struct PaneState {
     /// The "GraphQL" tab of an editable pane (NX-17).
     pub(crate) gql: Option<Box<crate::gql_tab::Slot>>,
     /// The identity of the bytes the next `message_pane` call shows, when
-/// the caller has one that needs no reading (`Body::stored_identity`:
-/// equal identity, equal bytes). Set before each call; the call takes
-/// it. Without it the pane fingerprints the bytes on every frame.
+    /// the caller has one that needs no reading (`Body::stored_identity`:
+    /// equal identity, equal bytes). Set before each call; the call takes
+    /// it. Without it the pane fingerprints the bytes on every frame.
     pub stable: Option<(usize, usize)>,
     /// What the last frame of a read-only pane cost (#1693).
     pub(crate) work: FrameWork,
@@ -931,7 +931,9 @@ impl ViewCache {
     /// The request's GraphQL view, made once per message.
     fn graphql(&mut self, bytes: &[u8]) -> Option<std::sync::Arc<crate::gql_tab::View>> {
         self.graphql
-            .get_or_insert_with(|| crate::gql_tab::View::of(bytes, pretty_body).map(std::sync::Arc::new))
+            .get_or_insert_with(|| {
+                crate::gql_tab::View::of(bytes, pretty_body).map(std::sync::Arc::new)
+            })
             .clone()
     }
 
@@ -2493,11 +2495,12 @@ pub fn editable_pane_ex(
                     ui.label(RichText::new(title).strong().size(14.0).color(theme::ink()));
                 });
                 // NX-17: a request that carries GraphQL gets a fourth tab.
-                let labels: &[&str] = if crate::gql_tab::Slot::update(&mut st.gql, text, pretty_body) {
-                    &["Pretty", "Raw", "Hex", "GraphQL"]
-                } else {
-                    &["Pretty", "Raw", "Hex"]
-                };
+                let labels: &[&str] =
+                    if crate::gql_tab::Slot::update(&mut st.gql, text, pretty_body) {
+                        &["Pretty", "Raw", "Hex", "GraphQL"]
+                    } else {
+                        &["Pretty", "Raw", "Hex"]
+                    };
                 let has_jwt = st.jwt.scan(text.as_bytes());
                 let tabs_rect = ui
                     .horizontal(|ui| view_tabs(ui, labels, has_jwt, &mut st.view, 1))

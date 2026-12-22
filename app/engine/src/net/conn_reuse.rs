@@ -457,8 +457,7 @@ pub fn send_tls_raw_with(
     }
     let mut preempted = false;
     if !ctx.as_written
-        && let Some(authed) =
-            super::platform_auth::preemptive(shared, host, port, true, &request)
+        && let Some(authed) = super::platform_auth::preemptive(shared, host, port, true, &request)
     {
         request = std::borrow::Cow::Owned(authed);
         preempted = true;

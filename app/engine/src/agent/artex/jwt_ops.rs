@@ -168,7 +168,12 @@ fn chosen<'a>(found: &'a [Found], args: &Value) -> Result<&'a Found, ToolError> 
     usize::try_from(index)
         .ok()
         .and_then(|i| found.get(i))
-        .ok_or_else(|| bad(format!("no token {index}: the message holds {}", found.len())))
+        .ok_or_else(|| {
+            bad(format!(
+                "no token {index}: the message holds {}",
+                found.len()
+            ))
+        })
 }
 
 /// What a call gives to sign or verify with.
@@ -299,11 +304,7 @@ fn sign(ctx: &ToolCtx<'_>, args: &Value) -> Result<Value, ToolError> {
         ("keep", _) => editor::rebuild(t, &header, &claims, Signer::Keep)?,
         ("none", _) => editor::rebuild(t, &header, &claims, Signer::Unsigned)?,
         ("secret", Material::Secret(secret)) => {
-            let alg = algorithm.unwrap_or(if own.starts_with("HS") {
-                &own
-            } else {
-                "HS256"
-            });
+            let alg = algorithm.unwrap_or(if own.starts_with("HS") { &own } else { "HS256" });
             editor::rebuild(t, &header, &claims, Signer::Secret { alg, secret })?
         }
         ("key", Material::Key(key)) => {
@@ -339,7 +340,9 @@ fn weak_secret(t: &Jwt, args: &Value) -> Result<Value, ToolError> {
             words: words.len(),
         }
     };
-    Ok(json!({"found": done.secret.is_some(), "secret": done.secret, "words_tried_from": done.words}))
+    Ok(
+        json!({"found": done.secret.is_some(), "secret": done.secret, "words_tried_from": done.words}),
+    )
 }
 
 fn attack(ctx: &ToolCtx<'_>, args: &Value) -> Result<Value, ToolError> {
@@ -389,14 +392,7 @@ fn attack(ctx: &ToolCtx<'_>, args: &Value) -> Result<Value, ToolError> {
     };
     let rows: Vec<Value> = forged
         .iter()
-        .map(|f| {
-            answer(
-                json!({"label": f.label}),
-                message.as_deref(),
-                at,
-                &f.token,
-            )
-        })
+        .map(|f| answer(json!({"label": f.label}), message.as_deref(), at, &f.token))
         .collect();
     Ok(json!({ "forged": rows }))
 }

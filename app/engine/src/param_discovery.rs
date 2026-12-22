@@ -300,8 +300,12 @@ impl WordList {
 
 fn read_word_file(path: &std::path::Path) -> Result<Vec<String>, ParamError> {
     use std::io::Read as _;
-    let fail =
-        |why: String| ParamError(format!("cannot read the word list {}: {why}", path.display()));
+    let fail = |why: String| {
+        ParamError(format!(
+            "cannot read the word list {}: {why}",
+            path.display()
+        ))
+    };
     let file = std::fs::File::open(path).map_err(|e| fail(e.to_string()))?;
     // A device or a pipe would never end.
     if !file.metadata().map_err(|e| fail(e.to_string()))?.is_file() {
@@ -370,13 +374,14 @@ fn unsuitable(req: &[u8], loc: ParamLocation) -> Option<&'static str> {
         .unwrap_or_default();
     match loc {
         ParamLocation::Body
-            if ["json", "xml", "multipart"].iter().any(|t| kind.contains(t)) =>
+            if ["json", "xml", "multipart"]
+                .iter()
+                .any(|t| kind.contains(t)) =>
         {
             Some("the body is not URL-encoded form data, so form parameters cannot be added to it")
         }
         ParamLocation::Json
-            if !serde_json::from_slice::<serde_json::Value>(&body)
-                .is_ok_and(|v| v.is_object()) =>
+            if !serde_json::from_slice::<serde_json::Value>(&body).is_ok_and(|v| v.is_object()) =>
         {
             Some("the body is not a JSON object, so keys cannot be added to it")
         }

@@ -803,10 +803,7 @@ fn discover_params(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         .unwrap_or_default();
     let mut words = string_list(args.get("words"));
     if words.is_empty() {
-        let list = match (
-            as_str(args.get("word_list")),
-            as_str(args.get("word_file")),
-        ) {
+        let list = match (as_str(args.get("word_list")), as_str(args.get("word_file"))) {
             (Some(_), Some(_)) => {
                 return ToolOutcome::err("give word_list or word_file, not both".into());
             }

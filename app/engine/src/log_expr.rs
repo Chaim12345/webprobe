@@ -145,11 +145,7 @@ impl Field {
 
     /// Reading it needs the history item a proxied row mirrors.
     fn needs_history(&self) -> bool {
-        self.is_header()
-            || matches!(
-                self,
-                Field::Url | Field::RequestBody | Field::ResponseBody
-            )
+        self.is_header() || matches!(self, Field::Url | Field::RequestBody | Field::ResponseBody)
     }
 }
 
@@ -314,7 +310,11 @@ fn tokens(text: &str) -> Result<Vec<(usize, Token)>, ExprError> {
                 }
             }
             other => {
-                return Err(error(at, "a field, an operator or a value", format!("\"{other}\"")));
+                return Err(error(
+                    at,
+                    "a field, an operator or a value",
+                    format!("\"{other}\""),
+                ));
             }
         };
         out.push((at, token));
@@ -326,8 +326,14 @@ fn tokens(text: &str) -> Result<Vec<(usize, Token)>, ExprError> {
 #[derive(Debug)]
 enum Test {
     /// `negate` is `!=`: true when no value of the field matches.
-    Text { negate: bool, regex: Regex },
-    Number { op: Op, value: u64 },
+    Text {
+        negate: bool,
+        regex: Regex,
+    },
+    Number {
+        op: Op,
+        value: u64,
+    },
 }
 
 /// A parsed expression.
@@ -491,7 +497,11 @@ impl Parser {
         match value {
             Token::Str(s) => Ok(s),
             Token::Number(n) => Ok(n.to_string()),
-            other => Err(error(position, "a \"string\" or a number", other.describe())),
+            other => Err(error(
+                position,
+                "a \"string\" or a number",
+                other.describe(),
+            )),
         }
     }
 }
@@ -583,10 +593,7 @@ fn headers(message: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
         .skip(1)
         .filter_map(|line| {
             let colon = line.iter().position(|b| *b == b':')?;
-            Some((
-                line[..colon].trim_ascii(),
-                line[colon + 1..].trim_ascii(),
-            ))
+            Some((line[..colon].trim_ascii(), line[colon + 1..].trim_ascii()))
         })
 }
 
@@ -607,8 +614,11 @@ fn decoded_body(message: &[u8]) -> Vec<u8> {
         return Vec::new();
     };
     let mut body = Cow::Borrowed(&message[end..]);
-    let chunked = header(message, "transfer-encoding")
-        .any(|v| String::from_utf8_lossy(v).to_ascii_lowercase().contains("chunked"));
+    let chunked = header(message, "transfer-encoding").any(|v| {
+        String::from_utf8_lossy(v)
+            .to_ascii_lowercase()
+            .contains("chunked")
+    });
     if chunked && let Some((plain, _)) = webprobe_codec::codec::decode_chunked(&body) {
         body = Cow::Owned(plain);
     }
@@ -741,9 +751,8 @@ pub fn rfc3339(ts: u64) -> String {
 fn parse_utc(text: &str) -> Option<u64> {
     let text = text.trim().trim_end_matches('Z');
     let (date, time) = text.split_once([' ', 'T']).unwrap_or((text, "00:00"));
-    let numbers = |s: &str, sep: char| -> Option<Vec<i64>> {
-        s.split(sep).map(|p| p.parse().ok()).collect()
-    };
+    let numbers =
+        |s: &str, sep: char| -> Option<Vec<i64>> { s.split(sep).map(|p| p.parse().ok()).collect() };
     let date = numbers(date, '-')?;
     let time = numbers(time, ':')?;
     let [year, month, day] = date[..] else {
@@ -760,9 +769,8 @@ fn parse_utc(text: &str) -> Option<u64> {
         && (0..24).contains(&hour)
         && (0..60).contains(&minute)
         && (0..60).contains(&second);
-    let secs = valid.then(|| {
-        days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second
-    })?;
+    let secs = valid
+        .then(|| days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second)?;
     u64::try_from(secs).ok()
 }
 

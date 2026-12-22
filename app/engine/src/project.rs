@@ -139,8 +139,8 @@ use serde::{Deserialize, Serialize};
 use webprobe_upstream::upstream::UpstreamConfig;
 
 use crate::api_client::ProjectApiClient;
-use crate::jwt_keys::ProjectJwtKeys;
 use crate::authz::ProjectAuthz;
+use crate::jwt_keys::ProjectJwtKeys;
 
 /// First token of the header line that identifies a WebProbe project file.
 pub const PROJECT_MAGIC: &str = "WEBPROBE PROJECT";
@@ -2689,7 +2689,10 @@ pub struct ProjectLoggerFilter {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture: Option<webprobe_support::logger::CaptureFilter>,
     /// NX-14: the filter expression, highlight rules and extra columns.
-    #[serde(default, skip_serializing_if = "crate::log_expr::LoggerRules::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "crate::log_expr::LoggerRules::is_empty"
+    )]
     pub rules: crate::log_expr::LoggerRules,
 }
 
@@ -4177,9 +4180,9 @@ pub fn apply_engine_content(shared: &crate::net::Shared, data: &ProjectData) {
     crate::jwt_keys::replace(shared, data.jwt_keys.clone());
     crate::authz::replace(shared, data.authz.clone());
     shared
-    .crawl
-    .items
-    .replace_all(data.crawl_items.iter().map(|h| h.to_entry()));
+        .crawl
+        .items
+        .replace_all(data.crawl_items.iter().map(|h| h.to_entry()));
     *shared.crawl.links.lock() = data.site_links.iter().cloned().collect();
     shared.ws.replace_history_with(
         data.websockets

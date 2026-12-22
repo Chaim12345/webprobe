@@ -3246,9 +3246,8 @@ fn authz_cmd(mut args: Vec<String>) {
     let items = take_opt(&mut args, "--items");
     let branch = take_opt(&mut args, "--scope");
     let max_requests: usize = take_opt(&mut args, "--max-requests").map_or(0, |v| {
-        v.parse().unwrap_or_else(|_| {
-            usage_because(&format!("--max-requests takes a number, not '{v}'"))
-        })
+        v.parse()
+            .unwrap_or_else(|_| usage_because(&format!("--max-requests takes a number, not '{v}'")))
     });
     let include_state_changing = take_flag(&mut args, "--include-state-changing");
     let json = take_flag(&mut args, "--json");
