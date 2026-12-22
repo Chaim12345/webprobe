@@ -60,6 +60,23 @@ pub fn remember(shared: &Shared, host: &str, path: &str, resp: &[u8]) {
     }
 }
 
+/// `scan --session-cookie-env NAME`: start the scan in a session the tester
+/// already has. `cookies` ("name=value; other=value") are kept for `host`
+/// as if a login had set them, so the crawl's requests and the audit that
+/// replays them carry the session. Returns how many cookies were kept.
+pub fn seed(shared: &Shared, host: &str, cookies: &str) -> usize {
+    let now = util::now_secs();
+    let slot = jar(shared);
+    let mut sessions = slot.lock();
+    let j = sessions.entry(shared.scan.current_task()).or_default();
+    cookies
+        .split(';')
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .filter(|c| j.set_cookie(host, "/", &format!("{c}; Path=/"), now))
+        .count()
+}
+
 /// One login form: where it goes and the fields it sends.
 #[derive(Debug, PartialEq)]
 pub struct LoginForm {

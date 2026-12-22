@@ -62,7 +62,7 @@
 //!         (`hash:SHA-384`). `decode --list` prints every name. A step that
 //!         fails exits 1 and names the step; nothing is printed to stdout.
 //!
-//!     webprobe-headless scan [URL...] [--request FILE]... [--https] [--api-definition FILE]... [--api-base URL] [--api-workspace FILE] [--api-env FILE]... [--api-var NAME=VALUE]... [--api-var-env NAME=ENVVAR]... [--api-list] [--api-fail-on-test] [--burp-items FILE]... [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--extra-checks] [--disable-check ID[,ID...]]... [--list-checks] [--parallel-timing] [--discover-content] [--discover-params] [--extended-crawl] [--crawl-engine auto|chromium|obscura|lightpanda] [--scan-concurrency N]
+//!     webprobe-headless scan [URL...] [--request FILE]... [--https] [--session-cookie-env NAME] [--api-definition FILE]... [--api-base URL] [--api-workspace FILE] [--api-env FILE]... [--api-var NAME=VALUE]... [--api-var-env NAME=ENVVAR]... [--api-list] [--api-fail-on-test] [--burp-items FILE]... [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--extra-checks] [--disable-check ID[,ID...]]... [--list-checks] [--parallel-timing] [--discover-content] [--discover-params] [--extended-crawl] [--crawl-engine auto|chromium|obscura|lightpanda] [--scan-concurrency N]
 //!                           [--report FILE.html|FILE.xml|FILE.sarif] [--junit FILE] [--check-stats FILE.json] [--fail-on high|medium|low|info] [--baseline PROJECT] [--diff-report FILE.html] [--project FILE]
 //!         Audit the given URLs (crawl first with --crawl) and print each
 //!         issue this run found as one JSON object per line. Issues already
@@ -99,7 +99,8 @@
 //!         `project_open` tools. --key-env reads the key from the
 //!         environment, so it is not on the command line.
 //!
-//!     webprobe-headless tools | tool NAME [JSON] [--api URL [--key KEY | --key-env NAME]]
+//!     webprobe-headless tools [--names | --describe NAME] | tool NAME [JSON | @FILE | -] [--content]
+//!                             [--api URL [--key KEY | --key-env NAME]]
 //!         List the tool catalog, or call one tool with JSON arguments.
 //!         With --api the call goes to a running `api` (or desktop) instance
 //!         and works on its history, issues and settings; without it the
@@ -108,9 +109,14 @@
 //!     webprobe-headless openapi [--server URL]
 //!         Print the REST API's OpenAPI 3 document.
 //!
-//!     webprobe-headless mcp
+//!     webprobe-headless mcp [--api URL [--key KEY | --key-env NAME]]
 //!         Serve the same tool catalog as a Model Context Protocol server
 //!         on standard input and output (`webprobe-mcp` is the same server).
+//!         With --api the tools run in that running instance (an `api`
+//!         process or the desktop app), so an agent drives what a person
+//!         is watching. The server also gives an agent instructions on
+//!         initialize, tool annotations (read only, destructive, sends
+//!         traffic), parsed answers and workflow prompts.
 //!
 //! Burp's command line flags (R-15), accepted before or after the
 //! subcommand: --config-file FILE (project options JSON, repeatable,
@@ -135,7 +141,7 @@ use webprobe_core::decoder_ops;
 use webprobe_core::{burp_config, net, project, rest_api, scan, scan_config, scan_library};
 use webprobe_report::report;
 
-const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--keep-alive] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--stored-dom] [--reset-mailbox URL] [--scan-concurrency N] [--scanner-history on|off] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--keep-alive] scan [URL...] [--request FILE]... [--https] [--api-definition FILE]... [--api-base URL] [--api-workspace FILE] [--api-env FILE]... [--api-var NAME=VALUE]... [--api-var-env NAME=ENVVAR]... [--api-list] [--api-fail-on-test] [--burp-items FILE]... [--static-js] [--static-js-seconds N] [--stored-dom] [--reset-mailbox URL] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--extra-checks] [--disable-check ID[,ID...]]... [--list-checks] [--parallel-timing] [--discover-content] [--discover-params] [--extended-crawl] [--crawl-engine auto|chromium|obscura|lightpanda] [--scan-concurrency N] [--scanner-history on|off] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]... [--report FILE.html|FILE.xml|FILE.sarif] [--junit FILE] [--check-stats FILE.json] [--fail-on high|medium|low|info] [--baseline PROJECT] [--diff-report FILE.html] [--project FILE]\n  webprobe-headless [--config-file FILE]... discover URL [--wordlist FILE]... [--dir-wordlist FILE]... [--extensions LIST] [--threads N] [--depth N] [--no-recurse] [--files-only | --dirs-only] [--no-variants] [--max-requests N (0 = none, the default)] [--rate-limit N/s] [--time-limit SECONDS] [--head] [--no-extract-links] [--one-request-per-word] [--match-status LIST] [--hide-status LIST] [--hide-length LIST] [--json] [--client-cert ...]... [--export-ca DIR]\n  webprobe-headless [--config-file FILE]... params (URL | --request FILE [--https]) [--location query|body|json|header] [--wordlist FILE]... [--batch N] [--threads N] [--max-requests N] [--no-cache-buster] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... ports HOST|URL [--ports LIST|top|top100|all] [--concurrency N] [--timeout-ms N] [--no-identify] [--json | --urls] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... vhosts URL [--domain DOMAIN] [--wordlist FILE]... [--threads N] [--max-requests N] [--hide-status LIST] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... tech URL... [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... jsrecon URL... [--no-scripts] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... fuzz (-u URL | --request FILE [--https]) -w FILE... [-X METHOD] [-H 'Name: value']... [-d DATA] [-t N] [--rate N] [--max-requests N] [--mc LIST] [--fc LIST] [--fs LIST] [--fw LIST] [--fl LIST] [--mr REGEX] [--fr REGEX] [--ac] [--json]   (FUZZ marks the spots)\n  webprobe-headless [--config-file FILE]... bypass URL [-H 'Name: value']... [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... subdomains DOMAIN [--wordlist FILE]... [--threads N] [--no-probe] [--no-resolve] [--alive] [--json]   (sends DOMAIN to Cert Spotter and crt.sh)\n  webprobe-headless [--config-file FILE]... recon DOMAIN|URL [--no-subdomains] [--discover] [--max-hosts N] [--discover-max-requests N] [--threads N] [--json] [--client-cert ...]...   (a domain is sent to Cert Spotter and crt.sh)\n  webprobe-headless tools [--api URL [--key KEY | --key-env NAME]]\n  webprobe-headless tool NAME [JSON] [--origins URL]... [--project NAME] [--api URL [--key KEY | --key-env NAME]]\n  webprobe-headless api [--port N] [--key KEY | --key-env NAME] [--insecure] [--proxy-port N] [--project FILE] [--allow-extension-load]\n  webprobe-headless openapi [--server URL]\n  webprobe-headless mcp [--allow-extension-load]\n  webprobe-headless --version | --help";
+const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--keep-alive] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--stored-dom] [--reset-mailbox URL] [--scan-concurrency N] [--scanner-history on|off] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--keep-alive] scan [URL...] [--request FILE]... [--https] [--session-cookie-env NAME] [--api-definition FILE]... [--api-base URL] [--api-workspace FILE] [--api-env FILE]... [--api-var NAME=VALUE]... [--api-var-env NAME=ENVVAR]... [--api-list] [--api-fail-on-test] [--burp-items FILE]... [--static-js] [--static-js-seconds N] [--stored-dom] [--reset-mailbox URL] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--extra-checks] [--disable-check ID[,ID...]]... [--list-checks] [--parallel-timing] [--discover-content] [--discover-params] [--extended-crawl] [--crawl-engine auto|chromium|obscura|lightpanda] [--scan-concurrency N] [--scanner-history on|off] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]... [--report FILE.html|FILE.xml|FILE.sarif] [--junit FILE] [--check-stats FILE.json] [--fail-on high|medium|low|info] [--baseline PROJECT] [--diff-report FILE.html] [--project FILE]\n  webprobe-headless [--config-file FILE]... discover URL [--wordlist FILE]... [--dir-wordlist FILE]... [--extensions LIST] [--threads N] [--depth N] [--no-recurse] [--files-only | --dirs-only] [--no-variants] [--max-requests N (0 = none, the default)] [--rate-limit N/s] [--time-limit SECONDS] [--head] [--no-extract-links] [--one-request-per-word] [--match-status LIST] [--hide-status LIST] [--hide-length LIST] [--json] [--client-cert ...]... [--export-ca DIR]\n  webprobe-headless [--config-file FILE]... params (URL | --request FILE [--https]) [--location query|body|json|header] [--wordlist FILE]... [--batch N] [--threads N] [--max-requests N] [--no-cache-buster] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... ports HOST|URL [--ports LIST|top|top100|all] [--concurrency N] [--timeout-ms N] [--no-identify] [--json | --urls] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... vhosts URL [--domain DOMAIN] [--wordlist FILE]... [--threads N] [--max-requests N] [--hide-status LIST] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... tech URL... [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... jsrecon URL... [--no-scripts] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... fuzz (-u URL | --request FILE [--https]) -w FILE... [-X METHOD] [-H 'Name: value']... [-d DATA] [-t N] [--rate N] [--max-requests N] [--mc LIST] [--fc LIST] [--fs LIST] [--fw LIST] [--fl LIST] [--mr REGEX] [--fr REGEX] [--ac] [--json]   (FUZZ marks the spots)\n  webprobe-headless [--config-file FILE]... bypass URL [-H 'Name: value']... [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... subdomains DOMAIN [--wordlist FILE]... [--threads N] [--no-probe] [--no-resolve] [--alive] [--json]   (sends DOMAIN to Cert Spotter and crt.sh)\n  webprobe-headless [--config-file FILE]... recon DOMAIN|URL [--no-subdomains] [--discover] [--max-hosts N] [--discover-max-requests N] [--threads N] [--json] [--client-cert ...]...   (a domain is sent to Cert Spotter and crt.sh)\n  webprobe-headless tools [--names | --describe NAME] [--api URL [--key KEY | --key-env NAME]]\n  webprobe-headless tool NAME [JSON | @FILE | -] [--content] [--origins URL]... [--project NAME] [--api URL [--key KEY | --key-env NAME]]\n  webprobe-headless api [--port N] [--key KEY | --key-env NAME] [--insecure] [--proxy-port N] [--project FILE] [--allow-extension-load]\n  webprobe-headless openapi [--server URL]\n  webprobe-headless mcp [--api URL [--key KEY | --key-env NAME]] [--allow-extension-load]\n  webprobe-headless --version | --help";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");
@@ -1786,6 +1792,14 @@ fn scan_urls(mut args: Vec<String>) {
         request_files.push(path);
     }
     let request_https = take_flag(&mut args, "--https");
+    // A session the tester already has (an SSO login no form can replay):
+    // the named environment variable holds "name=value; other=value", sent
+    // with every crawl and audit request to the hosts of the scan's URLs.
+    // The value is read from the environment so it never shows in `ps`.
+    let session_cookies = take_opt(&mut args, "--session-cookie-env").map(|name| {
+        std::env::var(&name)
+            .unwrap_or_else(|_| usage_because(&format!("--session-cookie-env: {name} is not set")))
+    });
     // R-16: Burp's API-only scan. Each operation of an OpenAPI / Swagger
     // JSON, Postman collection or WSDL becomes a request to audit;
     // --api-base replaces the definition's server URL.
@@ -1977,6 +1991,27 @@ fn scan_urls(mut args: Vec<String>) {
     // After the config files' resource pool, so the flag wins.
     if let Some(n) = scan_concurrency {
         shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
+    }
+    if let Some(cookies) = &session_cookies {
+        let mut hosts: Vec<String> = args
+            .iter()
+            .filter_map(|a| a.split_once("://"))
+            .map(|(_, rest)| {
+                let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+                let host = authority.rsplit('@').next().unwrap_or("");
+                host.split(':').next().unwrap_or("").to_ascii_lowercase()
+            })
+            .filter(|h| !h.is_empty())
+            .collect();
+        hosts.sort();
+        hosts.dedup();
+        for host in &hosts {
+            let kept = webprobe_core::crawl_login::seed(&shared, host, cookies);
+            eprintln!("session: {kept} cookie(s) set for {host}");
+        }
+        if hosts.is_empty() {
+            eprintln!("session: --session-cookie-env needs a URL to scan; no cookie was set");
+        }
     }
     static_js.apply(&shared);
     // The run's settings, scope and certificates are all in place: extensions
@@ -3349,31 +3384,110 @@ fn remote_client(args: &mut Vec<String>) -> Option<webprobe_sdk::Client> {
     Some(webprobe_sdk::Client::new(base.trim_end_matches('/'), key))
 }
 
-/// Print a remote call's answer; a transport or HTTP failure exits 1.
-#[cfg(feature = "agent")]
-fn print_remote(result: Result<serde_json::Value, webprobe_sdk::Error>) {
-    match result {
-        Ok(value) => println!("{value}"),
-        Err(e) => {
-            eprintln!("webprobe-headless: {e}");
-            std::process::exit(1);
-        }
-    }
-}
-
 #[cfg(feature = "agent")]
 fn tools_cmd(mut args: Vec<String>) {
-    if let Some(client) = remote_client(&mut args) {
-        return print_remote(client.tools());
+    // Short forms for a reader with a small context: --names prints one
+    // line per tool (name and the first sentence of its description),
+    // --describe NAME prints one tool's description and parameters.
+    let names = take_flag(&mut args, "--names");
+    let describe = take_opt(&mut args, "--describe");
+    let catalog = match remote_client(&mut args) {
+        Some(client) => client.tools().unwrap_or_else(|e| {
+            eprintln!("webprobe-headless: {e}");
+            std::process::exit(1)
+        }),
+        None => webprobe_core::agent::artex::catalog::list(),
+    };
+    let tools = catalog
+        .get("tools")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let text = |tool: &serde_json::Value, key: &str| {
+        tool.get(key)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    if let Some(wanted) = describe {
+        match tools.iter().find(|t| text(t, "name") == wanted) {
+            Some(tool) => println!(
+                "{}",
+                serde_json::to_string_pretty(tool).unwrap_or_else(|_| tool.to_string())
+            ),
+            None => {
+                eprintln!("tools: no tool named {wanted:?}; `tools --names` lists them");
+                std::process::exit(2);
+            }
+        }
+        return;
     }
-    println!("{}", webprobe_core::agent::artex::catalog::list());
+    if names {
+        for tool in &tools {
+            let description = text(tool, "description");
+            let first = description.split(". ").next().unwrap_or_default();
+            println!("{}\t{}", text(tool, "name"), first.trim_end_matches('.'));
+        }
+        return;
+    }
+    println!("{catalog}");
+}
+
+/// The JSON arguments of `tool NAME [JSON | @FILE | -]`: inline, from a
+/// file, or from standard input. A file or standard input keeps a cookie or
+/// a key out of the process list.
+#[cfg(feature = "agent")]
+fn tool_arguments(arg: Option<&String>) -> Result<serde_json::Value, String> {
+    let text = match arg.map(String::as_str) {
+        None => "{}".to_string(),
+        Some("-") => {
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+                .map_err(|e| format!("cannot read standard input: {e}"))?;
+            text
+        }
+        Some(path) if path.starts_with('@') => std::fs::read_to_string(&path[1..])
+            .map_err(|e| format!("cannot read {}: {e}", &path[1..]))?,
+        Some(inline) => inline.to_string(),
+    };
+    serde_json::from_str(text.trim()).map_err(|e| format!("invalid JSON arguments: {e}"))
+}
+
+/// Print a tool call's outcome. With `--content`: only what the tool
+/// answered (pretty-printed when it is JSON), and exit 1 when the call
+/// failed, so a script or an agent reads the answer without unwrapping an
+/// envelope and a string inside it.
+#[cfg(feature = "agent")]
+fn print_outcome(outcome: &serde_json::Value, content_only: bool) {
+    if !content_only {
+        println!("{outcome}");
+        return;
+    }
+    let content = outcome
+        .get("content")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    match serde_json::from_str::<serde_json::Value>(content) {
+        Ok(parsed) => println!(
+            "{}",
+            serde_json::to_string_pretty(&parsed).unwrap_or_else(|_| content.to_string())
+        ),
+        Err(_) => println!("{content}"),
+    }
+    if !outcome
+        .get("ok")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false)
+    {
+        std::process::exit(1);
+    }
 }
 
 #[cfg(feature = "agent")]
 fn tool_cmd(mut args: Vec<String>) {
     if args.is_empty() {
         eprintln!(
-            "usage: webprobe-headless tool NAME [JSON] [--origins URL]... [--project NAME] [--api URL [--key KEY | --key-env NAME]]"
+            "usage: webprobe-headless tool NAME [JSON | @FILE | -] [--content] [--origins URL]... [--project NAME] [--api URL [--key KEY | --key-env NAME]]"
         );
         std::process::exit(2);
     }
@@ -3383,21 +3497,27 @@ fn tool_cmd(mut args: Vec<String>) {
         origins.push(origin);
     }
     let remote = remote_client(&mut args);
+    let content_only = take_flag(&mut args, "--content");
     let project = take_opt(&mut args, "--project").unwrap_or_else(|| "cli".into());
     if args.is_empty() {
         eprintln!("tool: a tool name is needed");
         std::process::exit(2);
     }
     let name = args.remove(0);
-    let payload = args.first().cloned().unwrap_or_else(|| "{}".into());
-    let payload: serde_json::Value = serde_json::from_str(&payload).unwrap_or_else(|e| {
-        eprintln!("invalid JSON arguments: {e}");
+    let payload = tool_arguments(args.first()).unwrap_or_else(|e| {
+        eprintln!("{e}");
         std::process::exit(2);
     });
     // With --api the tool runs in that instance, on its history, issues
     // and settings; without it, in a session that lasts for this one call.
     if let Some(client) = remote {
-        return print_remote(client.call_in_scope(&name, payload, &origins));
+        return match client.call_in_scope(&name, payload, &origins) {
+            Ok(outcome) => print_outcome(&outcome, content_only),
+            Err(e) => {
+                eprintln!("webprobe-headless: {e}");
+                std::process::exit(1);
+            }
+        };
     }
     let shared = net::Shared::new();
     let result = webprobe_core::agent::artex::catalog::call(
@@ -3409,7 +3529,7 @@ fn tool_cmd(mut args: Vec<String>) {
         &name,
         payload,
     );
-    println!("{result}");
+    print_outcome(&result, content_only);
 }
 
 /// Serve the REST API without the proxy or the desktop UI.
@@ -3497,10 +3617,39 @@ fn openapi_cmd(mut args: Vec<String>) {
     println!("{}", webprobe_core::openapi::document(&server));
 }
 
+/// A running instance as an MCP session's backend (`mcp --api URL`): the
+/// catalog and every call go to that instance over its REST API, so the
+/// agent works on the history, issues and tasks a person sees in the app.
 #[cfg(feature = "agent")]
-fn mcp_cmd() {
-    let shared = net::Shared::in_memory();
-    if let Err(e) = webprobe_core::mcp_server::serve_stdio(&shared) {
+struct RemoteBackend(webprobe_sdk::Client);
+
+#[cfg(feature = "agent")]
+impl webprobe_core::mcp_server::Backend for RemoteBackend {
+    fn list(&self) -> serde_json::Value {
+        self.0
+            .tools()
+            .unwrap_or_else(|_| serde_json::json!({"tools": []}))
+    }
+    fn call(
+        &self,
+        name: &str,
+        arguments: serde_json::Value,
+        origins: &[String],
+        _project: &str,
+    ) -> serde_json::Value {
+        self.0
+            .call_in_scope(name, arguments, origins)
+            .unwrap_or_else(|e| serde_json::json!({"ok": false, "content": e.to_string()}))
+    }
+}
+
+#[cfg(feature = "agent")]
+fn mcp_cmd(mut args: Vec<String>) {
+    let served = match remote_client(&mut args) {
+        Some(client) => webprobe_core::mcp_server::serve_stdio_with(&RemoteBackend(client)),
+        None => webprobe_core::mcp_server::serve_stdio(&net::Shared::in_memory()),
+    };
+    if let Err(e) = served {
         eprintln!("{e}");
         std::process::exit(1);
     }
@@ -3577,7 +3726,7 @@ fn main() {
         #[cfg(feature = "agent")]
         "openapi" => openapi_cmd(args),
         #[cfg(feature = "agent")]
-        "mcp" => mcp_cmd(),
+        "mcp" => mcp_cmd(args),
         _ => usage(),
     }
 }
