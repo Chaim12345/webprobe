@@ -305,8 +305,10 @@ fn reason(status: u16) -> &'static str {
         404 => "Not Found",
         405 => "Method Not Allowed",
         413 => "Content Too Large",
+        409 => "Conflict",
         429 => "Too Many Requests",
         500 => "Internal Server Error",
+        503 => "Service Unavailable",
         _ => "Status",
     }
 }
@@ -378,25 +380,71 @@ fn serve_event_stream(stream: &mut impl Write, state: &ServerState, id: &str, si
         return;
     }
     let tail = records.last().map(|record| record.seq).unwrap_or(since);
+    let history = |seq: u64| history_frame_data(state, id, seq);
     for record in &records {
-        if write_op_frame(stream, record).is_err() {
+        if write_record_frames(stream, record, &history).is_err() {
             return;
         }
     }
-    pump(stream, &receiver, tail);
+    pump(stream, &receiver, tail, &history);
+}
+
+/// The stored items of a `history_added` op, as the JSON the feed sends:
+/// `Ok(None)` when the server holds no batch under that sequence.
+fn history_frame_data(state: &ServerState, id: &str, seq: u64) -> std::io::Result<Option<Vec<u8>>> {
+    let location = {
+        let registry = state.projects.lock();
+        registry
+            .get(id)
+            .and_then(|runtime| runtime.history_batches.get(&seq).copied())
+    };
+    let Some(location) = location else {
+        return Ok(None);
+    };
+    let pdir = crate::store::projects_dir(&state.data_dir).join(id);
+    crate::history::read_batch_json(&pdir, seq, location)
+        .map(Some)
+        .map_err(|e| std::io::Error::other(e.to_string()))
+}
+
+/// The frames of one record. A `history_added` op is two frames: a
+/// `history` event with the items (`{"seq", "ts", "user", "items"}`, the
+/// op's sequence in `seq`), then the op itself. The op comes second so a
+/// client that has it also has its items; a client that does not know the
+/// `history` event skips it and still sees every sequence. When the items
+/// cannot be read the feed ends without sending the op: the client
+/// reconnects from the sequence before it and the read is tried again.
+fn write_record_frames(
+    stream: &mut impl Write,
+    record: &ops::OpRecord,
+    history: &impl Fn(u64) -> std::io::Result<Option<Vec<u8>>>,
+) -> std::io::Result<()> {
+    if matches!(record.op, ops::LogOp::HistoryAdded { .. })
+        && let Some(data) = history(record.seq)?
+    {
+        stream.write_all(b"event: history\ndata: ")?;
+        stream.write_all(&data)?;
+        stream.write_all(b"\n\n")?;
+    }
+    write_op_frame(stream, record)
 }
 
 /// Stream queued ops past the replay tail. A commit that raced the disk
 /// read lands in the replay AND the queue; skipping seq <= tail keeps
 /// delivery exactly-once, and the queue's order is the seq order (§9, R2).
-fn pump(stream: &mut impl Write, receiver: &std::sync::mpsc::Receiver<ops::OpRecord>, tail: u64) {
+fn pump(
+    stream: &mut impl Write,
+    receiver: &std::sync::mpsc::Receiver<ops::OpRecord>,
+    tail: u64,
+    history: &impl Fn(u64) -> std::io::Result<Option<Vec<u8>>>,
+) {
     loop {
         match receiver.recv_timeout(SSE_KEEPALIVE) {
             Ok(record) => {
                 if record.seq <= tail {
                     continue;
                 }
-                if write_op_frame(stream, &record).is_err() {
+                if write_record_frames(stream, &record, history).is_err() {
                     return;
                 }
             }
@@ -453,7 +501,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::sync_channel(8);
         spawn_named("teamserver-pump-test", move || {
             let (mut stream, _) = listener.accept().expect("accept");
-            pump(&mut stream, &rx, 2);
+            pump(&mut stream, &rx, 2, &|_| Ok(None));
         });
         let mut client = TcpStream::connect(addr).expect("connect");
         client

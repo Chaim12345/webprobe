@@ -17,6 +17,7 @@
 //! bare `collab` (that name is the Burp Collaborator plumbing).
 
 pub mod accounts;
+pub mod history;
 pub mod http;
 pub mod ops;
 pub mod routes;
@@ -35,6 +36,10 @@ pub struct ServerState {
         webprobe_support::sync::Mutex<std::collections::BTreeMap<String, ops::ProjectRuntime>>,
     /// Live feeds open now, capped at `http::MAX_FEEDS` (#1376 item 3).
     pub feeds: std::sync::atomic::AtomicUsize,
+    /// Audit retention (`serve --audit-max-records N`): past this many
+    /// records a project's live audit log moves to an archive file.
+    /// `None` keeps everything in the live log.
+    pub audit_max_records: Option<u64>,
 }
 
 impl ServerState {
@@ -44,7 +49,14 @@ impl ServerState {
             data_dir,
             projects: webprobe_support::sync::Mutex::new(std::collections::BTreeMap::new()),
             feeds: std::sync::atomic::AtomicUsize::new(0),
+            audit_max_records: None,
         }
+    }
+
+    /// Set the audit retention cap (see `audit_max_records`).
+    pub fn with_audit_max_records(mut self, max_records: Option<u64>) -> Self {
+        self.audit_max_records = max_records;
+        self
     }
 }
 

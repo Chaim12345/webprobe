@@ -2,9 +2,20 @@
 //!
 //!     webprobe-server serve --data-dir DIR [--listen 127.0.0.1:8722]
 //!                           [--tls-cert CERT.pem --tls-key KEY.pem]
+//!                           [--audit-max-records N]
 //!         Serve /v1/team. Without TLS only a loopback bind is allowed
 //!         (design §8); with --tls-cert and --tls-key the server speaks
-//!         HTTPS and may bind any address.
+//!         HTTPS and may bind any address. With --audit-max-records a
+//!         project's live audit log moves to an archive file in the
+//!         project directory once it holds more than N records (the
+//!         default keeps everything in the live log).
+//!
+//!     webprobe-server audit verify PROJECT --data-dir DIR [--expect-head HASH]
+//!         Walk the project's audit log, archives included, and check its
+//!         hash chain. Prints the head hash; keep it somewhere the server's
+//!         administrators cannot write and pass it back later as
+//!         --expect-head. Exits 1 at the first broken link, or when the
+//!         expected head is no longer in the log.
 //!
 //!     webprobe-server account add NAME --data-dir DIR
 //!     webprobe-server account revoke NAME --data-dir DIR
@@ -46,6 +57,7 @@ fn run() -> i32 {
         Some("account") => account(&args[1..]),
         Some("member") => member(&args[1..]),
         Some("project") => project(&args[1..]),
+        Some("audit") => audit(&args[1..]),
         _ => {
             usage();
             2
@@ -58,7 +70,11 @@ fn usage() {
     let _ = writeln!(err, "usage:");
     let _ = writeln!(
         err,
-        "  webprobe-server serve --data-dir DIR [--listen 127.0.0.1:8722] [--tls-cert CERT.pem --tls-key KEY.pem]"
+        "  webprobe-server serve --data-dir DIR [--listen 127.0.0.1:8722] [--tls-cert CERT.pem --tls-key KEY.pem] [--audit-max-records N]"
+    );
+    let _ = writeln!(
+        err,
+        "  webprobe-server audit verify PROJECT --data-dir DIR [--expect-head HASH]"
     );
     let _ = writeln!(
         err,
@@ -103,6 +119,79 @@ fn project(args: &[String]) -> i32 {
     }
 }
 
+/// `audit verify PROJECT`: check the hash chain of a project's audit log.
+/// Exit 0 when every link holds, 1 at the first broken one (or when the
+/// head given with --expect-head is not in the log).
+fn audit(args: &[String]) -> i32 {
+    let cli = match parse(args) {
+        Ok(cli) => cli,
+        Err(e) => return fail(&e.to_string()),
+    };
+    if cli.listen.is_some()
+        || cli.tls_cert.is_some()
+        || cli.tls_key.is_some()
+        || cli.audit_max_records.is_some()
+    {
+        return fail("audit verify takes only --data-dir and --expect-head");
+    }
+    let p = &cli.positional;
+    if p.first().map(String::as_str) != Some("verify") || p.len() != 2 {
+        usage();
+        return 2;
+    }
+    let report = match store::verify_audit(&cli.data_dir, &p[1], cli.expect_head.as_deref()) {
+        Ok(report) => report,
+        Err(e) => return fail(&e.to_string()),
+    };
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "project {}", p[1]);
+    let _ = writeln!(out, "files: {}", report.files.join(", "));
+    if let (Some(first), Some(last)) = (report.first_seq, report.last_seq) {
+        let _ = writeln!(out, "records: {} (seq {first} to {last})", report.records);
+    } else {
+        let _ = writeln!(out, "records: 0");
+    }
+    if report.unchained > 0 {
+        let _ = writeln!(
+            out,
+            "not covered: the first {} records were written before the hash chain existed",
+            report.unchained
+        );
+    }
+    if report.torn_tail {
+        let _ = writeln!(
+            out,
+            "note: the log ends in a partial line (an append in flight or a crash); it is not a record"
+        );
+    }
+    if let Some(broken) = &report.broken {
+        let seq = broken
+            .seq
+            .map_or(String::new(), |seq| format!(" (seq {seq})"));
+        let _ = writeln!(
+            out,
+            "BROKEN at {} line {}{seq}: {}",
+            broken.file, broken.line, broken.reason
+        );
+        return 1;
+    }
+    let _ = writeln!(out, "chain: ok");
+    if let Some(head) = &report.head {
+        let _ = writeln!(out, "head: {head}");
+    }
+    if report.expected_head_found == Some(false) {
+        let _ = writeln!(
+            out,
+            "BROKEN: the expected head is not in this log; records were removed or the log was rewritten"
+        );
+        return 1;
+    }
+    if report.expected_head_found == Some(true) {
+        let _ = writeln!(out, "expected head: found");
+    }
+    0
+}
+
 /// `member set|remove|list`: who may read or annotate a project. The
 /// project's uploader starts as its only admin; a second person on another
 /// machine needs a role here before their client can follow it.
@@ -111,7 +200,12 @@ fn member(args: &[String]) -> i32 {
         Ok(cli) => cli,
         Err(e) => return fail(&e.to_string()),
     };
-    if cli.listen.is_some() || cli.tls_cert.is_some() || cli.tls_key.is_some() {
+    if cli.listen.is_some()
+        || cli.tls_cert.is_some()
+        || cli.tls_key.is_some()
+        || cli.audit_max_records.is_some()
+        || cli.expect_head.is_some()
+    {
         return fail("member takes only --data-dir");
     }
     let p = &cli.positional;
@@ -177,6 +271,8 @@ struct Cli {
     listen: Option<String>,
     tls_cert: Option<String>,
     tls_key: Option<String>,
+    audit_max_records: Option<String>,
+    expect_head: Option<String>,
     positional: Vec<String>,
 }
 
@@ -191,6 +287,8 @@ fn parse(args: &[String]) -> Result<Cli, CliError> {
     let mut listen = None;
     let mut tls_cert = None;
     let mut tls_key = None;
+    let mut audit_max_records = None;
+    let mut expect_head = None;
     let mut positional = Vec::new();
     let mut it = args.iter();
     while let Some(arg) = it.next() {
@@ -219,6 +317,17 @@ fn parse(args: &[String]) -> Result<Cli, CliError> {
                     tls_key = Some(value);
                 }
             }
+            "--audit-max-records" | "--expect-head" => {
+                let value = it
+                    .next()
+                    .ok_or_else(|| CliError::Usage(format!("{arg} needs a value")))?
+                    .to_string();
+                if arg == "--audit-max-records" {
+                    audit_max_records = Some(value);
+                } else {
+                    expect_head = Some(value);
+                }
+            }
             other if other.starts_with("--") => {
                 return Err(CliError::Usage(format!("unknown option {other}")));
             }
@@ -232,6 +341,8 @@ fn parse(args: &[String]) -> Result<Cli, CliError> {
         listen,
         tls_cert,
         tls_key,
+        audit_max_records,
+        expect_head,
         positional,
     })
 }
@@ -244,6 +355,19 @@ fn serve(args: &[String]) -> i32 {
     if !cli.positional.is_empty() {
         return fail("serve takes no positional arguments");
     }
+    if cli.expect_head.is_some() {
+        return fail("--expect-head belongs to audit verify");
+    }
+    let audit_max_records = match cli.audit_max_records.as_deref().map(str::parse::<u64>) {
+        None => None,
+        Some(Ok(n)) if n >= store::MIN_AUDIT_MAX_RECORDS => Some(n),
+        Some(_) => {
+            return fail(&format!(
+                "--audit-max-records needs a whole number, {} or more",
+                store::MIN_AUDIT_MAX_RECORDS
+            ));
+        }
+    };
     let address: std::net::SocketAddr = match cli
         .listen
         .as_deref()
@@ -285,9 +409,10 @@ fn serve(args: &[String]) -> i32 {
         %bound,
         data_dir = %cli.data_dir.display(),
         tls = tls.is_some(),
+        audit_max_records,
         "webprobe-server serving /v1/team"
     );
-    let state = Arc::new(ServerState::new(cli.data_dir));
+    let state = Arc::new(ServerState::new(cli.data_dir).with_audit_max_records(audit_max_records));
     match tls {
         Some(config) => http::accept_loop_tls(listener, state, config),
         None => http::accept_loop(listener, state),
@@ -300,8 +425,8 @@ fn account(args: &[String]) -> i32 {
         Ok(cli) => cli,
         Err(e) => return fail(&e.to_string()),
     };
-    if cli.listen.is_some() {
-        return fail("account takes no --listen");
+    if cli.listen.is_some() || cli.audit_max_records.is_some() || cli.expect_head.is_some() {
+        return fail("account takes only --data-dir");
     }
     let path = cli.data_dir.join(accounts::ACCOUNTS_FILE_NAME);
     let mut out = std::io::stdout().lock();

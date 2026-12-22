@@ -39,6 +39,42 @@ impl Response {
 }
 
 pub fn dispatch(request: &IncomingRequest, state: &ServerState) -> Response {
+    let response = route(request, state);
+    retain_audit(request, state);
+    response
+}
+
+/// Audit retention (`serve --audit-max-records`): after a request that can
+/// have written audit records for a project, move a live log that is past
+/// the cap to an archive file. The check reads the two ends of the log, so
+/// it costs little when there is nothing to move. A failure is logged and
+/// the request's answer stands: the records are still in the live log.
+fn retain_audit(request: &IncomingRequest, state: &ServerState) {
+    let Some(max_records) = state.audit_max_records else {
+        return;
+    };
+    let path = request.path.split('?').next().unwrap_or("");
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let ["v1", "team", "projects", id, action] = segments.as_slice() else {
+        return;
+    };
+    if request.method != "POST" && *action != "export" {
+        return;
+    }
+    match store::enforce_audit_retention(&state.data_dir, id, max_records) {
+        Ok(Some(archive)) => {
+            tracing::info!(
+                project = *id,
+                archive,
+                "audit records moved to an archive file"
+            );
+        }
+        Ok(None) | Err(StoreError::NotFound(_)) => {}
+        Err(e) => tracing::error!(error = %e, project = *id, "audit retention failed"),
+    }
+}
+
+fn route(request: &IncomingRequest, state: &ServerState) -> Response {
     let Some(account) = authenticate(request, &state.accounts) else {
         return Response::json_error(401, "every /v1/team request needs a valid bearer token");
     };
@@ -65,6 +101,16 @@ pub fn dispatch(request: &IncomingRequest, state: &ServerState) -> Response {
         },
         ["v1", "team", "projects", id, "ops"] => match request.method.as_str() {
             "POST" => post_op(request, state, id, &account),
+            _ => Response::json_error(405, "method not allowed"),
+        },
+        ["v1", "team", "projects", id, "history"] => match request.method.as_str() {
+            "POST" => post_history(request, state, id, &account),
+            "GET" => history_read(
+                state,
+                id,
+                &account,
+                request.path.split_once('?').map_or("", |q| q.1),
+            ),
             _ => Response::json_error(405, "method not allowed"),
         },
         ["v1", "team", "projects", id, "snapshot"] => match request.method.as_str() {
@@ -191,8 +237,25 @@ fn export(state: &ServerState, id: &str, account: &str, query: &str) -> Response
         Err(StoreError::NotFound(_)) => return Response::json_error(404, "no such project"),
         Err(e) => return Response::json_error(500, &format!("read failed: {e}")),
     }
-    let _guard = state.projects.lock();
-    match store::export_project(&state.data_dir, id, account) {
+    // History added after the upload leaves with the project: it is merged
+    // into the exported document (`history::merged_snapshot`). A project
+    // without any is exported as stored, byte for byte.
+    if let Err(response) = ensure_runtime(state, id) {
+        return response;
+    }
+    let registry = state.projects.lock();
+    let batches = registry
+        .get(id)
+        .map(|runtime| runtime.history_batches.clone())
+        .unwrap_or_default();
+    let exported = store::export_project(&state.data_dir, id, account).and_then(|bytes| {
+        if batches.is_empty() {
+            return Ok(bytes);
+        }
+        let pdir = store::projects_dir(&state.data_dir).join(id);
+        crate::history::merged_snapshot(&pdir, &batches)
+    });
+    match exported {
         Ok(bytes) if with_audit => {
             let all = store::AuditQuery {
                 limit: usize::MAX,
@@ -336,6 +399,239 @@ fn post_op(request: &IncomingRequest, state: &ServerState, id: &str, account: &s
     audit(state, id, event);
 
     Response::json(201, json!({"op": record}))
+}
+
+/// `POST /v1/team/projects/{id}/history`: a batch of history items a
+/// member recorded after the upload (annotator or admin). The items the
+/// project does not hold yet are stored, sequenced as one `history_added`
+/// op and sent on the live feed; the audit log gets one record for the
+/// batch with the count and the identities, never the bodies.
+///
+/// Answers: 201 `{"op": <record>, "added": [...], "duplicates": [...]}`;
+/// 200 with `"op": null` when the project already holds every item; 200
+/// with `"idempotent_replay": true` for a retried `op_id`; 413 when a cap
+/// is passed (items per batch, bytes per item, bytes per batch).
+fn post_history(
+    request: &IncomingRequest,
+    state: &ServerState,
+    id: &str,
+    account: &str,
+) -> Response {
+    use crate::history;
+    const OP: &str = "history_added";
+    let role = match store::role_of(&state.data_dir, id, account) {
+        Ok(Some(role)) => role,
+        Ok(None) => return Response::json_error(403, "not a member of this project"),
+        Err(StoreError::NotFound(_)) => return Response::json_error(404, "no such project"),
+        Err(e) => return Response::json_error(500, &format!("read failed: {e}")),
+    };
+    let push: history::HistoryPush = match serde_json::from_slice(&request.body) {
+        Ok(push) => push,
+        // serde's message names the field and position, not the content.
+        Err(e) => {
+            return Response::json_error(400, &format!("body is not a history batch: {e}"));
+        }
+    };
+    if push.op_id.is_empty() || push.op_id.len() > ops::MAX_OP_ID_BYTES {
+        return Response::json_error(400, "op_id must be 1 to 128 bytes");
+    }
+    let pdir = store::projects_dir(&state.data_dir).join(id);
+    if let Err(response) = ensure_runtime(state, id) {
+        return response;
+    }
+    let mut registry = state.projects.lock();
+    let runtime = registry.get_mut(id).expect("loaded above");
+
+    // R2, as for annotation ops: a retried batch returns the op it was
+    // sequenced as, before the role gate and the caps.
+    if let Some(record) = runtime.record_for_op_id(&push.op_id) {
+        let added = match &record.op {
+            ops::LogOp::HistoryAdded { item_uuids } => item_uuids.clone(),
+            _ => {
+                return Response::json_error(409, "this op_id belongs to an op of another kind");
+            }
+        };
+        return Response::json(
+            200,
+            json!({"op": record, "added": added, "duplicates": [], "idempotent_replay": true}),
+        );
+    }
+
+    let rejected = |reason: &str, count: usize| {
+        let mut event = store::AuditEvent::rejected(account, OP, reason.to_string());
+        event.op_id = Some(push.op_id.clone());
+        event.count = Some(count as u64);
+        audit(state, id, event);
+    };
+    if role == Role::Viewer {
+        rejected("the viewer role is read-only", push.items.len());
+        return Response::json_error(403, "the viewer role is read-only");
+    }
+    if let Err(refusal) = history::validate_batch(&push.items) {
+        rejected(&refusal.reason, push.items.len());
+        return Response::json_error(refusal.status, &refusal.reason);
+    }
+
+    let (fresh, duplicates) = history::split_new(&runtime.items, push.items);
+    if fresh.is_empty() {
+        // Nothing changes, so nothing is sequenced or audited.
+        return Response::json(
+            200,
+            json!({"op": null, "added": [], "duplicates": duplicates}),
+        );
+    }
+    let added: Vec<String> = fresh.iter().map(|item| item.item_uuid.clone()).collect();
+    let record = ops::sequence(
+        runtime,
+        account,
+        &push.op_id,
+        ops::LogOp::HistoryAdded {
+            item_uuids: added.clone(),
+        },
+    );
+    let batch = history::HistoryBatch {
+        seq: record.seq,
+        ts: record.ts,
+        user: record.user.clone(),
+        items: fresh,
+    };
+    // The items first, flushed; then the op that names them (`history`).
+    let stored = history::append_batch(&pdir, &batch).and_then(|location| {
+        if let Err(e) = ops::append_op(&pdir, &record) {
+            // No op names the batch: take it back out, so the sequence
+            // this op did not get can go to another batch.
+            if let Err(undo) = history::discard_batch(&pdir, location) {
+                tracing::error!(error = %undo, project = id, "a history batch was not removed");
+            }
+            return Err(e);
+        }
+        Ok(location)
+    });
+    let location = match stored {
+        Ok(location) => location,
+        Err(e) => {
+            return match e {
+                StoreError::LogFull(_) | StoreError::HistoryFull(_) => {
+                    Response::json_error(429, &e.to_string())
+                }
+                StoreError::OpTooLarge(_) | StoreError::HistoryBatchTooLarge(_) => {
+                    Response::json_error(413, &e.to_string())
+                }
+                _ => Response::json_error(500, &format!("the batch could not be recorded: {e}")),
+            };
+        }
+    };
+    // The location before the broadcast: a feed that receives the op
+    // looks its items up under this same lock.
+    runtime.history_batches.insert(record.seq, location);
+    ops::commit(runtime, &record);
+
+    let mut event = store::AuditEvent::ok(account, OP, Some(push.op_id.clone()));
+    event.field = Some("history");
+    event.count = Some(added.len() as u64);
+    event.item_uuids = Some(added.clone());
+    event.op_seq = Some(record.seq);
+    audit(state, id, event);
+
+    Response::json(
+        201,
+        json!({"op": record, "added": added, "duplicates": duplicates}),
+    )
+}
+
+/// A page of `GET .../history` never holds more stored bytes than this
+/// (one batch is always sent, whatever its size).
+const HISTORY_PAGE_MAX_BYTES: usize = crate::history::MAX_HISTORY_BATCH_BYTES * 2;
+
+/// `GET /v1/team/projects/{id}/history?after=SEQ&limit=N`: the history
+/// added after the upload, for any member, as whole batches in sequence
+/// order. `after` is an op sequence (0 or absent: from the start); `limit`
+/// is the most items to return (1 to 500, default 100; a page always
+/// holds at least one batch, so it can exceed the limit by part of a
+/// batch). Answers `{"batches": [{"seq", "ts", "user", "items": [...]}],
+/// "next": <the `after` of the next page, or null>, "seq": <the project's
+/// current op sequence>}`. A client that attaches reads all pages, then
+/// follows the feed from the `seq` it attached at; an item that arrives
+/// both ways has the same `item_uuid`.
+fn history_read(state: &ServerState, id: &str, account: &str, query: &str) -> Response {
+    use crate::history;
+    match store::role_of(&state.data_dir, id, account) {
+        Ok(Some(_)) => {}
+        Ok(None) => return Response::json_error(403, "not a member of this project"),
+        Err(StoreError::NotFound(_)) => return Response::json_error(404, "no such project"),
+        Err(e) => return Response::json_error(500, &format!("read failed: {e}")),
+    }
+    let mut after = 0u64;
+    let mut limit = history::HISTORY_PAGE_DEFAULT_ITEMS;
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        match name {
+            "after" => match value.parse() {
+                Ok(v) => after = v,
+                Err(_) => {
+                    return Response::json_error(
+                        400,
+                        "the after parameter must be a sequence number",
+                    );
+                }
+            },
+            "limit" => match value.parse::<usize>() {
+                Ok(v) if (1..=history::HISTORY_PAGE_MAX_ITEMS).contains(&v) => limit = v,
+                _ => return Response::json_error(400, "the limit parameter must be 1 to 500"),
+            },
+            _ => return Response::json_error(400, &format!("unknown history parameter {name}")),
+        }
+    }
+    if let Err(response) = ensure_runtime(state, id) {
+        return response;
+    }
+    // Under the lock: choose the batches. The file reads happen after it.
+    let (chosen, next, seq) = {
+        let registry = state.projects.lock();
+        let runtime = registry.get(id).expect("loaded above");
+        let mut chosen = Vec::new();
+        let mut next = None;
+        let (mut items, mut bytes) = (0usize, 0usize);
+        for (&batch_seq, &location) in runtime.history_batches.range(after + 1..) {
+            if !chosen.is_empty() && (items >= limit || bytes >= HISTORY_PAGE_MAX_BYTES) {
+                next = chosen.last().map(|(seq, _)| *seq);
+                break;
+            }
+            items += match runtime.record_for_seq(batch_seq).map(|record| &record.op) {
+                Some(ops::LogOp::HistoryAdded { item_uuids }) => item_uuids.len(),
+                _ => 1,
+            };
+            bytes += location.len as usize;
+            chosen.push((batch_seq, location));
+        }
+        (chosen, next, runtime.seq)
+    };
+    let pdir = store::projects_dir(&state.data_dir).join(id);
+    // Each stored batch is already one JSON object: the page is put
+    // together from those bytes, without a parse of the bodies.
+    let mut body = b"{\"batches\":[".to_vec();
+    for (index, (batch_seq, location)) in chosen.iter().enumerate() {
+        match history::read_batch_json(&pdir, *batch_seq, *location) {
+            Ok(json) => {
+                if index > 0 {
+                    body.push(b',');
+                }
+                body.extend_from_slice(&json);
+            }
+            Err(e) => return Response::json_error(500, &format!("history read failed: {e}")),
+        }
+    }
+    body.extend_from_slice(b"],\"next\":");
+    body.extend_from_slice(
+        next.map_or("null".to_string(), |n| n.to_string())
+            .as_bytes(),
+    );
+    body.extend_from_slice(format!(",\"seq\":{seq}}}").as_bytes());
+    Response {
+        status: 200,
+        content_type: "application/json",
+        body,
+    }
 }
 
 /// `GET /v1/team/projects/{id}/snapshot`: the stored project bytes for
@@ -1197,5 +1493,551 @@ mod tests {
         let mut response = Vec::new();
         stream.read_to_end(&mut response).expect("read");
         assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 400"));
+    }
+    fn json_of(response: &Response) -> serde_json::Value {
+        serde_json::from_slice(&response.body)
+            .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&response.body)))
+    }
+
+    fn history_body(op_id: &str, items: &[crate::history::HistoryItem]) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({"op_id": op_id, "items": items})).expect("body")
+    }
+
+    #[test]
+    fn pushed_history_is_stored_once_sequenced_audited_and_survives_a_restart() {
+        use crate::history::tests::item;
+        let (dir, state, token) = state_with_account("routes-history");
+        let created = dispatch(
+            &request(
+                "POST",
+                "/v1/team/projects",
+                Some(&token),
+                &project_doc_with_item("item-a"),
+            ),
+            &state,
+        );
+        let id = json_of(&created)["project_id"]
+            .as_str()
+            .expect("id")
+            .to_string();
+        let path = format!("/v1/team/projects/{id}/history");
+        let secret_request = b"GET /one HTTP/1.1\r\nCookie: session=SECRET-COOKIE\r\n\r\n";
+        let binary = [0u8, 255, 1, 254];
+
+        // One new item, one the snapshot already holds, one repeated.
+        let batch = [
+            item("item-b", secret_request, Some(&binary)),
+            item("item-a", b"dup", None),
+            item("item-b", b"second copy", None),
+        ];
+        let first = dispatch(
+            &request("POST", &path, Some(&token), &history_body("push-1", &batch)),
+            &state,
+        );
+        assert_eq!(
+            first.status,
+            201,
+            "{}",
+            String::from_utf8_lossy(&first.body)
+        );
+        let first = json_of(&first);
+        assert_eq!(first["op"]["seq"], 1);
+        assert_eq!(first["op"]["op"], "history_added");
+        assert_eq!(first["op"]["item_uuids"], serde_json::json!(["item-b"]));
+        assert_eq!(first["added"], serde_json::json!(["item-b"]));
+        assert_eq!(first["duplicates"], serde_json::json!(["item-a", "item-b"]));
+        assert!(
+            !first.to_string().contains("SECRET"),
+            "no bodies in the answer"
+        );
+
+        // A retry under the same op id returns the same op; the same items
+        // under a new op id add nothing and take no sequence.
+        let retry = dispatch(
+            &request("POST", &path, Some(&token), &history_body("push-1", &batch)),
+            &state,
+        );
+        assert_eq!(retry.status, 200);
+        assert_eq!(json_of(&retry)["idempotent_replay"], true);
+        assert_eq!(json_of(&retry)["op"]["seq"], 1);
+        let again = dispatch(
+            &request(
+                "POST",
+                &path,
+                Some(&token),
+                &history_body("push-2", &batch[..1]),
+            ),
+            &state,
+        );
+        assert_eq!(again.status, 200);
+        assert!(json_of(&again)["op"].is_null());
+        assert_eq!(json_of(&again)["duplicates"], serde_json::json!(["item-b"]));
+
+        // The added item can be annotated; the next batch takes seq 3.
+        let annotate = dispatch(
+            &request(
+                "POST",
+                &format!("/v1/team/projects/{id}/ops"),
+                Some(&token),
+                br#"{"op":"set_highlight","item_uuid":"item-b","op_id":"op-h","highlight":"red"}"#,
+            ),
+            &state,
+        );
+        assert_eq!(annotate.status, 201);
+        let more = [
+            item("item-c", b"GET /c HTTP/1.1\r\n\r\n", None),
+            item("item-d", b"d", None),
+        ];
+        let second = dispatch(
+            &request("POST", &path, Some(&token), &history_body("push-3", &more)),
+            &state,
+        );
+        assert_eq!(json_of(&second)["op"]["seq"], 3);
+
+        // A viewer may read the added history but not add to it.
+        let vic = crate::accounts::add(&dir.join(crate::accounts::ACCOUNTS_FILE_NAME), "vic")
+            .expect("add");
+        store::set_role(&dir, &id, "vic", Role::Viewer).expect("role");
+        let denied = dispatch(
+            &request("POST", &path, Some(&vic), &history_body("push-v", &more)),
+            &state,
+        );
+        assert_eq!(denied.status, 403);
+        let outsider = crate::accounts::add(&dir.join(crate::accounts::ACCOUNTS_FILE_NAME), "oz")
+            .expect("add");
+        for method in ["POST", "GET"] {
+            let refused = dispatch(
+                &request(
+                    method,
+                    &path,
+                    Some(&outsider),
+                    &history_body("push-o", &more),
+                ),
+                &state,
+            );
+            assert_eq!(refused.status, 403, "{method}");
+        }
+
+        let read = |state: &ServerState, query: &str| {
+            let page = dispatch(
+                &request("GET", &format!("{path}{query}"), Some(&vic), &[]),
+                state,
+            );
+            assert_eq!(page.status, 200, "{}", String::from_utf8_lossy(&page.body));
+            json_of(&page)
+        };
+        let all = read(&state, "");
+        assert_eq!(all["seq"], 3);
+        assert!(all["next"].is_null());
+        let batches = all["batches"].as_array().expect("batches");
+        assert_eq!(batches.len(), 2);
+        assert_eq!(
+            (&batches[0]["seq"], &batches[1]["seq"]),
+            (&serde_json::json!(1), &serde_json::json!(3))
+        );
+        assert_eq!(batches[0]["user"], "ana");
+        let stored: crate::history::HistoryItem =
+            serde_json::from_value(batches[0]["items"][0].clone()).expect("item");
+        assert_eq!(stored, batch[0], "the first copy, byte for byte");
+        // Paging: one item a page gives one batch a page.
+        let page_one = read(&state, "?limit=1");
+        assert_eq!(page_one["batches"].as_array().expect("batches").len(), 1);
+        assert_eq!(page_one["next"], 1);
+        let page_two = read(&state, "?after=1&limit=1");
+        assert_eq!(page_two["batches"][0]["seq"], 3);
+        assert_eq!(
+            page_two["batches"][0]["items"]
+                .as_array()
+                .expect("items")
+                .len(),
+            2
+        );
+        assert!(page_two["next"].is_null());
+        assert!(
+            read(&state, "?after=3")["batches"]
+                .as_array()
+                .expect("b")
+                .is_empty()
+        );
+        for bad in ["?limit=0", "?limit=501", "?after=x", "?nope=1"] {
+            let refused = dispatch(
+                &request("GET", &format!("{path}{bad}"), Some(&vic), &[]),
+                &state,
+            );
+            assert_eq!(refused.status, 400, "{bad}");
+        }
+
+        // The audit log: one record a batch with the count and the
+        // identities, the refused attempt too, and never a body.
+        let audit =
+            std::fs::read_to_string(store::projects_dir(&dir).join(&id).join(store::AUDIT_FILE))
+                .expect("audit");
+        assert!(!audit.contains("SECRET"), "{audit}");
+        assert!(!audit.contains(&webprobe_support::util::b64_encode(secret_request)));
+        let records: Vec<serde_json::Value> = audit
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("json"))
+            .filter(|record: &serde_json::Value| record["op"] == "history_added")
+            .collect();
+        assert_eq!(records.len(), 3, "{audit}");
+        assert_eq!(records[0]["count"], 1);
+        assert_eq!(records[0]["item_uuids"], serde_json::json!(["item-b"]));
+        assert_eq!(records[0]["op_seq"], 1);
+        assert_eq!(records[1]["count"], 2);
+        assert_eq!(
+            records[1]["item_uuids"],
+            serde_json::json!(["item-c", "item-d"])
+        );
+        assert_eq!(
+            (&records[2]["result"], &records[2]["user"]),
+            (&serde_json::json!("rejected"), &serde_json::json!("vic"))
+        );
+        // The audit read finds the batch by any of its items.
+        let by_item = dispatch(
+            &request(
+                "GET",
+                &format!("/v1/team/projects/{id}/audit?item=item-d"),
+                Some(&token),
+                &[],
+            ),
+            &state,
+        );
+        let by_item = json_of(&by_item);
+        assert_eq!(by_item["records"].as_array().expect("records").len(), 1);
+        assert_eq!(by_item["records"][0]["op_seq"], 3);
+        assert!(
+            store::verify_audit(&dir, &id, None)
+                .expect("verify")
+                .intact()
+        );
+
+        // The export carries the added history, in sequence order, after
+        // the uploaded rows, under fresh row ids.
+        let exported = dispatch(
+            &request(
+                "GET",
+                &format!("/v1/team/projects/{id}/export"),
+                Some(&token),
+                &[],
+            ),
+            &state,
+        );
+        assert_eq!(
+            exported.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&exported.body)
+        );
+        let project = parse_project_body(&exported.body).expect("a project document");
+        let uuids: Vec<&str> = project
+            .history
+            .iter()
+            .filter_map(|row| row.item_uuid.as_deref())
+            .collect();
+        assert_eq!(uuids, ["item-a", "item-b", "item-c", "item-d"]);
+        assert_eq!(&project.history[1].request[..], &secret_request[..]);
+        assert_eq!(
+            project.history[1].response.as_deref(),
+            Some(&binary[..]),
+            "binary bodies survive the export"
+        );
+        let mut ids: Vec<u64> = project.history.iter().map(|row| row.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), 4, "row ids are distinct");
+        let leftovers: Vec<String> = std::fs::read_dir(store::projects_dir(&dir).join(&id))
+            .expect("dir")
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains("export"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+
+        // A restarted server finds the items again: the identities from
+        // the op log, the bodies from history.log.
+        let restarted = ServerState::new(dir.clone());
+        let after = read(&restarted, "");
+        assert_eq!(after["batches"], all["batches"]);
+        let dup = dispatch(
+            &request(
+                "POST",
+                &path,
+                Some(&token),
+                &history_body("push-9", &batch[..1]),
+            ),
+            &restarted,
+        );
+        assert_eq!(dup.status, 200);
+        assert!(json_of(&dup)["op"].is_null(), "still known after a restart");
+    }
+
+    #[test]
+    fn a_history_batch_past_a_cap_is_refused_with_413_and_stores_nothing() {
+        use crate::history::{self, tests::item};
+        let (dir, state, token) = state_with_account("routes-history-caps");
+        let created = dispatch(
+            &request("POST", "/v1/team/projects", Some(&token), &project_doc()),
+            &state,
+        );
+        let id = json_of(&created)["project_id"]
+            .as_str()
+            .expect("id")
+            .to_string();
+        let path = format!("/v1/team/projects/{id}/history");
+        let post = |op_id: &str, items: &[history::HistoryItem]| {
+            dispatch(
+                &request("POST", &path, Some(&token), &history_body(op_id, items)),
+                &state,
+            )
+        };
+
+        let many: Vec<history::HistoryItem> = (0..=history::MAX_HISTORY_BATCH_ITEMS)
+            .map(|n| item(&format!("u-{n}"), b"x", None))
+            .collect();
+        let refused = post("cap-1", &many);
+        assert_eq!(refused.status, 413);
+        let message = json_of(&refused)["error"]
+            .as_str()
+            .expect("error")
+            .to_string();
+        assert!(message.contains("101 items"), "{message}");
+        assert!(message.contains("100 items per batch"), "{message}");
+
+        let big = item("u-big", &vec![b'Z'; history::MAX_HISTORY_ITEM_BYTES], None);
+        let refused = post("cap-2", std::slice::from_ref(&big));
+        assert_eq!(refused.status, 413);
+        let message = json_of(&refused)["error"]
+            .as_str()
+            .expect("error")
+            .to_string();
+        assert!(
+            message.contains("u-big") && message.contains("per item"),
+            "{message}"
+        );
+        assert!(!message.contains("ZZZZ"), "no body in the message");
+
+        let chunk = vec![b'Y'; history::MAX_HISTORY_ITEM_BYTES - 4096];
+        let heavy: Vec<history::HistoryItem> = (0..5)
+            .map(|n| item(&format!("h-{n}"), &chunk, None))
+            .collect();
+        let refused = post("cap-3", &heavy);
+        assert_eq!(refused.status, 413);
+        assert!(
+            json_of(&refused)["error"]
+                .as_str()
+                .expect("error")
+                .contains("per batch"),
+            "{}",
+            String::from_utf8_lossy(&refused.body)
+        );
+
+        // Malformed batches are 400s.
+        assert_eq!(post("cap-4", &[]).status, 400);
+        assert_eq!(post("", &many[..1]).status, 400);
+        let not_base64 = br#"{"op_id":"x","items":[{"item_uuid":"u","method":"GET","host":"h","port":1,"request_b64":"***"}]}"#;
+        assert_eq!(
+            dispatch(&request("POST", &path, Some(&token), not_base64), &state).status,
+            400
+        );
+
+        // Nothing was stored or sequenced; each refusal is in the audit
+        // log with its reason and without bytes.
+        let pdir = store::projects_dir(&dir).join(&id);
+        assert!(!pdir.join(history::HISTORY_LOG_FILE).exists());
+        assert!(!ops::ops_log_path(&pdir).exists());
+        let audit = std::fs::read_to_string(pdir.join(store::AUDIT_FILE)).expect("audit");
+        assert_eq!(
+            audit.matches("\"result\":\"rejected\"").count(),
+            4,
+            "{audit}"
+        );
+        assert!(audit.contains("per item"), "{audit}");
+        assert!(!audit.contains("ZZZZ") && !audit.contains("YYYY"));
+
+        // The largest batch the caps allow goes through.
+        let fits: Vec<history::HistoryItem> = (0..3)
+            .map(|n| item(&format!("h-{n}"), &chunk, None))
+            .collect();
+        assert_eq!(post("cap-5", &fits).status, 201);
+    }
+
+    #[test]
+    fn the_server_archives_a_long_audit_log_as_requests_come_in() {
+        let dir = crate::test_dir("routes-retention");
+        let token = crate::accounts::add(&dir.join(crate::accounts::ACCOUNTS_FILE_NAME), "ana")
+            .expect("add");
+        let state = ServerState::new(dir.clone()).with_audit_max_records(Some(4));
+        let created = dispatch(
+            &request(
+                "POST",
+                "/v1/team/projects",
+                Some(&token),
+                &project_doc_with_item("item-a"),
+            ),
+            &state,
+        );
+        let id = json_of(&created)["project_id"]
+            .as_str()
+            .expect("id")
+            .to_string();
+        for n in 0..10 {
+            let op = serde_json::json!({
+                "op": "set_highlight", "item_uuid": "item-a",
+                "op_id": format!("op-{n}"), "highlight": format!("c{n}"),
+            })
+            .to_string();
+            let posted = dispatch(
+                &request(
+                    "POST",
+                    &format!("/v1/team/projects/{id}/ops"),
+                    Some(&token),
+                    op.as_bytes(),
+                ),
+                &state,
+            );
+            assert_eq!(posted.status, 201);
+        }
+        let pdir = store::projects_dir(&dir).join(&id);
+        let live = std::fs::read_to_string(pdir.join(store::AUDIT_FILE)).expect("audit");
+        assert!(live.lines().count() <= 4, "{live}");
+        assert!(
+            live.lines()
+                .next()
+                .expect("first")
+                .contains("audit_archive")
+        );
+        let archives = std::fs::read_dir(&pdir)
+            .expect("dir")
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("audit-archive-")
+            })
+            .count();
+        assert!(archives >= 2, "{archives} archives");
+
+        // The audit endpoint and the export bundle still hold every record.
+        let page = dispatch(
+            &request(
+                "GET",
+                &format!("/v1/team/projects/{id}/audit?op=set_highlight&limit=500"),
+                Some(&token),
+                &[],
+            ),
+            &state,
+        );
+        assert_eq!(
+            json_of(&page)["records"].as_array().expect("records").len(),
+            10
+        );
+        let bundle = dispatch(
+            &request(
+                "GET",
+                &format!("/v1/team/projects/{id}/export?include=audit"),
+                Some(&token),
+                &[],
+            ),
+            &state,
+        );
+        let bundle = json_of(&bundle);
+        let seqs: Vec<u64> = bundle["audit"]
+            .as_array()
+            .expect("audit")
+            .iter()
+            .filter_map(|r| r["seq"].as_u64())
+            .collect();
+        assert_eq!(seqs.first(), Some(&1));
+        assert!(seqs.windows(2).all(|w| w[1] == w[0] + 1), "{seqs:?}");
+        let report = store::verify_audit(&dir, &id, None).expect("verify");
+        assert!(report.intact(), "{report:?}");
+        assert!(report.files.len() >= 3, "{:?}", report.files);
+    }
+
+    #[test]
+    fn the_feed_sends_the_items_of_a_history_op_before_the_op() {
+        use crate::history::tests::item;
+        let (dir, state, token) = state_with_account("routes-history-feed");
+        let created = dispatch(
+            &request("POST", "/v1/team/projects", Some(&token), &project_doc()),
+            &state,
+        );
+        let id = json_of(&created)["project_id"]
+            .as_str()
+            .expect("id")
+            .to_string();
+        let path = format!("/v1/team/projects/{id}/history");
+        let posted = dispatch(
+            &request(
+                "POST",
+                &path,
+                Some(&token),
+                &history_body(
+                    "p-1",
+                    &[item("u-1", b"GET /backlog HTTP/1.1\r\n\r\n", None)],
+                ),
+            ),
+            &state,
+        );
+        assert_eq!(posted.status, 201);
+
+        let listener = crate::http::bind("127.0.0.1:0".parse().expect("addr"), &dir).expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = Arc::clone(&state);
+        webprobe_support::util::spawn_named("teamserver-history-feed-test", move || {
+            crate::http::accept_loop(listener, server);
+        });
+        let mut stream = std::net::TcpStream::connect(addr).expect("connect");
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .expect("timeout");
+        stream
+            .write_all(
+                format!(
+                    "GET /v1/team/projects/{id}/ops?since=0 HTTP/1.1\r\nHost: 127.0.0.1\r\n\
+                     Authorization: Bearer {token}\r\n\r\n"
+                )
+                .as_bytes(),
+            )
+            .expect("write");
+        let read_until = |stream: &mut std::net::TcpStream, needle: &str| {
+            let mut seen = String::new();
+            let mut chunk = [0u8; 4096];
+            while !seen.contains(needle) {
+                let n = stream.read(&mut chunk).expect("the feed stalls");
+                assert!(n > 0, "the feed closed: {seen}");
+                seen.push_str(&String::from_utf8_lossy(&chunk[..n]));
+            }
+            seen
+        };
+        // The backlog: the items, then the op that names them.
+        let backlog = read_until(&mut stream, "event: op\ndata: {\"seq\":1");
+        let items_at = backlog
+            .find("event: history\ndata: {\"seq\":1")
+            .expect("history event");
+        assert!(
+            items_at < backlog.find("event: op").expect("op event"),
+            "{backlog}"
+        );
+        assert!(backlog.contains(&webprobe_support::util::b64_encode(
+            b"GET /backlog HTTP/1.1\r\n\r\n"
+        )));
+
+        // Live: the same pair for a batch posted while the feed is open.
+        let posted = dispatch(
+            &request(
+                "POST",
+                &path,
+                Some(&token),
+                &history_body("p-2", &[item("u-2", b"GET /live HTTP/1.1\r\n\r\n", None)]),
+            ),
+            &state,
+        );
+        assert_eq!(posted.status, 201);
+        let live = read_until(&mut stream, "\"item_uuids\":[\"u-2\"]");
+        assert!(live.contains("event: history\ndata: {\"seq\":2"), "{live}");
+        assert!(live.contains(&webprobe_support::util::b64_encode(
+            b"GET /live HTTP/1.1\r\n\r\n"
+        )));
     }
 }

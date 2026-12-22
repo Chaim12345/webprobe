@@ -119,6 +119,11 @@ pub enum LogOp {
         item_uuid: String,
         highlight: Option<String>,
     },
+    /// History items a member added after the upload (see `history`). The
+    /// op carries the identities only; the items themselves are in
+    /// `history.log` under this op's sequence. From this sequence on the
+    /// items exist and can be annotated.
+    HistoryAdded { item_uuids: Vec<String> },
 }
 
 /// One sequenced record: the op-log payload, the SSE event and the
@@ -152,7 +157,10 @@ pub struct Comment {
 pub struct Annotation {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub highlight: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    // `default`: the field is left out when empty, so it must also be
+    // optional to read. Without it an item with a highlight and no
+    // comment made every attach fail to parse.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub comments: Vec<Comment>,
 }
 
@@ -203,6 +211,9 @@ pub struct ProjectRuntime {
     /// queue; an overflow drops the subscriber, whose client reconnects
     /// with `since=` and replays (R2).
     pub subscribers: Vec<std::sync::mpsc::SyncSender<OpRecord>>,
+    /// Where each `history_added` op's items sit in `history.log`, by op
+    /// sequence. Server side only: a client's copy is empty.
+    pub history_batches: BTreeMap<u64, crate::history::BatchLocation>,
 }
 
 impl ProjectRuntime {
@@ -216,6 +227,14 @@ impl ProjectRuntime {
     /// retry.
     pub fn record_for_op_id(&self, op_id: &str) -> Option<&OpRecord> {
         let seq = *self.op_ids.get(op_id)?;
+        self.log
+            .binary_search_by_key(&seq, |record| record.seq)
+            .ok()
+            .map(|index| &self.log[index])
+    }
+
+    /// The record sequenced at `seq`, while the log still holds it.
+    pub fn record_for_seq(&self, seq: u64) -> Option<&OpRecord> {
         self.log
             .binary_search_by_key(&seq, |record| record.seq)
             .ok()
@@ -248,6 +267,7 @@ impl ProjectRuntime {
             log: self.log.clone(),
             op_ids: self.op_ids.clone(),
             subscribers: Vec::new(),
+            history_batches: self.history_batches.clone(),
         }
     }
 }
@@ -318,6 +338,9 @@ fn fold(runtime: &mut ProjectRuntime, record: &OpRecord) {
                 .or_default()
                 .highlight = highlight.clone();
         }
+        LogOp::HistoryAdded { item_uuids } => {
+            runtime.items.extend(item_uuids.iter().cloned());
+        }
     }
     runtime.op_ids.insert(record.op_id.clone(), record.seq);
     if runtime.log.last().is_none_or(|last| last.seq < record.seq) {
@@ -339,9 +362,14 @@ pub fn load_runtime(pdir: &Path) -> Result<ProjectRuntime, StoreError> {
         items,
         ..Default::default()
     };
+    let mut history_ops = BTreeSet::new();
     for record in replay_ops(pdir)? {
+        if matches!(record.op, LogOp::HistoryAdded { .. }) {
+            history_ops.insert(record.seq);
+        }
         fold(&mut runtime, &record);
     }
+    runtime.history_batches = crate::history::index_log(pdir, &history_ops)?;
     Ok(runtime)
 }
 
@@ -625,6 +653,52 @@ mod tests {
         let record = sequence(runtime, user, request.op_id(), op);
         commit(runtime, &record);
         record
+    }
+
+    #[test]
+    fn an_annotation_with_only_a_highlight_round_trips() {
+        let annotation = Annotation {
+            highlight: Some("red".to_string()),
+            comments: Vec::new(),
+        };
+        let json = serde_json::to_string(&annotation).expect("json");
+        assert_eq!(json, r#"{"highlight":"red"}"#);
+        assert_eq!(
+            serde_json::from_str::<Annotation>(&json).expect("parse"),
+            annotation
+        );
+    }
+
+    #[test]
+    fn a_history_op_makes_its_items_known_and_round_trips() {
+        let mut runtime = runtime_with_item();
+        let record = OpRecord {
+            seq: 1,
+            ts: 5,
+            user: "ana".to_string(),
+            op_id: "push-1".to_string(),
+            op: LogOp::HistoryAdded {
+                item_uuids: vec!["new-1".to_string(), "new-2".to_string()],
+            },
+        };
+        let json = serde_json::to_string(&record).expect("json");
+        assert!(json.contains(r#""op":"history_added""#), "{json}");
+        assert_eq!(
+            serde_json::from_str::<OpRecord>(&json).expect("parse"),
+            record
+        );
+        commit(&mut runtime, &record);
+        assert_eq!(runtime.seq, 1);
+        assert!(runtime.items.contains("new-1") && runtime.items.contains("new-2"));
+        assert_eq!(runtime.record_for_op_id("push-1"), Some(&record));
+        assert_eq!(runtime.record_for_seq(1), Some(&record));
+        // The new item takes annotations from here on.
+        let highlight = OpRequest::SetHighlight {
+            item_uuid: "new-2".to_string(),
+            op_id: "h-1".to_string(),
+            highlight: Some("red".to_string()),
+        };
+        assert!(validate(&runtime, Role::Annotator, "bo", &highlight).is_ok());
     }
 
     #[test]

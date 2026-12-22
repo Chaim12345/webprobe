@@ -132,6 +132,12 @@ pub enum StoreError {
     OpTooLarge(usize),
     #[error("no such project: {0}")]
     NotFound(String),
+    #[error("the shared history reached its {0} byte cap on this project")]
+    HistoryFull(u64),
+    #[error("the history batch is {0} bytes when stored, past what one batch may be")]
+    HistoryBatchTooLarge(usize),
+    #[error("the stored history batch of op {0} is missing or damaged")]
+    HistoryDamaged(u64),
 }
 
 pub(crate) fn io<'a>(
@@ -265,6 +271,10 @@ pub struct AuditEvent {
     /// mutation attempt, with the reason).
     pub result: &'static str,
     pub reason: Option<String>,
+    /// For a record about several items (a history batch): how many, and
+    /// which. Identities only, never message bytes.
+    pub count: Option<u64>,
+    pub item_uuids: Option<Vec<String>>,
 }
 
 impl AuditEvent {
@@ -342,53 +352,66 @@ pub fn read_audit(
     if !valid_project_id(project_id) {
         return Err(StoreError::NotFound(project_id.to_string()));
     }
-    let path = projects_dir(data_dir).join(project_id).join(AUDIT_FILE);
-    // Read line by line: a page holds at most `limit` records however long
-    // the log has grown, so the whole file is never in memory at once.
-    let file = match std::fs::File::open(&path) {
-        Ok(f) => Some(f),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(io("read", &path)(e)),
-    };
-    let lines = file
-        .map(|f| std::io::BufRead::lines(std::io::BufReader::new(f)))
-        .into_iter()
-        .flatten();
+    let pdir = projects_dir(data_dir).join(project_id);
+    // Oldest archive first, the live log last (retention moves old records
+    // to archive files; a read still sees them all). An archive that is
+    // gone ends the walk there: its records are no longer on this server.
+    let files = audit_chain(&pdir)?.files;
     let field =
         |r: &serde_json::Value, k: &str| r.get(k).and_then(|v| v.as_str()).map(str::to_string);
+    let names_item = |r: &serde_json::Value, item: &str| {
+        r.get("item_uuid").and_then(|v| v.as_str()) == Some(item)
+            || r.get("item_uuids")
+                .and_then(|v| v.as_array())
+                .is_some_and(|list| list.iter().any(|v| v.as_str() == Some(item)))
+    };
     let mut out = std::collections::VecDeque::new();
     let mut more = false;
     let mut dropped = false;
-    for line in lines {
-        let line = line.map_err(io("read", &path))?;
-        let Ok(record) = serde_json::from_str::<serde_json::Value>(&line) else {
+    'files: for path in &files {
+        // An archive's name says which sequences it holds, so a page read
+        // with `after` past them skips the file unread.
+        if archive_range(path).is_some_and(|(_, last)| last <= q.after) {
             continue;
+        }
+        // Read line by line: a page holds at most `limit` records however
+        // long the log has grown, so a whole file is never in memory.
+        let file = match std::fs::File::open(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(io("read", path)(e)),
         };
-        let seq = record.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
-        if seq <= q.after
-            || q.before.is_some_and(|before| seq >= before)
-            || q.user
-                .as_ref()
-                .is_some_and(|u| field(&record, "user").as_ref() != Some(u))
-            || q.op
-                .as_ref()
-                .is_some_and(|o| field(&record, "op").as_ref() != Some(o))
-            || q.item_uuid
-                .as_ref()
-                .is_some_and(|i| field(&record, "item_uuid").as_ref() != Some(i))
-        {
-            continue;
-        }
-        if out.len() == q.limit {
-            if !q.newest {
-                more = true;
-                break;
+        for line in std::io::BufRead::lines(std::io::BufReader::new(file)) {
+            let line = line.map_err(io("read", path))?;
+            let Ok(record) = serde_json::from_str::<serde_json::Value>(&line) else {
+                continue;
+            };
+            let seq = record.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
+            if seq <= q.after
+                || q.before.is_some_and(|before| seq >= before)
+                || q.user
+                    .as_ref()
+                    .is_some_and(|u| field(&record, "user").as_ref() != Some(u))
+                || q.op
+                    .as_ref()
+                    .is_some_and(|o| field(&record, "op").as_ref() != Some(o))
+                || q.item_uuid
+                    .as_ref()
+                    .is_some_and(|i| !names_item(&record, i))
+            {
+                continue;
             }
-            // Keep the newest: the oldest held makes room.
-            out.pop_front();
-            dropped = true;
+            if out.len() == q.limit {
+                if !q.newest {
+                    more = true;
+                    break 'files;
+                }
+                // Keep the newest: the oldest held makes room.
+                out.pop_front();
+                dropped = true;
+            }
+            out.push_back(record);
         }
-        out.push_back(record);
     }
     let seq_of =
         |r: Option<&serde_json::Value>| r.and_then(|r| r.get("seq")).and_then(|v| v.as_u64());
@@ -429,42 +452,201 @@ pub fn set_role(
     .map_err(io("write", &pdir.join(MEMBERS_FILE)))
 }
 
-/// The last complete record's sequence, 0 for an empty or missing log.
-/// Reads only the tail; a torn final line (a crash mid-append) is skipped,
-/// the same recovery the op log will take in slice 3.
-fn last_audit_seq(pdir: &Path) -> u64 {
-    use std::io::{Read, Seek, SeekFrom};
-    let Ok(mut file) = std::fs::File::open(pdir.join(AUDIT_FILE)) else {
-        return 0;
+/// The user an audit record names when the server itself wrote it (the
+/// record that links the live log to an archive file).
+pub const SERVER_USER: &str = "(server)";
+/// The op of the record that starts a live log after retention moved the
+/// older records to an archive file.
+pub const AUDIT_ARCHIVE_OP: &str = "audit_archive";
+
+/// What the first chained record of a project's audit log chains from: a
+/// fixed value that includes the project id, so one project's log cannot
+/// pass for another's.
+pub fn audit_anchor(project_id: &str) -> String {
+    use sha2::Digest;
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(b"webprobe-team-audit-log/1\n");
+    hasher.update(project_id.as_bytes());
+    hex_lower(&hasher.finalize())
+}
+
+/// The SHA-256 of one audit line (without its newline), as lowercase hex:
+/// what the next record carries in `prev`.
+fn line_hash(line: &[u8]) -> String {
+    use sha2::Digest;
+    hex_lower(&sha2::Sha256::digest(line))
+}
+
+/// `audit-archive-<first seq>-<last seq>.jsonl`.
+fn archive_name(first: u64, last: u64) -> String {
+    format!("audit-archive-{first}-{last}.jsonl")
+}
+
+/// The sequence range an archive file's name states; `None` for any other
+/// name. Also the check that a name read from a log record is an archive
+/// name and nothing else before it is joined to the project directory.
+fn archive_range_of_name(name: &str) -> Option<(u64, u64)> {
+    let range = name
+        .strip_prefix("audit-archive-")?
+        .strip_suffix(".jsonl")?;
+    let (first, last) = range.split_once('-')?;
+    let digits = |s: &str| !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(first) || !digits(last) {
+        return None;
+    }
+    Some((first.parse().ok()?, last.parse().ok()?))
+}
+
+fn archive_range(path: &Path) -> Option<(u64, u64)> {
+    archive_range_of_name(path.file_name()?.to_str()?)
+}
+
+/// The first line of a file, without its newline; `None` for a missing or
+/// empty file.
+fn first_line(path: &Path) -> Result<Option<Vec<u8>>, StoreError> {
+    let file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io("read", path)(e)),
     };
-    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-    if file
-        .seek(SeekFrom::Start(len.saturating_sub(8192)))
-        .is_err()
+    let mut line = Vec::new();
+    std::io::BufRead::read_until(&mut std::io::BufReader::new(file), b'\n', &mut line)
+        .map_err(io("read", path))?;
+    if line.last() == Some(&b'\n') {
+        line.pop();
+    }
+    Ok((!line.is_empty()).then_some(line))
+}
+
+/// The archive file a log's first record names, when that record is the
+/// link retention writes.
+fn linked_archive(first: &[u8]) -> Option<String> {
+    let record: serde_json::Value = serde_json::from_slice(first).ok()?;
+    if record.get("op").and_then(|v| v.as_str()) != Some(AUDIT_ARCHIVE_OP) {
+        return None;
+    }
+    let name = record.get("archive")?.as_str()?;
+    archive_range_of_name(name).map(|_| name.to_string())
+}
+
+/// The files that hold a project's audit records.
+struct AuditChain {
+    /// Oldest archive first, the live log last.
+    files: Vec<PathBuf>,
+    /// An archive a link record names that is not in the project
+    /// directory: the records before it cannot be read or verified.
+    missing: Option<String>,
+}
+
+/// Follow the link records back from the live log: each log that retention
+/// started names the archive that holds the records before it.
+fn audit_chain(pdir: &Path) -> Result<AuditChain, StoreError> {
+    let mut files = vec![pdir.join(AUDIT_FILE)];
+    let mut seen = std::collections::BTreeSet::new();
+    let mut missing = None;
+    loop {
+        let newest_unread = files.last().expect("never empty");
+        let Some(name) = first_line(newest_unread)?.and_then(|line| linked_archive(&line)) else {
+            break;
+        };
+        // A log edited to name itself or an earlier file must not loop.
+        if !seen.insert(name.clone()) {
+            break;
+        }
+        let path = pdir.join(&name);
+        if !path.is_file() {
+            missing = Some(name);
+            break;
+        }
+        files.push(path);
+    }
+    files.reverse();
+    Ok(AuditChain { files, missing })
+}
+
+/// The end of the live audit log: the last complete record's sequence and
+/// the hash of its line.
+#[derive(Debug, Default, PartialEq)]
+struct AuditTail {
+    /// 0 for an empty or missing log, and for a last line that carries no
+    /// sequence.
+    seq: u64,
+    /// `None` for an empty or missing log.
+    hash: Option<String>,
+}
+
+/// Read the tail of the live log. A torn final line (a crash mid-append:
+/// bytes after the last newline) is cut off first, so the next record
+/// starts on its own line and chains from the last complete one. The
+/// caller holds the project lock.
+fn audit_tail(path: &Path) -> Result<AuditTail, StoreError> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
     {
-        return 0;
-    }
-    let mut tail = Vec::new();
-    if file.read_to_end(&mut tail).is_err() {
-        return 0;
-    }
-    for line in tail.split(|&b| b == b'\n').rev() {
-        if line.is_empty() {
-            continue;
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(AuditTail::default()),
+        Err(e) => return Err(io("open", path)(e)),
+    };
+    let len = file.metadata().map_err(io("read", path))?.len();
+    // Read backwards in growing steps until the buffer holds the whole
+    // last complete line (or the whole file). Lines are at most a few
+    // tens of kilobytes, so this is normally one read.
+    let mut span: u64 = 16 * 1024;
+    loop {
+        let start = len.saturating_sub(span);
+        file.seek(SeekFrom::Start(start))
+            .map_err(io("read", path))?;
+        let mut tail = Vec::with_capacity((len - start) as usize);
+        file.read_to_end(&mut tail).map_err(io("read", path))?;
+        let Some(end) = tail.iter().rposition(|&b| b == b'\n') else {
+            if start > 0 {
+                span = span.saturating_mul(4);
+                continue;
+            }
+            // No complete line at all: whatever is there is torn.
+            if len > 0 {
+                file.set_len(0).map_err(io("truncate", path))?;
+                file.sync_data().map_err(io("sync", path))?;
+            }
+            return Ok(AuditTail::default());
+        };
+        let line_start = match tail[..end].iter().rposition(|&b| b == b'\n') {
+            Some(newline) => newline + 1,
+            None if start == 0 => 0,
+            None => {
+                span = span.saturating_mul(4);
+                continue;
+            }
+        };
+        if end + 1 < tail.len() {
+            file.set_len(start + end as u64 + 1)
+                .map_err(io("truncate", path))?;
+            file.sync_data().map_err(io("sync", path))?;
         }
-        if let Ok(record) = serde_json::from_slice::<serde_json::Value>(line)
-            && let Some(seq) = record.get("seq").and_then(|s| s.as_u64())
-        {
-            return seq;
-        }
+        let line = &tail[line_start..end];
+        let seq = serde_json::from_slice::<serde_json::Value>(line)
+            .ok()
+            .and_then(|record| record.get("seq").and_then(|s| s.as_u64()))
+            .unwrap_or(0);
+        return Ok(AuditTail {
+            seq,
+            hash: Some(line_hash(line)),
+        });
     }
-    0
 }
 
 /// One audit record per mutation (§7), appended at the moment the
-/// operation is sequenced. Slice 2's mutations are import and export; the
-/// record shape is the generic one so later ops log through the same path.
-/// Retention caps land with the op log in slice 3.
+/// operation is sequenced.
+///
+/// Tamper evidence (§7, slice 5): every record carries `prev`, the SHA-256
+/// of the line before it, and the first record of a log chains from
+/// [`audit_anchor`]. Changing, removing or inserting a record breaks the
+/// link of the record after it, which `verify_audit` reports. A log
+/// written before the field existed keeps its records as they are; the
+/// first new record chains from the last old line.
 ///
 /// The §7 invariant that wins a crash is "no silent gap" (D5): the record
 /// is flushed to the log BEFORE the counter is persisted, so a crash can
@@ -474,15 +656,19 @@ fn last_audit_seq(pdir: &Path) -> u64 {
 ///
 /// The caller holds the project's file lock (`lock_project`) from before it
 /// loaded `meta` until this returns, so no other writer, in this process or
-/// in the operator's `member` command, reads the same next sequence.
+/// in the operator's `member` command, reads the same next sequence or the
+/// same previous hash.
 fn append_event(pdir: &Path, meta: &mut ProjectMeta, event: &AuditEvent) -> Result<(), StoreError> {
-    let seq = meta.next_audit_seq.max(last_audit_seq(pdir) + 1);
+    let path = pdir.join(AUDIT_FILE);
+    let tail = audit_tail(&path)?;
+    let seq = meta.next_audit_seq.max(tail.seq + 1);
     let mut record = serde_json::json!({
         "seq": seq,
         "ts": now_secs(),
         "user": event.user,
         "op": event.op,
         "result": event.result,
+        "prev": tail.hash.unwrap_or_else(|| audit_anchor(&meta.project_id)),
     });
     let optional = [
         ("op_id", event.op_id.as_deref()),
@@ -501,7 +687,12 @@ fn append_event(pdir: &Path, meta: &mut ProjectMeta, event: &AuditEvent) -> Resu
     if let Some(op_seq) = event.op_seq {
         record["op_seq"] = serde_json::Value::from(op_seq);
     }
-    let path = pdir.join(AUDIT_FILE);
+    if let Some(count) = event.count {
+        record["count"] = serde_json::Value::from(count);
+    }
+    if let Some(item_uuids) = &event.item_uuids {
+        record["item_uuids"] = serde_json::Value::from(item_uuids.clone());
+    }
     let mut line = serde_json::to_vec(&record).map_err(|source| StoreError::Parse {
         path: path.clone(),
         source,
@@ -516,6 +707,313 @@ fn append_event(pdir: &Path, meta: &mut ProjectMeta, event: &AuditEvent) -> Resu
     file.sync_data().map_err(io("sync", &path))?;
     meta.next_audit_seq = seq + 1;
     write_json_atomic(&pdir.join(META_FILE), meta).map_err(io("write", &pdir.join(META_FILE)))
+}
+
+/// Write `bytes` to `path` through a flushed sibling temp file and a
+/// rename, so a reader sees the old file or the whole new one.
+fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("data")
+        .to_string();
+    let temporary = path.with_file_name(format!(
+        ".{file_name}.{}-{}.tmp",
+        std::process::id(),
+        hex_lower(&random_bytes::<4>())
+    ));
+    let write = (|| {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&temporary, path)
+    })();
+    if write.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    write
+}
+
+/// The fewest records `--audit-max-records` accepts. Every move to an
+/// archive starts the live log with one link record, so a smaller cap
+/// would archive on every append.
+pub const MIN_AUDIT_MAX_RECORDS: u64 = 2;
+
+/// Audit retention (§7): when the live log holds more than `max_records`
+/// records, all of them move to `audit-archive-<first seq>-<last
+/// seq>.jsonl` in the project directory and the live log starts again
+/// with one record that names that file. Nothing is deleted. The link
+/// record's `prev` is the hash of the archive's last line, the same rule
+/// as every other record, so the chain runs unbroken from the archive
+/// into the live log and `verify_audit` follows it across files.
+///
+/// Returns the archive's file name when records moved. Crash-safe: the
+/// archive is complete on disk before the live log is replaced, and each
+/// of the two steps is one rename. A crash between them leaves the
+/// records in both files; the live log is then still the whole truth and
+/// the next call archives it again under its new range.
+pub fn enforce_audit_retention(
+    data_dir: &Path,
+    project_id: &str,
+    max_records: u64,
+) -> Result<Option<String>, StoreError> {
+    if !valid_project_id(project_id) {
+        return Err(StoreError::NotFound(project_id.to_string()));
+    }
+    let pdir = projects_dir(data_dir).join(project_id);
+    if !pdir.is_dir() {
+        return Err(StoreError::NotFound(project_id.to_string()));
+    }
+    let max_records = max_records.max(MIN_AUDIT_MAX_RECORDS);
+    let _lock = lock_project(&pdir)?;
+    let path = pdir.join(AUDIT_FILE);
+    let tail = audit_tail(&path)?;
+    let Some(tail_hash) = tail.hash else {
+        return Ok(None);
+    };
+    let first_seq = first_line(&path)?
+        .and_then(|line| serde_json::from_slice::<serde_json::Value>(&line).ok())
+        .and_then(|record| record.get("seq").and_then(|s| s.as_u64()))
+        .unwrap_or(0);
+    // Sequences are gap-free, so the two ends give the count without a
+    // read of the whole log on every request.
+    if first_seq == 0 || tail.seq < first_seq || tail.seq - first_seq < max_records {
+        return Ok(None);
+    }
+    let name = archive_name(first_seq, tail.seq);
+    let archive = pdir.join(&name);
+    let live = std::fs::read(&path).map_err(io("read", &path))?;
+    write_bytes_atomic(&archive, &live).map_err(io("write", &archive))?;
+    let mut meta = load_meta(&pdir)?;
+    let seq = meta.next_audit_seq.max(tail.seq + 1);
+    let record = serde_json::json!({
+        "seq": seq,
+        "ts": now_secs(),
+        "user": SERVER_USER,
+        "op": AUDIT_ARCHIVE_OP,
+        "result": "ok",
+        "archive": name,
+        "first_seq": first_seq,
+        "last_seq": tail.seq,
+        "prev": tail_hash,
+    });
+    let mut line = serde_json::to_vec(&record).map_err(|source| StoreError::Parse {
+        path: path.clone(),
+        source,
+    })?;
+    line.push(b'\n');
+    write_bytes_atomic(&path, &line).map_err(io("write", &path))?;
+    meta.next_audit_seq = seq + 1;
+    write_json_atomic(&pdir.join(META_FILE), &meta).map_err(io("write", &pdir.join(META_FILE)))?;
+    Ok(Some(name))
+}
+
+/// Where an audit chain is broken.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AuditBreak {
+    /// The file name inside the project directory.
+    pub file: String,
+    /// The line in that file, from 1.
+    pub line: u64,
+    /// The record's sequence, when the line still states one.
+    pub seq: Option<u64>,
+    pub reason: String,
+}
+
+/// What `verify_audit` found.
+#[derive(Debug, Default, PartialEq)]
+pub struct AuditVerification {
+    /// The files walked, oldest first (archives, then `audit.log`).
+    pub files: Vec<String>,
+    /// Complete records read, in all files.
+    pub records: u64,
+    /// Records at the start that carry no `prev` (written before tamper
+    /// evidence existed). The chain does not cover their content, except
+    /// that the last of them is what the first chained record chains from.
+    pub unchained: u64,
+    pub first_seq: Option<u64>,
+    pub last_seq: Option<u64>,
+    /// The hash of the last record's line. Kept somewhere the server's
+    /// administrators cannot write, it is the trust anchor: a later
+    /// verify with `expect_head` proves the log still contains it.
+    pub head: Option<String>,
+    /// The first broken link, `None` when every link holds.
+    pub broken: Option<AuditBreak>,
+    /// The live log ends in a partial line (a crash mid-append, or an
+    /// append in flight). It is not a record and is not counted.
+    pub torn_tail: bool,
+    /// With `expect_head`: whether a record with that line hash is in the
+    /// chain. `None` when no hash was asked for.
+    pub expected_head_found: Option<bool>,
+}
+
+impl AuditVerification {
+    /// Every link holds and, when a head was expected, it is in the chain.
+    pub fn intact(&self) -> bool {
+        self.broken.is_none() && self.expected_head_found != Some(false)
+    }
+}
+
+/// Walk a project's audit log from its oldest archive to the end of the
+/// live log and check every link of the hash chain (§7). Reports the first
+/// broken link. `expect_head` is a head hash kept from an earlier run: the
+/// walk also says whether a record with that hash is still in the chain,
+/// which is what catches a log whose tail was cut off or rewritten whole
+/// (a chain alone cannot: whoever can rewrite every record can recompute
+/// every hash).
+///
+/// The project lock is held only while the files are opened, so a verify
+/// of a long log does not hold up the server. Archives never change once
+/// written, and an append that lands in the live log during the walk is
+/// either read whole or seen as a partial last line.
+pub fn verify_audit(
+    data_dir: &Path,
+    project_id: &str,
+    expect_head: Option<&str>,
+) -> Result<AuditVerification, StoreError> {
+    if !valid_project_id(project_id) {
+        return Err(StoreError::NotFound(project_id.to_string()));
+    }
+    let pdir = projects_dir(data_dir).join(project_id);
+    if !pdir.is_dir() {
+        return Err(StoreError::NotFound(project_id.to_string()));
+    }
+    let (chain, opened) = {
+        let _lock = lock_project(&pdir)?;
+        let chain = audit_chain(&pdir)?;
+        let mut opened = Vec::new();
+        for path in &chain.files {
+            match std::fs::File::open(path) {
+                Ok(file) => opened.push((path.clone(), file)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(io("read", path)(e)),
+            }
+        }
+        (chain, opened)
+    };
+    let name_of = |path: &Path| {
+        path.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let mut report = AuditVerification {
+        files: opened.iter().map(|(path, _)| name_of(path)).collect(),
+        expected_head_found: expect_head.map(|_| false),
+        ..Default::default()
+    };
+    if let Some(name) = chain.missing {
+        let first = opened.first().map(|(path, _)| name_of(path));
+        report.broken = Some(AuditBreak {
+            file: first.unwrap_or_else(|| AUDIT_FILE.to_string()),
+            line: 1,
+            seq: None,
+            reason: format!(
+                "this record names the archive {name}, which is not in the project directory; \
+                 the records before it cannot be verified"
+            ),
+        });
+        return Ok(report);
+    }
+    let anchor = audit_anchor(project_id);
+    let mut previous: Option<String> = None;
+    let mut chained = false;
+    let last_file = opened.len().saturating_sub(1);
+    for (index, (path, file)) in opened.into_iter().enumerate() {
+        let mut reader = std::io::BufReader::new(file);
+        let mut line_number = 0u64;
+        loop {
+            let mut line = Vec::new();
+            let read = std::io::BufRead::read_until(&mut reader, b'\n', &mut line)
+                .map_err(io("read", &path))?;
+            if read == 0 {
+                break;
+            }
+            line_number += 1;
+            let broken = |seq: Option<u64>, reason: String| AuditBreak {
+                file: name_of(&path),
+                line: line_number,
+                seq,
+                reason,
+            };
+            if line.last() != Some(&b'\n') {
+                // Only the live log can be mid-append; an archive is
+                // written whole, so a partial line there is damage.
+                if index == last_file {
+                    report.torn_tail = true;
+                } else {
+                    report.broken =
+                        Some(broken(None, "the file ends in a partial line".to_string()));
+                }
+                break;
+            }
+            line.pop();
+            let Ok(record) = serde_json::from_slice::<serde_json::Value>(&line) else {
+                report.broken = Some(broken(None, "the line is not a JSON record".to_string()));
+                return Ok(report);
+            };
+            let seq = record.get("seq").and_then(|v| v.as_u64());
+            let Some(seq_value) = seq else {
+                report.broken = Some(broken(
+                    None,
+                    "the record has no sequence number".to_string(),
+                ));
+                return Ok(report);
+            };
+            if report.last_seq.is_some_and(|last| seq_value <= last) {
+                report.broken = Some(broken(
+                    seq,
+                    format!(
+                        "the sequence does not increase (the record before it is {})",
+                        report.last_seq.unwrap_or(0)
+                    ),
+                ));
+                return Ok(report);
+            }
+            match record.get("prev").and_then(|v| v.as_str()) {
+                Some(prev) => {
+                    let expected = previous.as_deref().unwrap_or(&anchor);
+                    if prev != expected {
+                        let what = if previous.is_some() {
+                            "the record before it: one of the two was changed, or a record \
+                             between them was removed or inserted"
+                        } else {
+                            "this project's anchor: the first record was changed, or records \
+                             before it were removed"
+                        };
+                        report.broken =
+                            Some(broken(seq, format!("its prev hash does not match {what}")));
+                        return Ok(report);
+                    }
+                    chained = true;
+                }
+                None if chained => {
+                    report.broken = Some(broken(
+                        seq,
+                        "the record carries no prev hash inside the chained part of the log"
+                            .to_string(),
+                    ));
+                    return Ok(report);
+                }
+                None => report.unchained += 1,
+            }
+            let hash = line_hash(&line);
+            if expect_head == Some(hash.as_str()) {
+                report.expected_head_found = Some(true);
+            }
+            report.records += 1;
+            report.first_seq.get_or_insert(seq_value);
+            report.last_seq = seq;
+            previous = Some(hash);
+        }
+        if report.broken.is_some() {
+            return Ok(report);
+        }
+    }
+    report.head = previous;
+    Ok(report)
 }
 
 /// Design D1: the server owns identity at the import boundary. Every
@@ -1191,6 +1689,371 @@ mod tests {
                 .expect("reason")
                 .contains("disk full")
         );
+    }
+
+    fn note(dir: &Path, id: &str, n: u64) {
+        let mut event = AuditEvent::ok("ana", "set_highlight", Some(format!("op-{n}")));
+        event.item_uuid = Some("item-a".to_string());
+        event.new = Some(format!("colour-{n}"));
+        record_audit(dir, id, event).expect("audit");
+    }
+
+    fn rewrite_line(path: &Path, index: usize, edit: impl FnOnce(&str) -> Option<String>) {
+        let text = std::fs::read_to_string(path).expect("read");
+        let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+        match edit(&lines[index]) {
+            Some(changed) => lines[index] = changed,
+            None => {
+                lines.remove(index);
+            }
+        }
+        std::fs::write(path, lines.join("\n") + "\n").expect("write");
+    }
+
+    #[test]
+    fn every_audit_record_chains_to_the_one_before_and_verify_finds_a_change() {
+        let dir = crate::test_dir("store-chain");
+        let (id, _) = create_project(&dir, "ana", ProjectData::new_project()).expect("create");
+        let pdir = projects_dir(&dir).join(&id);
+        for n in 1..=4 {
+            note(&dir, &id, n);
+        }
+        let text = std::fs::read_to_string(pdir.join(AUDIT_FILE)).expect("audit");
+        let lines: Vec<&str> = text.lines().collect();
+        let records = audit_records(&pdir);
+        // The first record chains from the project's anchor, each later
+        // one from the line before it.
+        assert_eq!(records[0]["prev"], audit_anchor(&id));
+        assert_ne!(audit_anchor(&id), audit_anchor(&"0".repeat(32)));
+        for n in 1..records.len() {
+            assert_eq!(
+                records[n]["prev"],
+                line_hash(lines[n - 1].as_bytes()),
+                "{n}"
+            );
+        }
+
+        let clean = verify_audit(&dir, &id, None).expect("verify");
+        assert!(clean.intact(), "{clean:?}");
+        assert_eq!(clean.records, 5);
+        assert_eq!(clean.unchained, 0);
+        assert_eq!((clean.first_seq, clean.last_seq), (Some(1), Some(5)));
+        assert_eq!(clean.files, [AUDIT_FILE]);
+        let head = clean.head.clone().expect("head");
+        assert_eq!(head, line_hash(lines[4].as_bytes()));
+
+        // A head kept from now is found in the log later, after it grew.
+        note(&dir, &id, 5);
+        let grown = verify_audit(&dir, &id, Some(&head)).expect("verify");
+        assert!(grown.intact());
+        assert_eq!(grown.expected_head_found, Some(true));
+        assert_ne!(grown.head.as_deref(), Some(head.as_str()));
+        let later_head = grown.head.expect("head");
+
+        // One changed value in record 3: the record after it no longer
+        // chains to it.
+        let original = std::fs::read(pdir.join(AUDIT_FILE)).expect("read");
+        rewrite_line(&pdir.join(AUDIT_FILE), 2, |line| {
+            Some(line.replace("colour-2", "colour-9"))
+        });
+        let changed = verify_audit(&dir, &id, None).expect("verify");
+        let broken = changed.broken.clone().expect("a broken link");
+        assert!(!changed.intact());
+        assert_eq!(
+            (broken.file.as_str(), broken.line, broken.seq),
+            (AUDIT_FILE, 4, Some(4))
+        );
+        assert!(changed.head.is_none(), "no head for a broken chain");
+
+        // A removed record breaks the link of the one after it too.
+        std::fs::write(pdir.join(AUDIT_FILE), &original).expect("restore");
+        rewrite_line(&pdir.join(AUDIT_FILE), 2, |_| None);
+        let removed = verify_audit(&dir, &id, None).expect("verify");
+        assert_eq!(removed.broken.expect("broken").line, 3);
+
+        // A changed first record no longer matches the anchor... of the
+        // record after it; a changed anchor link is named as such.
+        std::fs::write(pdir.join(AUDIT_FILE), &original).expect("restore");
+        rewrite_line(&pdir.join(AUDIT_FILE), 0, |line| {
+            Some(line.replace(&audit_anchor(&id), &"0".repeat(64)))
+        });
+        let unanchored = verify_audit(&dir, &id, None).expect("verify");
+        let broken = unanchored.broken.expect("broken");
+        assert_eq!(broken.line, 1);
+        assert!(broken.reason.contains("anchor"), "{}", broken.reason);
+
+        // Cutting the newest records off leaves a chain that still holds;
+        // only the head kept elsewhere shows it.
+        std::fs::write(pdir.join(AUDIT_FILE), &original).expect("restore");
+        let text = String::from_utf8(original).expect("utf8");
+        let kept: Vec<&str> = text.lines().take(4).collect();
+        std::fs::write(pdir.join(AUDIT_FILE), kept.join("\n") + "\n").expect("cut");
+        let cut = verify_audit(&dir, &id, Some(&later_head)).expect("verify");
+        assert!(cut.broken.is_none());
+        assert_eq!(cut.expected_head_found, Some(false));
+        assert!(!cut.intact());
+    }
+
+    #[test]
+    fn a_log_from_before_the_chain_still_reads_and_the_chain_starts_after_it() {
+        let dir = crate::test_dir("store-chain-legacy");
+        let (id, _) = create_project(&dir, "ana", ProjectData::new_project()).expect("create");
+        let pdir = projects_dir(&dir).join(&id);
+        note(&dir, &id, 1);
+        // What an older server wrote: the same records without `prev`.
+        let old: Vec<String> = audit_records(&pdir)
+            .into_iter()
+            .map(|mut record| {
+                record.as_object_mut().expect("object").remove("prev");
+                record.to_string()
+            })
+            .collect();
+        std::fs::write(pdir.join(AUDIT_FILE), old.join("\n") + "\n").expect("old log");
+
+        note(&dir, &id, 2);
+        note(&dir, &id, 3);
+        let records = audit_records(&pdir);
+        assert_eq!(seqs(&records), vec![1, 2, 3, 4]);
+        assert!(records[1].get("prev").is_none());
+        // The first new record pins the last old line.
+        assert_eq!(records[2]["prev"], line_hash(old[1].as_bytes()));
+
+        let report = verify_audit(&dir, &id, None).expect("verify");
+        assert!(report.intact(), "{report:?}");
+        assert_eq!((report.records, report.unchained), (4, 2));
+        let page = read_audit(
+            &dir,
+            &id,
+            &AuditQuery {
+                limit: 10,
+                ..Default::default()
+            },
+        )
+        .expect("read");
+        assert_eq!(page.records.len(), 4);
+
+        // A record stripped of its hash inside the chained part is a break.
+        rewrite_line(&pdir.join(AUDIT_FILE), 3, |line| {
+            let mut record: serde_json::Value = serde_json::from_str(line).expect("json");
+            record.as_object_mut().expect("object").remove("prev");
+            Some(record.to_string())
+        });
+        let stripped = verify_audit(&dir, &id, None).expect("verify");
+        assert_eq!(stripped.broken.expect("broken").line, 4);
+    }
+
+    #[test]
+    fn a_torn_last_line_is_cut_off_before_the_next_record_chains() {
+        let dir = crate::test_dir("store-chain-torn");
+        let (id, _) = create_project(&dir, "ana", ProjectData::new_project()).expect("create");
+        let pdir = projects_dir(&dir).join(&id);
+        // A record longer than one backwards read step.
+        let mut long = AuditEvent::ok("ana", "add_comment", None);
+        long.new = Some("x".repeat(40 * 1024));
+        record_audit(&dir, &id, long).expect("audit");
+        let whole = std::fs::read(pdir.join(AUDIT_FILE)).expect("read");
+        {
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(pdir.join(AUDIT_FILE))
+                .expect("open");
+            file.write_all(b"{\"seq\":3,\"ts\":1,\"user\":\"an")
+                .expect("torn");
+        }
+        let during = verify_audit(&dir, &id, None).expect("verify");
+        assert!(during.intact() && during.torn_tail, "{during:?}");
+        assert_eq!(during.records, 2);
+
+        note(&dir, &id, 1);
+        let text = std::fs::read_to_string(pdir.join(AUDIT_FILE)).expect("read");
+        assert!(
+            text.as_bytes().starts_with(&whole),
+            "the whole records stay"
+        );
+        let records = audit_records(&pdir);
+        assert_eq!(seqs(&records), vec![1, 2, 3]);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(records[2]["prev"], line_hash(lines[1].as_bytes()));
+        let after = verify_audit(&dir, &id, None).expect("verify");
+        assert!(after.intact() && !after.torn_tail, "{after:?}");
+    }
+
+    #[test]
+    fn retention_moves_old_records_to_an_archive_the_chain_runs_through() {
+        let dir = crate::test_dir("store-retention");
+        let (id, _) = create_project(&dir, "ana", ProjectData::new_project()).expect("create");
+        let pdir = projects_dir(&dir).join(&id);
+        let max = 3;
+        let mut archives = Vec::new();
+        for n in 1..=8 {
+            note(&dir, &id, n);
+            if let Some(name) = enforce_audit_retention(&dir, &id, max).expect("retain") {
+                archives.push(name);
+            }
+            let live = audit_records(&pdir).len() as u64;
+            assert!(live <= max, "the live log holds {live} records after {n}");
+        }
+        // import + 3 notes = seq 1-4 move, seq 5 is the link; then the
+        // link + 3 notes = seq 5-8 move, seq 9 is the next link.
+        assert_eq!(
+            archives,
+            ["audit-archive-1-4.jsonl", "audit-archive-5-8.jsonl"]
+        );
+        for name in &archives {
+            assert!(pdir.join(name).is_file(), "{name} is kept");
+        }
+        let live = audit_records(&pdir);
+        assert_eq!(live[0]["op"], AUDIT_ARCHIVE_OP);
+        assert_eq!(live[0]["user"], SERVER_USER);
+        assert_eq!(live[0]["archive"], "audit-archive-5-8.jsonl");
+        assert_eq!(
+            (live[0]["first_seq"].as_u64(), live[0]["last_seq"].as_u64()),
+            (Some(5), Some(8))
+        );
+        let archived = std::fs::read_to_string(pdir.join(&archives[1])).expect("archive");
+        assert_eq!(
+            live[0]["prev"],
+            line_hash(archived.lines().last().expect("last").as_bytes()),
+            "the link record carries the archive's last hash"
+        );
+
+        // A read still sees every record once, in order, without a gap.
+        let all = read_audit(
+            &dir,
+            &id,
+            &AuditQuery {
+                limit: usize::MAX,
+                ..Default::default()
+            },
+        )
+        .expect("read");
+        let all_seqs = seqs(&all.records);
+        assert_eq!(all_seqs, (1..=all_seqs.len() as u64).collect::<Vec<_>>());
+        assert_eq!(all_seqs.len(), 1 + 8 + 2, "import, notes, two links");
+        let paged = read_audit(
+            &dir,
+            &id,
+            &AuditQuery {
+                after: 6,
+                limit: 2,
+                ..Default::default()
+            },
+        )
+        .expect("read");
+        assert_eq!(seqs(&paged.records), vec![7, 8]);
+        assert_eq!(paged.next, Some(8));
+        let newest = read_audit(
+            &dir,
+            &id,
+            &AuditQuery {
+                limit: 3,
+                newest: true,
+                op: Some("set_highlight".to_string()),
+                ..Default::default()
+            },
+        )
+        .expect("read");
+        assert_eq!(newest.records.len(), 3);
+
+        // Verify follows the chain across all three files.
+        let report = verify_audit(&dir, &id, None).expect("verify");
+        assert!(report.intact(), "{report:?}");
+        assert_eq!(
+            report.files,
+            [
+                "audit-archive-1-4.jsonl",
+                "audit-archive-5-8.jsonl",
+                AUDIT_FILE
+            ]
+        );
+        assert_eq!(report.records, 11);
+        assert_eq!((report.first_seq, report.last_seq), (Some(1), Some(11)));
+
+        // A change inside an archive is found, with the file named.
+        let original = std::fs::read(pdir.join(&archives[0])).expect("read");
+        rewrite_line(&pdir.join(&archives[0]), 1, |line| {
+            Some(line.replace("colour-1", "colour-0"))
+        });
+        let broken = verify_audit(&dir, &id, None)
+            .expect("verify")
+            .broken
+            .expect("broken");
+        assert_eq!(
+            (broken.file.as_str(), broken.line),
+            ("audit-archive-1-4.jsonl", 3)
+        );
+        // A change to an archive's LAST record breaks the link record of
+        // the file after it.
+        std::fs::write(pdir.join(&archives[0]), &original).expect("restore");
+        rewrite_line(&pdir.join(&archives[0]), 3, |line| {
+            Some(line.replace("colour-3", "colour-0"))
+        });
+        let broken = verify_audit(&dir, &id, None)
+            .expect("verify")
+            .broken
+            .expect("broken");
+        assert_eq!(
+            (broken.file.as_str(), broken.line),
+            ("audit-archive-5-8.jsonl", 1)
+        );
+        std::fs::write(pdir.join(&archives[0]), &original).expect("restore");
+        assert!(verify_audit(&dir, &id, None).expect("verify").intact());
+
+        // An archive that is gone is reported, not skipped.
+        std::fs::remove_file(pdir.join(&archives[0])).expect("remove");
+        let report = verify_audit(&dir, &id, None).expect("verify");
+        let broken = report.broken.expect("broken");
+        assert!(
+            broken.reason.contains("audit-archive-1-4.jsonl"),
+            "{}",
+            broken.reason
+        );
+        // The records still on the server stay readable.
+        let rest = read_audit(
+            &dir,
+            &id,
+            &AuditQuery {
+                limit: usize::MAX,
+                ..Default::default()
+            },
+        )
+        .expect("read");
+        assert_eq!(seqs(&rest.records), (5..=11).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn retention_leaves_a_log_within_the_cap_alone_and_trusts_only_archive_names() {
+        let dir = crate::test_dir("store-retention-names");
+        let (id, _) = create_project(&dir, "ana", ProjectData::new_project()).expect("create");
+        let pdir = projects_dir(&dir).join(&id);
+        note(&dir, &id, 1);
+        assert_eq!(enforce_audit_retention(&dir, &id, 2).expect("retain"), None);
+        assert_eq!(audit_records(&pdir).len(), 2);
+        assert!(matches!(
+            enforce_audit_retention(&dir, "../../etc", 2),
+            Err(StoreError::NotFound(_))
+        ));
+
+        assert_eq!(
+            archive_range_of_name("audit-archive-1-4.jsonl"),
+            Some((1, 4))
+        );
+        for bad in [
+            "audit-archive-1-4.jsonl/../../x",
+            "../audit-archive-1-4.jsonl",
+            "audit-archive--4.jsonl",
+            "audit-archive-1-x.jsonl",
+            "audit.log",
+        ] {
+            assert_eq!(archive_range_of_name(bad), None, "{bad}");
+        }
+        // A first record edited to name a file outside the pattern is not
+        // followed.
+        let forged = serde_json::json!({
+            "seq": 1, "op": AUDIT_ARCHIVE_OP, "archive": "../../../etc/passwd"
+        })
+        .to_string();
+        assert_eq!(linked_archive(forged.as_bytes()), None);
     }
 
     #[test]
