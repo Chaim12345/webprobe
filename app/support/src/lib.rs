@@ -5,6 +5,7 @@
 
 pub mod alt_svc;
 pub mod body;
+pub mod browser_sandbox;
 pub mod cancel;
 pub mod charset;
 pub mod compare;
