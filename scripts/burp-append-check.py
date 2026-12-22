@@ -26,7 +26,8 @@ gives it. No field whose meaning is unknown is written. The URL record's
 field 4 (a lazy cache) and both cached hash fields of new records are left
 empty, except the editable string's hash, which is computed.
 
-If IN has no Proxy item for 127.0.0.1:8008 a new service record is written.
+If IN's service registry has no 127.0.0.1:8008 one is written and registered.
+app/engine/src/burp_project/write.rs writes the same records.
 """
 import struct
 import sys
@@ -213,19 +214,21 @@ def history(project):
     return project.child(project.record(project.u64(64)), 1)
 
 
-def service_for(project, items, host, port):
-    for item in items:
-        url = project.child(project.record(item), 2)
-        service = project.u64(url[0])
+def service_for(project, host, port):
+    """The service from the project's registry (root field 5); a new one is
+    written unresolved and registered there."""
+    registry = project.u64(project.record(project.u64(64))[5])
+    for service in project.plain(registry):
         fields = project.record(service)
         if (project.string(project.u64(fields[0])), project.i32(fields[1]),
                 project.data[fields[2]]) == (host, port, 0):
             return service
     name = project.new_string(host)
-    address = project.new_bytes(bytes(int(part) for part in host.split(".")))
-    return project.new_record(0, [(0, ptr(name)), (1, i32(port)), (2, b"\0"),
-                                  (3, b"\x04"), (4, i64(now_ms())),
-                                  (5, ptr(address)), (6, i32(0))])
+    service = project.new_record(0, [(0, ptr(name)), (1, i32(port)),
+                                     (2, b"\0"), (3, b"\0"), (4, i64(0)),
+                                     (5, ptr(0)), (6, i32(0))])
+    project.plain_append(registry, service)
+    return service
 
 
 def now_ms():
@@ -331,7 +334,7 @@ def main(source, target, repeat=1):
     wanted = {field for field, _ in ITEM}
     if set(template) - {12} != wanted:
         sys.exit("the history record has fields this script does not know")
-    service = service_for(project, items, "127.0.0.1", 8008)
+    service = service_for(project, "127.0.0.1", 8008)
     for _ in range(repeat):
         for spec in specs():
             add_item(project, proxy, service, template, spec)

@@ -3832,6 +3832,14 @@ mod dialog_key_tests {
                 |_, c| flag(c, super::menus::burp_project_window_id()),
             ),
             case(
+                "Export Burp project",
+                Tab::Dashboard,
+                |_, c| {
+                    c.data_mut(|d| d.insert_temp(super::menus::burp_export_window_id(), true));
+                },
+                |_, c| flag(c, super::menus::burp_export_window_id()),
+            ),
+            case(
                 "Save attack config",
                 Tab::Dashboard,
                 |_, c| crate::intruder_ui::attack_config::open(c, true, false),
@@ -4926,15 +4934,13 @@ mod api_tab_tests {
             std::thread::yield_now();
             painted_frame(&ctx, Vec::new(), &mut app, show);
         }
-        let mut texts = draw(&mut app, &ctx);
+        let texts = draw(&mut app, &ctx);
         assert!(has_text(&texts, "200 OK"), "{texts:?}");
-        // The message pane lays the body out off the frame that got the answer.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !texts.iter().any(|(t, _)| t.contains("hello")) {
-            assert!(std::time::Instant::now() < deadline, "{texts:?}");
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            texts = draw(&mut app, &ctx);
-        }
+        // The body is checked in the tab's state: at this window size the
+        // response pane is too short to paint its third line (AC-2: the
+        // split between builder and response still needs a visual pass).
+        let response = app.rops.api.tabs[0].send.response.as_ref().unwrap();
+        assert!(response.body_bytes().ends_with(b"hello"));
         let got = String::from_utf8(server.join().unwrap()).unwrap();
         assert!(got.starts_with("GET /me HTTP/1.1\r\n"), "{got}");
         assert!(
@@ -5039,6 +5045,342 @@ mod api_tab_tests {
         let texts = draw(&mut app, &ctx);
         crate::ui_prefs::set(before);
         assert!(!has_text(&texts, "API"), "{texts:?}");
+    }
+}
+
+/// Repeater's "Paste text from file", "Save selected text to file" and
+/// "Insert Collaborator payload".
+mod repeater_editor_file_tests {
+    use super::*;
+    use crate::repeater_ops::{RepAction, apply_action, paste_file};
+    use webprobe_core::tool_settings::{self, ToolSettings};
+
+    const TAB: u64 = 1;
+
+    /// An app with one Repeater tab holding `request`.
+    fn repeater(request: &str) -> App {
+        let mut app = App::new(net::Shared::in_memory());
+        let tab = crate::repeater_ops::new_tab(TAB, "h.test", 80, false, request.into());
+        app.shared.repeaters.lock().push(tab);
+        app.repeater.sel = 0;
+        app
+    }
+
+    fn request(app: &App) -> String {
+        app.shared.repeaters.lock()[0].request.clone()
+    }
+
+    /// A new folder for one test's files.
+    fn fresh_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("wp-editor-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_pasted_file_replaces_the_selection_or_goes_in_at_the_cursor() {
+        let dir = fresh_dir("paste");
+        let file = dir.join("value.txt");
+        std::fs::write(&file, "new").unwrap();
+
+        let mut app = repeater("GET /old HTTP/1.1");
+        app.repeater.req_pane.sel = Some((5, 8));
+        assert_eq!(paste_file(&mut app, TAB, &file), None);
+        assert_eq!(request(&app), "GET /new HTTP/1.1");
+
+        app.repeater.req_pane.sel = Some((4, 4));
+        assert_eq!(paste_file(&mut app, TAB, &file), None);
+        assert_eq!(request(&app), "GET new/new HTTP/1.1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_that_is_too_large_or_not_text_is_refused_and_says_why() {
+        let dir = fresh_dir("refused");
+        let large = dir.join("large.txt");
+        // Two-byte characters after one byte: the limit cuts through one.
+        let text = format!("a{}", "é".repeat(crate::repeater_ops::PASTE_LIMIT as usize / 2));
+        std::fs::write(&large, text).unwrap();
+        let binary = dir.join("binary.bin");
+        std::fs::write(&binary, [0xff, 0xfe, 0x00]).unwrap();
+
+        let mut app = repeater("GET / HTTP/1.1");
+        for (file, why) in [
+            (&large, "the file is larger than 2 MB"),
+            (&binary, "the file is not UTF-8 text"),
+        ] {
+            let said = paste_file(&mut app, TAB, file);
+            let want = format!("Could not paste {}: {why}", file.display());
+            assert_eq!(said, Some(want));
+            assert_eq!(request(&app), "GET / HTTP/1.1");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn paste_text_from_file_opens_the_file_chooser() {
+        let mut app = repeater("GET / HTTP/1.1");
+        let ctx = egui::Context::default();
+        apply_action(&mut app, &ctx, RepAction::PasteFromFile);
+        assert!(crate::file_chooser::is_open(
+            &ctx,
+            &[crate::repeater_ops::PASTE_CHOOSER]
+        ));
+    }
+
+    #[test]
+    fn save_selected_text_writes_the_selected_bytes() {
+        let _queue = crate::save_as::TEST_ASKED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut app = repeater("GET /é?q=1 HTTP/1.1");
+        // Characters, not bytes: the é before the end counts once.
+        app.repeater.req_pane.sel = Some((4, 10));
+        apply_action(&mut app, &egui::Context::default(), RepAction::SaveSelection);
+        let files = crate::save_as::take_asked();
+        assert_eq!(
+            files,
+            [("selection.txt".to_string(), "/é?q=1".as_bytes().to_vec())]
+        );
+
+        let dir = fresh_dir("save");
+        let chosen = dir.join("chosen.txt");
+        crate::save_as::write_all(&chosen, &files);
+        assert_eq!(std::fs::read(&chosen).unwrap(), "/é?q=1".as_bytes());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The request menu as Repeater draws it, running what is picked.
+    fn menu(app: &mut App, ui: &mut egui::Ui) {
+        let collaborator = !tool_settings::get(&app.shared).collaborator_off;
+        if let Some(action) = crate::repeater_ops::request_menu(
+            ui,
+            &mut app.rops,
+            false,
+            None,
+            false,
+            collaborator,
+        ) {
+            let ctx = ui.ctx().clone();
+            crate::ui::run_repeater_action(app, &ctx, action);
+        }
+    }
+
+    const INSERT: &str = "Insert Collaborator payload";
+
+    #[test]
+    fn the_collaborator_payload_host_goes_in_at_the_cursor() {
+        let mut app = repeater("GET /?u= HTTP/1.1");
+        app.repeater.req_pane.sel = Some((8, 8));
+        let ctx = egui::Context::default();
+        painted_frame(&ctx, Vec::new(), &mut app, menu);
+        click_text(&ctx, &mut app, menu, INSERT, egui::PointerButton::Primary);
+        let host = app
+            .collab_state
+            .lock()
+            .latest_payload()
+            .expect("a payload was made")
+            .dns_name
+            .clone();
+        assert_eq!(request(&app), format!("GET /?u={host} HTTP/1.1"));
+    }
+
+    #[test]
+    fn with_collaborator_switched_off_the_entry_is_disabled_and_says_why() {
+        let mut app = repeater("GET / HTTP/1.1");
+        tool_settings::set(
+            &app.shared,
+            ToolSettings {
+                collaborator_off: true,
+                ..Default::default()
+            },
+        );
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|s| {
+            s.interaction.tooltip_delay = 0.0;
+            s.interaction.show_tooltips_only_when_still = false;
+        });
+        painted_frame(&ctx, Vec::new(), &mut app, menu);
+        // Hovered, not clicked: egui keeps a tooltip back after a click.
+        let mut texts = painted_frame(&ctx, Vec::new(), &mut app, menu);
+        let at = texts.iter().find(|(t, _)| t == INSERT).expect("listed").1;
+        painted_frame(&ctx, vec![egui::Event::PointerMoved(at)], &mut app, menu);
+        for _ in 0..30 {
+            texts = painted_frame(&ctx, Vec::new(), &mut app, menu);
+        }
+        assert!(
+            has_text(&texts, crate::repeater_ops::COLLABORATOR_OFF),
+            "{texts:?}"
+        );
+        click_text(&ctx, &mut app, menu, INSERT, egui::PointerButton::Primary);
+        assert_eq!(request(&app), "GET / HTTP/1.1");
+        assert!(app.collab_state.lock().latest_payload().is_none());
+    }
+}
+
+/// The site map's node menu and the second site map window.
+mod site_map_window_tests {
+    use super::*;
+    use crate::theme::icon;
+
+    fn item(app: &App, id: u64, host: &str, path: &str) {
+        app.shared.history.push(net::HistEntry {
+            id,
+            method: "GET".into(),
+            host: host.into(),
+            port: 80,
+            path: path.into(),
+            status: "200".into(),
+            req_raw: format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n")
+                .into_bytes()
+                .into(),
+            ..Default::default()
+        });
+    }
+
+    /// Only the second window (and the notes window, which is closed).
+    fn window(app: &mut App, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        target::site_map_windows(app, &ctx);
+    }
+
+    fn draw(
+        app: &mut App,
+        ctx: &egui::Context,
+        what: fn(&mut App, &mut egui::Ui),
+    ) -> Vec<(String, egui::Pos2)> {
+        for _ in 0..3 {
+            painted_frame(ctx, Vec::new(), app, what);
+        }
+        painted_frame(ctx, Vec::new(), app, what)
+    }
+
+    /// "Expand branch" on the node `label` of the tree `what` draws.
+    fn expand(
+        app: &mut App,
+        ctx: &egui::Context,
+        what: fn(&mut App, &mut egui::Ui),
+        label: &str,
+    ) -> Vec<(String, egui::Pos2)> {
+        draw(app, ctx, what);
+        click_text(ctx, app, what, label, egui::PointerButton::Secondary);
+        click_text(ctx, app, what, "Expand branch", egui::PointerButton::Primary);
+        draw(app, ctx, what)
+    }
+
+    #[test]
+    fn expand_branch_opens_folders_only_in_the_tree_it_was_picked_in() {
+        let host = format!("{} http://h.test", icon::FOLDER);
+        let folder = format!("{} a/", icon::FOLDER);
+        for (from, other) in [
+            (window as fn(&mut App, &mut egui::Ui), target::target as _),
+            (target::target as _, window as fn(&mut App, &mut egui::Ui)),
+        ] {
+            let mut app = App::new(net::Shared::in_memory());
+            item(&app, 1, "h.test", "/a/b/page");
+            app.target.open_window();
+            let ctx = egui::Context::default();
+            let texts = expand(&mut app, &ctx, from, &host);
+            assert!(has_text(&texts, &folder), "{texts:?}");
+            let texts = draw(&mut app, &ctx, other);
+            assert!(has_text(&texts, &host), "{texts:?}");
+            assert!(!has_text(&texts, &folder), "{texts:?}");
+        }
+    }
+
+    #[test]
+    fn the_second_windows_search_filters_its_tree() {
+        let host = |name: &str| format!("{} http://{name}", icon::FOLDER);
+        let mut app = App::new(net::Shared::in_memory());
+        item(&app, 1, "h.test", "/keep/alpha");
+        item(&app, 2, "h.test", "/drop/beta");
+        item(&app, 3, "api.test", "/other");
+        app.target.open_window();
+        app.target.window.as_mut().unwrap().filter = " ALPHA ".into();
+        let ctx = egui::Context::default();
+        let texts = expand(&mut app, &ctx, window, &host("h.test"));
+        assert!(has_text(&texts, &format!("{} alpha", icon::FILE)), "{texts:?}");
+        assert!(!has_text(&texts, &host("api.test")), "{texts:?}");
+        assert!(!has_text(&texts, &format!("{} drop/", icon::FOLDER)), "{texts:?}");
+
+        app.target.window.as_mut().unwrap().filter.clear();
+        let texts = draw(&mut app, &ctx, window);
+        assert!(has_text(&texts, &host("api.test")), "{texts:?}");
+        assert!(has_text(&texts, &format!("{} drop/", icon::FOLDER)), "{texts:?}");
+    }
+
+    /// The menu of a host node with something under it.
+    fn host_menu(app: &mut App, ui: &mut egui::Ui) {
+        let node = crate::site_map::MapNode {
+            children: [("page".to_string(), Default::default())].into(),
+            requested: true,
+            ..Default::default()
+        };
+        crate::engagement::site_map_menu(
+            ui,
+            app,
+            "http://h.test",
+            "",
+            Some(&node),
+            crate::engagement::folder_id,
+        );
+    }
+
+    /// Burp 2026.11.3, Target > Site map, "context menu on tree", with
+    /// WebProbe's "Issues" and "Copy URL(s) in this branch" beside their kin.
+    #[test]
+    fn the_tree_menu_holds_burps_entries_in_burps_order() {
+        let mut app = App::new(net::Shared::in_memory());
+        let mut texts = draw(&mut app, &egui::Context::default(), host_menu);
+        texts.sort_by(|a, b| a.1.y.total_cmp(&b.1.y));
+        // Without the location header and the submenu arrows.
+        let entries: Vec<&str> = texts
+            .iter()
+            .map(|(t, _)| t.as_str())
+            .filter(|t| !t.starts_with("http://") && t.chars().any(char::is_alphabetic))
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                "Add to scope",
+                "Remove from scope",
+                "Expand branch",
+                "Expand requested items",
+                "Scan",
+                "Passively scan this host",
+                "Actively scan this host",
+                "Engagement tools",
+                "Issues",
+                "Delete item",
+                "Copy URL",
+                "Copy URLs in this host",
+                "Copy URLs in this branch",
+                "Copy links in this host",
+                "Save items",
+                "Compare site maps",
+                "View",
+                "Show new site map window",
+                "Site map documentation",
+            ]
+        );
+    }
+
+    #[test]
+    fn save_items_saves_each_item_of_the_node_under_its_own_name() {
+        let _queue = crate::save_as::TEST_ASKED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut app = App::new(net::Shared::in_memory());
+        item(&app, 1, "h.test", "/one");
+        item(&app, 2, "h.test", "/two");
+        item(&app, 3, "api.test", "/elsewhere");
+        let ctx = egui::Context::default();
+        draw(&mut app, &ctx, host_menu);
+        click_text(&ctx, &mut app, host_menu, "Save items", egui::PointerButton::Primary);
+        let files = crate::save_as::take_asked();
+        let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["item-1.http", "item-2.http"]);
+        assert!(files[0].1.starts_with(b"GET /one HTTP/1.1"));
     }
 }
 

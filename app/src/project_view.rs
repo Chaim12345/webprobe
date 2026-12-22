@@ -42,8 +42,10 @@ pub struct ProjectView {
     pub opening: Option<project_start::Opening>,
     /// A `.burp` file the user asked to open: its import window opens on it.
     pub burp_offer: Option<String>,
-    /// What the last Burp import brought in and left out, until dismissed.
+    /// What the last Burp import or export did, until dismissed.
     pub import_summary: Option<Vec<String>>,
+    /// An export to Burp being written on a worker thread: its report.
+    pub burp_export: Option<std::sync::Arc<webprobe_core::sync::Mutex<Option<Vec<String>>>>>,
 }
 
 impl ProjectView {
@@ -75,6 +77,7 @@ impl Default for ProjectView {
             opening: None,
             burp_offer: None,
             import_summary: None,
+            burp_export: None,
         }
     }
 }

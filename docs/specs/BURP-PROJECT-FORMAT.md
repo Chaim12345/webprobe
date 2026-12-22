@@ -312,9 +312,14 @@ Collections (Zyy field 1, Zyg) are not imported; items land in the Inbox.
 
 ## Writing
 
-Stage 1 is `scripts/burp-append-check.py`, which appends two history items.
-**Burp has not yet accepted its output.** All of this section is inferred until
-it has.
+`scripts/burp-append-check.py` and `app/engine/src/burp_project/write.rs`
+write this layout; change all three together. **Burp has not yet accepted the
+output of either.** All of this section is inferred until it has.
+
+**What may be written.** A copy of a project Burp wrote, never the original,
+with a schema version on the writer's checked list (231), one segment, and a
+new file name. Build it under a temporary name and link it into place, so a
+failure leaves nothing behind.
 
 **Allocation.** Take next-free (header 56), round up to an even address, write
 there, set next-free to the end. Never overwrite a live structure except the
@@ -328,6 +333,26 @@ item sets 24 to 1, and 25 and 26 to -1; 16, 17, 19 to 23 are null. Field 14 is
 the listener port. Field 7 is 0x0100 HTML, 0x0103 script, 0x0102 CSS, 0x0203
 PNG, 0x0104 JSON (seen values; the rest are unknown). The URL record (variant
 0) points at a service record, which existing items share.
+
+**Services.** Root field 5 is a plain list of every service record. Use the one
+with the same host, port and TLS flag; otherwise write `{0: host, 1: port, 2:
+TLS, 3: 0, 4: 0, 5: null, 6: 0}` (the form of a service Burp has not resolved;
+field 6 is a hash it computes when 0) and append it to the list.
+
+**Changed messages.** Where the message was changed before sending, the
+received form goes in field 15 (18) and the sent one in 17 (20), with 26 set
+for the request. Field 8 and the status describe the sent response.
+
+**MIME codes** (field 7): 0 none, 1 unrecognised, 256 HTML, 257 text, 258 CSS,
+259 script, 260 JSON, 262 XML, 515 PNG.
+
+**Unknown values.** 28, 29 and 30 are -1 when not measured. A record without a
+response has status, length and MIME 0 and field 18 null. An HTTP/2 message
+kept as text is written as it is with protocol -1: Burp's own header-list form
+is not written.
+
+**Numbers.** New items are numbered from the larger of proxy field 4 and the
+last item's number.
 
 **Strings** have 0 as field 1. An **editable string** holds the Java
 `String.hashCode` in field 1, 32 in field 2, and a plain list of 32-character
@@ -349,6 +374,16 @@ size.
 
 Not needed for history rows: the site map (the new items will not appear in it),
 any index by item number, or any checksum.
+
+### Not written (open)
+
+* Repeater tabs, issues, site-map nodes, Organizer items, WebSocket history.
+* Changes to imported items (a note added in WebProbe to an imported row).
+* A project written from nothing: a base file is required.
+* Appending twice to an earlier export: the imported ranges are those of the
+  base, so exporting onto a previous output repeats the items it already got.
+* Burp's display filter is not evaluated: every new item joins the filtered
+  view.
 
 ## 4. Not imported
 
