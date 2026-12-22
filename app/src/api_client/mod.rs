@@ -22,6 +22,7 @@ mod body;
 mod builder;
 mod response;
 mod rows;
+pub mod runner;
 mod tabs;
 pub mod tree;
 
@@ -35,12 +36,16 @@ pub enum Target {
     Intruder,
     ActiveScan,
     CopyCurl,
+    /// Intruder with `request`'s marked template and these payloads.
+    Fuzz,
 }
 
 pub struct Command {
     pub target: Target,
     /// The request as it would be sent.
     pub request: Prepared,
+    /// One per line, for [`Target::Fuzz`].
+    pub payloads: String,
 }
 
 /// The API tab's state.
@@ -61,6 +66,7 @@ pub struct ApiView {
     /// A tab with unsaved changes that asked to be closed.
     closing: Option<(String, String)>,
     commands: Vec<Command>,
+    pub runner: runner::RunnerView,
 }
 
 impl ApiView {
@@ -116,7 +122,17 @@ impl ApiView {
             },
         };
         match tab.prepare(&self.allowed_files) {
-            Ok(request) => self.commands.push(Command { target, request }),
+            Ok(request) => {
+                if target == Target::ActiveScan {
+                    let ids = [id.to_string()];
+                    engine::mark(shared, collection, &ids, engine::Reached::Scanned);
+                }
+                self.commands.push(Command {
+                    target,
+                    request,
+                    payloads: String::new(),
+                });
+            }
             Err(e) => feedback::toast(feedback::Level::Error, e.to_string()),
         }
     }
@@ -133,14 +149,23 @@ pub fn show(
     for tab in &mut view.tabs {
         tab.send.poll(ui.ctx());
     }
+    runner::poll(view, shared, ui.ctx());
     egui::Panel::left("api_tree")
         .resizable(true)
-        .default_size(280.0)
-        .size_range(200.0..=560.0)
+        .default_size(380.0)
+        .size_range(260.0..=640.0)
         .show(ui, |ui| tree::show(view, shared, toasts, ui));
     egui::CentralPanel::default()
         .frame(egui::Frame::default().fill(theme::surface()))
         .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut view.runner.open, false, "Builder");
+                ui.selectable_value(&mut view.runner.open, true, "Runner");
+            });
+            if view.runner.open {
+                runner::show(view, shared, ui);
+                return;
+            }
             tabs::bar(view, ui);
             if view.current >= view.tabs.len() {
                 ui.add_space(24.0);

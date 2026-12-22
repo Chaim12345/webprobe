@@ -196,6 +196,7 @@ pub(crate) fn api_tab(app: &mut App, ui: &mut Ui) {
             Target::Intruder => send_entry_to_intruder(app, &e),
             Target::ActiveScan => run_active_scan_on(app, &e),
             Target::CopyCurl => ui.ctx().copy_text(curl_command_of(&e)),
+            Target::Fuzz => send_fuzz_to_intruder(app, &e, command.payloads),
         }
     }
 }
@@ -381,6 +382,16 @@ pub(crate) fn send_entry_to_intruder(app: &mut App, e: &net::HistEntry) {
     app.intr.req = request_for_tools(&e.req_raw);
     app.intr.https = e.https;
     app.tab = Tab::Intruder;
+}
+
+/// The API tab's "Fuzz a variable": `e`'s request already carries the
+/// position, and `payloads` become its simple list.
+fn send_fuzz_to_intruder(app: &mut App, e: &net::HistEntry, payloads: String) {
+    send_entry_to_intruder(app, e);
+    app.intr.attack = crate::intruder::AttackType::Sniper;
+    app.intr.sets = vec![payloads];
+    app.intr.sources = Vec::new();
+    app.intr.set_sel = 0;
 }
 
 /// Add `e` to the Organizer (history and Logger menus). Returns the toast-free

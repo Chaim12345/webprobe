@@ -1204,6 +1204,7 @@ const OBJECTS: &[&str] = &[
     "pm.variables",
     "pm.collectionVariables",
     "pm.globals",
+    "pm.iterationData",
     "pm.response",
     "pm.response.headers",
     "pm.request",
@@ -1221,6 +1222,7 @@ const SCOPES: &[&str] = &[
     "pm.variables",
     "pm.collectionVariables",
     "pm.globals",
+    "pm.iterationData",
 ];
 
 struct Interp<'r, 'a> {

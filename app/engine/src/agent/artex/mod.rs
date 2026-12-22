@@ -15,6 +15,7 @@
 
 pub mod authz;
 pub mod catalog;
+pub mod collection_runs;
 pub mod collections;
 pub mod coordinator;
 pub mod graph;

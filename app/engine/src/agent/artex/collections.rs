@@ -53,7 +53,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         ToolSpec::new(
             "api_collection_get",
-            "One collection's tree: folders and requests with their ids, names and methods, no bodies.",
+            "One collection's tree: folders and requests with their ids, names, methods and coverage (sent, scanned, matrix_tested), no bodies.",
             schema(json!({"id": collection()}), &["id"]),
         ),
         ToolSpec::new(
@@ -208,19 +208,41 @@ fn import(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
     Ok(json!({"id": id, "name": name, "folders": folders, "requests": requests}).to_string())
 }
 
-fn tree(items: &[Item]) -> Vec<Value> {
+fn tree(section: &ProjectApiClient, collection: &str, items: &[Item]) -> Vec<Value> {
     items
         .iter()
         .map(|item| match item {
-            Item::Folder(f) => json!({"folder": f.name, "items": tree(&f.items)}),
-            Item::Request(r) => json!({"id": r.id, "name": r.name, "method": r.method}),
+            Item::Folder(f) => {
+                json!({"folder": f.name, "items": tree(section, collection, &f.items)})
+            }
+            Item::Request(r) => {
+                let reached = section
+                    .coverage
+                    .get(&api_client::coverage_key(collection, &r.id))
+                    .copied()
+                    .unwrap_or_default();
+                json!({
+                    "id": r.id,
+                    "name": r.name,
+                    "method": r.method,
+                    "sent": reached.sent,
+                    "scanned": reached.scanned,
+                    "matrix_tested": reached.matrix,
+                })
+            }
         })
         .collect()
 }
 
 fn get(section: &ProjectApiClient, args: &Value) -> ToolReply {
     let c = collection(section, required(args, "id")?)?;
-    Ok(json!({"id": c.id, "name": c.name, "items": tree(&c.items)}).to_string())
+    Ok(json!({
+        "id": c.id,
+        "name": c.name,
+        "items": tree(section, &c.id, &c.items),
+        "coverage": crate::collection_security::coverage_counts(section, c),
+    })
+    .to_string())
 }
 
 fn mask(text: &str, secrets: &[(&str, &str)]) -> String {
@@ -376,13 +398,29 @@ fn prepare(section: &ProjectApiClient, args: &Value) -> Result<Prepared, ToolErr
 
 /// The rule `repeater_send` keeps: the call's origins name the target, port
 /// included, and a project scope with includes does too.
-fn in_scope(ctx: &ToolCtx<'_>, p: &Prepared) -> bool {
+pub(super) fn in_scope(ctx: &ToolCtx<'_>, p: &Prepared) -> bool {
     let line = util::parse_http(&p.raw).first;
     let path = line.split_whitespace().nth(1).unwrap_or("/");
+    names_target(ctx, p.https, &p.host, p.port, path)
+}
+
+/// [`in_scope`] for a URL.
+pub(super) fn url_in_scope(ctx: &ToolCtx<'_>, url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let https = scheme.eq_ignore_ascii_case("https");
+    let at = rest.find('/').unwrap_or(rest.len());
+    let (host, port) = crate::net::split_h_p(&rest[..at], if https { 443 } else { 80 });
+    let path = if at == rest.len() { "/" } else { &rest[at..] };
+    names_target(ctx, https, &host, port, path)
+}
+
+fn names_target(ctx: &ToolCtx<'_>, https: bool, host: &str, port: u16, path: &str) -> bool {
     let live = ctx.shared.scope.lock().clone();
     let names = |rules: &crate::net::ScopeRules| {
-        rules.in_scope_exchange(p.https, &p.host, p.port, path)
-            && rules.include_names_port(p.https, &p.host, p.port, path)
+        rules.in_scope_exchange(https, host, port, path)
+            && rules.include_names_port(https, host, port, path)
     };
     ctx.scope.has_includes() && names(ctx.scope) && (!live.has_includes() || names(&live))
 }
@@ -409,6 +447,15 @@ fn send(ctx: &ToolCtx<'_>, args: &Value) -> ToolOutcome {
         return ToolOutcome::err("denied: no sends are left for this call".into());
     }
     let (up, time_ms) = api_client::send(ctx.shared, &p);
+    if let (Ok(collection), Ok(request)) = (required(args, "collection"), required(args, "request"))
+    {
+        api_client::mark(
+            ctx.shared,
+            collection,
+            &[request.to_string()],
+            api_client::Reached::Sent,
+        );
+    }
     let resp = match up.resp.filter(|r| !r.is_empty()) {
         Some(resp) => resp,
         None => {
