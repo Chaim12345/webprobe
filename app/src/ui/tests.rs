@@ -4457,3 +4457,229 @@ fn comparer_lists_large_items_by_their_start() {
     assert!(first("aaa") < first("bbb "), "{texts:?}");
     assert!(texts.iter().any(|t| t == "10004"), "{texts:?}");
 }
+
+/// One frame of the whole Dashboard or Target tab, with every painted text
+/// and where its middle is. The screen is wide enough for every Audit items
+/// column.
+#[cfg(test)]
+fn painted_frame(
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+    app: &mut App,
+    draw: fn(&mut App, &mut egui::Ui),
+) -> Vec<(String, egui::Pos2)> {
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(2600.0, 900.0),
+        )),
+        events,
+        ..Default::default()
+    };
+    let out = ctx.run_ui(raw, |ui| draw(app, ui));
+    let texts = out
+        .shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Text(t) => Some((
+                t.galley.text().to_string(),
+                t.visual_bounding_rect().center(),
+            )),
+            _ => None,
+        })
+        .collect();
+    out.drop_without_applying_deltas();
+    texts
+}
+
+/// A click of `button` on the middle of the painted text `label`, then a few
+/// frames for what it opened to settle. The texts of the last frame.
+#[cfg(test)]
+fn click_text(
+    ctx: &egui::Context,
+    app: &mut App,
+    draw: fn(&mut App, &mut egui::Ui),
+    label: &str,
+    button: egui::PointerButton,
+) -> Vec<(String, egui::Pos2)> {
+    let texts = painted_frame(ctx, Vec::new(), app, draw);
+    let at = texts
+        .iter()
+        .find(|(t, _)| t == label)
+        .unwrap_or_else(|| panic!("{label:?} is not painted: {texts:?}"))
+        .1;
+    painted_frame(ctx, vec![egui::Event::PointerMoved(at)], app, draw);
+    for pressed in [true, false] {
+        let press = egui::Event::PointerButton {
+            pos: at,
+            button,
+            pressed,
+            modifiers: Default::default(),
+        };
+        painted_frame(ctx, vec![press], app, draw);
+    }
+    // Menus and collapsing folders animate open.
+    for _ in 0..30 {
+        painted_frame(ctx, Vec::new(), app, draw);
+    }
+    painted_frame(ctx, Vec::new(), app, draw)
+}
+
+#[cfg(test)]
+fn has_text(texts: &[(String, egui::Pos2)], want: &str) -> bool {
+    texts.iter().any(|(t, _)| t == want)
+}
+
+/// The Audit items table has Burp's phase, insertion point and time columns,
+/// filled from the item's audit record.
+#[test]
+fn dashboard_audit_items_show_phases_insertion_points_and_times() {
+    use webprobe_core::scan::audit_record::{AuditRecords, Phase};
+    let mut app = App::new(net::Shared::in_memory());
+    app.shared.history.push(net::HistEntry {
+        id: 1,
+        host: "a.test".into(),
+        path: "/p".into(),
+        audited: true,
+        ..Default::default()
+    });
+    app.dash.task = crate::dash_view::DashCard::Audit;
+    app.dash.sub = 1;
+    AuditRecords::of(&app.shared).update(1, |r| {
+        r.passive = Some(Phase::Done);
+        r.active = Some(Phase::Done);
+        r.javascript = Some(Phase::Stopped);
+        r.points = (0..17).map(|n| format!("point {n}")).collect();
+        r.scanned = 13;
+        r.started = Some(1_000_000);
+        r.ended = Some(1_000_060);
+    });
+    let ctx = egui::Context::default();
+    painted_frame(&ctx, Vec::new(), &mut app, target::dashboard);
+    let texts = painted_frame(&ctx, Vec::new(), &mut app, target::dashboard);
+    let start = crate::timefmt::display_time(1_000_000);
+    let end = crate::timefmt::display_time(1_000_060);
+    for want in [
+        "Passive phases",
+        "Active phases",
+        "JavaScript phases",
+        "Insertion points",
+        "Scanned insertion points",
+        "Start time",
+        "End time",
+        "Stopped",
+        "17",
+        "13",
+        start.as_str(),
+        end.as_str(),
+    ] {
+        assert!(has_text(&texts, want), "{want:?} painted: {texts:?}");
+    }
+}
+
+/// "Rename task" on a task's card opens the dialog with the task's name, and
+/// Enter keeps what it holds.
+#[test]
+fn rename_task_on_a_card_renames_the_task() {
+    let mut app = App::new(net::Shared::in_memory());
+    // Held, so the runner leaves the task alone.
+    webprobe_core::tasks::set_task_execution_paused(&app.shared, true);
+    let id = crate::tasks::enqueue(
+        &app.shared,
+        "Audit one",
+        crate::tasks::TaskKind::Audit(Vec::new()),
+    );
+    let ctx = egui::Context::default();
+    painted_frame(&ctx, Vec::new(), &mut app, target::dashboard);
+    click_text(
+        &ctx,
+        &mut app,
+        target::dashboard,
+        crate::theme::icon::PENCIL_SIMPLE,
+        egui::PointerButton::Primary,
+    );
+    assert_eq!(app.dash.rename, Some((id, "Audit one".to_string())));
+
+    app.dash.rename = Some((id, "Login pages".into()));
+    for _ in 0..3 {
+        painted_frame(&ctx, Vec::new(), &mut app, target::dashboard);
+    }
+    painted_frame(
+        &ctx,
+        crate::dialog::testing::key(egui::Key::Enter),
+        &mut app,
+        target::dashboard,
+    );
+    assert!(app.dash.rename.is_none(), "Enter closes the dialog");
+    assert_eq!(app.shared.tasks.lock()[0].name, "Login pages");
+    let texts = painted_frame(&ctx, Vec::new(), &mut app, target::dashboard);
+    assert!(
+        texts.iter().any(|(t, _)| t.contains("Login pages")),
+        "the card shows the new name: {texts:?}"
+    );
+}
+
+/// The site map's "Expand branch" opens every folder below a node, and
+/// "Expand requested items" only those that lead to a requested item.
+#[test]
+fn site_map_expand_commands_open_the_tree() {
+    let host = format!("{} http://h.test", crate::theme::icon::FOLDER);
+    let folder = |name: &str| format!("{} {name}", crate::theme::icon::FOLDER);
+    let file = |name: &str| format!("{} {name}", crate::theme::icon::FILE);
+    for (command, unrequested_opened) in
+        [("Expand branch", true), ("Expand requested items", false)]
+    {
+        let mut app = App::new(net::Shared::in_memory());
+        app.shared.history.push(net::HistEntry {
+            id: 1,
+            method: "GET".into(),
+            host: "h.test".into(),
+            port: 80,
+            path: "/a/b/page".into(),
+            status: "200".into(),
+            req_raw: b"GET /a/b/page HTTP/1.1\r\nHost: h.test\r\n\r\n".to_vec().into(),
+            resp_raw: Some(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\nok"
+                    .to_vec()
+                    .into(),
+            ),
+            ..Default::default()
+        });
+        // A link the crawl found and nothing has requested.
+        app.shared
+            .crawl
+            .links
+            .lock()
+            .insert(("http://h.test".into(), "/x/linked".into()));
+        let ctx = egui::Context::default();
+        painted_frame(&ctx, Vec::new(), &mut app, target::target);
+        let texts = painted_frame(&ctx, Vec::new(), &mut app, target::target);
+        assert!(has_text(&texts, &host), "{texts:?}");
+        assert!(!has_text(&texts, &folder("a/")), "the host starts closed");
+
+        let menu = click_text(
+            &ctx,
+            &mut app,
+            target::target,
+            &host,
+            egui::PointerButton::Secondary,
+        );
+        assert!(has_text(&menu, "Expand branch"), "{menu:?}");
+        assert!(has_text(&menu, "Expand requested items"), "{menu:?}");
+        let texts = click_text(
+            &ctx,
+            &mut app,
+            target::target,
+            command,
+            egui::PointerButton::Primary,
+        );
+        for want in [folder("a/"), folder("b/"), file("page"), folder("x/")] {
+            assert!(has_text(&texts, &want), "{command}: {want:?}: {texts:?}");
+        }
+        assert_eq!(
+            has_text(&texts, &file("linked")),
+            unrequested_opened,
+            "{command}: {texts:?}"
+        );
+    }
+}

@@ -865,6 +865,7 @@ optional `delay_ms` between them).
 | `scan_pause` | Pause a queued or running task. |
 | `scan_ports` | TCP port scan with service identification (RustScan style), limited to in-scope ports. |
 | `scan_remove` | Remove a finished, cancelled or queued task from the list. |
+| `scan_rename` | Give a task a new name; the project keeps it. |
 | `scan_resume` | Resume a paused task. |
 | `scan_start` | Queue an active scan. Pass history_ids to audit captured requests, or urls to fetch and crawl them first (audit_only audits just those URLs). Returns the task id. |
 | `scan_status` | One task's progress by id, or every task when no id is given. |

@@ -37,6 +37,8 @@ pub struct DashView {
     /// #1031: the Audit items row whose base request, base response and
     /// insertion points show below the table.
     pub items_sel: Option<u64>,
+    /// The "Rename task" dialog: the task and the name typed so far.
+    pub rename: Option<(u64, String)>,
     /// #1336 item 4: the Audit log row whose comment is being edited ("#"
     /// and the text so far), the Add comment dialog's state.
     pub audit_comment: Option<(u64, String)>,
@@ -115,6 +117,7 @@ impl Default for DashView {
             items_table: table::TableState::sorted(),
             items_rows: Default::default(),
             items_sel: None,
+            rename: None,
             audit_comment: None,
             audit_table: table::TableState::sorted(),
             audit_rows_cache: None,

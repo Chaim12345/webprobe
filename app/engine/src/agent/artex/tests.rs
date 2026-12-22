@@ -570,6 +570,7 @@ fn ops_tools_cover_scan_decode_scope_repeater_and_project() {
         "scan_resume",
         "scan_cancel",
         "scan_remove",
+        "scan_rename",
         "proxy_status",
         "intercept_set",
         "intercept_list",
@@ -636,6 +637,15 @@ fn ops_tools_cover_scan_decode_scope_repeater_and_project() {
     assert_eq!(paused["ok"], true, "{paused}");
     let resumed = call("scan_resume", json!({"id": task_id}));
     assert_eq!(resumed["ok"], true, "{resumed}");
+    let renamed = call("scan_rename", json!({"id": task_id, "name": "renamed"}));
+    assert_eq!(renamed["ok"], true, "{renamed}");
+    let status = call("scan_status", json!({"id": task_id}));
+    assert!(
+        status["content"].as_str().unwrap().contains("renamed"),
+        "{status}"
+    );
+    let blank = call("scan_rename", json!({"id": task_id, "name": " "}));
+    assert_eq!(blank["ok"], false, "{blank}");
     let cancelled = call("scan_cancel", json!({"id": task_id}));
     assert_eq!(cancelled["ok"], true, "{cancelled}");
 

@@ -332,6 +332,27 @@ pub fn insert_ended(shared: &Arc<Shared>, mut task: ScanTask, settings: TaskScan
     id
 }
 
+/// Give a task the name the user typed (Burp's "Rename task"); the project
+/// keeps it. False, and nothing changes, for a blank name or an unknown task.
+pub fn rename(shared: &Shared, id: u64, name: &str) -> bool {
+    let name = name.trim();
+    if name.is_empty() {
+        return false;
+    }
+    let renamed = shared
+        .tasks
+        .lock()
+        .iter_mut()
+        .find(|t| t.id == id)
+        .map(|t| t.name = name.to_string())
+        .is_some();
+    if renamed {
+        notify_change(shared);
+        shared.wake();
+    }
+    renamed
+}
+
 /// Record the scan configuration a task was started with (#830), so the
 /// Dashboard can name it and a saved project keeps it.
 pub fn set_config_name(shared: &Shared, id: u64, name: Option<String>) {
@@ -1657,6 +1678,32 @@ mod tests {
 
     /// As Burp, a finished or cancelled task stays on the Dashboard of the
     /// reopened project with its counts, and is not run again.
+    #[test]
+    fn a_renamed_task_keeps_its_name_when_the_project_is_reopened() {
+        let shared = Shared::in_memory();
+        let _busy = webprobe_scan_state::scan_run::try_claim(&shared.scan).unwrap();
+        let open = enqueue(&shared, "Audit of one", TaskKind::Audit(Vec::new()));
+        let ended = enqueue(&shared, "Audit of two", TaskKind::Audit(Vec::new()));
+        cancel(&shared, ended);
+        assert!(rename(&shared, open, "  Login pages  "));
+        assert!(rename(&shared, ended, "Old run"));
+        assert!(!rename(&shared, open, "   "), "a blank name is refused");
+        assert!(!rename(&shared, ended + 100, "nobody"));
+        let text =
+            serde_json::to_string(&crate::project::ProjectScanTask::save_all(&shared)).unwrap();
+        let back: Vec<crate::project::ProjectScanTask> = serde_json::from_str(&text).unwrap();
+        let reopened = Shared::in_memory();
+        let _busy2 = webprobe_scan_state::scan_run::try_claim(&reopened.scan).unwrap();
+        crate::project::ProjectScanTask::restore_all(&back, &reopened);
+        let names: Vec<String> = reopened
+            .tasks
+            .lock()
+            .iter()
+            .map(|t| t.name.clone())
+            .collect();
+        assert_eq!(names, ["Login pages", "Old run"]);
+    }
+
     #[test]
     fn rows_follow_their_task_to_its_new_id_on_reopen() {
         let shared = Shared::in_memory();

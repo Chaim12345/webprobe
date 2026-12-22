@@ -537,6 +537,7 @@ pub fn issue_definitions(app: &mut App, ui: &mut Ui) {
                     .size(15.0)
                     .color(theme::ink()),
             );
+            let _ = open_in_browser(ui, entry);
             let text = |v: &Option<String>| v.as_deref().map(advisory_text).unwrap_or_default();
             section(ui, "Description", &text(&entry.background));
             section(ui, "Remediation", &text(&entry.remediation));
@@ -547,6 +548,38 @@ pub fn issue_definitions(app: &mut App, ui: &mut Ui) {
                 &text(&entry.classifications),
             );
         });
+}
+
+/// The page a definition points to: the first web link of its references.
+/// None when it has none; other schemes are never handed to the system.
+pub fn reference_url(entry: &crate::report::KbEntry) -> Option<String> {
+    entry
+        .references
+        .as_deref()?
+        .split("href=")
+        .skip(1)
+        .find_map(|rest| {
+            let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+            let url = rest[1..].split(quote).next()?.replace("&amp;", "&");
+            (url.starts_with("https://") || url.starts_with("http://")).then_some(url)
+        })
+}
+
+/// Burp's "Open in browser" under a definition: its reference page in the
+/// system browser.
+fn open_in_browser(ui: &mut Ui, entry: &crate::report::KbEntry) -> egui::Response {
+    let url = reference_url(entry);
+    let button = ui.add_enabled(url.is_some(), egui::Button::new("Open in browser"));
+    match url {
+        Some(url) => {
+            let button = button.on_hover_text(url.as_str());
+            if button.clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+            }
+            button
+        }
+        None => button.on_disabled_hover_text("This definition has no reference link."),
+    }
 }
 
 fn section(ui: &mut Ui, title: &str, body: &str) {
@@ -757,6 +790,76 @@ mod tests {
         assert_eq!(
             definition_rows(&kb, "00500600")[0].name,
             "Cookie without HttpOnly flag set"
+        );
+    }
+
+    #[test]
+    fn open_in_browser_opens_the_first_web_link_of_the_definition() {
+        let entry = crate::report::KbEntry {
+            references: Some(
+                "<ul><li><a href=\"javascript:x()\">no</a></li>\
+                 <li><a href='https://docs.test/a?x=1&amp;y=2'>first</a></li>\
+                 <li><a href=\"https://docs.test/b\">second</a></li></ul>"
+                    .into(),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(
+            reference_url(&entry).as_deref(),
+            Some("https://docs.test/a?x=1&y=2")
+        );
+
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 200.0));
+        let frame = |events: Vec<egui::Event>| {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut at = egui::Pos2::ZERO;
+            let out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    at = open_in_browser(ui, &entry).rect.center();
+                });
+            });
+            let opened: Vec<String> = out
+                .platform_output
+                .commands
+                .iter()
+                .filter_map(|c| match c {
+                    egui::OutputCommand::OpenUrl(open) => Some(open.url.clone()),
+                    _ => None,
+                })
+                .collect();
+            out.drop_without_applying_deltas();
+            (at, opened)
+        };
+        frame(Vec::new());
+        let (at, _) = frame(Vec::new());
+        frame(vec![egui::Event::PointerMoved(at)]);
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let mut opened = frame(vec![press(true)]).1;
+        opened.extend(frame(vec![press(false)]).1);
+        assert_eq!(opened, ["https://docs.test/a?x=1&y=2"]);
+    }
+
+    #[test]
+    fn a_definition_without_a_web_link_has_nothing_to_open() {
+        let entry = |references: Option<&str>| crate::report::KbEntry {
+            references: references.map(str::to_string),
+            ..Default::default()
+        };
+        assert_eq!(reference_url(&entry(None)), None);
+        assert_eq!(reference_url(&entry(Some("<p>plain text</p>"))), None);
+        assert_eq!(
+            reference_url(&entry(Some("<a href=\"file:///etc/x\">x</a>"))),
+            None
         );
     }
 
