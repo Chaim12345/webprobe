@@ -2210,14 +2210,9 @@ fn menu_rows(
                         .all(|r| matches!(r, Item(_, _, Needs::Response)));
                 if !empty {
                     ui.menu_button(text(label), |ui| {
-                        if let Some(a) = menu_rows(
-                            ui,
-                            st,
-                            rows,
-                            has_selection,
-                            has_response,
-                            collaborator,
-                        ) {
+                        if let Some(a) =
+                            menu_rows(ui, st, rows, has_selection, has_response, collaborator)
+                        {
                             out = Some(a);
                         }
                     });
@@ -2884,8 +2879,22 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
     use crate::feedback::{Level, toast};
     use crate::nav::Tab;
     let Some((req, svc, resp)) = current_tab(app).or_else(|| {
-        // An empty tab still takes "Paste URL as request".
-        (action == RepAction::PasteUrl).then(|| (String::new(), Service::new("", 80, false), None))
+        // Editing needs no target: a new, empty tab takes these too.
+        matches!(
+            action,
+            RepAction::PasteUrl
+                | RepAction::PasteFromFile
+                | RepAction::InsertCollaboratorPayload
+                | RepAction::SaveSelection
+                | RepAction::CopySelection
+                | RepAction::ConvertSelection(_)
+        )
+        .then(|| {
+            let reps = app.shared.repeaters.lock();
+            let tab = reps.get(app.repeater.sel.min(reps.len().saturating_sub(1)));
+            let request = tab.map(|t| t.request.clone()).unwrap_or_default();
+            (request, Service::new("", 80, false), None)
+        })
     }) else {
         toast(Level::Warn, "The Repeater tab has no request with a target");
         return true;
