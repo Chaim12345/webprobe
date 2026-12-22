@@ -115,6 +115,9 @@ pub struct TaskScanSettings {
     /// WebProbe extra checks, and insertion points audited at once.
     pub extra_checks: bool,
     pub concurrency: usize,
+    /// The named resource pool the task is assigned to; None for the
+    /// default one.
+    pub pool: Option<String>,
 }
 
 impl TaskScanSettings {
@@ -129,6 +132,7 @@ impl TaskScanSettings {
             accuracy: shared.scan_cfg.accuracy.load(Ordering::SeqCst).min(2),
             extra_checks: shared.scan_cfg.extra_checks.load(Ordering::SeqCst),
             concurrency: shared.scan_cfg.concurrency(),
+            pool: None,
         }
     }
 
@@ -168,6 +172,7 @@ impl TaskScanSettings {
             accuracy: self.accuracy,
             extra_checks: self.extra_checks,
             concurrency: Some(self.concurrency),
+            pool_name: self.pool.clone(),
             ..Default::default()
         };
         self.config.save_into(&mut s);
@@ -188,6 +193,7 @@ impl TaskScanSettings {
                 .concurrency
                 .unwrap_or(crate::net::DEFAULT_SCAN_CONCURRENCY)
                 .clamp(1, crate::net::MAX_SCAN_CONCURRENCY),
+            pool: s.pool_name.clone(),
         }
     }
 }
@@ -195,12 +201,15 @@ impl TaskScanSettings {
 /// The settings task `id` runs with: its queued settings, or for the task
 /// running now, the settings in force.
 pub fn settings_of(shared: &Shared, id: u64) -> Option<TaskScanSettings> {
-    queued_settings(shared, id).or_else(|| {
+    let mut settings = queued_settings(shared, id).or_else(|| {
         shared
             .scan
             .is_active(id)
             .then(|| TaskScanSettings::current(shared))
-    })
+    })?;
+    // The pool may have been changed since the task was queued.
+    settings.pool = crate::resource_pool::assigned_pool(shared, id);
+    Some(settings)
 }
 
 crate::net::tool_slot!(
@@ -289,6 +298,9 @@ fn enqueue_as(
 ) -> u64 {
     let id = reserved.unwrap_or_else(|| shared.ids.next_task.fetch_add(1, Ordering::SeqCst));
     // Before the task is listed: the runner may claim it at once.
+    if let Some(pool) = &settings.pool {
+        crate::resource_pool::assign_task(shared, id, Some(pool));
+    }
     {
         let queued: QueuedSettings = shared.tool_state.get_or_insert();
         queued.lock().insert(id, settings);

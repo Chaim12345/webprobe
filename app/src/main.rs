@@ -46,6 +46,7 @@ use ext_view::ExtView;
 mod intruder_view;
 use intruder_view::IntruderView;
 mod org_view;
+mod pool_ui;
 use org_view::OrgView;
 mod log_view;
 mod logger_rules_ui;
@@ -1658,6 +1659,8 @@ fn main() {
 mod ar09_binary_tool_state_tests;
 #[cfg(test)]
 mod autosave_guard_tests;
+#[cfg(test)]
+mod settings_behaviour_tests;
 
 #[cfg(test)]
 mod tests {

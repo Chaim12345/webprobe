@@ -2387,7 +2387,7 @@
       "acceptance": "Each setting is on the page, persists, round-trips through project options JSON and has a test of its effect.",
       "effort": "M",
       "status": "todo",
-      "notes": "Confirmed absent by search. 2026-12-22, batch 2: interception state at start, history logging choice, TLS auto-add and the Connection header switches are in with tests. Open: a behaviour test for the history message display; the 'Edited' and WebSocket displays."
+      "notes": "Confirmed absent by search. 2026-12-22, batch 2: interception state at start, history logging choice, TLS auto-add and the Connection header switches are in with tests. Open: a behaviour test for the history message display; the 'Edited' and WebSocket displays. Batch 3: behaviour test of the history message display (app/src/settings_behaviour_tests.rs). An 'Edited' choice is not offered because the data is not kept: a history item holds two versions of each side (orig_req/orig_resp and req_raw/resp_raw). A held request is replaced by the user's edit before upstream_and_deliver, so orig_req compares the edited request with what the rules then made of it and the pre-edit request is lost; a held response mixes rules and the user's edit in resp_raw, with orig_resp the server's. 'Edited' needs a third stored body per side (HistEntry, Originals, the project format). Still open: 'Edited' and the WebSocket display."
     },
     {
       "id": "UG-12",
@@ -2407,7 +2407,7 @@
       "acceptance": "Each is on the page with a loopback test; a server signed by an added CA verifies with verification on.",
       "effort": "M",
       "status": "todo",
-      "notes": "Confirmed absent by search. 2026-12-22, batch 2: DNS preference, custom CA trust and the server certificate list are in with loopback tests; the HTTP page holds redirects, streaming and HTTP/2. Open: Clear DNS cache has no test; the two 100 Continue switches (the codec always drops interim responses); credentials prompt on authentication failure."
+      "notes": "Confirmed absent by search. 2026-12-22, batch 2: DNS preference, custom CA trust and the server certificate list are in with loopback tests; the HTTP page holds redirects, streaming and HTTP/2. Open: Clear DNS cache has no test; the two 100 Continue switches (the codec always drops interim responses); credentials prompt on authentication failure. Batch 3: Clear DNS cache is tested (the cache in app/support/src/dns.rs, the button in app/src/settings_behaviour_tests.rs). The 100 Continue switches are not added. codec::read_message drops interim heads before returning, and passing them through ('Remove 100 Continue headers' off) would put 'HTTP/1.1 100' first in the stored response, where these take the first head as the final one: util::parse_http (some 300 call sites), codec::response_body_kind, response_incompleteness, body_complete and normalize_response, resource_pool::status_of, search::status_of, checks_csrf::status_of, the status_of of param_discovery, discovery, subdomains and vhost_discovery, and bcheck parse_response; h2 and h2_server drop or forward interim heads on their own. It needs interim heads carried beside the response (read_message's return type, Upstream, HistEntry). 'Understand 100 Continue responses' off has no place to go without the same plumbing from the setting to each read_message caller, and is left with it. Still open: both switches; credentials prompt on authentication failure."
     },
     {
       "id": "UG-14",
@@ -2417,7 +2417,7 @@
       "acceptance": "Default side panel and Inspector widgets, hidden headers, font and default character set can be set and persist.",
       "effort": "M",
       "status": "todo",
-      "notes": "Confirmed absent by search. 2026-12-22, batch 2: character set, hidden headers and auto-scroll to match are in with tests. Open: behaviour tests for syntax highlighting, pretty by default and the side panel defaults."
+      "notes": "Confirmed absent by search. 2026-12-22, batch 2: character set, hidden headers and auto-scroll to match are in with tests. Open: behaviour tests for syntax highlighting, pretty by default and the side panel defaults. Batch 3: behaviour tests for syntax highlighting (requests and responses), pretty by default, open Inspector widgets and the collapsed side panel (app/src/settings_behaviour_tests.rs). Fixed: opening a project restored its saved side panel over 'Always collapsed'."
     },
     {
       "id": "UG-15",
@@ -2427,7 +2427,7 @@
       "acceptance": "A page or control for each, with a test; the REST API can be started and stopped from the app without an options file.",
       "effort": "M",
       "status": "todo",
-      "notes": "The desktop app starts the API only from a user options file, loaded in Settings (app/src/tools.rs) or at launch. Temporary files location is walk only. 2026-12-22, batch 2: automatic backup (off by default), confirm before closing (on by default, as Burp), temporary files directory, REST API start and stop. Open: a test of the pause-on-start switch; no trust prompt exists, so 'Always trust project files' is not added."
+      "notes": "The desktop app starts the API only from a user options file, loaded in Settings (app/src/tools.rs) or at launch. Temporary files location is walk only. 2026-12-22, batch 2: automatic backup (off by default), confirm before closing (on by default, as Burp), temporary files directory, REST API start and stop. Open: a test of the pause-on-start switch; no trust prompt exists, so 'Always trust project files' is not added. Batch 3: the pause-on-start switch is tested (app/src/settings_behaviour_tests.rs)."
     },
     {
       "id": "UG-16",
@@ -2447,7 +2447,7 @@
       "acceptance": "Collaborator health check and a do-not-use choice; named resource pools and new-task auto-start under Project > Tasks.",
       "effort": "M",
       "status": "todo",
-      "notes": "One default pool today. 2026-12-22, batch 2: Collaborator health check, polling over HTTP, do-not-use, new-task auto-start and the default pool row are in with tests. Open: named resource pools on the page; the delay increment column."
+      "notes": "One default pool today. 2026-12-22, batch 2: Collaborator health check, polling over HTTP, do-not-use, new-task auto-start and the default pool row are in with tests. Open: named resource pools on the page; the delay increment column. Batch 3: named resource pools (the project's custom_resource_pools) with a table on Project > Tasks (running tasks, limit, delays, auto throttle), New..., Delete, inline editing and each task's pool; New scan and New live task choose or create one; the delay increment is in the pool model, clock and table. Left out: renaming a pool; webprobe-headless and the agent tools load the pools with the project options but cannot assign a scan to one."
     },
     {
       "id": "UG-18",

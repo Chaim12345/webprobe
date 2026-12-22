@@ -113,10 +113,11 @@ pub struct DashView {
     /// New scan > Protocol settings (#1027): true is Burp's default "Scan
     /// using HTTP & HTTPS", false "Scan using my specified protocols".
     pub new_scan_both_protocols: bool,
-    /// New scan > Resource pool (#1027): a new pool for this scan and its
-    /// maximum concurrent requests; otherwise the default pool's setting.
+    /// New scan > Resource pool (#1027): whether to make a new pool, that
+    /// pool, and otherwise the chosen named one (None: the default pool).
     pub new_scan_new_pool: bool,
-    pub new_scan_pool_concurrency: usize,
+    pub new_scan_pool: webprobe_core::resource_pool::NewPool,
+    pub new_scan_existing_pool: Option<String>,
     /// R-11: the scan configuration library and the New scan selection.
     pub scan_lib: scan_library_ui::LibraryState,
     /// Shared table state for the scanner issue list.
@@ -133,8 +134,9 @@ pub struct DashView {
     pub new_live_scope: usize,
     pub new_live_custom: String,
     /// New live task > Resource pool: the pool to create; None uses the
-    /// default one.
+    /// named one below, or the default one.
     pub new_live_pool: Option<webprobe_core::resource_pool::NewPool>,
+    pub new_live_existing: Option<String>,
     /// #1253: the Intruder attack history the Dashboard lists, with the
     /// close-window settings and dialog.
     pub attacks: crate::intruder_history::AttackHistory,
@@ -180,7 +182,8 @@ impl Default for DashView {
             api: Default::default(),
             new_scan_both_protocols: true,
             new_scan_new_pool: false,
-            new_scan_pool_concurrency: webprobe_core::net::DEFAULT_SCAN_CONCURRENCY,
+            new_scan_pool: crate::pool_ui::blank_pool(""),
+            new_scan_existing_pool: None,
             scan_lib: Default::default(),
             scan_table: table::TableState::sorted(),
             scan_rows: Default::default(),
@@ -191,6 +194,7 @@ impl Default for DashView {
             new_live_scope: 0,
             new_live_custom: String::new(),
             new_live_pool: None,
+            new_live_existing: None,
             attacks: Default::default(),
             new_agent_open: false,
             new_agent_goal: String::new(),
