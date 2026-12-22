@@ -9,9 +9,21 @@ pub const RECENT_MAX: usize = 10;
 
 /// Where the list is kept: `$WEBPROBE_CONFIG_DIR`, else the CA folder's
 /// parent (`~/.config/webprobe`).
+///
+/// A test build (unit tests here, and the desktop tests through the
+/// `test-ca` feature) keeps its own list in the temp directory: tests open
+/// and save projects by the dozen, and those paths went into the user's own
+/// list (found on 2026-12-22: ten `/tmp/wp-project-start-*` entries).
 pub fn recent_file() -> Option<PathBuf> {
     if let Some(d) = std::env::var_os("WEBPROBE_CONFIG_DIR") {
         return Some(PathBuf::from(d).join("recent-projects.json"));
+    }
+    if cfg!(any(test, feature = "test-ca")) {
+        return Some(
+            std::env::temp_dir()
+                .join(format!("webprobe-test-config-{}", std::process::id()))
+                .join("recent-projects.json"),
+        );
     }
     webprobe_support::tls::default_ca_dir().map(|d| d.join("recent-projects.json"))
 }
@@ -110,6 +122,16 @@ pub fn checked_load(path: &Path) -> Result<(Summary, crate::project::ProjectData
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_test_build_never_names_the_users_recent_list() {
+        let file = recent_file().expect("a list file");
+        if let Some(d) = std::env::var_os("WEBPROBE_CONFIG_DIR") {
+            assert!(file.starts_with(d));
+        } else {
+            assert!(file.starts_with(std::env::temp_dir()), "{}", file.display());
+        }
+    }
 
     fn tmp(name: &str) -> PathBuf {
         let d =

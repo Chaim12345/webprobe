@@ -29,6 +29,9 @@ BIN="${QA_BIN:-$ROOT/app/target/debug/webprobe}"
 LOG="${QA_LOG:-/tmp/webprobe-qa.log}"
 WIDFILE=/tmp/webprobe-qa.wid
 export DISPLAY="$DISP"
+# The QA display is X11. With WSLg's WAYLAND_DISPLAY inherited, winit would
+# open the window on the user's desktop instead of this Xvfb (#1681).
+unset WAYLAND_DISPLAY WAYLAND_SOCKET
 
 x_up() { xdpyinfo >/dev/null 2>&1; }
 
