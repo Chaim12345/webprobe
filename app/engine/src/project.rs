@@ -49,6 +49,22 @@ pub enum ProjectError {
     },
     #[error("{} is not a WebProbe project database", .path.display())]
     NotADatabase { path: PathBuf },
+    #[error("project database {}: history item {item}: its {part} body is missing", .path.display())]
+    MissingBody {
+        path: PathBuf,
+        item: u64,
+        part: &'static str,
+    },
+    #[error(
+        "project database {}: history item {item}: its {part} body is damaged: {reason}",
+        .path.display()
+    )]
+    DamagedBody {
+        path: PathBuf,
+        item: u64,
+        part: &'static str,
+        reason: &'static str,
+    },
     #[error("cannot read project {}: file exceeds {max} bytes", .path.display())]
     TooLarge { path: PathBuf, max: u64 },
     #[error("project path has no file name: {}", .path.display())]
