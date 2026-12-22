@@ -27,7 +27,8 @@ The database form helps a long session with a large history, where the
 once-a-minute autosave otherwise rewrites the whole project; it keeps each
 message body once, compressed; and it is the only form that holds more than
 1 GB. In `webprobe-headless proxy` and `api` it is also the only form whose
-history is written as it is recorded ([below](#while-a-project-is-open)).
+history is written as it is recorded ([below](#while-a-project-is-open)); so
+it is in the desktop app.
 
 ## Measurements
 
@@ -153,10 +154,22 @@ open as the next section describes.
 
 ## While a project is open
 
-`webprobe-headless proxy --project FILE.wpdb` and `webprobe-headless api`
-(for the project it opens, or saves first) write proxy history to the file
-as it is recorded. The desktop app does not do this yet: it saves once a
-minute, and so do JSON projects everywhere, which can only be written whole.
+The desktop app, `webprobe-headless proxy --project FILE.wpdb` and
+`webprobe-headless api` (for the project it opens, or saves first) write proxy
+history to the file as it is recorded. JSON projects can only be written
+whole: the desktop app saves them once a minute, as before.
+
+**In the desktop app** the recording starts when a database project was opened
+or restored, or with its first save. The autosave, once a minute, then writes
+only what is not history. Work on the file is done on the save worker, and the
+status bar names it while it lasts. Opening another project, starting a new
+one, Restore project, a Burp import into a new project and closing the window
+first write and close the file; the window shows that instead of the tools.
+Saving under another path moves the recording there and closes the old file.
+Save copy, the automatic backup and a file saved by a REST API or MCP tool do
+not move it. A project file that such a tool opens replaces the session but is
+not recorded into. With `WEBPROBE_NO_AUTOSAVE` set nothing is recorded, nor in
+a second window that starts on a project another one has open.
 
 **How.** Each change to the history (an item added, a note, a highlight, a
 late response or IP address, a removal, an undo) is put in a queue. One
@@ -186,8 +199,10 @@ broken file.
 index. Do not copy or move the project alone while they are there. When the
 project is closed the WAL is written back, both files go, and the project is
 one file again. After a kill `FILE.wpdb-wal` stays. The next open reads it
-and joins the two files; nothing has to be repaired. Until then, keep them
-together. If another program has the database open, the last one to close it
+and joins the two files; nothing has to be repaired. The event log then says
+how many items were recorded after the last save, when the file can tell
+(`saved_seq` in `meta`: how far the last save had seen the order of items).
+Until the next open, keep the two files together. If another program has the database open, the last one to close it
 does the joining.
 
 **A save** commits what is queued together with everything but the history, in

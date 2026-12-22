@@ -240,6 +240,10 @@ pub struct BurpProject {
 /// single-file projects may also be named `.burp`, so the name says nothing.
 pub fn is_burp_file(path: &Path) -> bool {
     use std::io::Read;
+    // Opening and closing a file drops the locks SQLite holds on it.
+    if crate::project::db::writer::is_recorded(path) {
+        return false;
+    }
     let mut head = [0u8; 4];
     std::fs::File::open(path)
         .and_then(|mut f| f.read_exact(&mut head))

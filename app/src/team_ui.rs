@@ -430,6 +430,8 @@ pub fn connect(app: &mut App, address: &str, token: &str, project_id: &str) -> R
     let data = webprobe_core::project::load(&tmp);
     let _ = std::fs::remove_file(&tmp);
     let data = data.map_err(|e| format!("the server snapshot did not parse: {e}"))?;
+    // The server holds this project: none of it goes into a local file.
+    crate::project_io::let_go(app)?;
     crate::project_io::apply_project(app, &data, true);
 
     let (tx, rx) = mpsc::channel();

@@ -444,7 +444,7 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
             title(ui, "Project file");
             note(
                 ui,
-                "The project is saved automatically every minute and on exit. Save it elsewhere or restore a saved file here.",
+                "The project is saved automatically every minute and on exit, and a database project (.wpdb) gets its HTTP history as it is recorded. Save it elsewhere or restore a saved file here.",
             );
             ui.add_space(4.0);
             crate::project_io::project_controls(app, ui);

@@ -294,6 +294,10 @@ fn run(app: &mut crate::App, action: &Action) -> String {
             "resumed".to_string()
         }
         Action::SaveProject => match crate::project_io::save_project(app, true) {
+            // Queued: how it went is said when it is known.
+            Ok(()) if crate::project_io::on_save_worker(app, &app.proj.path) => {
+                "being saved".to_string()
+            }
             Ok(()) => "saved".to_string(),
             Err(e) => format!("not saved ({e})"),
         },

@@ -317,10 +317,11 @@ pub(crate) fn restart_args(
 /// Close this instance; `App::on_exit` starts the next one once the project
 /// is saved.
 fn restart(app: &mut App, ctx: &egui::Context) {
+    let path = crate::project_io::session_path(app);
     let project = (!app.proj.chooser.open
         && app.proj.team.is_none()
-        && !crate::ui::title_bar::is_temporary_path(&app.proj.path))
-    .then_some(app.proj.path.as_str());
+        && !crate::ui::title_bar::is_temporary_path(&path))
+    .then_some(path.as_str());
     let args = restart_args(std::env::args_os().skip(1), project);
     app.shell.restart = Some(args);
     ctx.send_viewport_cmd(egui::ViewportCommand::Close);

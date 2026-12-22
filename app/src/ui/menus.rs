@@ -39,6 +39,11 @@ pub fn copy_path(project_path: &str) -> String {
 /// Project > Save copy: write the current state next to the project file
 /// without changing which file the project is saved to.
 pub fn save_project_copy(app: &mut App) {
+    if crate::project_io::on_save_worker(app, &app.proj.path) {
+        let target = copy_path(&crate::project_io::session_path(app));
+        crate::project_io::queue_copy(app, target);
+        return;
+    }
     let original = app.proj.path.clone();
     app.proj.path = copy_path(&original);
     let target = app.proj.path.clone();

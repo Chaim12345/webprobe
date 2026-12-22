@@ -818,6 +818,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             );
                             ui.add_space(12.0);
                         }
+                        // Work on the project file, which nothing waits for.
+                        if let Some(step) = webprobe_core::project::recording::step(&app.shared) {
+                            ui.label(
+                                RichText::new(step.label())
+                                    .size(12.0)
+                                    .color(theme::accent()),
+                            );
+                            ui.add_space(12.0);
+                            ui.ctx()
+                                .request_repaint_after(std::time::Duration::from_millis(100));
+                        }
                         if waiting > 0 {
                             ui.label(
                                 RichText::new(format!("{waiting} held"))

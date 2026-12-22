@@ -67,8 +67,8 @@ Each step is useful alone and can be reverted alone.
   with deflate in place of zstd, which needs no new dependency.
 - Step 2's "write as recorded" is written, not yet measured:
   `engine/src/project/db/writer.rs`, with `project/recording.rs` as the
-  session's side of it. It is on in `webprobe-headless proxy` and `api`. The
-  desktop app still saves once a minute. How it behaves is in
+  session's side of it. It is on in `webprobe-headless proxy` and `api` and in
+  the desktop app. How it behaves is in
   `docs/PROJECT-DATABASE.md`, "While a project is open".
 - The queue between the proxy and the writer has no hard limit. The rows in
   it are in memory anyway while step 3 is open, so a limit would save nothing

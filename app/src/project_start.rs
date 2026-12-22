@@ -5,6 +5,7 @@
 use crate::dialog::WindowExt as _;
 use eframe::egui::{self, RichText, Ui};
 use webprobe_core::burp_project::ImportSummary;
+use webprobe_core::project::recording;
 use webprobe_core::project_files;
 
 use crate::App;
@@ -167,6 +168,9 @@ pub struct Opening {
     /// Say "Project restored" when the project is in: the restore the user
     /// asked for from the recovery prompt, not the one every start does.
     announce: bool,
+    /// Open: the session was written out before this read, because it was
+    /// this very file. The switch then does not save it again.
+    left: bool,
     started: std::time::Instant,
 }
 
@@ -262,22 +266,48 @@ fn read_in_background(
 /// on a worker thread, and [`poll_opening`] switches over when it is
 /// ready. A second open while one is being read is refused.
 pub fn open_in_background(app: &mut App, path: &str) -> Result<(), String> {
-    if let Some(o) = &app.proj.opening {
-        return Err(format!("{} is still being opened", o.path));
-    }
+    refuse_while_switching(app)?;
     // A Burp project is not opened: its import is offered instead.
     if webprobe_core::burp_project::is_burp_file(std::path::Path::new(path)) {
         app.proj.burp_offer = Some(path.to_string());
         return Ok(());
     }
-    let file = std::path::PathBuf::from(path);
-    let Ok(result) = read_in_background(move || {
-        project_files::checked_load(&file)
-            .map(|(_, data)| (data, None))
-            .map_err(String::from)
-    }) else {
-        // No thread to read on: open on this one.
-        return open(app, path);
+    if read_to_open(app, path, false) {
+        return Ok(());
+    }
+    // No thread to read on: open on this one.
+    open(app, path)
+}
+
+/// One project at a time is opened or left.
+fn refuse_while_switching(app: &App) -> Result<(), String> {
+    if let Some(o) = &app.proj.opening {
+        return Err(format!("{} is still being opened", o.path));
+    }
+    if let Some(l) = &app.proj.leaving {
+        return Err(format!("{} is still being closed", l.path));
+    }
+    Ok(())
+}
+
+/// Read and check the project at `path` for this session.
+fn read_checked(
+    shared: &webprobe_core::net::Shared,
+    path: &std::path::Path,
+) -> Result<webprobe_core::project::ProjectData, String> {
+    project_files::checked_load_with(path, |path| recording::load(shared, path))
+        .map(|(_, data)| data)
+        .map_err(String::from)
+}
+
+/// Start the read of the project at `path` that [`poll_opening`] finishes;
+/// `left`: see [`Opening`]. False when there is no thread to read on.
+fn read_to_open(app: &mut App, path: &str, left: bool) -> bool {
+    let (file, shared) = (std::path::PathBuf::from(path), app.shared.clone());
+    let Ok(result) =
+        read_in_background(move || read_checked(&shared, &file).map(|data| (data, None)))
+    else {
+        return false;
     };
     app.proj.status = format!("Opening {path}...");
     app.proj.opening = Some(Opening {
@@ -286,9 +316,10 @@ pub fn open_in_background(app: &mut App, path: &str) -> Result<(), String> {
         at_start: None,
         burp: None,
         announce: false,
+        left,
         started: std::time::Instant::now(),
     });
-    Ok(())
+    true
 }
 
 struct BurpImport {
@@ -329,9 +360,7 @@ fn burp_import_target(current: &str, burp: &std::path::Path, today: time::Date) 
 /// [`poll_opening`] then opens; with `add` they join the current project.
 /// The .burp itself is only read.
 pub fn import_burp_in_background(app: &mut App, burp: &str, add: bool) -> Result<(), String> {
-    if let Some(o) = &app.proj.opening {
-        return Err(format!("{} is still being opened", o.path));
-    }
+    refuse_while_switching(app)?;
     let file = std::path::PathBuf::from(burp);
     let path = if add {
         burp.to_string()
@@ -344,12 +373,14 @@ pub fn import_burp_in_background(app: &mut App, burp: &str, add: bool) -> Result
     };
     let summary = std::sync::Arc::new(webprobe_core::sync::Mutex::new(None));
     let (slot, target) = (summary.clone(), path.clone());
+    let shared = app.shared.clone();
     let result = read_in_background(move || {
         let (data, found) =
             webprobe_core::burp_project::import_burp_project(&file).map_err(|e| e.to_string())?;
         if !add {
             webprobe_core::project::save_new(std::path::Path::new(&target), &data)
                 .map_err(|e| format!("{target} could not be created ({e})"))?;
+            recording::saved_for_opening(&shared, std::path::Path::new(&target));
         }
         *slot.lock() = Some(found);
         Ok((data, None))
@@ -362,6 +393,7 @@ pub fn import_burp_in_background(app: &mut App, burp: &str, add: bool) -> Result
         at_start: None,
         burp: Some(BurpImport { add, summary }),
         announce: false,
+        left: false,
         started: std::time::Instant::now(),
     });
     Ok(())
@@ -379,14 +411,20 @@ fn finish_burp_import(
         return Err("the Burp import gave no summary".into());
     };
     if import.add {
+        // The same project with more in it: what is recorded into its file
+        // follows the lists, so the recording goes on.
         let current = crate::project_io::project_snapshot(app);
         let merged = webprobe_core::burp_project::merge(current, data, &mut summary);
         crate::project_io::apply_project(app, &merged, true);
-    } else {
-        switch_to(app, path, data)?;
+        app.proj.import_summary = Some(summary.lines());
+        return Ok(());
     }
-    app.proj.import_summary = Some(summary.lines());
-    Ok(())
+    let path = path.to_string();
+    leave(app, Outgoing::Save, move |app| {
+        arrive(app, &path, data);
+        app.proj.import_summary = Some(summary.lines());
+        Ok(())
+    })
 }
 
 /// The restore at start (`project_io::restore_project` followed by the
@@ -420,11 +458,27 @@ pub fn restore_after_recovery(app: &mut App, overrides: StartupOverrides) -> Res
 /// project" does: the read behind the window, as a normal start (#1694),
 /// with the command line's settings over the project.
 pub fn recovery_prompt(app: &mut App, ctx: &egui::Context) {
-    if !crate::recovery::prompt_window(app, ctx) {
-        return;
-    }
-    let overrides = app.eng.recovery_overrides.take().unwrap_or_default();
-    if let Err(line) = restore_after_recovery(app, overrides) {
+    use crate::recovery::{Answer, move_aside, prompt_window, start_temporary};
+    // The crashed project was not restored, but a save by the user while the
+    // prompt was up can have begun a recording at its path, which ends first.
+    let done = match prompt_window(app, ctx) {
+        None => return,
+        Some(Answer::Restore) => {
+            let overrides = app.eng.recovery_overrides.take().unwrap_or_default();
+            leave(app, Outgoing::Drop, move |app| {
+                restore_after_recovery(app, overrides)
+            })
+        }
+        Some(Answer::Temporary) => leave(app, Outgoing::Drop, |app| {
+            start_temporary(app);
+            Ok(())
+        }),
+        Some(Answer::StartClean(project)) => leave(app, Outgoing::Drop, move |app| {
+            move_aside(app, &project);
+            Ok(())
+        }),
+    };
+    if let Err(line) = done {
         app.proj.status = line.clone();
         feedback::toast(Level::Error, line);
     }
@@ -435,8 +489,8 @@ fn restore_behind_window(
     overrides: StartupOverrides,
     announce: bool,
 ) -> Result<(), String> {
-    let file = std::path::PathBuf::from(&app.proj.path);
-    let Ok(result) = read_in_background(move || read_for_restore(&file)) else {
+    let (file, shared) = (std::path::PathBuf::from(&app.proj.path), app.shared.clone());
+    let Ok(result) = read_in_background(move || read_for_restore(&shared, &file)) else {
         crate::project_io::restore_project(app, !announce);
         return overrides.apply(app);
     };
@@ -447,16 +501,37 @@ fn restore_behind_window(
         at_start: Some(overrides),
         burp: None,
         announce,
+        left: false,
         started: std::time::Instant::now(),
     });
     Ok(())
 }
 
+/// Restore project was pressed in the Project file field for a project on the
+/// save worker (`ProjectView::restore_asked`). Called every frame.
+pub fn poll_restore(app: &mut App) {
+    if std::mem::take(&mut app.proj.restore_asked)
+        && let Err(e) = restore_open_project(app)
+    {
+        feedback::toast(Level::Error, e);
+    }
+}
+
+/// Restore project, for a session that is recorded into its file: the file
+/// is closed first, off the UI thread, and then read again behind the
+/// window. It has the history up to now and the rest as last saved.
+pub fn restore_open_project(app: &mut App) -> Result<(), String> {
+    refuse_while_switching(app)?;
+    leave(app, Outgoing::Drop, |app| {
+        restore_behind_window(app, StartupOverrides::default(), true)
+    })
+}
+
 /// What the worker of [`restore_at_start`] does: read the project, in the
 /// words `project_io::restore_project` reports a failure in, and convert
 /// its history items, which is most of the work of a large project.
-fn read_for_restore(file: &std::path::Path) -> Loaded {
-    let data = webprobe_core::project::load(file).map_err(|e| e.to_string())?;
+fn read_for_restore(shared: &webprobe_core::net::Shared, file: &std::path::Path) -> Loaded {
+    let data = recording::load(shared, file).map_err(|e| e.to_string())?;
     let history = crate::project_io::history_entries(&data);
     Ok((data, Some(history)))
 }
@@ -484,9 +559,25 @@ pub fn poll_opening(app: &mut App) -> bool {
     }
     let done = match &opening.burp {
         Some(import) => finish_burp_import(app, &path, import, loaded),
+        None if opening.left => loaded.and_then(|(data, _)| {
+            // Nothing of the session since is kept, but a save in between may
+            // have started a recording.
+            leave(app, Outgoing::Drop, move |app| {
+                arrive(app, &path, data);
+                Ok(())
+            })
+        }),
         None => loaded.and_then(|(data, _)| switch_to(app, &path, data)),
     };
+    end_switch(app, done);
+    false
+}
+
+/// A switch of project went on, ended or failed.
+fn end_switch(app: &mut App, done: Result<(), String>) {
     match done {
+        // More of it to come: the chooser stays until then.
+        Ok(()) if app.proj.leaving.is_some() || app.proj.opening.is_some() => {}
         Ok(()) => {
             app.proj.chooser.open = false;
             app.proj.chooser.checked = None;
@@ -496,7 +587,182 @@ pub fn poll_opening(app: &mut App) -> bool {
             feedback::toast(Level::Error, e);
         }
     }
+}
+
+/// What becomes of the session that is left.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Outgoing {
+    /// It is saved to its project, and a failed save stops the switch.
+    Save,
+    /// Nothing more is saved. History that was recorded already is in the
+    /// file.
+    Drop,
+}
+
+/// What comes after a project has been left.
+type Then = Box<dyn FnOnce(&mut App) -> Result<(), String>>;
+
+/// The project being written out and closed on the save worker, and what
+/// comes after it: see [`leave`].
+pub struct Leaving {
+    path: String,
+    result: std::sync::Arc<webprobe_core::sync::Mutex<Option<Result<(), String>>>>,
+    then: Then,
+    /// This is for closing the window.
+    exit: bool,
+    started: std::time::Instant,
+}
+
+/// How far closing the window has come.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Exit {
+    #[default]
+    Open,
+    /// The project is written and closed; the window goes next.
+    Written(std::time::Instant),
+    /// That failed and the user was told: the next request to close is
+    /// followed, after one more try in `App::on_exit`.
+    Failed,
+}
+
+/// Leave the session's project, then go on with `then`, which may replace the
+/// session, the project path or the file. Every way out of a project goes
+/// through here.
+///
+/// A project on the save worker (`project_io::on_save_worker`) is written and
+/// closed there, while the window shows [`leaving_view`] in place of the
+/// tools; [`poll_leaving`] then calls `then`, and reports a failure, after
+/// which the session is as it was. Ok means that this has begun. Any other
+/// project is saved here and now and `then`'s result is returned.
+fn leave(
+    app: &mut App,
+    outgoing: Outgoing,
+    then: impl FnOnce(&mut App) -> Result<(), String> + 'static,
+) -> Result<(), String> {
+    if let Some(l) = &app.proj.leaving {
+        return Err(format!("{} is still being closed", l.path));
+    }
+    if !crate::project_io::on_save_worker(app, &app.proj.path) {
+        if outgoing == Outgoing::Save {
+            save_current(app)?;
+        }
+        return then(app);
+    }
+    if app.proj.restoring_at_start() {
+        return Err(format!("{} is still being opened", app.proj.path));
+    }
+    let path = crate::project_io::session_path(app);
+    // The cases save_current leaves alone.
+    let save = outgoing == Outgoing::Save && !app.proj.load_failed && app.proj.team.is_none();
+    let rest = save.then(|| crate::project_io::project_snapshot_rest(app));
+    let file = std::path::PathBuf::from(&path);
+    let result = std::sync::Arc::new(webprobe_core::sync::Mutex::new(None));
+    let (to, answer) = (file.clone(), result.clone());
+    recording::in_background(
+        &app.shared,
+        recording::Step::Closing,
+        &file,
+        move |shared| match rest {
+            Some(rest) => recording::finish(shared, &to, rest),
+            None => recording::stop(shared),
+        },
+        move |closed| *answer.lock() = Some(closed.map_err(|e| e.to_string())),
+    );
+    app.proj.status = format!("Closing {path}...");
+    app.proj.leaving = Some(Leaving {
+        path,
+        result,
+        then: Box::new(then),
+        exit: false,
+        started: std::time::Instant::now(),
+    });
+    Ok(())
+}
+
+/// Go on with what [`leave`] began once the project is closed; called every
+/// frame. Returns true while it is not.
+pub fn poll_leaving(app: &mut App) -> bool {
+    let Some(leaving) = &app.proj.leaving else {
+        return false;
+    };
+    let Some(closed) = leaving.result.lock().take() else {
+        return true;
+    };
+    let Some(leaving) = app.proj.leaving.take() else {
+        return false;
+    };
+    // The minute starts again: nothing is saved between this and the read
+    // that may follow.
+    app.proj.autosave_at = std::time::Instant::now();
+    let done = match closed {
+        // Nothing came of it: the session goes on in its project, which is
+        // recorded into again.
+        Ok(()) => (leaving.then)(app).inspect_err(|_| crate::project_io::record_again(app)),
+        Err(e) => {
+            if leaving.exit {
+                app.proj.exit = Exit::Failed;
+            }
+            Err(format!("the current project could not be saved ({e})"))
+        }
+    };
+    end_switch(app, done);
     false
+}
+
+/// The window while [`leave`] is at work.
+pub fn leaving_view(app: &App, ui: &mut Ui) {
+    let Some(l) = &app.proj.leaving else {
+        return;
+    };
+    let line = format!("Writing what is left: {} s.", l.started.elapsed().as_secs());
+    waiting_view(ui, recording::Step::Closing.label(), &l.path, line);
+}
+
+/// Hold a request to close the window until the project is written and
+/// closed, which is done with the window up instead of in `App::on_exit`.
+/// Called every frame; `asked`: the user is still being asked whether to
+/// close.
+pub(crate) fn hold_close(app: &mut App, ctx: &egui::Context, asked: bool) {
+    if !ctx.input(|i| i.viewport().close_requested()) {
+        // Written, but the window stayed after all: a project like any other.
+        if let Exit::Written(at) = app.proj.exit
+            && at.elapsed() > std::time::Duration::from_secs(5)
+        {
+            app.proj.exit = Exit::Open;
+        }
+        return;
+    }
+    if asked || app.proj.exit != Exit::Open {
+        return;
+    }
+    if app.proj.leaving.is_some() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        return;
+    }
+    let open = recording::recorded_path(&app.shared).is_some();
+    let saves = crate::saves_on_exit(app) && !app.eng.suppress_autosave;
+    if !crate::project_io::on_save_worker(app, &app.proj.path) || !(open || saves) {
+        return;
+    }
+    // Held messages go on as they are, and into the history that is saved.
+    webprobe_core::net::intercept_release_all(&app.shared, false);
+    let outgoing = if saves {
+        Outgoing::Save
+    } else {
+        Outgoing::Drop
+    };
+    let window = ctx.clone();
+    let begun = leave(app, outgoing, move |app| {
+        app.proj.exit = Exit::Written(std::time::Instant::now());
+        window.send_viewport_cmd(egui::ViewportCommand::Close);
+        Ok(())
+    });
+    if begun.is_ok()
+        && let Some(leaving) = app.proj.leaving.as_mut()
+    {
+        leaving.exit = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+    }
 }
 
 /// What [`restore_at_start`] started, now that the file has been read: the
@@ -521,7 +787,11 @@ fn finish_restore_at_start(
         Err(e) => (Err(e), None),
     };
     crate::project_io::finish_restore(app, data.as_ref().map_err(String::as_str), history, quiet);
-    overrides.apply(app)
+    overrides.apply(app)?;
+    if let Ok(data) = data {
+        crate::project_io::record_opened(app, data.history);
+    }
+    Ok(())
 }
 
 /// `--config-file`'s TLS settings could not be put in force over the
@@ -548,21 +818,23 @@ pub fn restoring_view(app: &App, ui: &mut Ui) {
         return;
     };
     let size = std::fs::metadata(&o.path).map(|m| m.len()).unwrap_or(0);
+    let line = restoring_progress(size, o.started.elapsed());
+    waiting_view(ui, "Opening project...", &o.path, line);
+}
+
+/// A window with nothing but what it waits for.
+fn waiting_view(ui: &mut Ui, title: &str, path: &str, line: String) {
     let panel = egui::CentralPanel::default().frame(egui::Frame::default().fill(theme::surface()));
     panel.show(ui, |ui| {
         ui.vertical_centered(|ui| {
             ui.add_space((ui.available_height() * 0.38).max(0.0));
             ui.add(egui::Spinner::new().size(28.0));
             ui.add_space(10.0);
-            ui.label(RichText::new("Opening project...").size(18.0).strong());
+            ui.label(RichText::new(title).size(18.0).strong());
             ui.add_space(4.0);
-            ui.monospace(&o.path);
+            ui.monospace(path);
             ui.add_space(4.0);
-            ui.label(
-                RichText::new(restoring_progress(size, o.started.elapsed()))
-                    .size(12.0)
-                    .color(theme::ink_dim()),
-            );
+            ui.label(RichText::new(line).size(12.0).color(theme::ink_dim()));
         });
     });
 }
@@ -583,7 +855,7 @@ fn restoring_progress(bytes: u64, elapsed: std::time::Duration) -> String {
 /// before the load so that opening the file that is already current loads
 /// what the save just wrote, not the older on-disk state.
 pub fn open(app: &mut App, path: &str) -> Result<(), String> {
-    let (_, checked) = project_files::checked_load(std::path::Path::new(path))?;
+    let checked = read_checked(&app.shared, std::path::Path::new(path))?;
     switch_to(app, path, checked)
 }
 
@@ -597,27 +869,41 @@ fn switch_to(
     let p = std::path::Path::new(path);
     // Saving the session being left can only change the file being opened
     // when they are the same file; any other project is read once.
-    let same_file = match (
-        std::fs::canonicalize(p),
-        std::fs::canonicalize(&app.proj.path),
-    ) {
+    let current = crate::project_io::session_path(app);
+    let same_file = match (std::fs::canonicalize(p), std::fs::canonicalize(&current)) {
         (Ok(a), Ok(b)) => a == b || same_inode(&a, &b),
         // The current project has no file yet: nothing to collide with.
-        (Ok(_), Err(_)) if !taken(&app.proj.path) => false,
+        (Ok(_), Err(_)) if !taken(&current) => false,
         // Not resolvable: read again, as if it could be the same.
         _ => true,
     };
-    save_current(app)?;
-    let data = if same_file {
-        drop(checked);
-        webprobe_core::project::load(p).map_err(|e| format!("{path}: {e}"))?
-    } else {
-        checked
-    };
+    let path = path.to_string();
+    if !same_file {
+        return leave(app, Outgoing::Save, move |app| {
+            arrive(app, &path, checked);
+            Ok(())
+        });
+    }
+    drop(checked);
+    let off_thread = crate::project_io::on_save_worker(app, &current);
+    leave(app, Outgoing::Save, move |app| {
+        if off_thread && read_to_open(app, &path, true) {
+            return Ok(());
+        }
+        let p = std::path::Path::new(&path);
+        let data = recording::load(&app.shared, p).map_err(|e| format!("{path}: {e}"))?;
+        arrive(app, &path, data);
+        Ok(())
+    })
+}
+
+/// The session becomes the project at `path`, whose file was read as `data`;
+/// the one before it has been left.
+fn arrive(app: &mut App, path: &str, data: webprobe_core::project::ProjectData) {
     app.proj.path = path.to_string();
     crate::project_io::apply_project(app, &data, true);
     after_switch(app, path, "Opened project");
-    Ok(())
+    crate::project_io::record_opened(app, data.history);
 }
 
 /// Two names of one file (hard links): a database project is written in
@@ -673,7 +959,7 @@ pub fn new_project(app: &mut App, path: Option<&str>) -> Result<(), String> {
     if let Some(p) = path {
         // Compared as resolved paths: "./x.json" and "x.json" are one file,
         // also when it does not exist yet.
-        if resolved(p) == resolved(&app.proj.path) {
+        if resolved(p) == resolved(&crate::project_io::session_path(app)) {
             return Err(format!("{p} is the current project"));
         }
         if taken(p) {
@@ -682,7 +968,14 @@ pub fn new_project(app: &mut App, path: Option<&str>) -> Result<(), String> {
             ));
         }
     }
-    save_current(app)?;
+    let path = path.map(str::to_string);
+    leave(app, Outgoing::Save, move |app| {
+        begin_project(app, path.as_deref())
+    })
+}
+
+/// [`new_project`], with the session before it saved and its project left.
+fn begin_project(app: &mut App, path: Option<&str>) -> Result<(), String> {
     // Saving the outgoing session may have created the destination (an
     // unseen alias of the current path, or another process in between).
     if let Some(p) = path
@@ -1097,7 +1390,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
     if let Some(f) = action {
         match f(app) {
             // An open still being read keeps the chooser up until it ends.
-            Ok(()) if app.proj.opening.is_some() => {}
+            Ok(()) if app.proj.opening.is_some() || app.proj.leaving.is_some() => {}
             Ok(()) => {
                 app.proj.chooser.open = false;
                 app.proj.chooser.checked = None;
@@ -1407,6 +1700,7 @@ mod tests {
             at_start: Some(StartupOverrides::default()),
             burp: None,
             announce: false,
+            left: false,
             started: std::time::Instant::now(),
         });
         assert!(app.proj.restoring_at_start());
@@ -1438,7 +1732,7 @@ mod tests {
 
         // The read answers: the project replaces the session and saving
         // is back.
-        *result.lock() = Some(read_for_restore(std::path::Path::new(&path)));
+        *result.lock() = Some(read_for_restore(&app.shared, std::path::Path::new(&path)));
         assert!(!poll_opening(&mut app));
         assert!(!app.proj.restoring_at_start() && !app.proj.load_failed);
         assert_eq!(app.proj.status, format!("restored {path}"));
@@ -1459,7 +1753,7 @@ mod tests {
     fn a_restore_for_another_path_is_dropped() {
         let (path, dir) = sample_project("start-moved");
         let (mut app, other_dir) = session_with_traffic("start-moved-session");
-        let data = read_for_restore(std::path::Path::new(&path));
+        let data = read_for_restore(&app.shared, std::path::Path::new(&path));
         let here = app.proj.path.clone();
         finish_restore_at_start(&mut app, &path, data, &StartupOverrides::default(), true).unwrap();
         assert_eq!(app.proj.path, here);

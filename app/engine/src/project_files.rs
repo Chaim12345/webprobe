@@ -101,13 +101,21 @@ pub fn check(path: &Path) -> Result<Summary, CheckError> {
 /// [`check`], keeping what was read: a caller that goes on to open the
 /// project does not have to read the file a second time.
 pub fn checked_load(path: &Path) -> Result<(Summary, crate::project::ProjectData), CheckError> {
+    checked_load_with(path, crate::project::load)
+}
+
+/// [`checked_load`] with `load` for the reading.
+pub fn checked_load_with(
+    path: &Path,
+    load: impl FnOnce(&Path) -> Result<crate::project::ProjectData, crate::project::ProjectError>,
+) -> Result<(Summary, crate::project::ProjectData), CheckError> {
     let bytes = std::fs::metadata(path)
         .map_err(|source| CheckError::Open {
             path: path.display().to_string(),
             source,
         })?
         .len();
-    let data = crate::project::load(path)?;
+    let data = load(path)?;
     let summary = Summary {
         version: data.version,
         saved_at: data.saved_at,

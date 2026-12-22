@@ -693,8 +693,10 @@ fn asks_before_closing(confirm: bool, agreed: bool, restarting: bool, unattended
 
 /// Settings > Suite > Shutdown behavior: hold a request to close the window
 /// until the user agrees. Called every frame. A restart has asked already;
-/// a signal, a screenshot run and a scripted run have nobody to ask.
-pub(crate) fn confirm_close(app: &App, ctx: &egui::Context) {
+/// a signal, a screenshot run and a scripted run have nobody to ask. True
+/// when this frame's request is held for that.
+pub(crate) fn confirm_close(app: &App, ctx: &egui::Context) -> bool {
+    let mut held = false;
     let id = egui::Id::unique("confirm_close_window");
     let agreed_id = egui::Id::unique("close_agreed");
     if ctx.input(|i| i.viewport().close_requested()) {
@@ -707,6 +709,7 @@ pub(crate) fn confirm_close(app: &App, ctx: &egui::Context) {
         if asks_before_closing(confirm, agreed, app.shell.restart.is_some(), unattended) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             crate::confirm::open(ctx, id);
+            held = true;
         }
     }
     if crate::confirm::show(ctx, id, || crate::confirm::Confirm {
@@ -718,6 +721,7 @@ pub(crate) fn confirm_close(app: &App, ctx: &egui::Context) {
         ctx.data_mut(|d| d.insert_temp(agreed_id, true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
+    held
 }
 
 #[cfg(test)]

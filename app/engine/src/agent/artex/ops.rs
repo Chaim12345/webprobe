@@ -1437,7 +1437,7 @@ fn project_save(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     };
     let shared = ctx.shared.as_ref();
     let rest = crate::project::capture_engine_rest(shared);
-    match crate::project::recording::save(shared, std::path::Path::new(path), rest) {
+    match crate::project::recording::save_by_tool(shared, std::path::Path::new(path), rest) {
         Ok(()) => ToolOutcome::ok(json!({"saved": path}).to_string()),
         Err(e) => ToolOutcome::err(format!("project_save: {e}")),
     }
@@ -1474,13 +1474,17 @@ fn project_open(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
                 "issues": ctx.shared.issues.lock().len(),
             });
             let history = std::mem::take(&mut data.history);
-            let recorded =
-                crate::project::recording::start(ctx.shared.as_ref(), file, history, || {
+            let recorded = crate::project::recording::start_by_tool(
+                ctx.shared.as_ref(),
+                file,
+                history,
+                || {
                     // The file keeps what this session does not hold.
                     let project_id = data.project_id.clone();
                     let rest = crate::project::capture_engine_rest_over(ctx.shared.as_ref(), data);
                     crate::project::ProjectData { project_id, ..rest }
-                });
+                },
+            );
             match recorded {
                 Ok(recorded) => opened["recorded"] = json!(recorded),
                 Err(e) => {

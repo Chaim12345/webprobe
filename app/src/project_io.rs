@@ -10,6 +10,7 @@ use eframe::egui::{self, RichText, Ui};
 use crate::App;
 use crate::net;
 use crate::project;
+use crate::project::recording;
 use crate::theme;
 use crate::tools::{burp_options_json, hint};
 
@@ -49,7 +50,9 @@ fn tab_name(t: crate::nav::Tab) -> &'static str {
 /// something changed, and on exit (App::on_exit).
 /// Save the project and wait until it is on disk. The returned result
 /// belongs to this call: it is this save's own write outcome, never
-/// inferred from the shared results queue.
+/// inferred from the shared results queue. A database project that is
+/// recorded into is the exception ([`on_save_worker`]): its save is queued, Ok
+/// means that, and the outcome is reported when it is known.
 pub fn save_project(app: &mut App, quiet: bool) -> Result<(), String> {
     save_project_with(app, quiet, false)
 }
@@ -61,6 +64,9 @@ pub fn autosave_project(app: &mut App) {
     // Queued; the result shows up through drain_save_results.
     let _ = save_project_with(app, true, true);
 }
+
+/// Said each time a file with client keys in it was written.
+const KEYS_WRITTEN: &str = "This project file holds client certificate private keys as cleartext. Do not share it or attach it to a report.";
 
 type SaveResult = (
     String,
@@ -91,10 +97,7 @@ fn report_save_result(
             // Issue #571: say it every time keys went into the file. #698 f:
             // the written snapshot decides, not the live opt-in toggle.
             if keys_written {
-                crate::feedback::toast(
-                    crate::feedback::Level::Warn,
-                    "This project file holds client certificate private keys as cleartext. Do not share it or attach it to a report.",
-                );
+                crate::feedback::toast(crate::feedback::Level::Warn, KEYS_WRITTEN);
             }
             if !quiet {
                 crate::feedback::toast(
@@ -159,6 +162,19 @@ pub fn drain_save_results(app: &mut App) {
 /// The whole project as data, in memory (bodies are shared handles, so
 /// this is cheap): what a save writes and what Settings works on.
 pub fn project_snapshot(app: &mut App) -> project::ProjectData {
+    let rows = app.shared.history.rows();
+    project::ProjectData {
+        history: rows
+            .iter()
+            .map(|row| project::ProjectHistory::from_entry(row))
+            .collect(),
+        ..project_snapshot_rest(app)
+    }
+}
+
+/// [`project_snapshot`] without the proxy history, for a project that gets
+/// its history as it is recorded.
+pub(crate) fn project_snapshot_rest(app: &mut App) -> project::ProjectData {
     let to_project_history = project::ProjectHistory::from_entry;
     // One Organizer lock for both fields below: two lock() temporaries in a
     // single struct expression keep the first guard alive until the end of
@@ -169,13 +185,6 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         .shared
         .crawl
         .items
-        .snapshot()
-        .iter()
-        .map(to_project_history)
-        .collect();
-    let history = app
-        .shared
-        .history
         .snapshot()
         .iter()
         .map(to_project_history)
@@ -496,7 +505,6 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         version_floor: project::PROJECT_VERSION_FLOOR,
         saved_at: crate::util::now_secs(),
         project_id: webprobe_core::ext_calls::project_id(&app.shared),
-        history,
         match_request: locked_match_request,
         match_response: locked_match_response,
         scope: locked_scope,
@@ -768,13 +776,18 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
     // J-02: while the crash-recovery prompt is open, autosave (and the save
     // on exit) must not overwrite the project the user may want back; the
     // new session goes to a per-process temporary file instead.
-    let target = if quiet && app.eng.suppress_autosave {
+    let redirected = quiet && app.eng.suppress_autosave;
+    let target = if redirected {
         temporary_project_path(&std::env::temp_dir(), std::process::id(), 0)
             .display()
             .to_string()
     } else {
         app.proj.path.clone()
     };
+    if !redirected && on_save_worker(app, &target) {
+        queue_save(app, target, quiet, background);
+        return Ok(());
+    }
     let data = project_snapshot(app);
     let keys_written = project::snapshot_holds_client_keys(&data);
     if background {
@@ -800,6 +813,188 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
             .unwrap_or_else(|_| Err(project::ProjectError::SavePanicked { path: path.clone() }));
     report_save_result(app, &target, quiet, keys_written, &result);
     result.map_err(|e| e.to_string())
+}
+
+/// Whether work on the project file at `path` belongs on the save worker
+/// alone: it is a database this session records into, or would from its next
+/// save on, or such a file is still open. The UI thread then never waits for
+/// the file. Not so for JSON projects, and with autosave off.
+pub(crate) fn on_save_worker(app: &App, path: &str) -> bool {
+    recording::is_on(&app.shared)
+        && (webprobe_core::project::db::is_db_path(std::path::Path::new(path))
+            || recording::recorded_path(&app.shared).is_some()
+            || recording::step(&app.shared).is_some())
+}
+
+/// The file the session is saved in: the one it is recorded into, also
+/// while another path is being typed into the Project file field, else the
+/// project path.
+pub(crate) fn session_path(app: &App) -> String {
+    recording::recorded_path(&app.shared)
+        .map_or_else(|| app.proj.path.clone(), |path| path.display().to_string())
+}
+
+/// [`save_project_with`] for a file [`on_save_worker`]. An autosave writes
+/// what is still in the queue and everything but the history, to the file
+/// that is recorded into. The user's own save goes to `target`, and the
+/// recording with it when that is another file. The result shows up through
+/// [`drain_save_results`].
+fn queue_save(app: &mut App, target: String, quiet: bool, background: bool) {
+    // One autosave at a time: a disk that hangs does not collect them.
+    if background && recording::step(&app.shared).is_some() {
+        return;
+    }
+    let target = if background {
+        session_path(app)
+    } else {
+        app.proj.status = format!("Saving {target}...");
+        target
+    };
+    let rest = project_snapshot_rest(app);
+    let keys_written = project::snapshot_holds_client_keys(&rest);
+    let path = std::path::PathBuf::from(&target);
+    let to = path.clone();
+    recording::in_background(
+        &app.shared,
+        recording::Step::Saving,
+        &path,
+        move |shared| {
+            if background {
+                recording::save(shared, &to, rest)
+            } else {
+                recording::save_as(shared, &to, rest)
+            }
+        },
+        move |result| {
+            save_results()
+                .lock()
+                .push((target, quiet, keys_written, result));
+        },
+    );
+}
+
+/// Record into the database project at the project path, whose content is now
+/// the session's; `history` is what was read from the file.
+pub(crate) fn record_opened(app: &mut App, history: Vec<project::ProjectHistory>) {
+    let path = std::path::PathBuf::from(&app.proj.path);
+    if !recording::is_on(&app.shared)
+        || app.proj.load_failed
+        || !webprobe_core::project::db::is_db_path(&path)
+    {
+        return;
+    }
+    let rest = project_snapshot_rest(app);
+    let file = path.clone();
+    recording::in_background(
+        &app.shared,
+        recording::Step::Starting,
+        &path,
+        move |shared| recording::start(shared, &file, history, || rest).map(|_| ()),
+        |result| {
+            if let Err(e) = result {
+                crate::feedback::toast(
+                    crate::feedback::Level::Warn,
+                    format!("{e}. The project is saved every minute instead."),
+                );
+            }
+        },
+    );
+}
+
+/// The project was closed for a switch that did not happen: save it, which
+/// starts the recording again, instead of waiting for the next autosave.
+pub(crate) fn record_again(app: &mut App) {
+    if !app.proj.load_failed
+        && app.proj.opening.is_none()
+        && app.proj.team.is_none()
+        && !app.eng.suppress_autosave
+        && recording::is_on(&app.shared)
+        && webprobe_core::project::db::is_db_path(std::path::Path::new(&app.proj.path))
+    {
+        let target = app.proj.path.clone();
+        queue_save(app, target, true, true);
+    }
+}
+
+/// Save copy for a project [`on_save_worker`]: the whole session is written to
+/// `target` there. What is recorded into, and the project path, stay.
+pub(crate) fn queue_copy(app: &mut App, target: String) {
+    let data = project_snapshot(app);
+    let keys_written = project::snapshot_holds_client_keys(&data);
+    app.proj.status = format!("Saving a copy to {target}...");
+    let reported = target.clone();
+    project::save_in_background(
+        target.into(),
+        data,
+        Box::new(move |result| match result {
+            Ok(()) => {
+                if keys_written {
+                    crate::feedback::toast(crate::feedback::Level::Warn, KEYS_WRITTEN);
+                }
+                crate::feedback::toast(
+                    crate::feedback::Level::Success,
+                    format!("Project copy saved to {reported}"),
+                );
+            }
+            Err(e) => crate::feedback::toast(
+                crate::feedback::Level::Error,
+                format!("Could not save a project copy to {reported}: {e}"),
+            ),
+        }),
+    );
+}
+
+/// End a recording without waiting for it, for a session that is about to be
+/// replaced and has nothing to save: from here on no change reaches the file,
+/// which is closed on the save worker. An error while other work on the file
+/// is still to be done, which could start a recording of the new session.
+pub(crate) fn let_go(app: &App) -> Result<(), String> {
+    if recording::step(&app.shared).is_some() {
+        return Err("the project file is still being written; try again in a moment".into());
+    }
+    let Some(path) = recording::recorded_path(&app.shared) else {
+        return Ok(());
+    };
+    app.shared.history.detach();
+    recording::in_background(
+        &app.shared,
+        recording::Step::Closing,
+        &path,
+        recording::stop,
+        |result| {
+            if let Err(e) = result {
+                crate::feedback::toast(crate::feedback::Level::Error, e.to_string());
+            }
+        },
+    );
+    Ok(())
+}
+
+/// The save on exit. The window is going, so this one is waited for.
+pub(crate) fn save_on_exit(app: &mut App) -> Result<(), String> {
+    if app.eng.suppress_autosave || !on_save_worker(app, &app.proj.path) {
+        return save_project(app, true);
+    }
+    let path = std::path::PathBuf::from(session_path(app));
+    let rest = project_snapshot_rest(app);
+    let (to, outcome) = (
+        path.clone(),
+        std::sync::Arc::new(webprobe_core::sync::Mutex::new(None)),
+    );
+    let answer = outcome.clone();
+    recording::in_background(
+        &app.shared,
+        recording::Step::Closing,
+        &path,
+        move |shared| recording::finish(shared, &to, rest),
+        move |result| *answer.lock() = Some(result),
+    );
+    project::wait_for_saves();
+    let saved = outcome.lock().take();
+    match saved {
+        Some(result) => result.map_err(|e| e.to_string()),
+        None => Err("the save did not finish".into()),
+    }
 }
 
 /// End the work the outgoing session started: the Intruder attack (its
@@ -1300,8 +1495,12 @@ pub(crate) fn install_config_client_certs(app: &App) {
 }
 
 pub fn restore_project(app: &mut App, quiet: bool) {
-    let loaded = project::load(std::path::Path::new(&app.proj.path)).map_err(|e| e.to_string());
+    let file = std::path::PathBuf::from(&app.proj.path);
+    let loaded = recording::load(&app.shared, &file).map_err(|e| e.to_string());
     finish_restore(app, loaded.as_ref().map_err(String::as_str), None, quiet);
+    if let Ok(data) = loaded {
+        record_opened(app, data.history);
+    }
 }
 
 /// The second half of [`restore_project`], for a caller that read the file
@@ -1841,7 +2040,11 @@ pub fn project_controls(app: &mut App, ui: &mut Ui) {
             let _ = save_project(app, false);
         }
         if ui.button("Restore project").clicked() {
-            restore_project(app, false);
+            if on_save_worker(app, &app.proj.path) {
+                app.proj.restore_asked = true;
+            } else {
+                restore_project(app, false);
+            }
         }
     });
     if !app.proj.status.is_empty() {

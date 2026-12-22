@@ -40,6 +40,13 @@ pub struct ProjectView {
     /// the window shows only that the project is being opened
     /// (`project_start::poll_opening`).
     pub opening: Option<project_start::Opening>,
+    /// The project that is recorded into is being written out and closed,
+    /// and what comes after that (`project_start::poll_leaving`).
+    pub leaving: Option<project_start::Leaving>,
+    /// Restore project was pressed; `project_start::poll_restore` does it.
+    pub restore_asked: bool,
+    /// How far closing the window has come (`project_start::hold_close`).
+    pub exit: project_start::Exit,
     /// A `.burp` file the user asked to open: its import window opens on it.
     pub burp_offer: Option<String>,
     /// What the last Burp import or export did, until dismissed.
@@ -75,6 +82,9 @@ impl Default for ProjectView {
             load_failed: false,
             team: None,
             opening: None,
+            leaving: None,
+            restore_asked: false,
+            exit: project_start::Exit::default(),
             burp_offer: None,
             import_summary: None,
             burp_export: None,

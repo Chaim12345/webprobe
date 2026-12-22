@@ -239,6 +239,8 @@ fn tick_minute_autosave(app: &mut App) {
         // The restore at start is still reading the file: the timer and
         // the latched signature wait for the project, as above.
         && !app.proj.restoring_at_start()
+        // Work on the project file is still under way: as above.
+        && webprobe_core::project::recording::step(&app.shared).is_none()
         // Attached to a team server, the server holds the project.
         && app.proj.team.is_none()
         && app.proj.autosave_at.elapsed() >= std::time::Duration::from_secs(60)
@@ -324,8 +326,16 @@ impl eframe::App for App {
             |name| name == "project-save",
             std::time::Duration::from_secs(10),
         );
+        // A project that is recorded into was written and closed with the
+        // window still up (project_start::hold_close); what comes here is
+        // the rest: other projects, and one where that failed.
+        let written = matches!(self.proj.exit, project_start::Exit::Written(_));
         let saved = should_save_on_exit(autosave_enabled(), self)
-            && project_io::save_project(self, true).is_ok();
+            && (written || project_io::save_on_exit(self).is_ok());
+        // One file again, also when nothing was to be saved.
+        if let Err(e) = webprobe_core::project::recording::stop(&self.shared) {
+            tracing::error!(target: "webprobe", event_code = "app.exit.project_open", error = %e, "The project file could not be closed");
+        }
         backup::on_exit(self, saved);
         // #881: extensions unload while the app is still up (after the save
         // above, which collects their data), so their unloading handlers
@@ -350,7 +360,17 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         theme::apply_current(ctx);
-        settings_pages::confirm_close(self, ctx);
+        let asked = settings_pages::confirm_close(self, ctx);
+        project_start::hold_close(self, ctx, asked);
+        project_start::poll_restore(self);
+        // The project is being written out and closed before another one, or
+        // the end: what would be done to the session now would be lost.
+        if project_start::poll_leaving(self) {
+            project_start::leaving_view(self, ui);
+            self.diag.mcp.frame(ctx);
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            return;
+        }
         // #1694: the restore at start reads the project behind the window.
         // Until it is in, the window shows only that; the tools, the
         // autosave and everything else below wait for the project.
@@ -1526,6 +1546,12 @@ fn main() {
         app.dash.task = dash_view::DashCard::Task(id);
         app.dash.sub = 6;
     }
+    // A database project gets its history as it is recorded: writing without
+    // being asked, so not with autosave off. Before the restore, which starts
+    // it; startup() turns it off when another instance has the project open.
+    if autosave_enabled() {
+        webprobe_core::project::recording::enable_for_front_end(&app.shared);
+    }
     let restoring = autosave_enabled() && recovery::startup(&mut app);
     if !restoring {
         // #940: no project file to restore, so this is a new session: it
@@ -1663,6 +1689,8 @@ fn main() {
 mod ar09_binary_tool_state_tests;
 #[cfg(test)]
 mod autosave_guard_tests;
+#[cfg(test)]
+mod recording_tests;
 #[cfg(test)]
 mod settings_behaviour_tests;
 

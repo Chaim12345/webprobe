@@ -27,8 +27,9 @@
 //! next save writes the file whole, as for a project that is not open.
 
 use super::{
-    BUSY_WAIT, BodyHash, BodyWriter, FORMAT, Generation, RowHash, db_error, leave_wal, messages,
-    meta, par_map, put_meta, row_hash, signature, sweep_bodies, take_apart, wal_of, written,
+    BUSY_WAIT, BodyHash, BodyWriter, FORMAT, Generation, RowHash, SAVED_SEQ, db_error, leave_wal,
+    messages, meta, par_map, put_meta, row_hash, signature, sweep_bodies, take_apart, wal_of,
+    written,
 };
 use crate::project::{ProjectData, ProjectError, ProjectHistory};
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension as _, TransactionBehavior};
@@ -682,6 +683,8 @@ impl ProjectFile {
                     Op::Restore { rows, order } => {
                         let rows: Vec<(&Row, bool)> = rows.iter().map(|row| (row, true)).collect();
                         put_rows(conn, &rows, None)?;
+                        // The places are given out again.
+                        conn.execute("DELETE FROM meta WHERE key = ?1", [SAVED_SEQ])?;
                         conn.execute("DELETE FROM history_order", [])?;
                         let mut place =
                             conn.prepare("INSERT INTO history_order(seq, key) VALUES (?1, ?2)")?;
@@ -695,6 +698,7 @@ impl ProjectFile {
                         conn.execute_batch(
                             "DELETE FROM history; DELETE FROM history_order; DELETE FROM body;",
                         )?;
+                        conn.execute("DELETE FROM meta WHERE key = ?1", [SAVED_SEQ])?;
                         next_seq = 0;
                         let rows: Vec<(&Row, bool)> = rows.iter().map(|row| (row, true)).collect();
                         put_rows(conn, &rows, Some(&mut next_seq))?;
@@ -709,6 +713,7 @@ impl ProjectFile {
                     section.write(conn)?;
                 }
                 put_meta(conn, "document", &rest.document)?;
+                put_meta(conn, SAVED_SEQ, next_seq.to_string().as_bytes())?;
             }
             Ok(())
         })?;
@@ -1047,6 +1052,11 @@ impl HistoryWriter {
                 other.map(|_| None)
             }
         }
+    }
+
+    /// The file, as it was named to [`Self::start`].
+    pub fn path(&self) -> &Path {
+        &self.inner.path
     }
 
     /// Whether the file at `path` is the one written to.

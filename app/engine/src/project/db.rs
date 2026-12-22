@@ -730,10 +730,11 @@ fn wal_of(path: &Path) -> Option<PathBuf> {
 /// A process that was killed while it recorded into the database at `path`
 /// leaves a `-wal` file with the last commits. SQLite reads the two together
 /// whatever happens here; this makes them one file again when it can (not on
-/// a read-only disk, and not while another process records).
-fn take_in_wal(path: &Path) {
+/// a read-only disk, and not while another process records). True when there
+/// was such a file and it is in now.
+fn take_in_wal(path: &Path) -> bool {
     if !wal_of(path).is_some_and(|wal| wal.exists()) || writer::is_recorded(path) {
-        return;
+        return false;
     }
     let flags =
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
@@ -742,6 +743,54 @@ fn take_in_wal(path: &Path) {
     if settled.is_err() {
         tracing::warn!(target: "webprobe", event_code = "project.wal.kept", "The project's -wal file could not be taken in; it is read as it is");
     }
+    settled.is_ok()
+}
+
+/// The `meta` key that says how much of the history an explicit save has
+/// seen: the first place in the order after it. Gone when the places were
+/// given out again.
+const SAVED_SEQ: &str = "saved_seq";
+
+/// Take in what a killed process left beside the database at `path`. How
+/// many history items were recorded after its last save, when there are some
+/// and the file says so.
+pub(super) fn recover(path: &Path) -> Option<u64> {
+    if !take_in_wal(path) {
+        return None;
+    }
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = rusqlite::Connection::open_with_flags(path, flags).ok()?;
+    let saved: i64 = String::from_utf8(meta(&conn, SAVED_SEQ)?)
+        .ok()?
+        .parse()
+        .ok()?;
+    let found: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM history_order WHERE seq >= ?1",
+            [saved],
+            |r| r.get(0),
+        )
+        .ok()?;
+    u64::try_from(found).ok().filter(|n| *n > 0)
+}
+
+/// Give the project file at `from` another name, with the `-wal` a killed
+/// process may have left beside it: the last of the history is in there, and
+/// SQLite looks for it under the database's name.
+pub fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    let wal = wal_of(from).filter(|wal| wal.exists());
+    std::fs::rename(from, to)?;
+    if let Some(wal) = wal {
+        let mut beside = to.as_os_str().to_os_string();
+        beside.push("-wal");
+        if let Err(e) = std::fs::rename(&wal, &beside) {
+            // Together again under the old name rather than apart.
+            let _ = std::fs::rename(to, from);
+            return Err(e);
+        }
+    }
+    Ok(())
 }
 
 fn db_error(path: &Path) -> impl Fn(rusqlite::Error) -> ProjectError + '_ {
@@ -1012,6 +1061,7 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
     let Generation(generation) = Generation::new();
     put_meta(&tx, "format", FORMAT.as_bytes()).map_err(&err)?;
     put_meta(&tx, "document", &document).map_err(&err)?;
+    put_meta(&tx, SAVED_SEQ, keys.len().to_string().as_bytes()).map_err(&err)?;
     put_meta(&tx, "generation", generation.as_bytes()).map_err(&err)?;
     tx.commit().map_err(&err)?;
     written().lock().insert(

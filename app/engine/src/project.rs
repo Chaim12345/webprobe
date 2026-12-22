@@ -3732,8 +3732,16 @@ fn save_impl(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proj
 /// worker is idle (exit, tests).
 pub type SaveDone = Box<dyn FnOnce(Result<(), ProjectError>) + Send>;
 
+/// What the save worker does, in the order it was asked for.
+enum SaveJob {
+    Save(std::path::PathBuf, ProjectData, SaveDone),
+    /// Work on a project file that is not a save of a snapshot: see
+    /// [`run_after_saves`].
+    Run(Box<dyn FnOnce() + Send>),
+}
+
 struct Saver {
-    pending: std::collections::VecDeque<(std::path::PathBuf, ProjectData, SaveDone)>,
+    pending: std::collections::VecDeque<SaveJob>,
     busy: bool,
 }
 
@@ -3763,17 +3771,52 @@ fn run_save(path: &std::path::Path, data: &ProjectData, done: SaveDone) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| done(result)));
 }
 
+fn run_job(job: SaveJob) {
+    match job {
+        SaveJob::Save(path, data, done) => run_save(&path, &data, done),
+        SaveJob::Run(work) => {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+        }
+    }
+}
+
+/// Run `work` on the save worker, after everything queued before it and
+/// before everything queued later.
+pub fn run_after_saves(work: Box<dyn FnOnce() + Send>) {
+    let (lock, _) = saver();
+    let mut s = lock.lock();
+    s.pending.push_back(SaveJob::Run(work));
+    start_saver(s);
+}
+
 /// Queue `data` to be written to `path`; `done` runs on the worker with the
 /// result. A snapshot for the same path still waiting is replaced (its
 /// `done` is dropped).
 pub fn save_in_background(path: std::path::PathBuf, data: ProjectData, done: SaveDone) {
-    let (lock, cv) = saver();
+    let (lock, _) = saver();
     let mut s = lock.lock();
-    if let Some(slot) = s.pending.iter_mut().find(|(p, _, _)| *p == path) {
-        *slot = (path, data, done);
-    } else {
-        s.pending.push_back((path, data, done));
+    // Not past other work on a project file, which has its place in the order.
+    let waiting = s
+        .pending
+        .iter()
+        .enumerate()
+        .rev()
+        .map_while(|(at, job)| match job {
+            SaveJob::Save(p, _, _) => Some((at, *p == path)),
+            SaveJob::Run(_) => None,
+        })
+        .find_map(|(at, same)| same.then_some(at));
+    let job = SaveJob::Save(path, data, done);
+    match waiting {
+        Some(at) => s.pending[at] = job,
+        None => s.pending.push_back(job),
     }
+    start_saver(s);
+}
+
+/// Start the worker for what was just queued, unless it is running.
+fn start_saver(mut s: webprobe_support::sync::MutexGuard<'static, Saver>) {
+    let (lock, cv) = saver();
     if s.busy {
         return;
     }
@@ -3807,8 +3850,7 @@ pub fn save_in_background(path: std::path::PathBuf, data: ProjectData, done: Sav
                     }
                 }
             };
-            let (path, data, done) = job;
-            run_save(&path, &data, done);
+            run_job(job);
         }
     };
     if let Err(_e) = webprobe_support::util::try_spawn_named("project-save", worker) {
@@ -3817,7 +3859,7 @@ pub fn save_in_background(path: std::path::PathBuf, data: ProjectData, done: Sav
         loop {
             let job = lock.lock().pending.pop_front();
             match job {
-                Some((path, data, done)) => run_save(&path, &data, done),
+                Some(job) => run_job(job),
                 None => break,
             }
         }

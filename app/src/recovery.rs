@@ -166,7 +166,12 @@ pub fn startup(app: &mut crate::App) -> bool {
             app.eng.marker = Some(marker_path(&project));
             project.is_file()
         }
-        Startup::OtherInstance(_) => project.is_file(),
+        Startup::OtherInstance(_) => {
+            // One of the two writes the history as it comes; this one saves
+            // once a minute, as before.
+            webprobe_core::project::recording::disable(&app.shared);
+            project.is_file()
+        }
         Startup::Recover(m) => {
             app.eng.marker = Some(marker_path(&project));
             app.eng.recovery = Some(Prompt {
@@ -186,14 +191,22 @@ pub fn shutdown(app: &mut crate::App) {
     }
 }
 
-/// The recovery prompt window. True when the user chose "Restore the
-/// autosaved project": the caller starts that restore
-/// (`project_start::recovery_prompt`).
-pub fn prompt_window(app: &mut crate::App, ctx: &egui::Context) -> bool {
-    let Some(p) = app.eng.recovery.clone() else {
-        return false;
-    };
-    let mut choice = 0;
+/// What the user chose in the recovery prompt.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// "Restore the autosaved project".
+    Restore,
+    /// "Temporary project": [`start_temporary`].
+    Temporary,
+    /// "Start clean", with the crashed project's path: [`move_aside`].
+    StartClean(String),
+}
+
+/// The recovery prompt window. The answer, in the frame it is given, for
+/// `project_start::recovery_prompt` to act on.
+pub fn prompt_window(app: &mut crate::App, ctx: &egui::Context) -> Option<Answer> {
+    let p = app.eng.recovery.clone()?;
+    let mut choice = None;
     // One of the three answers is needed: there is no close button and
     // Escape does nothing.
     crate::dialog::window("Restore project")
@@ -214,59 +227,56 @@ pub fn prompt_window(app: &mut crate::App, ctx: &egui::Context) -> bool {
             ));
             ui.add_space(8.0);
             if ui.button("Restore the autosaved project").clicked() {
-                choice = 1;
+                choice = Some(Answer::Restore);
             }
             if ui.button("Temporary project in memory (leave the autosave untouched)").clicked() {
-                choice = 2;
+                choice = Some(Answer::Temporary);
             }
             if ui.button("Start clean (move the old project aside as a backup)").clicked() {
-                choice = 3;
+                choice = Some(Answer::StartClean(p.project.clone()));
             }
         });
+    if choice.is_some() {
+        app.eng.recovery = None;
+        app.eng.suppress_autosave = false;
+    }
+    choice
+}
+
+/// The session goes on in a temporary project; the crashed one stays as it is.
+pub fn start_temporary(app: &mut crate::App) {
     let now = crate::util::now_secs();
-    match choice {
-        1 => {
-            app.eng.recovery = None;
-            app.eng.suppress_autosave = false;
-            return true;
-        }
-        2 => {
-            app.eng.recovery = None;
-            app.eng.suppress_autosave = false;
+    app.proj.path = temporary_project_path(&std::env::temp_dir(), std::process::id(), now)
+        .display()
+        .to_string();
+    app.proj.status = "temporary project".into();
+    crate::feedback::toast(
+        crate::feedback::Level::Info,
+        format!("Temporary project: {}", app.proj.path),
+    );
+}
+
+/// Start clean: the crashed project gets a name that says so, with the `-wal`
+/// that holds the last of its history if it is a database.
+pub fn move_aside(app: &mut crate::App, project: &str) {
+    let now = crate::util::now_secs();
+    let backup = backup_path(Path::new(project), now);
+    match webprobe_core::project::db::move_file(Path::new(project), &backup) {
+        Ok(()) => crate::feedback::toast(
+            crate::feedback::Level::Info,
+            format!("Old project moved to {}", backup.display()),
+        ),
+        Err(e) => {
+            // Keep the old file safe: fall back to a temporary project.
             app.proj.path = temporary_project_path(&std::env::temp_dir(), std::process::id(), now)
                 .display()
                 .to_string();
-            app.proj.status = "temporary project".into();
             crate::feedback::toast(
-                crate::feedback::Level::Info,
-                format!("Temporary project: {}", app.proj.path),
+                crate::feedback::Level::Error,
+                format!("Could not back up the project ({e}); using a temporary project"),
             );
         }
-        3 => {
-            app.eng.recovery = None;
-            app.eng.suppress_autosave = false;
-            let backup = backup_path(Path::new(&p.project), now);
-            match std::fs::rename(&p.project, &backup) {
-                Ok(()) => crate::feedback::toast(
-                    crate::feedback::Level::Info,
-                    format!("Old project moved to {}", backup.display()),
-                ),
-                Err(e) => {
-                    // Keep the old file safe: fall back to a temporary project.
-                    app.proj.path =
-                        temporary_project_path(&std::env::temp_dir(), std::process::id(), now)
-                            .display()
-                            .to_string();
-                    crate::feedback::toast(
-                        crate::feedback::Level::Error,
-                        format!("Could not back up the project ({e}); using a temporary project"),
-                    );
-                }
-            }
-        }
-        _ => {}
     }
-    false
 }
 
 #[cfg(test)]
