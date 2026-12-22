@@ -440,8 +440,7 @@ fn base_image() -> Vec<u8> {
     base_with(true, "")
 }
 
-/// [`base_image`], with or without its item, whose notes record has
-/// `comment` in the text new items would share.
+/// [`base_image`], with or without its item, whose note is `comment`.
 fn base_with(held: bool, comment: &str) -> Vec<u8> {
     let mut w = Image::new();
     let host = w.string("shop.test");
@@ -459,14 +458,12 @@ fn base_with(held: bool, comment: &str) -> Vec<u8> {
     let url = w.record(&[(0, ptr(service)), (1, ptr(path))]);
     let method = w.string("GET");
     let request = w.bytes(OLD_REQUEST);
-    let chunks = if comment.is_empty() {
-        w.paged(&[])
+    let chunk = if comment.is_empty() {
+        0
     } else {
-        let chunk = w.chunk(comment, 0);
-        w.paged(&[chunk])
+        w.chunk(comment, 0)
     };
-    let text = w.record(&[(1, ptr(chunks))]);
-    let notes = w.record(&[(1, ptr(text)), (2, ptr(0))]);
+    let notes = w.notes(chunk);
     let fields: Vec<(u8, Vec<u8>)> = write::ITEM_LAYOUT
         .iter()
         .map(|(id, width)| {
@@ -1252,8 +1249,6 @@ fn an_empty_history_takes_items() {
     assert_eq!(paths, ["/one", "/two"]);
 }
 
-/// New items share the empty text of the first item's notes, but only when
-/// it is empty.
 #[test]
 fn the_first_items_comment_is_not_given_to_new_items() {
     let dir = Scratch::new("shared-text", &base_with(true, "theirs"));
@@ -1396,6 +1391,7 @@ fn a_replaced_base_gets_every_item() {
         last_number: 9,
         newest_time: u64::MAX,
         imported: vec![(1, 9)],
+        ..Default::default()
     };
     let history = [row(2, "shop.test", "/x")];
     assert_eq!(pending(&history, Some(&origin), None).len(), 1);
@@ -1535,4 +1531,163 @@ fn the_writer_survives_mutated_bases() {
         assert_eq!(std::fs::read(&from).unwrap(), image);
         assert_eq!(dir.names(), ["base.burp"]);
     }
+}
+
+// Changes to what the base holds, and exports onto an export.
+
+/// A base on disk and the session its import makes: history and origin.
+fn imported(dir: &Scratch) -> (Vec<HistEntry>, ProjectBurpOrigin) {
+    let (data, _) = into_project(read(&dir.file("base.burp")).unwrap());
+    let history = data.history.iter().map(|h| h.to_entry()).collect();
+    (history, data.burp_origin.unwrap())
+}
+
+#[test]
+fn a_changed_note_and_highlight_are_written_to_their_item() {
+    let base = base_with(true, "theirs");
+    let dir = Scratch::new("annotate", &base);
+    let (mut history, origin) = imported(&dir);
+    assert_eq!((origin.number_of(1), origin.marks.len()), (Some(1), 1));
+    let long = "a comment of more than one hundred characters, ".repeat(5);
+    for (step, note, highlight) in [
+        (0, Some("mine".to_string()), Some(2)),
+        (1, Some(long), None),
+        (2, None, Some(8)),
+        (3, Some("theirs".to_string()), None),
+    ] {
+        history[0].note = note.clone();
+        history[0].highlight = highlight;
+        let out = dir.file(&format!("out{step}.burp"));
+        let report = export(&history, Some(&origin), None, &out).unwrap();
+        // The last step is what the base already has.
+        let expected = u64::from(step != 3);
+        assert_eq!((report.items, report.annotated), (0, expected), "{step}");
+        let burp = read(&out).unwrap();
+        assert!(burp.report.skipped.is_empty(), "{:?}", burp.report);
+        assert_eq!(burp.history.len(), 1);
+        assert_eq!(burp.history[0].comment, note);
+        assert_eq!(burp.history[0].highlight, highlight);
+        assert_eq!(burp.history[0].path, "/old");
+        assert_eq!(
+            burp.history[0].request.received.as_deref(),
+            Some(OLD_REQUEST)
+        );
+    }
+    assert_eq!(std::fs::read(dir.file("base.burp")).unwrap(), base);
+}
+
+/// A record from before notes had their field is written again elsewhere,
+/// and every pointer to it still finds it.
+#[test]
+fn a_record_without_the_field_moves() {
+    let mut image = base_image();
+    let proxy = word_in(&image, field_in(&image, word_in(&image, 64), 1));
+    let history = word_in(&image, field_in(&image, proxy, 0));
+    let pages = word_in(&image, field_in(&image, history, 2));
+    let page = word_in(&image, field_in(&image, pages, 1));
+    let item = word_in(&image, word_in(&image, page + 8) + 8);
+    // Field 27 gets an id nothing knows, as if the record had none.
+    let count = usize::from(image[item + 3]);
+    let entry = (0..count)
+        .map(|i| item + 4 + 3 * i)
+        .find(|at| image[*at] == 27)
+        .unwrap();
+    image[entry] = 99;
+    let dir = Scratch::new("moved", &image);
+    let mut target = write::tests_target(&dir.file("base.burp"));
+    let moved = target
+        .grow_record_for_tests(item as u64, &[(27, ptr(0))])
+        .unwrap();
+    let written = std::fs::read(dir.file("base.burp")).unwrap();
+    assert_eq!(written[item] & 1, 1);
+    assert_eq!(word_in(&written, item + 1) as u64, moved);
+    assert_eq!(field_in(&written, moved as usize, 27) - moved as usize, {
+        // After the table (32 fields) and the values that were there.
+        let widths: usize = write::ITEM_LAYOUT.iter().map(|(_, w)| w).sum();
+        4 + 3 * 32 + widths
+    });
+    // Moved again, the first place points at the last one: Burp follows one
+    // pointer only.
+    let again = target
+        .grow_record_for_tests(item as u64, &[(28, vec![0; 8])])
+        .unwrap();
+    let written = std::fs::read(dir.file("base.burp")).unwrap();
+    assert_eq!(word_in(&written, item + 1) as u64, again);
+    assert_eq!(written[moved as usize] & 1, 0);
+}
+
+#[test]
+fn an_export_onto_an_export_adds_only_what_is_new() {
+    let dir = Scratch::new("again", &base_image());
+    let (mut history, origin) = imported(&dir);
+    history.push(row(2, "shop.test", "/first"));
+    let first = dir.file("first.burp");
+    let report = export(&history, Some(&origin), None, &first).unwrap();
+    assert_eq!((report.items, report.annotated), (1, 0));
+    let origin = report.origin;
+    assert_eq!(origin.copies.len(), 1);
+    assert_eq!(origin.copies[0].imported, [(1, 2)]);
+    assert_eq!(origin.copies[0].numbers, [(1, 2, 1)]);
+
+    // Nothing is new for the written file, one row still is for the base.
+    assert_eq!(pending(&history, Some(&origin), Some(&first)).len(), 0);
+    assert_eq!(pending(&history, Some(&origin), None).len(), 1);
+    history.push(row(3, "shop.test", "/second"));
+    history[1].note = Some("later".into());
+    let second = dir.file("second.burp");
+    let report = export(&history, Some(&origin), Some(&first), &second).unwrap();
+    assert_eq!((report.items, report.annotated), (1, 1));
+    assert_eq!(report.origin.copies.len(), 2);
+    let burp = read(&second).unwrap();
+    let rows: Vec<(u32, &str, Option<&str>)> = burp
+        .history
+        .iter()
+        .map(|h| (h.number, h.path.as_str(), h.comment.as_deref()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (1, "/old", None),
+            (2, "/first", Some("later")),
+            (3, "/second", None)
+        ]
+    );
+    // A project that was not imported remembers its exports too, and still
+    // has no base of its own.
+    let report = export(
+        &history[1..],
+        None,
+        Some(&dir.file("base.burp")),
+        &dir.file("third.burp"),
+    )
+    .unwrap();
+    let origin = report.origin;
+    let onto =
+        |base: Option<&Path>| export(&history[1..], Some(&origin), base, &dir.file("fourth.burp"));
+    assert!(matches!(onto(None), Err(BurpExportError::NoBase)));
+    assert_eq!(onto(Some(&dir.file("third.burp"))).unwrap().items, 0);
+}
+
+/// Burp puts the chunks of a deleted comment into the pool every comment
+/// names: they are no part of the comments that are left.
+#[test]
+fn the_chunk_pool_is_not_a_comment() {
+    let mut w = Image::new();
+    let request = w.bytes(OLD_REQUEST);
+    let [spare, own] = ["spare", "own"].map(|text| w.chunk(text, 0));
+    let chunks = w.paged(&[spare]);
+    let pool = w.record(&[(1, ptr(chunks))]);
+    let items: Vec<u64> = [own, 0]
+        .iter()
+        .map(|chunk| {
+            let notes = w.record(&[(1, ptr(pool)), (2, ptr(*chunk))]);
+            w.record(&[(15, ptr(request)), (27, ptr(notes))])
+        })
+        .collect();
+    let history = w.paged(&items);
+    let proxy = w.record(&[(0, ptr(history))]);
+    let burp = parse(&w.finish(&[(1, ptr(proxy))])).unwrap();
+    assert_eq!(burp.history[0].comment.as_deref(), Some("own"));
+    assert_eq!(burp.history[1].comment, None);
+    assert!(burp.report.skipped.is_empty(), "{:?}", burp.report);
 }
