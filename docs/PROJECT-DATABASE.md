@@ -18,7 +18,7 @@ unless "Store a project named here as a single .burp file" is ticked.
 
 | | JSON (`.burp`, any other name) | Database (`.wpdb`) |
 |---|---|---|
-| A save | rewrites the whole file | writes only history items that are new or changed since this process last saved the file |
+| A save | rewrites the whole file | writes only what is new or changed: history items, and the elements of the other long lists (below) |
 | Size limit | 1 GB | none |
 | First save, load | faster | slower |
 | File size | smaller | about a quarter larger |
@@ -42,13 +42,25 @@ form is as good or better.
 ## What is in the file
 
 - `meta`: `format`, `document` (the same JSON document as the file form,
-  without its history) and `generation`.
+  without its history and without the lists below) and `generation`.
 - `history`: one row per proxy history item, as the JSON the file form
   writes for it.
 - `history_order`: the order of the items.
+- `section_rows` and `section_order` (format 2, ADR 0005 step 2.1): the
+  other lists that grow with a session, one row per element: issues, the
+  Audit log, WebSocket messages, Logger rows, Organizer items, crawl items,
+  site map items and links, Intruder attacks and Repeater tabs. A row is
+  kept under the hash of its saved form, so a save adds the rows the file
+  does not hold yet, drops the ones nothing names any more, and appends to
+  the order (or rewrites it when elements moved).
 
-Only proxy history is stored row by row. Issues, WebSocket history, the
-Logger and settings are in `document` and are rewritten on every save.
+Settings and small tool state are in `document` and are rewritten on every
+save.
+
+A file written by an earlier build (format 1: only history in rows) still
+opens, and becomes format 2 the next time it is saved. A build from before
+format 2 refuses a format 2 file with "not a database project" instead of
+opening it with those lists empty.
 
 The rollback journal is used, not WAL, so a closed project is a single
 file that can be copied. A save is one transaction: a failed save leaves
