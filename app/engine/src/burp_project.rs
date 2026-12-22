@@ -1891,6 +1891,10 @@ pub fn into_project(burp: BurpProject) -> (ProjectData, ImportSummary) {
     let count = rows.0.len() as u64;
     held.newest_time = rows.0.iter().map(|h| h.timestamp).max().unwrap_or(0);
     held.imported = (count > 0).then_some((1, count)).into_iter().collect();
+    held.tools = Some(BurpTools {
+        repeater: data.repeaters.iter().map(write::tab_key).collect(),
+        ..Default::default()
+    });
     data.burp_origin = Some(held);
     data.history = rows.0.into();
     (data, summary)
@@ -2075,6 +2079,9 @@ pub fn merge(
                 added.imported.extend(held.imported.iter().copied());
                 added.numbers.extend(held.numbers.iter().copied());
                 added.marks.extend(held.marks.iter().copied());
+                if let (Some(tools), Some(more)) = (&mut added.tools, &held.tools) {
+                    tools.repeater.extend(&more.repeater);
+                }
                 added.copies = std::mem::take(&mut held.copies);
                 added.newest_time = added.newest_time.max(held.newest_time);
                 current.burp_origin = Some(added);
@@ -2150,7 +2157,7 @@ pub fn merge(
 mod write;
 pub use write::{
     BurpExportError, Content, ExportReport, WRITABLE_SCHEMAS, export, export_content, is_imported,
-    pending,
+    pending, pending_tools,
 };
 
 pub use crate::burp_origin::{BurpMark, BurpTools, ProjectBurpOrigin, origin, set_origin};
@@ -2164,10 +2171,70 @@ pub fn replace_session(shared: &Shared, data: &ProjectData) {
     crate::project::apply_engine_content(shared, data);
 }
 
-/// The history items an export would append to `base` now.
+/// The items an export would add to `base` now.
 pub fn pending_count(shared: &Shared, base: Option<&Path>) -> usize {
-    let history = shared.history.snapshot();
-    pending(&history, origin(shared).as_ref(), base).len()
+    let held = Held::of(shared);
+    let origin = origin(shared);
+    let content = held.content();
+    pending(content.history, origin.as_ref(), base).len()
+        + pending_tools(&content, origin.as_ref(), base)
+}
+
+/// What an export takes from the session.
+struct Held {
+    history: Vec<HistEntry>,
+    repeaters: Vec<ProjectRepeater>,
+}
+
+impl Held {
+    fn of(shared: &Shared) -> Self {
+        Held {
+            history: shared.history.snapshot(),
+            repeaters: shared.repeaters.lock().iter().map(saved_tab).collect(),
+        }
+    }
+
+    fn content(&self) -> Content<'_> {
+        Content {
+            history: &self.history,
+            repeaters: &self.repeaters,
+        }
+    }
+}
+
+/// A tab of the session as the project file keeps it; of its history only the
+/// requests, which tell whether the shown one was sent.
+fn saved_tab(tab: &crate::net::RepTab) -> ProjectRepeater {
+    let (response, response_b64) = ProjectRepeater::encode_response(tab.response.as_deref());
+    ProjectRepeater {
+        name: tab.name.clone(),
+        host: tab.host.clone(),
+        port: tab.port,
+        https: tab.https,
+        request: tab.request.clone(),
+        response,
+        result_line: tab.result_line.clone(),
+        response_b64,
+        request_body_b64: ProjectRepeater::encode_request_body(&tab.request),
+        history: tab
+            .history
+            .iter()
+            .map(|sent| ProjectRepeaterHistory {
+                request: sent.request.clone(),
+                response: None,
+                response_b64: None,
+                status: sent.status.clone(),
+                request_body_b64: None,
+            })
+            .collect(),
+        sni: None,
+        ws: tab.ws.map(|_| crate::project::ProjectWsTab {
+            host: tab.host.clone(),
+            port: tab.port,
+            tls: tab.https,
+            handshake: tab.request.clone(),
+        }),
+    }
 }
 
 /// Export what the session holds, and remember what the new file has: see
@@ -2177,11 +2244,25 @@ pub fn export_session(
     base: Option<&Path>,
     out: &Path,
 ) -> Result<ExportReport, BurpExportError> {
-    let origin = origin(shared);
-    let content = Content {
-        history: &shared.history.snapshot(),
-    };
-    let report = export_content(&content, origin.as_ref(), base, out)?;
+    export_opened(shared, None, base, out)
+}
+
+/// [`export_session`] for a headless run over an opened project: the engine
+/// holds the traffic, and `opened` the tools of the desktop.
+pub fn export_opened(
+    shared: &Shared,
+    opened: Option<&ProjectData>,
+    base: Option<&Path>,
+    out: &Path,
+) -> Result<ExportReport, BurpExportError> {
+    let mut held = Held::of(shared);
+    let mut origin = origin(shared);
+    if let Some(opened) = opened {
+        held.repeaters
+            .splice(0..0, opened.repeaters.iter().cloned());
+        origin = origin.or_else(|| opened.burp_origin.clone());
+    }
+    let report = export_content(&held.content(), origin.as_ref(), base, out)?;
     set_origin(shared, Some(report.origin.clone()));
     Ok(report)
 }

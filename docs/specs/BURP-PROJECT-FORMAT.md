@@ -395,6 +395,34 @@ the listener port. Field 7 is 0x0100 HTML, 0x0103 script, 0x0102 CSS, 0x0203
 PNG, 0x0104 JSON (seen values; the rest are unknown). The URL record (variant
 0) points at a service record, which existing items share.
 
+**A Repeater tab.** A record of variant 0 and version 2 with the fields in the
+order 127, 0, 1, 32, 2 to 11, 33, appended to the plain list at Repeater field 1.
+The order of that list is the order of the tabs; nothing else counts them.
+
+| id | kind | value of a new tab |
+|---|---|---|
+| 127 | int | class constant 367242080 |
+| 0 | editable string | name |
+| 1 | int | index of the history entry shown, -1 for none |
+| 32 | record | tab group, null |
+| 2 | plain list | history (room for 10) |
+| 3 | record | service |
+| 4, 5, 6 | byte array, list, byte | request, HTTP/2 headers (null), protocol 1 |
+| 7 | record | settings: 0, 1, 4, 6 and 7 true, 3, 5, 8 and 9 false, 2 int 0, 10 null, 11 int 600000 (timeout, ms); what Burp gives a tab made from its defaults |
+| 8 | bool | false |
+| 9 | notes | no comment |
+| 10 | record | `{0: empty plain list}` |
+| 11 | record | `{0: int -1}` |
+| 33 | record | `{0: long, 1: long}`, a random UUID |
+
+(All C but the group.) With field 1 at -1 or an empty history Burp shows field 4;
+otherwise it shows the history entry in its place (I). So a last response is
+written, as one history entry with field 1 at 0, only when it answers the
+request in the tab. A history entry (all I, no project with one was seen) is
+variant 1: 0 service, 1 URL, 2 request, 3 response, 4 long time sent, 5 long 0,
+6 int response length, 7 short status, 8 and 9 int 0, 10 null, 11 byte protocol,
+12 to 14 null strings, 15 long 0.
+
 **Services.** Root field 5 is a plain list of every service record. Use the one
 with the same host, port and TLS flag; otherwise write `{0: host, 1: port, 2:
 TLS, 3: 0, 4: 0, 5: null, 6: 0}` (the form of a service Burp has not resolved;
@@ -460,11 +488,16 @@ came from it, with Burp's number, note and highlight of each. A row whose note
 or highlight differs from that was changed in WebProbe, and only such rows are
 written back; one changed in Burp too since the import gets WebProbe's. Every
 export adds a record of the same form for the file it wrote (the last eight are
-kept), so an export onto an earlier output adds only what is new to it.
+kept), so an export onto an earlier output adds only what is new to it. Of the
+other tools the records keep a digest of each item: for a Repeater tab its
+target and request, without carriage returns.
 
 ### Not written (open)
 
-* Repeater tabs, issues, site-map nodes, Organizer items, WebSocket history.
+* Issues, site-map nodes, Organizer items, WebSocket history.
+* Changes to a Repeater tab the file holds: a tab whose request was edited is
+  written as a new one, and a new name alone is not written. Earlier sends of a
+  tab, tab groups and WebSocket tabs are left out.
 * Other changes to imported items than their note and highlight.
 * A project written from nothing: a base file is required.
 * Rows of the Scanner and crawler are written as Proxy history, and counted.

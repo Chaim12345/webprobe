@@ -89,6 +89,18 @@ impl Image {
         self.record(&[(0, ptr(set))])
     }
 
+    /// An empty hash set of the site map, with four buckets.
+    fn index(&mut self) -> u64 {
+        let buckets = self.paged(&[0; 4]);
+        self.record(&[
+            (0, 0.75f32.to_be_bytes().to_vec()),
+            (2, int(0)),
+            (1, int(3)),
+            (3, ptr(buckets)),
+            (4, vec![0, 3]),
+        ])
+    }
+
     fn service(&mut self, host: &str) -> u64 {
         let host = self.string(host);
         self.record(&[(0, ptr(host)), (1, int(8443)), (2, vec![1])])
@@ -443,6 +455,58 @@ fn base_image() -> Vec<u8> {
 /// [`base_image`], with or without its item, whose note is `comment`.
 fn base_with(held: bool, comment: &str) -> Vec<u8> {
     let mut w = Image::new();
+    let fields = base_fields(&mut w, held, comment);
+    sealed(w, &fields)
+}
+
+/// An image whose next free address is its end.
+fn sealed(w: Image, root: &[(u8, Vec<u8>)]) -> Vec<u8> {
+    let mut image = w.finish(root);
+    let end = image.len() as u64;
+    image[56..64].copy_from_slice(&end.to_be_bytes());
+    image
+}
+
+/// [`base_image`] with a comment pool and every tool the writer adds to, all
+/// but the history empty. The indexes of the site map have four buckets.
+fn full_image() -> Vec<u8> {
+    let mut w = Image::new();
+    let chunks = w.paged(&[]);
+    let pool = w.record(&[(1, ptr(chunks))]);
+    let holder = w.record(&[(0, ptr(pool))]);
+    w.0[40..48].copy_from_slice(&holder.to_be_bytes());
+    let mut root = base_fields(&mut w, true, "");
+
+    let tabs = w.list(&[]);
+    let repeater = w.record(&[(0, int(0)), (1, ptr(tabs)), (2, int(1))]);
+    let maps: Vec<u64> = (0..3)
+        .map(|_| {
+            let set = w.index();
+            w.record(&[(0, ptr(set))])
+        })
+        .collect();
+    let all = w.index();
+    let site = w.record(&[
+        (0, ptr(maps[0])),
+        (1, ptr(maps[1])),
+        (2, ptr(maps[2])),
+        (3, ptr(all)),
+    ]);
+    let activity = w.paged(&[]);
+    let tasks = w.record(&[(3, ptr(activity))]);
+    let items = w.paged(&[]);
+    let organizer = w.record(&[(2, ptr(items)), (3, int(0))]);
+    root.extend([
+        (2, ptr(repeater)),
+        (3, ptr(site)),
+        (7, ptr(tasks)),
+        (13, ptr(organizer)),
+    ]);
+    sealed(w, &root)
+}
+
+/// The history and services of a base, as fields of the project record.
+fn base_fields(w: &mut Image, held: bool, comment: &str) -> Vec<(u8, Vec<u8>)> {
     let host = w.string("shop.test");
     let service = w.record(&[
         (0, ptr(host)),
@@ -490,10 +554,7 @@ fn base_with(held: bool, comment: &str) -> Vec<u8> {
     });
     let last = int(i32::from(held));
     let proxy = w.record(&[(0, ptr(history)), (1, ptr(view)), (4, last)]);
-    let mut image = w.finish(&[(1, ptr(proxy)), (5, ptr(services))]);
-    let end = image.len() as u64;
-    image[56..64].copy_from_slice(&end.to_be_bytes());
-    image
+    vec![(1, ptr(proxy)), (5, ptr(services))]
 }
 
 /// A directory of its own, removed with its files.
@@ -1690,4 +1751,124 @@ fn the_chunk_pool_is_not_a_comment() {
     assert_eq!(burp.history[0].comment.as_deref(), Some("own"));
     assert_eq!(burp.history[1].comment, None);
     assert!(burp.report.skipped.is_empty(), "{:?}", burp.report);
+}
+
+fn tab(name: &str, request: &str, response: Option<&str>) -> ProjectRepeater {
+    ProjectRepeater {
+        name: name.into(),
+        host: "shop.test".into(),
+        port: 8443,
+        https: true,
+        request: request.into(),
+        response: response.map(Into::into),
+        result_line: String::new(),
+        response_b64: None,
+        request_body_b64: None,
+        history: Vec::new(),
+        sni: None,
+        ws: None,
+    }
+}
+
+#[test]
+fn repeater_tabs_read_back_and_are_written_once() {
+    let dir = Scratch::new("repeater", &full_image());
+    let (history, origin) = imported(&dir);
+    assert_eq!(origin.tools, Some(BurpTools::default()));
+    let plain = "GET /a?b=1 HTTP/1.1\r\nHost: shop.test\r\n\r\n";
+    let post = "POST /b HTTP/1.1\r\nHost: shop.test\r\n\r\nx=1";
+    let answer = "HTTP/1.1 201 Created\r\n\r\ndone";
+    let mut edited = tab("edited", plain, Some(answer));
+    edited.history = vec![ProjectRepeaterHistory {
+        request: post.into(),
+        response: Some(answer.into()),
+        response_b64: None,
+        status: "201".into(),
+        request_body_b64: None,
+    }];
+    let mut binary = tab("binary", "POST /c HTTP/1.1\r\n\r\n\u{fffd}", None);
+    binary.request_body_b64 = Some(webprobe_support::util::b64_encode(&[0xff]));
+    let mut socket = tab("socket", plain, None);
+    socket.ws = Some(crate::project::ProjectWsTab {
+        host: "shop.test".into(),
+        port: 8443,
+        tls: true,
+        handshake: plain.into(),
+    });
+    let mut tabs = vec![tab("sent", post, Some(answer)), edited, binary, socket];
+    let run = |tabs: &[ProjectRepeater], origin: &ProjectBurpOrigin, base: &str, out: &str| {
+        let content = Content {
+            history: &history,
+            repeaters: tabs,
+            ..Default::default()
+        };
+        let (base, out) = (dir.file(base), dir.file(out));
+        let left = pending_tools(&content, Some(origin), Some(&base));
+        let report = export_content(&content, Some(origin), Some(&base), &out).unwrap();
+        (left, report, read(&out).unwrap())
+    };
+
+    let (left, report, burp) = run(&tabs, &origin, "base.burp", "one.burp");
+    assert_eq!((left, report.repeater_tabs, report.items), (4, 3, 0));
+    let whats: Vec<&str> = report.left_out.iter().map(|(w, _)| &w[..]).collect();
+    assert!(whats.iter().any(|w| w.contains("WebSocket")), "{whats:?}");
+    assert!(
+        whats.iter().any(|w| w.contains("edited after")),
+        "{whats:?}"
+    );
+    assert!(burp.report.skipped.is_empty(), "{:?}", burp.report);
+    let read_back: Vec<(&str, &[u8], usize)> = burp
+        .repeater
+        .iter()
+        .map(|t| (t.name.as_str(), &t.request[..], t.history.len()))
+        .collect();
+    assert_eq!(
+        read_back,
+        [
+            ("sent", post.as_bytes(), 1),
+            ("edited", plain.as_bytes(), 0),
+            ("binary", &b"POST /c HTTP/1.1\r\n\r\n\xff"[..], 0),
+        ]
+    );
+    let sent = &burp.repeater[0].history[0];
+    assert_eq!(&sent.request[..], post.as_bytes());
+    assert_eq!(sent.response.as_deref(), Some(answer.as_bytes()));
+    assert_eq!(burp.repeater[0].service.port, 8443);
+
+    // The written file has them; two equal tabs are two tabs.
+    tabs.truncate(3);
+    tabs.push(tab("again", post, None));
+    let (left, report, burp) = run(&tabs, &report.origin, "one.burp", "two.burp");
+    assert_eq!((left, report.repeater_tabs), (1, 1));
+    assert_eq!(burp.repeater.len(), 4);
+    // Imported from there, none is new.
+    let (data, _) = into_project(burp);
+    let origin = data.burp_origin.unwrap();
+    let (left, report, _) = run(&data.repeaters, &origin, "two.burp", "three.burp");
+    assert_eq!((left, report.repeater_tabs), (0, 0));
+}
+
+/// The origin of a project saved before the other tools were recorded.
+#[test]
+fn an_older_origin_does_not_repeat_the_files_tabs() {
+    let dir = Scratch::new("older", &full_image());
+    let (history, mut origin) = imported(&dir);
+    origin.tools = None;
+    origin.numbers.clear();
+    let tabs = [tab("maybe theirs", "GET / HTTP/1.1\r\n\r\n", None)];
+    let content = Content {
+        history: &history,
+        repeaters: &tabs,
+        ..Default::default()
+    };
+    assert_eq!(pending_tools(&content, Some(&origin), None), 0);
+    let report = export_content(&content, Some(&origin), None, &dir.file("out.burp")).unwrap();
+    assert_eq!((report.items, report.repeater_tabs), (0, 0));
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|n| n.contains("import the file again"))
+    );
+    assert_eq!(report.origin.copies[0].tools, None);
 }

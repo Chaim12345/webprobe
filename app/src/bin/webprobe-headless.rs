@@ -1081,16 +1081,19 @@ fn take_burp_export(args: &mut Vec<String>) -> (Option<String>, Option<String>) 
     (out, base)
 }
 
+/// Write the run's results to the Burp project `out`. `saved` is the project
+/// file, which was written first and now also remembers what `out` holds, so
+/// that a later export onto it does not repeat this one.
 fn export_burp(
     shared: &net::Shared,
-    opened_origin: Option<project::ProjectBurpOrigin>,
+    opened: Option<project::ProjectData>,
     base: Option<&str>,
     out: &str,
+    saved: Option<&str>,
 ) {
-    let origin = opened_origin.or_else(|| webprobe_core::burp_project::origin(shared));
-    match webprobe_core::burp_project::export(
-        &shared.history.snapshot(),
-        origin.as_ref(),
+    match webprobe_core::burp_project::export_opened(
+        shared,
+        opened.as_ref(),
         base.map(std::path::Path::new),
         std::path::Path::new(out),
     ) {
@@ -1103,6 +1106,12 @@ fn export_burp(
             eprintln!("could not export {out}: {e}");
             std::process::exit(1);
         }
+    }
+    if let Some(path) = saved
+        && let Err(e) = save_project(shared, path, opened)
+    {
+        eprintln!("could not record the export in {path}: {e}");
+        std::process::exit(1);
     }
 }
 
@@ -1911,9 +1920,9 @@ fn proxy(mut args: Vec<String>) {
     for i in &issues {
         eprintln!("issue: {}", issue_json(i));
     }
-    let opened_origin = opened.as_ref().and_then(|o| o.burp_origin.clone());
-    if let Some(path) = project_file {
-        match save_project(&shared, &path, opened) {
+    let kept = burp_out.as_ref().and_then(|_| opened.clone());
+    if let Some(path) = &project_file {
+        match save_project(&shared, path, opened) {
             Ok(()) => eprintln!(
                 "{}",
                 webprobe_core::util::plurals(format!(
@@ -1929,7 +1938,8 @@ fn proxy(mut args: Vec<String>) {
         }
     }
     if let Some(out) = &burp_out {
-        export_burp(&shared, opened_origin, burp_base.as_deref(), out);
+        let base = burp_base.as_deref();
+        export_burp(&shared, kept, base, out, project_file.as_deref());
     }
 }
 
@@ -2697,7 +2707,7 @@ fn scan_urls(mut args: Vec<String>) {
     // of its items are in this run's history.
     let burp_base = burp_base
         .or_else(|| (burp_project_files.len() == 1).then(|| burp_project_files[0].clone()));
-    let opened_origin = opened.as_ref().and_then(|o| o.burp_origin.clone());
+    let kept = burp_out.as_ref().and_then(|_| opened.clone());
     if let Some(path) = &project_file {
         match save_project(&shared, path, opened) {
             Ok(()) => eprintln!("saved the scan to {path}"),
@@ -2708,7 +2718,8 @@ fn scan_urls(mut args: Vec<String>) {
         }
     }
     if let Some(out) = &burp_out {
-        export_burp(&shared, opened_origin, burp_base.as_deref(), out);
+        let base = burp_base.as_deref();
+        export_burp(&shared, kept, base, out, project_file.as_deref());
     }
     if let Some(path) = report_file {
         let format = report::ReportFormat::for_path(&path);
