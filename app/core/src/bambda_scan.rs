@@ -102,9 +102,15 @@ pub fn run_enabled(shared: &crate::net::Shared, entries: &[HistEntry]) -> usize 
     if checks.is_empty() || entries.is_empty() {
         return 0;
     }
-    let (java, api) = match (crate::paths::java(), crate::maven::montoya_jar_fetching()) {
-        (Ok(java), Ok(api)) => (java, api),
-        (Err(e), _) | (_, Err(e)) => {
+    let tools = crate::jdk::java_fetching()
+        .map_err(|e| e.to_string())
+        .and_then(|java| {
+            let api = crate::maven::montoya_jar_fetching().map_err(|e| e.to_string())?;
+            Ok((java, api))
+        });
+    let (java, api) = match tools {
+        Ok(tools) => tools,
+        Err(e) => {
             shared.log(&format!(
                 "Enabled Bambda scan checks were skipped: they need a JDK 17+ and the Montoya API jar ({e})"
             ));

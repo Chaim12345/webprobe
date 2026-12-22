@@ -20,6 +20,7 @@ use std::sync::atomic::Ordering;
 
 pub(crate) mod history;
 pub(crate) mod menus;
+pub(crate) mod settings_menu;
 pub(crate) use history::*;
 
 mod proxy;
@@ -180,6 +181,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     settings_window(app, ctx);
     crate::ui::menus::project_window(app, ctx);
     crate::ui::menus::burp_items_window(app, ctx);
+    settings_menu::windows(app, ctx);
+    crate::repeater_ops::paste_file_window(app, ctx);
     crate::help_guides::window(ctx);
     crate::intruder_ui::attack_config::window(app, ctx);
     crate::project_start::window(app, ctx);
@@ -222,6 +225,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         app.shell.settings_help = SettingsPane::ConfigurationLibrary;
                         ui.close();
                     }
+                    ui.menu_button("User settings", settings_menu::user_settings_menu);
                     ui.separator();
                     off(ui, "WebProbe Infiltrator");
                     off(ui, "WebProbe Clickbandit");
@@ -230,6 +234,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         ui.close();
                     }
                     ui.separator();
+                    if ui.button("Restart").clicked() {
+                        settings_menu::choose(ui.ctx(), settings_menu::Command::Restart);
+                        ui.close();
+                    }
                     if ui.button("Exit").clicked() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
@@ -270,6 +278,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         });
                     });
                     ui.separator();
+                    ui.menu_button("Project settings", settings_menu::project_settings_menu);
                     off(ui, "Rename");
                     if ui.button("Save copy").clicked() {
                         crate::ui::menus::save_project_copy(app);

@@ -4,8 +4,9 @@
 //! read timeout, so a stopped scan, or a project switch that waits for it,
 //! could outlive the stop by that long. Each scanner send registers its
 //! socket here while it is in flight; [`abort_scanner_sends`] shuts those
-//! sockets down, and a read blocked on one returns at once. Sends of other
-//! tools are not registered.
+//! sockets down and, on Windows, cancels the calls already blocked on them,
+//! so a blocked read returns at once. Sends of other tools are not
+//! registered.
 
 use std::collections::BTreeMap;
 use std::net::{Shutdown, TcpStream};
@@ -60,8 +61,34 @@ pub fn abort_scanner_sends(shared: &Shared) -> usize {
     let guard = slot.lock();
     for socket in guard.1.values() {
         let _ = socket.shutdown(Shutdown::Both);
+        // After the shutdown: a read that starts later is refused by it.
+        #[cfg(windows)]
+        cancel_blocked_io(socket);
     }
     guard.1.len()
+}
+
+/// End the calls blocked on `socket` in any thread. On Windows a shutdown
+/// refuses later reads but leaves one that is already waiting to its read
+/// timeout.
+#[cfg(windows)]
+fn cancel_blocked_io(socket: &TcpStream) {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawSocket;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CancelIoEx(file: *mut c_void, overlapped: *mut c_void) -> i32;
+    }
+    // SAFETY: the borrow keeps the socket's handle open for the call, and a
+    // null `overlapped` asks for all of its pending calls. A failure means
+    // nothing was pending.
+    unsafe {
+        CancelIoEx(
+            socket.as_raw_socket() as usize as *mut c_void,
+            std::ptr::null_mut(),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -77,7 +104,11 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            if let Ok((socket, _)) = listener.accept() {
+            if let Ok((mut socket, _)) = listener.accept() {
+                // The request has arrived, so the send is on its way into
+                // the blocking read this test is about.
+                let mut request = [0u8; 1024];
+                let _ = std::io::Read::read(&mut socket, &mut request);
                 let _ = tx.send(socket);
             }
         });

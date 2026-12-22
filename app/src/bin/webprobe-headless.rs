@@ -1077,12 +1077,15 @@ impl BambdaPrint {
                 return None;
             }
         };
-        let (java, api) = match (
-            webprobe_core::paths::java(),
-            webprobe_core::paths::montoya_jar(),
-        ) {
-            (Ok(java), Ok(api)) => (java, api),
-            (Err(e), _) | (_, Err(e)) => {
+        let tools = webprobe_core::jdk::java_fetching()
+            .map_err(|e| e.to_string())
+            .and_then(|java| {
+                let api = webprobe_core::paths::montoya_jar().map_err(|e| e.to_string())?;
+                Ok((java, api))
+            });
+        let (java, api) = match tools {
+            Ok(tools) => tools,
+            Err(e) => {
                 eprintln!("bambda: {path} needs a JDK 17+ and the Montoya API jar: {e}");
                 return None;
             }
@@ -1379,6 +1382,8 @@ fn proxy(mut args: Vec<String>) {
     load_extensions_or_exit(&shared, &extensions, opened.as_ref());
     shared.listen.proxy_port.store(port, Ordering::SeqCst);
     net::start_proxy(shared.clone());
+    // UG-2: a project's live active audits run in this long-lived mode.
+    webprobe_core::live_active::ensure_feeder(&shared);
     let started = Instant::now();
     while !shared.listen.running.load(Ordering::SeqCst) {
         if started.elapsed() > Duration::from_secs(5) {
@@ -1454,6 +1459,9 @@ fn proxy(mut args: Vec<String>) {
     // before the issues are listed and saved.
     if !net::live_audit(&shared).wait_idle(Duration::from_secs(10)) {
         eprintln!("some passive audits were still running after 10 s; their issues are not listed");
+    }
+    if !webprobe_core::live_active::wait_idle(&shared, Duration::from_secs(60)) {
+        eprintln!("some items of live active audits were not audited before the run ended");
     }
     let issues = shared.issues.lock().clone();
     for i in &issues {

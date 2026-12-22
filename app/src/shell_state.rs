@@ -30,6 +30,9 @@ pub struct ShellState {
     /// The session macro editor's name and request text (Settings >
     /// Sessions).
     pub macro_ed: sessions_ui::MacroEditor,
+    /// Menu > Restart was confirmed: the arguments `on_exit` starts the
+    /// next instance with.
+    pub restart: Option<Vec<std::ffi::OsString>>,
 }
 
 impl Default for ShellState {
@@ -52,6 +55,7 @@ impl Default for ShellState {
             event_log: crate::event_log_view::EventLogView::default(),
             port_txt: String::new(),
             macro_ed: Default::default(),
+            restart: None,
         }
     }
 }

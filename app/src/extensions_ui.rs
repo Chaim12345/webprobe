@@ -127,12 +127,12 @@ pub fn extensions(app: &mut App, ui: &mut Ui) {
                 Err(missing) => missing.to_string(),
             };
             ui.label(
-                RichText::new(format!("Java runtime for extensions: {jar}"))
+                RichText::new(format!("Montoya API for extensions: {jar}"))
                     .size(12.5)
                     .color(theme::ink_dim()),
             );
             ui.add_space(8.0);
-            extension_settings(ui);
+            extension_settings(app, ui);
         }
     }
 }
@@ -140,7 +140,7 @@ pub fn extensions(app: &mut App, ui: &mut Ui) {
 /// #1009: Burp's Java extension settings, saved per user. Changes apply to
 /// the next start (startup reload) and the next extension load (library
 /// folder).
-fn extension_settings(ui: &mut Ui) {
+fn extension_settings(app: &mut App, ui: &mut Ui) {
     let id = egui::Id::unique("ext_settings");
     let before: webprobe_core::ext_store::ExtSettings = ui
         .data_mut(|d| d.get_temp(id))
@@ -157,6 +157,7 @@ fn extension_settings(ui: &mut Ui) {
     );
     ui.add_space(6.0);
     ui.label(RichText::new("Java environment").strong().size(13.0));
+    java_runtime_row(app, ui);
     ui.horizontal(|ui| {
         ui.label(RichText::new("Folder for loading library JAR files (optional)").size(12.5));
         ui.add(egui::TextEdit::singleline(&mut s.java_library_dir).desired_width(320.0));
@@ -199,6 +200,87 @@ fn extension_settings(ui: &mut Ui) {
         );
     }
     ui.data_mut(|d| d.insert_temp(id, s));
+}
+
+/// Which Java extensions, Bambdas and script rules run on, and, when there
+/// is none, the button that downloads one. Nothing is downloaded without it.
+fn java_runtime_row(app: &mut App, ui: &mut Ui) {
+    use std::sync::atomic::Ordering;
+    let found = webprobe_core::jdk::in_use_recent();
+    let downloading = app.ext.java_downloading.load(Ordering::SeqCst);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Java runtime").size(12.5));
+        if let Some((java, source)) = found {
+            ui.label(
+                RichText::new(format!("{} ({})", java.display(), source.label()))
+                    .size(12.5)
+                    .color(theme::ink_dim()),
+            );
+        } else if downloading {
+            ui.spinner();
+            ui.label(
+                RichText::new("Downloading and unpacking Java (Temurin 21)...")
+                    .size(12.5)
+                    .color(theme::ink_dim()),
+            );
+        } else {
+            ui.label(
+                RichText::new("not found")
+                    .size(12.5)
+                    .color(theme::ink_dim()),
+            );
+            if webprobe_core::jdk::pin().is_some()
+                && ui
+                    .button("Download Java (Temurin 21, about 200 MB)")
+                    .on_hover_text(
+                        "From Adoptium's releases on GitHub, checked against a pinned SHA-256, into WebProbe's data directory",
+                    )
+                    .clicked()
+            {
+                download_java(app);
+            }
+        }
+    });
+}
+
+/// Download the pinned JDK on a worker thread; the event log and a toast
+/// report the outcome.
+fn download_java(app: &mut App) {
+    use std::sync::atomic::Ordering;
+    let Some(pin) = webprobe_core::jdk::pin() else {
+        return;
+    };
+    app.ext.java_downloading.store(true, Ordering::SeqCst);
+    let flag = std::sync::Arc::clone(&app.ext.java_downloading);
+    let shared = std::sync::Arc::clone(&app.shared);
+    webprobe_core::util::spawn_contained("jdk_download", move || {
+        shared.log(&format!(
+            "Extensions: downloading Java (Eclipse Temurin {}) from {}",
+            pin.version, pin.url
+        ));
+        match webprobe_core::jdk::ensure() {
+            Ok(java) => {
+                shared.log(&format!(
+                    "Extensions: Java downloaded to {} (SHA-256 {})",
+                    java.display(),
+                    pin.sha256
+                ));
+                crate::feedback::toast(
+                    crate::feedback::Level::Success,
+                    "Java downloaded. Reload any extension that did not load.",
+                );
+            }
+            Err(e) => {
+                shared.log(&format!("Extensions: Java download failed: {e}"));
+                crate::feedback::toast(
+                    crate::feedback::Level::Error,
+                    format!("Could not download Java: {e}"),
+                );
+            }
+        }
+        flag.store(false, Ordering::SeqCst);
+        shared.wake();
+    });
 }
 
 /// The public Montoya API javadoc (#1006).
@@ -760,7 +842,7 @@ fn local_catalogue(app: &mut App, ui: &mut Ui) {
                 let deps_ok = entry
                     .requires
                     .iter()
-                    .all(|r| ext_store::program_available(r));
+                    .all(|r| ext_store::requirement_available(r));
                 ui.label(RichText::new(&entry.name).size(12.5).color(theme::ink()));
                 ui.label(
                     RichText::new(entry.kind.label())
@@ -773,7 +855,7 @@ fn local_catalogue(app: &mut App, ui: &mut Ui) {
                     .map(|r| {
                         format!(
                             "{r} ({})",
-                            if ext_store::program_available(r) {
+                            if ext_store::requirement_available(r) {
                                 "found"
                             } else {
                                 "missing"
@@ -1257,13 +1339,22 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                             // embedded, so there is nothing to find on PATH.
                             match webprobe_core::ext_store::runtime_of(src) {
                                 Some(rt) => {
-                                    let ok = webprobe_core::ext_store::program_available(&rt);
+                                    // A Java extension runs on whichever Java
+                                    // the lookup finds, not only PATH's.
+                                    let java = src.kind == webprobe_core::ext_store::Kind::Java;
+                                    let ok = if java {
+                                        webprobe_core::ext_store::requirement_available(&rt)
+                                    } else {
+                                        webprobe_core::ext_store::program_available(&rt)
+                                    };
+                                    let absent = if java {
+                                        "not found"
+                                    } else {
+                                        "not found on PATH"
+                                    };
                                     rows.push((
                                         "Runtime",
-                                        format!(
-                                            "{rt} ({})",
-                                            if ok { "available" } else { "not found on PATH" }
-                                        ),
+                                        format!("{rt} ({})", if ok { "available" } else { absent }),
                                     ));
                                 }
                                 None => rows.push((

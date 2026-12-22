@@ -446,7 +446,7 @@ pub fn timing_json(t: webprobe_support::hist::Timing) -> Value {
 /// later add fills a node that has no response yet and is otherwise
 /// ignored, and a URL with a query also gets a node without a response for
 /// its path.
-fn site_map_add(shared: &Shared, mut e: HistEntry) {
+pub fn site_map_add(shared: &Shared, mut e: HistEntry) {
     fn same(a: &HistEntry, https: bool, host: &str, port: u16, path: &str) -> bool {
         a.https == https && a.port == port && a.host.eq_ignore_ascii_case(host) && a.path == path
     }
@@ -3433,11 +3433,7 @@ mod tests {
     fn project_options_import_applies_only_what_is_safe() {
         let shared = crate::net::Shared::new();
         shared.listen.proxy_port.store(8089, Ordering::SeqCst);
-        let http2 = |shared: &Shared| {
-            crate::scan_config::shared_config(shared)
-                .lock()
-                .http2_enabled
-        };
+        let http2 = |shared: &Shared| shared.conn.http2.load(Ordering::SeqCst);
         assert!(http2(&shared));
         let import = |json: &str| {
             dispatch(

@@ -2536,9 +2536,13 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
             cmd.arg("--ignore-certificate-errors");
         }
     } else {
+        // The pages of the target load in this browser: it keeps its
+        // sandbox unless that cannot work here (browser_sandbox).
+        cmd.args(webprobe_support::browser_sandbox::args_for(
+            std::path::Path::new(&bin),
+        ));
         cmd.args([
             "--headless=new",
-            "--no-sandbox",
             "--disable-gpu",
             "--no-first-run",
             "--no-default-browser-check",
@@ -4094,10 +4098,12 @@ fn dom_probe_with_binary(
         .port();
     let mut cmd = std::process::Command::new(&bin);
     webprobe_support::util::own_process_group(&mut cmd);
+    cmd.args(webprobe_support::browser_sandbox::args_for(
+        std::path::Path::new(&bin),
+    ));
     let mut child = cmd
         .args([
             "--headless=new",
-            "--no-sandbox",
             "--disable-gpu",
             "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
             "--no-first-run",

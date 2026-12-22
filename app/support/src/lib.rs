@@ -5,6 +5,7 @@
 
 pub mod alt_svc;
 pub mod body;
+pub mod browser_sandbox;
 pub mod cancel;
 pub mod charset;
 pub mod compare;
@@ -27,6 +28,8 @@ pub mod insertion;
 pub mod intercept_rules;
 pub mod io_traits;
 pub mod issues;
+pub mod jdk;
+pub mod jdk_pins;
 pub mod jwt;
 pub mod logger;
 pub mod math;
@@ -35,6 +38,7 @@ pub mod mime;
 pub mod notice;
 pub mod organizer;
 pub mod paths;
+pub mod payload_lists;
 #[cfg(test)]
 mod property_tests;
 pub mod sandbox;

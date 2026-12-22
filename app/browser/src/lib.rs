@@ -81,23 +81,6 @@ fn browser_candidates() -> Vec<String> {
     v
 }
 
-/// True when WebProbe runs as root: Chromium refuses to start as root unless
-/// its sandbox is off (Burp's equivalent is Settings > Burp's browser >
-/// "Allow Burp's browser to run without a sandbox").
-fn running_as_root() -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        std::fs::metadata("/proc/self")
-            .map(|m| m.uid() == 0)
-            .unwrap_or(false)
-    }
-    #[cfg(not(unix))]
-    {
-        false
-    }
-}
-
 /// The profile for the browser of the listener on `port` (the private browser
 /// listener, random per WebProbe run, as Burp uses a fresh profile per
 /// browser session). A second launch in the same run opens a window in the
@@ -296,7 +279,11 @@ pub fn launch_preconfigured_browser(
     // fetches its own content from the network through the proxy and into
     // the history. WebProbe's own page stays at http://webprobe/.
     let start = "about:blank";
-    let args = browser_args(port, running_as_root(), start);
+    // Root, or the user's wish (WEBPROBE_BROWSER_NO_SANDBOX=1; Burp's
+    // "Allow Burp's browser to run without a sandbox"). No trial start for a
+    // window the user watches.
+    let no_sandbox = webprobe_core::browser_sandbox::off_without_trial().is_some();
+    let args = browser_args(port, no_sandbox, start);
     let profile = browser_profile(port);
     let _ = std::fs::create_dir_all(&profile);
     clear_stale_lock(&profile);

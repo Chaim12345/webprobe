@@ -247,6 +247,14 @@ pub fn specs() -> Vec<ToolSpec> {
             schema(json!({"id": int_prop("task id")}), &["id"]),
         ),
         ToolSpec::new(
+            "scan_rename",
+            "Give a task a new name; the project keeps it.",
+            schema(
+                json!({"id": int_prop("task id"), "name": str_prop("the new name")}),
+                &["id", "name"],
+            ),
+        ),
+        ToolSpec::new(
             "scan_cancel",
             "Cancel a task and stop its work.",
             schema(json!({"id": int_prop("task id")}), &["id"]),
@@ -545,6 +553,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
         "scan_resume" => task_control(ctx, args, "resume"),
         "scan_cancel" => task_control(ctx, args, "cancel"),
         "scan_remove" => task_control(ctx, args, "remove"),
+        "scan_rename" => task_rename(ctx, args),
         "proxy_status" => proxy_status(ctx),
         "intercept_set" => intercept_set(ctx, args),
         "intercept_list" => intercept_list(ctx),
@@ -1233,6 +1242,19 @@ fn task_control(ctx: &mut ToolCtx<'_>, args: &Value, action: &str) -> ToolOutcom
         .map(|task| task.state.label().to_string())
         .unwrap_or_else(|| "removed".into());
     ToolOutcome::ok(json!({"id": id, "action": action, "state": state}).to_string())
+}
+
+fn task_rename(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    let Some(id) = as_u64(args.get("id")) else {
+        return ToolOutcome::err("scan_rename needs an integer id".into());
+    };
+    let Some(name) = as_str(args.get("name")) else {
+        return ToolOutcome::err("scan_rename needs a name".into());
+    };
+    if !tasks::rename(ctx.shared.as_ref(), id, name) {
+        return ToolOutcome::err(format!("task {id} does not exist, or the name is blank"));
+    }
+    ToolOutcome::ok(json!({"id": id, "name": name.trim()}).to_string())
 }
 
 fn proxy_status(ctx: &mut ToolCtx<'_>) -> ToolOutcome {

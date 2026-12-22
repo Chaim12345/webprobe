@@ -11,6 +11,7 @@ fn a_fresh_shared_starts_with_the_documented_defaults() {
     // Proxy listener: 8080, HTTP/2 on for HTTPS clients, nothing running.
     assert_eq!(shared.listen.proxy_port.load(o), 8080);
     assert!(shared.listen.http2.load(o));
+    assert!(shared.conn.http2.load(o), "Burp's HTTP/2 default is on");
     assert!(!shared.listen.running.load(o) && !shared.listen.restart.load(o));
     assert_eq!(shared.listen.generation.load(o), 0);
     assert!(shared.listen.all.lock().is_empty() && shared.listen.redirects.lock().is_empty());

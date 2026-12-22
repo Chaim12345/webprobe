@@ -49,6 +49,22 @@ pub enum ProjectError {
     },
     #[error("{} is not a WebProbe project database", .path.display())]
     NotADatabase { path: PathBuf },
+    #[error("project database {}: history item {item}: its {part} body is missing", .path.display())]
+    MissingBody {
+        path: PathBuf,
+        item: u64,
+        part: &'static str,
+    },
+    #[error(
+        "project database {}: history item {item}: its {part} body is damaged: {reason}",
+        .path.display()
+    )]
+    DamagedBody {
+        path: PathBuf,
+        item: u64,
+        part: &'static str,
+        reason: &'static str,
+    },
     #[error("cannot read project {}: file exceeds {max} bytes", .path.display())]
     TooLarge { path: PathBuf, max: u64 },
     #[error("project path has no file name: {}", .path.display())]
@@ -2125,7 +2141,13 @@ impl ProjectScanTask {
     /// Progress inside a task is not kept: a task starts again from its
     /// first item.
     pub fn save_all(shared: &crate::net::Shared) -> Vec<Self> {
-        let tasks = shared.tasks.lock().clone();
+        // UG-2: a live audit's own scan task is not saved: the live task is
+        // the record, and it takes its items again when they are next seen.
+        let live = crate::net::live_tasks(shared);
+        let tasks: Vec<crate::tasks::ScanTask> = (shared.tasks.lock().iter())
+            .filter(|t| !live.is_batch(t.id))
+            .cloned()
+            .collect();
         let mut saved = Self::save_tasks(&tasks);
         for (s, t) in saved.iter_mut().zip(tasks.iter().filter(|t| kept_task(t))) {
             s.settings = crate::tasks::settings_of(shared, t.id).map(|x| x.to_saved());
@@ -3423,6 +3445,74 @@ pub fn with_section_defaults(current: &ProjectData, section: SettingsSection) ->
     out
 }
 
+/// The entries of Project > Project settings > Restore defaults, one per
+/// tool as Burp groups them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectReset {
+    All,
+    Target,
+    Proxy,
+    Repeater,
+    Sequencer,
+    Logger,
+    /// Every project setting that belongs to none of the tools above.
+    Other,
+}
+
+impl ProjectReset {
+    /// Whether this entry covers the settings of `part`.
+    pub fn covers(self, part: ProjectReset) -> bool {
+        self == ProjectReset::All || self == part
+    }
+}
+
+/// `current` with the project settings of one tool back at their defaults.
+/// Data, appearance (a user setting) and the listening port are kept. The
+/// Sequencer's and the Logger's options are not applied from a project by a
+/// settings install, so the front end resets those on its live state.
+pub fn with_project_reset(current: &ProjectData, reset: ProjectReset) -> ProjectData {
+    let mut out = current.clone();
+    if reset.covers(ProjectReset::Target) {
+        out = with_section_defaults(&out, SettingsSection::Scope);
+    }
+    if reset.covers(ProjectReset::Proxy) {
+        let kept = out.proxy.clone();
+        out = with_section_defaults(&out, SettingsSection::Proxy);
+        // These share the proxy block of the file, but Burp keeps them
+        // under Network and HTTP: "Other project settings".
+        out.proxy.client_certificates = kept.client_certificates;
+        out.proxy.embed_client_keys = kept.embed_client_keys;
+        out.proxy.streaming_responses = kept.streaming_responses;
+        out.proxy.http2_enabled = kept.http2_enabled;
+        out.proxy.http1_keep_alive = kept.http1_keep_alive;
+        out.proxy.http3 = kept.http3;
+        out.proxy.redirections = kept.redirections;
+    }
+    if reset.covers(ProjectReset::Repeater) {
+        out.repeater_options = None;
+    }
+    if reset.covers(ProjectReset::Other) {
+        for section in [
+            SettingsSection::Sessions,
+            SettingsSection::Network,
+            SettingsSection::Collaborator,
+            SettingsSection::Tasks,
+        ] {
+            out = with_section_defaults(&out, section);
+        }
+        let d = ProjectData::default();
+        out.proxy.streaming_responses = d.proxy.streaming_responses;
+        out.proxy.http2_enabled = d.proxy.http2_enabled;
+        out.proxy.http1_keep_alive = d.proxy.http1_keep_alive;
+        out.proxy.http3 = d.proxy.http3;
+        out.proxy.redirections = d.proxy.redirections;
+        out.out_of_scope_requests = d.out_of_scope_requests;
+        out.traffic_logging = d.traffic_logging;
+        out.intruder_close = d.intruder_close;
+    }
+    out
+}
+
 /// Serialize `data` as a project document and atomically replace `path`.
 ///
 /// The destination is only touched after serialization succeeds. The target
@@ -3742,6 +3832,7 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
         cookie_jar: Some(ProjectCookieJar::from_jar(
             &shared.session.cookie_jar.lock(),
         )),
+        api_client: (*crate::api_client::current(shared)).clone(),
         ..Default::default()
     }
 }
@@ -3762,6 +3853,7 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
         websockets: now.websockets,
         websocket_services: now.websocket_services,
         cookie_jar: now.cookie_jar,
+        api_client: now.api_client,
         // #642: the id in force (an older file's migrated id included).
         project_id: crate::ext_calls::project_id(shared),
         ..base
@@ -3976,6 +4068,7 @@ pub fn apply_engine_content(shared: &crate::net::Shared, data: &ProjectData) {
     shared.crawl.reset_for_project();
     *shared.issues.lock() = data.issues.iter().map(ProjectIssue::to_issue).collect();
     ProjectAuditLogEntry::restore(shared, &data.audit_log);
+    crate::api_client::replace(shared, data.api_client.clone());
     shared
         .crawl
         .items
@@ -5405,14 +5498,28 @@ mod tests {
                 add_all_urls: true,
                 ..Default::default()
             },
+            active: false,
+            configs: Vec::new(),
+            settings: None,
+            pool: None,
+        };
+        // UG-2: an active audit keeps its configuration and pool too.
+        let active = crate::net::LiveTask {
+            id: 4,
+            kind: crate::net::LiveKind::Audit,
+            active: true,
+            configs: vec!["Lightweight".into()],
+            settings: Some(serde_json::json!({"speed": 2})),
+            pool: Some(serde_json::json!({"name": "slow", "limit": 2})),
+            ..task.clone()
         };
         let tasks = ProjectTasks {
-            live_tasks: vec![task.clone()],
+            live_tasks: vec![task.clone(), active.clone()],
             ..Default::default()
         };
         let back: ProjectTasks =
             serde_json::from_str(&serde_json::to_string(&tasks).unwrap()).unwrap();
-        assert_eq!(back.live_tasks, [task]);
+        assert_eq!(back.live_tasks, [task, active]);
         let old: ProjectTasks = serde_json::from_str("{}").unwrap();
         assert!(old.live_tasks.is_empty());
     }
@@ -7381,4 +7488,61 @@ mod intruder_settings_tests {
 
 fn is_zero_u64(v: &u64) -> bool {
     *v == 0
+}
+
+#[cfg(test)]
+mod project_reset_tests {
+    use super::*;
+
+    fn changed() -> ProjectData {
+        let mut data = ProjectData {
+            scope_advanced_mode: true,
+            repeater_options: Some(ProjectRepeaterOptions {
+                update_cl: false,
+                follow: 3,
+                process_cookies: true,
+                h2_alpn_override: true,
+                normalize_line_endings: false,
+                enforce_protocol_in_redirections: true,
+            }),
+            ..ProjectData::default()
+        };
+        data.proxy.ws_intercept_client = false;
+        data.proxy.http1_keep_alive = true;
+        data.appearance.palette = "dark".into();
+        data
+    }
+
+    #[test]
+    fn a_tool_reset_changes_only_that_tools_settings() {
+        let out = with_project_reset(&changed(), ProjectReset::Target);
+        assert!(!out.scope_advanced_mode);
+        assert!(!out.proxy.ws_intercept_client);
+        assert!(out.repeater_options.is_some());
+
+        let out = with_project_reset(&changed(), ProjectReset::Proxy);
+        assert!(out.proxy.ws_intercept_client);
+        assert!(out.proxy.http1_keep_alive, "an HTTP setting stays");
+        assert!(out.scope_advanced_mode);
+        assert!(out.repeater_options.is_some());
+
+        let out = with_project_reset(&changed(), ProjectReset::Repeater);
+        assert!(out.repeater_options.is_none());
+        assert!(out.scope_advanced_mode);
+
+        let out = with_project_reset(&changed(), ProjectReset::Other);
+        assert!(!out.proxy.http1_keep_alive);
+        assert!(!out.proxy.ws_intercept_client);
+        assert!(out.scope_advanced_mode);
+    }
+
+    #[test]
+    fn resetting_all_project_settings_keeps_the_user_appearance() {
+        let out = with_project_reset(&changed(), ProjectReset::All);
+        assert!(!out.scope_advanced_mode);
+        assert!(out.proxy.ws_intercept_client);
+        assert!(!out.proxy.http1_keep_alive);
+        assert!(out.repeater_options.is_none());
+        assert_eq!(out.appearance.palette, "dark");
+    }
 }

@@ -5,7 +5,11 @@
 //! once. They run beside the two built-in tasks ("Live passive crawl from
 //! Proxy" and "Live audit from Proxy"). The list lives in a tool-state
 //! slot, so `Shared` gains no field (ADR 0002).
-use std::collections::HashSet;
+//!
+//! UG-2: a live audit may be active. This module only collects what such a
+//! task takes; the engine's live-active feeder turns the queue into scan
+//! tasks, since `net` does not reach the task runner.
+use std::collections::{HashSet, VecDeque};
 
 use super::*;
 
@@ -44,6 +48,22 @@ pub struct LiveTask {
     /// A live passive crawl's `crawler.live_passive_crawl` settings.
     #[serde(default)]
     pub crawl: LiveCrawlOptions,
+    /// A live audit that sends attack requests (UG-2). Off unless the user
+    /// chooses it; older project files have only passive tasks.
+    #[serde(default)]
+    pub active: bool,
+    /// The library configurations an active audit was made with, by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub configs: Vec<String>,
+    /// The scanner settings an active audit runs with, taken when the task
+    /// was made; None takes the settings in force when items are audited.
+    /// Kept as saved: `net` does not read it (the live-active feeder does).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<serde_json::Value>,
+    /// An active audit's own resource pool, likewise; None uses the
+    /// default one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<serde_json::Value>,
 }
 
 /// Burp's `crawler.live_passive_crawl` (LivePassiveCrawlDefaults.json):
@@ -364,6 +384,7 @@ impl LiveTask {
     /// Repeater (suite scope)".
     pub fn title(&self) -> String {
         let kind = match self.kind {
+            LiveKind::Audit if self.active => "Live audit (active)",
             LiveKind::Audit => "Live audit",
             LiveKind::PassiveCrawl => "Live passive crawl",
         };
@@ -395,12 +416,48 @@ struct Inner {
     next_id: u64,
     /// Locations each duplicate-skipping task has taken.
     seen: HashMap<u64, HashSet<String>>,
+    /// What each active audit has taken and not yet started on.
+    queue: HashMap<u64, VecDeque<Queued>>,
+    /// The scan task now auditing each active audit's items.
+    batches: HashMap<u64, Batch>,
+    /// Items each active audit has audited, and refused on a full queue.
+    tallies: HashMap<u64, (usize, usize)>,
 }
 
-/// The task list, and a lock that keeps the passive checks run on a tool's
-/// own thread (no live-audit worker) one at a time.
+/// One item waiting for an active audit, with its location key.
+struct Queued {
+    location: String,
+    entry: HistEntry,
+}
+
+struct Batch {
+    scan_id: u64,
+    locations: Vec<String>,
+}
+
+/// Items one active audit holds waiting; past this, new ones are refused
+/// (and not remembered as taken), so memory stays bounded.
+pub const QUEUE_MAX: usize = 1000;
+
+/// What a task's Dashboard card shows, without cloning the task.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveCard {
+    pub id: u64,
+    pub title: String,
+    pub kind: LiveKind,
+    pub active: bool,
+    pub paused: bool,
+    pub queued: usize,
+    pub audited: usize,
+    pub refused: usize,
+}
+
+/// The task list; a lock that keeps the passive checks run on a tool's own
+/// thread (no live-audit worker) one at a time; and a lock held while the
+/// active queue is turned into scan tasks or thrown away, so a project
+/// switch cannot fall between the two.
 #[derive(Clone, Default)]
-pub struct LiveTasks(Arc<Mutex<Inner>>, Arc<Mutex<()>>);
+pub struct LiveTasks(Arc<Mutex<Inner>>, Arc<Mutex<()>>, Arc<Mutex<()>>);
 
 /// The engine's added live tasks.
 pub fn live_tasks(shared: &Shared) -> LiveTasks {
@@ -429,6 +486,9 @@ impl LiveTasks {
         let mut g = self.0.lock();
         g.tasks.retain(|t| t.id != id);
         g.seen.remove(&id);
+        g.queue.remove(&id);
+        g.batches.remove(&id);
+        g.tallies.remove(&id);
     }
 
     pub fn set_paused(&self, id: u64, paused: bool) {
@@ -445,6 +505,9 @@ impl LiveTasks {
         g.next_id = tasks.iter().map(|t| t.id).max().unwrap_or(0);
         g.seen.clear();
         g.tasks.clear();
+        g.queue.clear();
+        g.batches.clear();
+        g.tallies.clear();
         let mut used = HashSet::new();
         for mut t in tasks {
             if t.id == 0 || !used.insert(t.id) {
@@ -464,7 +527,8 @@ impl LiveTasks {
     }
 
     /// The tasks as the project saves them: with each one's taken
-    /// locations.
+    /// locations. Items an active audit has not finished are not saved, so
+    /// their locations are left out and they are taken again when seen.
     pub fn save_list(&self) -> Vec<LiveTask> {
         let g = self.0.lock();
         g.tasks
@@ -472,7 +536,16 @@ impl LiveTasks {
             .map(|t| {
                 let mut t = t.clone();
                 if let Some(seen) = g.seen.get(&t.id) {
-                    t.taken = seen.iter().cloned().collect();
+                    let waiting = g.queue.get(&t.id).into_iter().flatten();
+                    let unfinished: HashSet<&String> = waiting
+                        .map(|q| &q.location)
+                        .chain(g.batches.get(&t.id).into_iter().flat_map(|b| &b.locations))
+                        .collect();
+                    t.taken = seen
+                        .iter()
+                        .filter(|l| !unfinished.contains(l))
+                        .cloned()
+                        .collect();
                     t.taken.sort_unstable();
                 }
                 t
@@ -507,7 +580,11 @@ impl LiveTasks {
         let mut g = self.0.lock();
         let Inner { tasks, seen, .. } = &mut *g;
         let mut taken: Vec<LiveCrawlOptions> = Vec::new();
-        for t in tasks.iter().filter(|t| t.kind == kind) {
+        // An active audit collects with [`LiveTasks::queue_active`].
+        for t in tasks
+            .iter()
+            .filter(|t| t.kind == kind && !(t.active && kind == LiveKind::Audit))
+        {
             if !t.accepts(tool, url, in_scope) {
                 continue;
             }
@@ -523,6 +600,168 @@ impl LiveTasks {
             taken.push(t.crawl);
         }
         (!taken.is_empty()).then_some(TakenCrawl(taken))
+    }
+}
+
+/// The active audits' queues (UG-2).
+impl LiveTasks {
+    /// Queue the exchange for every active audit that takes it: each
+    /// location once when the task skips duplicates.
+    pub fn queue_active(
+        &self,
+        tool: &str,
+        url: &str,
+        in_scope: bool,
+        location: &str,
+        e: &HistEntry,
+    ) {
+        let mut g = self.0.lock();
+        let Inner {
+            tasks,
+            seen,
+            queue,
+            tallies,
+            ..
+        } = &mut *g;
+        for t in tasks
+            .iter()
+            .filter(|t| t.kind == LiveKind::Audit && t.active)
+        {
+            if !t.accepts(tool, url, in_scope)
+                || (t.skip_duplicates && seen.get(&t.id).is_some_and(|s| s.contains(location)))
+            {
+                continue;
+            }
+            let waiting = queue.entry(t.id).or_default();
+            if waiting.len() >= QUEUE_MAX {
+                tallies.entry(t.id).or_default().1 += 1;
+                continue;
+            }
+            if t.skip_duplicates {
+                let set = seen.entry(t.id).or_default();
+                if set.len() < SEEN_MAX {
+                    set.insert(location.to_string());
+                }
+            }
+            waiting.push_back(Queued {
+                location: location.to_string(),
+                entry: e.clone(),
+            });
+        }
+    }
+
+    /// Hold this while turning the queue into scan tasks.
+    pub fn feeding(&self) -> webprobe_support::sync::MutexGuard<'_, ()> {
+        self.2.lock()
+    }
+
+    /// The active audits that can start on items now: not paused, with
+    /// items waiting and no scan task of theirs still open.
+    pub fn ready(&self) -> Vec<LiveTask> {
+        let g = self.0.lock();
+        g.tasks
+            .iter()
+            .filter(|t| {
+                !t.paused
+                    && !g.batches.contains_key(&t.id)
+                    && g.queue.get(&t.id).is_some_and(|q| !q.is_empty())
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Take up to `most` waiting items of task `id`, oldest first, each with
+    /// its location.
+    pub fn drain(&self, id: u64, most: usize) -> Vec<(String, HistEntry)> {
+        let mut g = self.0.lock();
+        let Some(waiting) = g.queue.get_mut(&id) else {
+            return Vec::new();
+        };
+        let n = waiting.len().min(most);
+        waiting.drain(..n).map(|q| (q.location, q.entry)).collect()
+    }
+
+    /// Forget a location that was taken but will not be audited.
+    pub fn forget(&self, id: u64, location: &str) {
+        if let Some(seen) = self.0.lock().seen.get_mut(&id) {
+            seen.remove(location);
+        }
+    }
+
+    /// Scan task `scan_id` audits these locations for task `id`.
+    pub fn started(&self, id: u64, scan_id: u64, locations: Vec<String>) {
+        self.0
+            .lock()
+            .batches
+            .insert(id, Batch { scan_id, locations });
+    }
+
+    /// Task `id`'s scan task ended with `audited` items done.
+    pub fn ended(&self, id: u64, audited: usize) {
+        let mut g = self.0.lock();
+        g.batches.remove(&id);
+        g.tallies.entry(id).or_default().0 += audited;
+    }
+
+    /// The open scan tasks, as (live task id, scan task id).
+    pub fn batches(&self) -> Vec<(u64, u64)> {
+        let g = self.0.lock();
+        g.batches.iter().map(|(id, b)| (*id, b.scan_id)).collect()
+    }
+
+    /// The scan task now auditing for task `id`.
+    pub fn batch_of(&self, id: u64) -> Option<u64> {
+        self.0.lock().batches.get(&id).map(|b| b.scan_id)
+    }
+
+    /// Whether scan task `scan_id` belongs to a live audit.
+    pub fn is_batch(&self, scan_id: u64) -> bool {
+        self.0.lock().batches.values().any(|b| b.scan_id == scan_id)
+    }
+
+    /// Items waiting for task `id`.
+    pub fn queued(&self, id: u64) -> usize {
+        self.0.lock().queue.get(&id).map_or(0, VecDeque::len)
+    }
+
+    /// No scan task is open and no task that is not paused has items.
+    pub fn idle(&self) -> bool {
+        let g = self.0.lock();
+        g.batches.is_empty()
+            && g.tasks
+                .iter()
+                .filter(|t| !t.paused)
+                .all(|t| g.queue.get(&t.id).is_none_or(VecDeque::is_empty))
+    }
+
+    /// Drop every waiting item (the project is being replaced).
+    pub fn clear_queues(&self) {
+        let _feeding = self.feeding();
+        let mut g = self.0.lock();
+        g.queue.clear();
+        g.batches.clear();
+        g.tallies.clear();
+    }
+
+    /// The Dashboard cards.
+    pub fn cards(&self) -> Vec<LiveCard> {
+        let g = self.0.lock();
+        g.tasks
+            .iter()
+            .map(|t| {
+                let (audited, refused) = g.tallies.get(&t.id).copied().unwrap_or_default();
+                LiveCard {
+                    id: t.id,
+                    title: t.title(),
+                    kind: t.kind,
+                    active: t.active && t.kind == LiveKind::Audit,
+                    paused: t.paused,
+                    queued: g.queue.get(&t.id).map_or(0, VecDeque::len),
+                    audited,
+                    refused,
+                }
+            })
+            .collect()
     }
 }
 
@@ -612,20 +851,16 @@ fn location_key(e: &HistEntry) -> String {
 
 /// Run the added live tasks over one exchange of `tool`, sent under
 /// `ctx`: a passive crawl adds the item itself (a tool's own send) and the
-/// response's links, an audit runs the passive checks on the live-audit
-/// worker, in order. Nothing runs while task execution is paused, or for an
-/// exchange without a response (it would only use up a location).
+/// response's links, a passive audit runs the passive checks on the
+/// live-audit worker, in order, and an active audit queues the item. Nothing
+/// passive runs while task execution is paused (an active audit's queue is
+/// held instead), or for an exchange without a response (it would only use
+/// up a location).
 pub fn observe(shared: &Shared, tool: &str, e: &HistEntry, ctx: &SendContext) {
     let tasks = live_tasks(shared);
-    if tasks.is_empty()
-        || e.path == "/favicon.ico"
-        || !shared.scan_cfg.enabled.load(Ordering::SeqCst)
-    {
+    if tasks.is_empty() || e.path == "/favicon.ico" || e.resp_raw.is_none() {
         return;
     }
-    let (Some(resp), Some(hooks)) = (&e.resp_raw, scan_hooks()) else {
-        return;
-    };
     let origin = history_host(e);
     let url = origin.clone() + &e.path;
     // Suite scope with no include rule takes nothing (#1122: no enabled
@@ -635,6 +870,13 @@ pub fn observe(shared: &Shared, tool: &str, e: &HistEntry, ctx: &SendContext) {
         scope.has_includes() && scope.in_scope(&url)
     };
     let loc = location_key(e);
+    tasks.queue_active(tool, &url, within, &loc, e);
+    if !shared.scan_cfg.enabled.load(Ordering::SeqCst) {
+        return;
+    }
+    let (Some(resp), Some(hooks)) = (&e.resp_raw, scan_hooks()) else {
+        return;
+    };
     if let Some(opts) = tasks.taking(LiveKind::PassiveCrawl, tool, &url, within, &loc) {
         if tool != "Proxy" && opts.adds_item_itself() {
             // Proxy items are already in history, which the site map shows.
@@ -741,6 +983,10 @@ mod tests {
             paused: false,
             taken: Vec::new(),
             crawl: LiveCrawlOptions::default(),
+            active: false,
+            configs: Vec::new(),
+            settings: None,
+            pool: None,
         }
     }
 

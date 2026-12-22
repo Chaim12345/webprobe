@@ -37,6 +37,8 @@ pub struct DashView {
     /// #1031: the Audit items row whose base request, base response and
     /// insertion points show below the table.
     pub items_sel: Option<u64>,
+    /// The "Rename task" dialog: the task and the name typed so far.
+    pub rename: Option<(u64, String)>,
     /// #1336 item 4: the Audit log row whose comment is being edited ("#"
     /// and the text so far), the Add comment dialog's state.
     pub audit_comment: Option<(u64, String)>,
@@ -90,6 +92,9 @@ pub struct DashView {
     pub new_live: webprobe_core::net::LiveTask,
     pub new_live_scope: usize,
     pub new_live_custom: String,
+    /// New live task > Resource pool: the pool to create; None uses the
+    /// default one.
+    pub new_live_pool: Option<webprobe_core::resource_pool::NewPool>,
     /// #1253: the Intruder attack history the Dashboard lists, with the
     /// close-window settings and dialog.
     pub attacks: crate::intruder_history::AttackHistory,
@@ -115,6 +120,7 @@ impl Default for DashView {
             items_table: table::TableState::sorted(),
             items_rows: Default::default(),
             items_sel: None,
+            rename: None,
             audit_comment: None,
             audit_table: table::TableState::sorted(),
             audit_rows_cache: None,
@@ -141,6 +147,7 @@ impl Default for DashView {
             new_live: crate::live_task_ui::draft(),
             new_live_scope: 0,
             new_live_custom: String::new(),
+            new_live_pool: None,
             attacks: Default::default(),
             new_agent_open: false,
             new_agent_goal: String::new(),

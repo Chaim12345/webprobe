@@ -242,6 +242,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         app.dash.new_live = crate::live_task_ui::draft();
                         app.dash.new_live_scope = 0;
                         app.dash.new_live_custom.clear();
+                        app.dash.new_live_pool = None;
                         app.dash.new_live_open = true;
                     }
                     #[cfg(feature = "agent")]
@@ -485,6 +486,24 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                                     }
                                                 }
                                             }
+                                            // An agent task is not saved with the
+                                            // project, so a new name would not last.
+                                            if !matches!(t.kind, crate::tasks::TaskKind::Agent(_))
+                                                && ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new(
+                                                                theme::icon::PENCIL_SIMPLE,
+                                                            )
+                                                            .size(14.0),
+                                                        )
+                                                        .frame(false),
+                                                    )
+                                                    .on_hover_text("Rename task")
+                                                    .clicked()
+                                            {
+                                                app.dash.rename = Some((tid, t.name.clone()));
+                                            }
                                             title_label(ui);
                                             return;
                                         }
@@ -711,22 +730,24 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         // audit (and direct scan) audited rows, a queued
                         // task its own items or seed URLs.
                         let card = app.dash.task;
-                        // #1031: Burp's Passive phase / Active phase columns,
+                        // #1031: Burp's phase, insertion point and time columns,
                         // and the selected row's base request, base response
                         // and insertion points below the table.
                         let records =
                             webprobe_core::scan::audit_record::AuditRecords::of(&app.shared);
-                        let phase = |p: Option<webprobe_core::scan::audit_record::Phase>| {
-                            p.map(|p| p.label()).unwrap_or_default().to_string()
-                        };
                         let cols = [
                             table::Column::new("#", 50.0),
                             table::Column::new("Host", 200.0),
                             table::Column::new("Method", 70.0),
                             table::Column::new("URL", 320.0),
                             table::Column::new("Status", 70.0),
-                            table::Column::new("Passive phase", 100.0),
-                            table::Column::new("Active phase", 100.0),
+                            table::Column::new("Passive phases", 105.0),
+                            table::Column::new("Active phases", 100.0),
+                            table::Column::new("JavaScript phases", 125.0),
+                            table::Column::new("Insertion points", 115.0),
+                            table::Column::new("Scanned insertion points", 165.0),
+                            table::Column::new("Start time", 150.0),
+                            table::Column::new("End time", 150.0),
                         ];
                         let mut st = app.dash.items_table.clone();
                         // Copied and sorted once per change of the history,
@@ -757,8 +778,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                 2 => e.method.clone(),
                                 3 => e.path.clone(),
                                 4 => e.status.clone(),
-                                5 => phase(records.get(e.id).and_then(|r| r.passive)),
-                                _ => phase(records.get(e.id).and_then(|r| r.active)),
+                                _ => audit_sort_key(&records.get(e.id).unwrap_or_default(), col),
                             });
                             app.dash.items_rows = (key, std::sync::Arc::new(rows));
                         }
@@ -789,21 +809,19 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                     ui.painter().rect_filled(rect, 0.0, theme::selection_bg());
                                 }
                                 let record = records.get(e.id).unwrap_or_default();
-                                table::cells(
-                                    ui,
-                                    &cols,
-                                    &view,
-                                    19.0,
-                                    &[
-                                        (0, e.id.to_string(), None),
-                                        (1, history_host(e), None),
-                                        (2, e.method.clone(), None),
-                                        (3, e.path.clone(), None),
-                                        (4, e.status.clone(), None),
-                                        (5, phase(record.passive), None),
-                                        (6, phase(record.active), None),
-                                    ],
+                                let mut cells = vec![
+                                    (0, e.id.to_string(), None),
+                                    (1, history_host(e), None),
+                                    (2, e.method.clone(), None),
+                                    (3, e.path.clone(), None),
+                                    (4, e.status.clone(), None),
+                                ];
+                                cells.extend(
+                                    (AUDIT_RECORD_COL..)
+                                        .zip(audit_record_cells(&record))
+                                        .map(|(col, text)| (col, text, None)),
                                 );
+                                table::cells(ui, &cols, &view, 19.0, &cells);
                                 let item = ui.interact(
                                     rect,
                                     ui.scope_id().with(("dash_item", e.id)),
@@ -872,6 +890,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
 
     crate::live_task_ui::dialog(app, ui.ctx());
     audit_comment_dialog(app, ui.ctx());
+    rename_task_dialog(app, ui.ctx());
     if app.dash.new_scan_open {
         let mut open = true;
         crate::dialog::window("New scan").default_pos(crate::theme::window_pos(ui.ctx()))
@@ -1888,6 +1907,45 @@ fn audit_comment_dialog(app: &mut App, ctx: &egui::Context) {
     }
 }
 
+/// Burp's "Rename task": OK or Enter keeps the name with the task, and so in
+/// the saved project. A blank name is not taken.
+fn rename_task_dialog(app: &mut App, ctx: &egui::Context) {
+    let Some((id, mut name)) = app.dash.rename.take() else {
+        return;
+    };
+    let mut open = true;
+    let mut done = None;
+    let (_, enter) = crate::dialog::window("Rename task")
+        .resizable(false)
+        .default_pos(crate::theme::window_pos(ctx))
+        .show_dialog_enter(ctx, &mut open, |ui| {
+            let edit = ui.add(egui::TextEdit::singleline(&mut name).desired_width(360.0));
+            if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                done = Some(true);
+            }
+            ui.horizontal(|ui| {
+                let named = !name.trim().is_empty();
+                if ui.add_enabled(named, egui::Button::new("OK")).clicked() {
+                    done = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    done = Some(false);
+                }
+            });
+        });
+    if enter && open && done.is_none() {
+        done = Some(true);
+    }
+    match done {
+        Some(true) if !name.trim().is_empty() => {
+            webprobe_core::tasks::rename(&app.shared, id, &name);
+        }
+        Some(false) => {}
+        _ if open => app.dash.rename = Some((id, name)),
+        _ => {}
+    }
+}
+
 fn task_rows(tasks: &[crate::tasks::ScanTask], card: crate::dash_view::DashCard) -> TaskRows {
     let crate::dash_view::DashCard::Task(id) = card else {
         return TaskRows::NotATask;
@@ -1946,6 +2004,50 @@ fn audit_item_panes(
                 });
         }
     });
+}
+
+/// The first Audit items column that comes from the item's audit record.
+const AUDIT_RECORD_COL: usize = 5;
+
+/// The record's columns, from [`AUDIT_RECORD_COL`] on: the passive, active
+/// and JavaScript phases, the insertion points and those scanned, the start
+/// and end time. Empty where the audit has nothing to say yet.
+fn audit_record_cells(r: &webprobe_core::scan::audit_record::AuditRecord) -> [String; 7] {
+    use webprobe_core::scan::audit_record::Phase;
+    let phase = |p: Option<Phase>| p.map(|p| p.label()).unwrap_or_default().to_string();
+    // The points are known once the active phase has started.
+    let audited = matches!(
+        r.active,
+        Some(Phase::Running | Phase::Done | Phase::Stopped)
+    );
+    let count = |n: usize| {
+        if audited {
+            n.to_string()
+        } else {
+            String::new()
+        }
+    };
+    let time = |t: Option<u64>| t.map(crate::timefmt::display_time).unwrap_or_default();
+    [
+        phase(r.passive),
+        phase(r.active),
+        phase(r.javascript),
+        count(r.points.len()),
+        count(r.scanned),
+        time(r.started),
+        time(r.ended),
+    ]
+}
+
+/// The sort key of record column `col`: numbers and times by value.
+fn audit_sort_key(r: &webprobe_core::scan::audit_record::AuditRecord, col: usize) -> String {
+    match col - AUDIT_RECORD_COL {
+        3 => format!("{:010}", r.points.len()),
+        4 => format!("{:010}", r.scanned),
+        5 => format!("{:020}", r.started.unwrap_or(0)),
+        6 => format!("{:020}", r.ended.unwrap_or(0)),
+        i => audit_record_cells(r).into_iter().nth(i).unwrap_or_default(),
+    }
 }
 
 /// The Insertion points pane: one point per line, or why there are none.
@@ -2422,6 +2524,8 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                         }
                         return;
                     }
+                    // "Expand branch" from the node menu, asked for last frame.
+                    crate::engagement::open_expanded_folders(ui.ctx());
                     // Recursive tree painter; its arguments are the path down the tree.
                     #[expect(clippy::too_many_arguments, reason = "the parameters are one call's inputs; a struct would only move the list to the call sites")]
                     fn draw(ui: &mut Ui, app: &mut App, scope_set: bool, origin: &str, prefix: &str, name: &str, node: &crate::site_map::MapNode, depth: usize) {
@@ -2451,10 +2555,12 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                     app.target.node = Some((origin.to_string(), full.clone()));
                                 }
                                 // L-02: copy URLs / Engagement tools.
-                                r.context_menu(|ui| crate::engagement::site_map_menu(ui, app, origin, &full));
+                                r.context_menu(|ui| {
+                                    crate::engagement::site_map_menu(ui, app, origin, &full, None);
+                                });
                             });
                         } else {
-                            let id = ui.make_persistent_id(("site", origin, &full));
+                            let id = crate::engagement::folder_id(origin, &full);
                             egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
                                 .show_header(ui, |ui| {
                                     let r = ui.selectable_label(sel, text);
@@ -2462,7 +2568,10 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                     if r.clicked() {
                                         app.target.node = Some((origin.to_string(), full.clone()));
                                     }
-                                    r.context_menu(|ui| crate::engagement::site_map_menu(ui, app, origin, &full));
+                                    r.context_menu(|ui| {
+                                        let folder = Some(node);
+                                        crate::engagement::site_map_menu(ui, app, origin, &full, folder);
+                                    });
                                 })
                                 .body(|ui| {
                                     for (child, n) in &node.children {
@@ -3342,6 +3451,7 @@ mod audit_item_tests {
                 "value of the alpha request parameter".into(),
                 "value of the beta request parameter".into(),
             ],
+            ..AuditRecord::default()
         };
         assert_eq!(
             super::audit_points_text(Some(&done)),

@@ -778,17 +778,18 @@ pub fn intercept_rules_table(app: &mut App, ui: &mut Ui) {
     ui.data_mut(|d| d.insert_temp(sel_id, selected));
 }
 
-/// Burp's project option `http.http2.enable_http2` (Zps6). With it off the
-/// Hidden HTTP/2 check does not run. WebProbe's ordinary upstream sends
-/// still offer h2; this is the check's gate, not a transport switch.
+/// Burp's project option `http.http2.enable_http2` (Zps6): the protocol the
+/// proxy and the tools speak to servers, and the Hidden HTTP/2 check's gate.
 pub fn http2_setting(app: &mut App, ui: &mut Ui) {
     heading(ui, "HTTP/2");
     let mut on = webprobe_core::scan_config::http_options(&app.shared).http2_enabled;
     if ui
-        .checkbox(&mut on, "Enable HTTP/2")
+        .checkbox(&mut on, "Default to HTTP/2 if the server supports it")
         .on_hover_text(
             "Burp's project setting (project_options.http.http2.enable_http2). \
-             With it off the Hidden HTTP/2 check does not run.",
+             With it off, requests go to servers over HTTP/1.1, also where the \
+             server offers HTTP/3, unless a Repeater tab or an extension asks \
+             for another protocol. The Hidden HTTP/2 check does not run.",
         )
         .changed()
     {

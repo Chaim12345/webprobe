@@ -414,7 +414,7 @@ fn default_prefs_home(config_override: Option<std::ffi::OsString>) -> Option<std
 /// `dir` is refused.
 fn apply_prefs_delta(
     dir: &std::path::Path,
-    put: bool,
+    op: &str,
     msg: &serde_json::Value,
 ) -> std::io::Result<()> {
     let name = msg["file"].as_str().unwrap_or_default();
@@ -432,7 +432,7 @@ fn apply_prefs_delta(
     let mut prefs = std::fs::read_to_string(&path)
         .ok()
         .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
-    apply_persist_delta(&mut prefs, put, msg);
+    apply_persist_delta(&mut prefs, op, msg);
     let text = prefs.unwrap_or_else(|| serde_json::json!({})).to_string();
     let tmp = dir.join(format!(".{name}.tmp"));
     std::fs::write(&tmp, text)?;
@@ -443,7 +443,9 @@ fn apply_prefs_delta(
 /// applied to the host's copy. `path` names the `ChildObject` keys from the
 /// root down to the object that changed; `kind` and `key` name the value, as
 /// in the bridge's snapshot (`Persist.toJson`), which leaves out empty kinds.
-fn apply_persist_delta(data: &mut Option<serde_json::Value>, put: bool, msg: &serde_json::Value) {
+/// `op` is the frame's type after the dot: `put`, `delete`, or `list` for an
+/// in-place edit of a `PersistedList`.
+fn apply_persist_delta(data: &mut Option<serde_json::Value>, op: &str, msg: &serde_json::Value) {
     let (Some(kind), Some(key)) = (msg["kind"].as_str(), msg["key"].as_str()) else {
         return;
     };
@@ -463,19 +465,79 @@ fn apply_persist_delta(data: &mut Option<serde_json::Value>, put: bool, msg: &se
     let Some(obj) = node.as_object_mut() else {
         return;
     };
-    if put {
-        if let Some(m) = obj
-            .entry(kind)
-            .or_insert_with(|| serde_json::json!({}))
-            .as_object_mut()
-        {
-            m.insert(key.to_string(), msg["value"].clone());
+    match op {
+        "put" => {
+            if let Some(m) = obj
+                .entry(kind)
+                .or_insert_with(|| serde_json::json!({}))
+                .as_object_mut()
+            {
+                m.insert(key.to_string(), msg["value"].clone());
+            }
         }
-    } else if let Some(m) = obj.get_mut(kind).and_then(|v| v.as_object_mut()) {
-        m.remove(key);
-        if m.is_empty() {
-            obj.remove(kind);
+        "delete" => {
+            if let Some(m) = obj.get_mut(kind).and_then(|v| v.as_object_mut()) {
+                m.remove(key);
+                if m.is_empty() {
+                    obj.remove(kind);
+                }
+            }
         }
+        "list" => {
+            if let Some(list) = obj
+                .get_mut(kind)
+                .and_then(|m| m.get_mut(key))
+                .and_then(|v| v.as_array_mut())
+            {
+                apply_list_edit(list, msg);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// M5 step 15: one in-place edit of a `PersistedList`. `splice` replaces
+/// `remove` values at `at` with `values` (add, set, remove, clear), `drop`
+/// takes out the values at the indices in `at` (removeAll, retainAll) and
+/// `order` says which old index each place now holds (sort). A frame that
+/// does not fit the list (it raced a project load) changes nothing it cannot.
+fn apply_list_edit(list: &mut Vec<serde_json::Value>, msg: &serde_json::Value) {
+    let index = |v: &serde_json::Value| v.as_u64().and_then(|n| usize::try_from(n).ok());
+    let indices = |v: &serde_json::Value| -> Vec<usize> {
+        v.as_array()
+            .map(|a| a.iter().filter_map(index).collect())
+            .unwrap_or_default()
+    };
+    match msg["op"].as_str() {
+        Some("splice") => {
+            let Some(at) = index(&msg["at"]).filter(|&at| at <= list.len()) else {
+                return;
+            };
+            let remove = index(&msg["remove"]).unwrap_or(0);
+            let end = at.saturating_add(remove).min(list.len());
+            let values = msg["values"].as_array().cloned().unwrap_or_default();
+            list.splice(at..end, values);
+        }
+        Some("drop") => {
+            let gone: std::collections::HashSet<usize> = indices(&msg["at"]).into_iter().collect();
+            let mut i = 0;
+            list.retain(|_| {
+                let keep = !gone.contains(&i);
+                i += 1;
+                keep
+            });
+        }
+        Some("order") => {
+            let order = indices(&msg["order"]);
+            let distinct: std::collections::HashSet<usize> = order.iter().copied().collect();
+            let len = list.len();
+            if order.len() != len || distinct.len() != len || order.iter().any(|&i| i >= len) {
+                return;
+            }
+            let mut old: Vec<Option<serde_json::Value>> = list.drain(..).map(Some).collect();
+            list.extend(order.into_iter().filter_map(|i| old[i].take()));
+        }
+        _ => {}
     }
 }
 
@@ -563,11 +625,12 @@ impl JavaSidecar {
     ) -> Result<JavaSidecar, SidecarError> {
         // The Montoya API classes come from the jar the resolver finds; the
         // bridge is WebProbe's own source, embedded and written out.
-        let java =
-            webprobe_support::paths::java().map_err(|m| SidecarError::Resource(m.to_string()))?;
         if !std::path::Path::new(ext_jar).exists() {
             return Err(SidecarError::JarNotFound(ext_jar.to_string()));
         }
+        // After the jar check: a wrong path never starts a Java download.
+        let java = webprobe_support::jdk::java_fetching()
+            .map_err(|e| SidecarError::Resource(e.to_string()))?;
         let fetch_error = webprobe_support::maven::ensure_extension_apis();
         let api_jar = webprobe_support::paths::montoya_jar().map_err(|m| {
             SidecarError::Resource(match &fetch_error {
@@ -785,12 +848,14 @@ impl JavaSidecar {
                             };
                         }
                         Some("persist") => *data.lock() = Some(msg["data"].clone()),
-                        Some(op @ ("persist.put" | "persist.delete")) => {
-                            apply_persist_delta(&mut data.lock(), op == "persist.put", &msg);
+                        Some(t @ ("persist.put" | "persist.delete" | "persist.list")) => {
+                            let op = t.trim_start_matches("persist.");
+                            apply_persist_delta(&mut data.lock(), op, &msg);
                         }
-                        Some(op @ ("prefs.put" | "prefs.delete")) => {
+                        Some(t @ ("prefs.put" | "prefs.delete" | "prefs.list")) => {
+                            let op = t.trim_start_matches("prefs.");
                             if let Some(dir) = &prefs_home
-                                && let Err(e) = apply_prefs_delta(dir, op == "prefs.put", &msg)
+                                && let Err(e) = apply_prefs_delta(dir, op, &msg)
                             {
                                 push_line(&errors, format!("[error] [bridge] preferences: {e}"));
                             }
@@ -1796,6 +1861,10 @@ impl ProxyHooks for JavaSidecar {
     fn restore_data(&self, data: &serde_json::Value) {
         *self.data.lock() = Some(data.clone());
         self.tell(serde_json::json!({"type": "restore", "data": data}).to_string());
+        // The one change deltas cannot express: an edit the extension made
+        // while the project was loading has already landed on the new data
+        // here, but not there. The bridge's whole store settles it.
+        self.tell(serde_json::json!({"type": "persist-snapshot"}).to_string());
     }
 
     fn handle_http_request(
@@ -2061,23 +2130,18 @@ mod tests {
         );
         // CI's jvm-bridge gate sets WEBPROBE_REQUIRE_JAVA=1: missing
         // prerequisites must fail, never skip (issue #602).
-        let required = std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_some();
-        if webprobe_support::paths::montoya_jar().is_err() || !std::path::Path::new(jar).exists() {
-            assert!(
-                !required,
-                "required demo-ext sidecar test cannot run: Burp jar or demo-ext.jar missing"
-            );
-            eprintln!("skipping: sidecar prerequisites missing (Burp jar or demo-ext.jar)");
+        if let Err(e) = webprobe_support::paths::montoya_jar() {
+            skip(&e.to_string());
+            return;
+        }
+        if !std::path::Path::new(jar).exists() {
+            skip(&format!("{jar} is missing"));
             return;
         }
         let sidecar = match JavaSidecar::spawn(jar) {
             Ok(s) => s,
             Err(e) if matches!(e, SidecarError::Launch(_)) => {
-                assert!(
-                    !required,
-                    "required demo-ext sidecar test cannot run: no java toolchain ({e})"
-                );
-                eprintln!("skipping: no java toolchain ({e})");
+                skip(&format!("no java toolchain ({e})"));
                 return;
             }
             Err(e) => panic!("sidecar spawn failed: {e}"),
@@ -2146,23 +2210,18 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/../sidecar/demo-ext/nested-bundle.jar"
         );
-        let required = std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_some();
-        if webprobe_support::paths::montoya_jar().is_err() || !std::path::Path::new(jar).exists() {
-            assert!(
-                !required,
-                "required nested-bundle sidecar test cannot run: Burp jar or fixture missing"
-            );
-            eprintln!("skipping: sidecar prerequisites missing (Burp jar or nested-bundle.jar)");
+        if let Err(e) = webprobe_support::paths::montoya_jar() {
+            skip(&e.to_string());
+            return;
+        }
+        if !std::path::Path::new(jar).exists() {
+            skip(&format!("{jar} is missing"));
             return;
         }
         let sidecar = match JavaSidecar::spawn(jar) {
             Ok(s) => s,
             Err(e) if matches!(e, SidecarError::Launch(_)) => {
-                assert!(
-                    !required,
-                    "required nested-bundle sidecar test cannot run: no java toolchain ({e})"
-                );
-                eprintln!("skipping: no java toolchain ({e})");
+                skip(&format!("no java toolchain ({e})"));
                 return;
             }
             Err(e) => panic!("sidecar spawn failed: {e}"),
@@ -2202,6 +2261,56 @@ mod tests {
         ));
         let text = String::from_utf8_lossy(&req);
         assert!(text.contains("\r\nX-Montoya-Demo: 1\r\n"), "{text}");
+    }
+
+    const NO_LEGACY_JAR: &str = "no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR)";
+
+    /// The line a test prints when it leaves early for want of `what`. With
+    /// Java required (CI-4: the CI jobs that own these tests set
+    /// `WEBPROBE_REQUIRE_JAVA`) it fails instead, so no job passes by skipping.
+    fn skip_line(required: bool, what: &str) -> String {
+        assert!(
+            !required,
+            "WEBPROBE_REQUIRE_JAVA is set, but this test cannot run: {what}"
+        );
+        format!("skipping: {what}")
+    }
+
+    fn skip(what: &str) {
+        let required = std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_some();
+        eprintln!("{}", skip_line(required, what));
+    }
+
+    /// [`skip`] for a test that needs a JDK and the Montoya API jar, naming
+    /// whichever the lookups did not find.
+    fn skip_without_java() {
+        let missing: Vec<String> = [
+            webprobe_support::paths::java().err(),
+            webprobe_support::paths::montoya_jar().err(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|m| m.to_string())
+        .collect();
+        if missing.is_empty() {
+            skip("no javac next to java (a JDK is needed, not a JRE)");
+        } else {
+            skip(&missing.join("; "));
+        }
+    }
+
+    #[test]
+    fn a_missing_prerequisite_fails_only_where_java_is_required() {
+        assert_eq!(skip_line(false, "no JDK"), "skipping: no JDK");
+        let failed =
+            std::panic::catch_unwind(|| skip_line(true, "no JDK")).expect_err("required: fails");
+        let text = failed
+            .downcast_ref::<String>()
+            .expect("a formatted message");
+        assert!(
+            text.contains("WEBPROBE_REQUIRE_JAVA") && text.ends_with("cannot run: no JDK"),
+            "{text}"
+        );
     }
 
     /// Compile one of `sidecar/stage-tests` into a fresh class directory
@@ -2365,11 +2474,7 @@ mod tests {
             webprobe_support::paths::java(),
             webprobe_support::paths::montoya_jar(),
         ) else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required stage test cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let tool = |name: &str| {
@@ -2383,7 +2488,7 @@ mod tests {
             .find(|p| p.is_file())
         };
         let (Some(javac), Some(jar)) = (tool("javac"), tool("jar")) else {
-            eprintln!("skipping: no javac or jar next to java");
+            skip("no javac or jar next to java");
             return;
         };
         let root = std::env::temp_dir().join(format!(
@@ -2487,11 +2592,7 @@ mod tests {
     #[test]
     fn stage7_legacy_entry_runs_before_initialize_with_a_stand_in() {
         let Some(dir) = stage_extension("StandInDualEntryExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required stage test cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("stand-in extension loads");
@@ -2512,11 +2613,7 @@ mod tests {
     #[test]
     fn stage7_failing_legacy_entry_does_not_stop_initialize_with_a_stand_in() {
         let Some(dir) = stage_extension("StandInLegacyFailsExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required stage test cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("extension still loads");
@@ -2557,11 +2654,7 @@ mod tests {
     #[test]
     fn stage6_redirected_system_streams_do_not_loop() {
         let Some(dir) = stage_extension("StderrRedirectExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required stage test cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("redirecting extension loads");
@@ -2591,9 +2684,7 @@ mod tests {
     #[test]
     fn legacy_dual_entry_runs_callbacks_then_initialize() {
         let Some(legacy) = legacy_burp_jar() else {
-            eprintln!(
-                "skipping: no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR); lane-reported only"
-            );
+            skip(NO_LEGACY_JAR);
             return;
         };
         let dir = legacy_stage_extension("DualEntryExtension", &legacy)
@@ -2622,9 +2713,7 @@ mod tests {
     #[test]
     fn a_legacy_issue_whose_reply_was_dropped_is_reported_again() {
         let Some(legacy) = legacy_burp_jar() else {
-            eprintln!(
-                "skipping: no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR); lane-reported only"
-            );
+            skip(NO_LEGACY_JAR);
             return;
         };
         let dir = legacy_stage_extension("LegacyScanCheckExtension", &legacy)
@@ -2685,9 +2774,7 @@ mod tests {
     #[test]
     fn legacy_scan_check_runs_in_real_passive_and_active_scans() {
         let Some(legacy) = legacy_burp_jar() else {
-            eprintln!(
-                "skipping: no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR); lane-reported only"
-            );
+            skip(NO_LEGACY_JAR);
             return;
         };
         let dir = legacy_stage_extension("LegacyScanCheckExtension", &legacy)
@@ -2904,9 +2991,7 @@ mod tests {
     #[test]
     fn legacy_payload_offsets_of_a_body_point_cover_only_the_payload() {
         let Some(legacy) = legacy_burp_jar() else {
-            eprintln!(
-                "skipping: no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR); lane-reported only"
-            );
+            skip(NO_LEGACY_JAR);
             return;
         };
         let dir = legacy_stage_extension("LegacyScanCheckExtension", &legacy)
@@ -3024,9 +3109,7 @@ mod tests {
     #[test]
     fn legacy_update_parameter_adds_a_missing_parameter() {
         let Some(legacy) = legacy_burp_jar() else {
-            eprintln!(
-                "skipping: no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR); lane-reported only"
-            );
+            skip(NO_LEGACY_JAR);
             return;
         };
         let dir = legacy_stage_extension("LegacyParameterHelpersExtension", &legacy)
@@ -3078,9 +3161,7 @@ mod tests {
     #[test]
     fn legacy_add_scan_issue_records_the_issue() {
         let Some(legacy) = legacy_burp_jar() else {
-            eprintln!(
-                "skipping: no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR); lane-reported only"
-            );
+            skip(NO_LEGACY_JAR);
             return;
         };
         let dir = legacy_stage_extension("LegacyAddScanIssueExtension", &legacy)
@@ -3150,11 +3231,7 @@ mod tests {
     #[test]
     fn montoya_with_default_headers_adds_burps_default_set() {
         let Some(dir) = stage_extension("DefaultHeadersExtension").map(TempDir) else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            skip_without_java();
             return;
         };
         let sc = JavaSidecar::spawn(dir.0.to_str().unwrap()).expect("extension loads");
@@ -3178,9 +3255,7 @@ mod tests {
     #[test]
     fn legacy_proxy_listener_edits_and_drops_requests() {
         let Some(legacy) = legacy_burp_jar() else {
-            eprintln!(
-                "skipping: no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR); lane-reported only"
-            );
+            skip(NO_LEGACY_JAR);
             return;
         };
         let dir = legacy_stage_extension("LegacyProxyListenerExtension", &legacy)
@@ -3212,13 +3287,15 @@ mod tests {
     /// (a jython-standalone 2.7 JAR) and the legacy burp.* interfaces.
     #[test]
     fn python_extension_proxy_listener_edits_and_drops() {
-        let (Some(jython), Some(legacy)) = (
-            std::env::var_os("WEBPROBE_JYTHON_JAR").map(std::path::PathBuf::from),
-            legacy_burp_jar(),
-        ) else {
-            eprintln!(
-                "skipping: set WEBPROBE_JYTHON_JAR and provide the legacy burp.* interfaces (WEBPROBE_BURP_LEGACY_JAR)"
-            );
+        // Jython is the user's own download, which no CI job provides, so its
+        // absence is a skip even where Java is required.
+        let Some(jython) = std::env::var_os("WEBPROBE_JYTHON_JAR").map(std::path::PathBuf::from)
+        else {
+            eprintln!("skipping: set WEBPROBE_JYTHON_JAR");
+            return;
+        };
+        let Some(legacy) = legacy_burp_jar() else {
+            skip(NO_LEGACY_JAR);
             return;
         };
         let dir =
@@ -3262,6 +3339,7 @@ mod tests {
         if webprobe_support::paths::java().is_err()
             || webprobe_support::paths::montoya_jar().is_err()
         {
+            skip_without_java();
             return;
         }
         let py = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -3286,9 +3364,7 @@ mod tests {
     #[test]
     fn legacy_payload_processor_runs_in_intruder() {
         let Some(legacy) = legacy_burp_jar() else {
-            eprintln!(
-                "skipping: no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR); lane-reported only"
-            );
+            skip(NO_LEGACY_JAR);
             return;
         };
         let dir = legacy_stage_extension("LegacyPayloadProcessorExtension", &legacy)
@@ -3310,9 +3386,7 @@ mod tests {
     #[test]
     fn legacy_object_registered_for_two_hooks_keeps_both_registrations() {
         let Some(legacy) = legacy_burp_jar() else {
-            eprintln!(
-                "skipping: no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR); lane-reported only"
-            );
+            skip(NO_LEGACY_JAR);
             return;
         };
         let dir = legacy_stage_extension("LegacyTwoHooksExtension", &legacy)
@@ -3338,9 +3412,7 @@ mod tests {
     #[test]
     fn legacy_add_suite_tab_registers_a_suite_tab() {
         let Some(legacy) = legacy_burp_jar() else {
-            eprintln!(
-                "skipping: no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR); lane-reported only"
-            );
+            skip(NO_LEGACY_JAR);
             return;
         };
         let dir = legacy_stage_extension("LegacySuiteTabExtension", &legacy)
@@ -3388,9 +3460,7 @@ mod tests {
     #[test]
     fn legacy_entry_failure_does_not_stop_initialize() {
         let Some(legacy) = legacy_burp_jar() else {
-            eprintln!(
-                "skipping: no user-supplied Burp jar with the legacy burp.* interfaces (set WEBPROBE_BURP_LEGACY_JAR); lane-reported only"
-            );
+            skip(NO_LEGACY_JAR);
             return;
         };
         let dir = legacy_stage_extension("DualEntryLegacyThrowsExtension", &legacy)
@@ -3414,11 +3484,7 @@ mod tests {
     #[test]
     fn montoya_response_keyword_analysis() {
         let Some(dir) = stage_extension("KeywordAnalysisExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::new();
@@ -3450,11 +3516,7 @@ mod tests {
     #[test]
     fn montoya_response_variation_analysis() {
         let Some(dir) = stage_extension("VariationAnalysisExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::new();
@@ -3498,11 +3560,7 @@ mod tests {
     #[test]
     fn montoya_ranking_utils() {
         let Some(dir) = stage_extension("RankingExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::new();
@@ -3544,11 +3602,7 @@ mod tests {
     #[test]
     fn montoya_export_project_options() {
         let Some(dir) = stage_extension("ProjectOptionsExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::new();
@@ -3573,11 +3627,7 @@ mod tests {
     #[test]
     fn montoya_bchecks_import() {
         let Some(dir) = stage_extension("BChecksExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::in_memory();
@@ -3614,11 +3664,7 @@ mod tests {
     #[test]
     fn montoya_http_modes() {
         let Some(dir) = stage_extension("HttpModesExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::in_memory();
@@ -3642,11 +3688,7 @@ mod tests {
     #[test]
     fn montoya_send_request_has_timing_data() {
         let Some(dir) = stage_extension("SendTimingExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::in_memory();
@@ -3672,11 +3714,7 @@ mod tests {
     #[test]
     fn montoya_request_engine_runs_the_queue_on_workers() {
         let Some(dir) = stage_extension("RequestEngineExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::in_memory();
@@ -3729,11 +3767,7 @@ mod tests {
             }
         }
         let Some(dir) = stage_extension("BambdaImportExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            skip_without_java();
             return;
         };
         // The first registration in the process wins; the unit test in
@@ -3762,11 +3796,7 @@ mod tests {
         // #1351: ai().isEnabled() must read the default, unconfigured state.
         let _ai = crate::ext_ai::test_default_config();
         let Some(dir) = stage_extension("AiUnavailableExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::in_memory();
@@ -3790,11 +3820,7 @@ mod tests {
     #[test]
     fn montoya_version_is_burp_shaped() {
         let Some(dir) = stage_extension("VersionExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::in_memory();
@@ -3818,11 +3844,7 @@ mod tests {
     #[test]
     fn montoya_project_info_follows_the_open_project() {
         let Some(dir) = stage_extension("ProjectInfoExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::in_memory();
@@ -3849,11 +3871,7 @@ mod tests {
     #[test]
     fn montoya_export_user_options() {
         let Some(dir) = stage_extension("UserOptionsExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::in_memory();
@@ -3884,11 +3902,7 @@ mod tests {
     #[test]
     fn montoya_create_websocket() {
         let Some(dir) = stage_extension("CreateWebSocketExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            skip_without_java();
             return;
         };
         let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("websocket extension loads");
@@ -3908,11 +3922,7 @@ mod tests {
     /// and wss:// extensions check their echoes themselves.
     fn extension_websocket_stays_off_the_proxy(extension: &str, passed: &str) {
         let Some(dir) = stage_extension(extension) else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::new();
@@ -3992,11 +4002,7 @@ mod tests {
         use std::io::{Read, Write};
         use std::sync::atomic::Ordering;
         let Some(dir) = stage_extension("ProxySendVerdictExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::in_memory();
@@ -4098,11 +4104,7 @@ mod tests {
 
     fn handler_websocket_stays_off_the_proxy(extension: &str) {
         let Some(dir) = stage_extension(extension) else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::in_memory();
@@ -4261,11 +4263,7 @@ mod tests {
     #[test]
     fn montoya_hotkey_fires_its_handler() {
         let Some(dir) = stage_extension("HotKeyFireExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            skip_without_java();
             return;
         };
         let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("hotkey extension loads");
@@ -4334,11 +4332,7 @@ mod tests {
     #[test]
     fn montoya_scope_change_handler_hears_ui_changes() {
         let Some(dir) = stage_extension("ScopeChangeExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            skip_without_java();
             return;
         };
         let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("scope extension loads");
@@ -4362,11 +4356,7 @@ mod tests {
     #[test]
     fn montoya_slow_scope_handler_neither_blocks_the_ui_lane_nor_queues_a_burst() {
         let Some(dir) = stage_extension("SlowScopeExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            skip_without_java();
             return;
         };
         let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("slow scope extension loads");
@@ -4472,11 +4462,7 @@ mod tests {
     #[test]
     fn montoya_hotkey_registration_and_project() {
         let Some(dir) = stage_extension("HotKeyProjectExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            skip_without_java();
             return;
         };
         let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("hotkey extension loads");
@@ -4590,11 +4576,7 @@ mod tests {
     #[test]
     fn montoya_generate_report() {
         let Some(dir) = stage_extension("ReportExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            skip_without_java();
             return;
         };
         let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("report extension loads");
@@ -4613,11 +4595,7 @@ mod tests {
     #[test]
     fn montoya_audit_issue_handler_sees_new_issues_only() {
         let Some(dir) = stage_extension("IssueHandlerExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::new();
@@ -4669,11 +4647,7 @@ mod tests {
     #[test]
     fn montoya_payload_without_server_location() {
         let Some(dir) = stage_extension("PayloadOptionsExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            skip_without_java();
             return;
         };
         let counter = AtomicU64::new(0);
@@ -4709,11 +4683,7 @@ mod tests {
     #[test]
     fn montoya_collaborator_custom_data() {
         let Some(dir) = stage_extension("CollaboratorCustomDataExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            skip_without_java();
             return;
         };
         let counter = AtomicU64::new(0);
@@ -4749,7 +4719,7 @@ mod tests {
     #[test]
     fn stage1_extension_loads_logs_and_unloads() {
         let Some(dir) = stage_extension("Stage1Extension") else {
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let events = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -4795,7 +4765,7 @@ mod tests {
     #[ignore = "measurement run for #629; see the doc comment"]
     fn m0_dispatch_latency() {
         let Some(dir) = stage_extension("DispatchBenchExtension") else {
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::new();
@@ -4959,7 +4929,7 @@ mod tests {
     #[test]
     fn stage2_http_handler_edits_annotates_and_sends() {
         let Some(dir) = stage_extension("Stage2Extension") else {
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -5057,7 +5027,7 @@ mod tests {
     #[test]
     fn spoofed_response_answers_a_tool_send_without_sending() {
         let Some(dir) = stage_extension("SpoofExtension") else {
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::in_memory();
@@ -5143,7 +5113,7 @@ mod tests {
     #[test]
     fn montoya_proxy_history_item_timing_data() {
         let Some(dir) = stage_extension("HistoryTimingExtension") else {
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::in_memory();
@@ -5213,7 +5183,7 @@ mod tests {
     #[test]
     fn montoya_proxy_history_items_match_burp() {
         let Some(dir) = stage_extension("HistoryItemExtension") else {
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::in_memory();
@@ -5354,7 +5324,7 @@ mod tests {
     #[test]
     fn deregistered_editor_providers_lose_their_made_editors() {
         let Some(dir) = stage_extension("EditorDeregisterExtension") else {
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let opts = SidecarOptions {
@@ -5423,7 +5393,7 @@ mod tests {
     #[test]
     fn a_provider_keeps_its_editor_until_its_last_registration_of_that_kind_goes() {
         let Some(dir) = stage_extension("EditorSharedProviderExtension") else {
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let opts = SidecarOptions {
@@ -5521,7 +5491,7 @@ mod tests {
             webprobe_support::util::now_secs()
         ));
         let Some((sc, dir)) = stage3(None, &prefs) else {
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         assert_eq!(
@@ -5643,10 +5613,13 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let frame = |file: &str| serde_json::json!({"file": file, "path": [], "kind": "String", "key": "k", "value": "v"});
         for bad in ["../x.json", "a/b.json", ".hidden.json", "x.txt", ""] {
-            assert!(apply_prefs_delta(&dir, true, &frame(bad)).is_err(), "{bad}");
+            assert!(
+                apply_prefs_delta(&dir, "put", &frame(bad)).is_err(),
+                "{bad}"
+            );
         }
-        apply_prefs_delta(&dir, true, &frame("My Ext.json")).unwrap();
-        apply_prefs_delta(&dir, false, &frame("My Ext.json")).unwrap();
+        apply_prefs_delta(&dir, "put", &frame("My Ext.json")).unwrap();
+        apply_prefs_delta(&dir, "delete", &frame("My Ext.json")).unwrap();
         assert_eq!(
             std::fs::read_to_string(dir.join("My Ext.json")).unwrap(),
             "{}"
@@ -5662,7 +5635,7 @@ mod tests {
     #[test]
     fn montoya_attributes_come_from_the_rust_engine() {
         let Some(dir) = stage_extension("AttributesExtension") else {
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::new();
@@ -5704,7 +5677,7 @@ mod tests {
     #[test]
     fn montoya_utilities_match_burp() {
         let Some(dir) = stage_extension("UtilsCorpusExtension") else {
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::new();
@@ -5765,7 +5738,7 @@ mod tests {
     #[test]
     fn montoya_http_messages_match_burp() {
         let Some(dir) = stage_extension("HttpCorpusExtension") else {
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::new();
@@ -5823,11 +5796,7 @@ mod tests {
     #[test]
     fn montoya_audit_issue_matches_burp() {
         let Some(dir) = stage_extension("AuditIssueCorpusExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::in_memory();
@@ -5882,11 +5851,7 @@ mod tests {
     #[test]
     fn montoya_core_values_match_burp() {
         let Some(dir) = stage_extension("CoreValuesCorpusExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::in_memory();
@@ -5943,11 +5908,7 @@ mod tests {
     #[test]
     fn montoya_intruder_values_match_burp() {
         let Some(dir) = stage_extension("IntruderCorpusExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::in_memory();
@@ -6002,11 +5963,7 @@ mod tests {
     #[test]
     fn montoya_json_nodes_match_burp() {
         let Some(dir) = stage_extension("JsonCorpusExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::in_memory();
@@ -6061,11 +6018,7 @@ mod tests {
     #[test]
     fn montoya_actions_match_burp() {
         let Some(dir) = stage_extension("ActionsCorpusExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::in_memory();
@@ -6121,11 +6074,7 @@ mod tests {
     #[test]
     fn montoya_scope_and_site_map_match_burp() {
         let Some(dir) = stage_extension("ScopeCorpusExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::in_memory();
@@ -6272,11 +6221,7 @@ mod tests {
     fn montoya_http_handlers_match_burp() {
         use std::sync::atomic::Ordering;
         let Some(dir) = stage_extension("HttpHandlerCorpusExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         runtime_corpus_server();
@@ -6438,11 +6383,7 @@ mod tests {
     fn montoya_websockets_match_burp() {
         use std::sync::atomic::Ordering;
         let Some(dir) = stage_extension("WsCorpusExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         websocket_corpus_server();
@@ -6517,11 +6458,7 @@ mod tests {
     fn montoya_proxy_handlers_match_burp() {
         use std::sync::atomic::Ordering;
         let Some(dir) = stage_extension("ProxyCorpusExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         runtime_corpus_server();
@@ -6603,11 +6540,7 @@ mod tests {
     #[test]
     fn montoya_runtime_services_match_burp() {
         let Some(dir) = stage_extension("RuntimeCorpusExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         runtime_corpus_server();
@@ -6705,11 +6638,7 @@ mod tests {
     #[test]
     fn montoya_settings_panels_match_burp() {
         let Some(dir) = stage_extension("SettingsCorpusExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::in_memory();
@@ -6768,11 +6697,7 @@ mod tests {
     #[test]
     fn montoya_misc_values_match_burp() {
         let Some(dir) = stage_extension("MiscCorpusExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::in_memory();
@@ -6828,11 +6753,7 @@ mod tests {
     #[test]
     fn montoya_bytearray_matches_burp() {
         let Some(dir) = stage_extension("ByteArrayCorpusExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::in_memory();
@@ -6888,11 +6809,7 @@ mod tests {
     #[test]
     fn montoya_shell_utils_match_burp() {
         let Some(dir) = stage_extension("ShellCorpusExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::in_memory();
@@ -6948,11 +6865,7 @@ mod tests {
     #[test]
     fn montoya_ranking_matches_burp() {
         let Some(dir) = stage_extension("RankCorpusExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::in_memory();
@@ -7007,7 +6920,7 @@ mod tests {
     #[test]
     fn montoya_persistence_values_match_burp() {
         let Some(dir) = stage_extension("PersistCorpusExtension") else {
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::in_memory();
@@ -7063,7 +6976,7 @@ mod tests {
     #[test]
     fn extension_code_runs_with_the_extension_class_loader() {
         let Some(dir) = stage_extension("ContextLoaderExtension") else {
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("loads");
@@ -7086,14 +6999,56 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// M5 step 15: list edit frames change the host's copy as the Java list
+    /// changed, and a frame that does not fit leaves it as it was.
+    #[test]
+    fn persist_list_edits_apply_to_the_hosts_copy() {
+        let mut data = Some(serde_json::json!({
+            "ChildObject": {"c": {"IntegerList": {"n": [1, 2, 3]}}}
+        }));
+        let mut edit = |edit: serde_json::Value| {
+            let mut frame = serde_json::json!({"path": ["c"], "kind": "IntegerList", "key": "n"});
+            for (k, v) in edit.as_object().unwrap() {
+                frame[k] = v.clone();
+            }
+            apply_persist_delta(&mut data, "list", &frame);
+            data.as_ref().unwrap()["ChildObject"]["c"]["IntegerList"]["n"].clone()
+        };
+        let splice = |at: u64, remove: u64, values: serde_json::Value| serde_json::json!({"op": "splice", "at": at, "remove": remove, "values": values});
+        let json = |v: &[i64]| serde_json::json!(v);
+        assert_eq!(edit(splice(3, 0, json(&[4, 5]))), json(&[1, 2, 3, 4, 5]));
+        assert_eq!(edit(splice(0, 0, json(&[0]))), json(&[0, 1, 2, 3, 4, 5]));
+        assert_eq!(edit(splice(1, 1, json(&[9]))), json(&[0, 9, 2, 3, 4, 5]));
+        assert_eq!(edit(splice(1, 1, json(&[]))), json(&[0, 2, 3, 4, 5]));
+        assert_eq!(
+            edit(serde_json::json!({"op": "drop", "at": [0, 2]})),
+            json(&[2, 4, 5])
+        );
+        assert_eq!(
+            edit(serde_json::json!({"op": "order", "order": [2, 0, 1]})),
+            json(&[5, 2, 4])
+        );
+        // Frames that do not fit.
+        assert_eq!(edit(splice(7, 0, json(&[1]))), json(&[5, 2, 4]));
+        for order in [json(&[0, 0, 1]), json(&[0, 1]), json(&[0, 1, 3])] {
+            assert_eq!(
+                edit(serde_json::json!({"op": "order", "order": order})),
+                json(&[5, 2, 4])
+            );
+        }
+        assert_eq!(edit(splice(0, 9, json(&[]))), json(&[]));
+    }
+
     /// M5 (#635) golden test, ADR 0004: the store the host rebuilds from the
     /// bridge's delta frames equals the bridge's own snapshot (`Persist.toJson`,
-    /// sent once after the unloading handlers) for a fixed sequence of sets
-    /// and deletes on nested objects, lists, byte arrays and HTTP values.
+    /// asked for once the sequence is done) for a fixed sequence of sets,
+    /// deletes and in-place list edits on nested objects, lists, byte arrays
+    /// and HTTP values, including a list and a child object held under two
+    /// keys.
     #[test]
     fn persist_deltas_rebuild_the_bridge_snapshot() {
         let Some(dir) = stage_extension("PersistDeltaExtension") else {
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let prefs_dir = std::env::temp_dir().join(format!(
@@ -7117,10 +7072,25 @@ mod tests {
                 .any(|l| l == "[out] persist sequence done")
                 .then_some(())
         });
+        // A ping is answered on the same line, after every delta before it.
+        sc.ping().expect("answers");
         let from_deltas = sc.extension_data().expect("deltas arrived");
-        sc.unload();
-        let snapshot = sc.extension_data().expect("snapshot after unload");
+        *sc.data.lock() = None;
+        sc.tell(serde_json::json!({"type": "persist-snapshot"}).to_string());
+        let snapshot = eventually(|| sc.extension_data());
         assert_eq!(from_deltas, snapshot);
+        // The unloading handler's list edits arrive as deltas too.
+        sc.unload();
+        let unloaded = sc.extension_data().expect("kept after unload");
+        let child = &unloaded["ChildObject"]["child"];
+        assert_eq!(
+            child["StringList"]["names"],
+            serde_json::json!(["a", "b", "c", "unload"])
+        );
+        assert_eq!(
+            unloaded["StringList"]["alias"],
+            child["StringList"]["names"]
+        );
         // The sequence's end state, spot-checked.
         assert_eq!(snapshot["String"]["name"], "second");
         assert!(snapshot["String"].get("gone").is_none());
@@ -7129,12 +7099,38 @@ mod tests {
             "an emptied kind is left out"
         );
         let child = &snapshot["ChildObject"]["child"];
-        assert_eq!(child["Integer"]["n"], 2);
+        assert_eq!(child["Integer"]["n"], 3);
         assert_eq!(
             child["ChildObject"]["inner"]["Long"]["big"],
             9_000_000_000_i64
         );
-        assert_eq!(child["StringList"]["names"], serde_json::json!(["a", "b"]));
+        assert_eq!(
+            child["StringList"]["names"],
+            serde_json::json!(["a", "b", "c"])
+        );
+        assert_eq!(
+            snapshot["StringList"]["alias"],
+            child["StringList"]["names"]
+        );
+        assert_eq!(snapshot["StringList"]["cleared"], serde_json::json!(["z"]));
+        assert_eq!(
+            snapshot["IntegerList"]["ports"],
+            serde_json::json!([3, 7, 80, 8443])
+        );
+        assert_eq!(
+            snapshot["ByteArrayList"]["blobs"].as_array().map(Vec::len),
+            Some(2)
+        );
+        assert_eq!(
+            snapshot["HttpRequestList"]["requests"]
+                .as_array()
+                .map(Vec::len),
+            Some(1)
+        );
+        let twin = &snapshot["ChildObject"]["twin"];
+        assert_eq!(twin["String"]["s"], "both");
+        assert_eq!(child["ChildObject"]["inner"]["String"]["s"], "both");
+        assert_eq!(twin["ChildObject"]["back"]["Integer"]["n"], 3);
         assert!(snapshot["ChildObject"].get("old").is_none());
         assert_eq!(snapshot["ChildObject"]["swapped"]["String"]["v"], "new");
         assert!(snapshot["HttpRequest"]["req"]["request"].is_string());
@@ -7163,7 +7159,7 @@ mod tests {
             webprobe_support::util::now_secs()
         ));
         let Some((sc, dir)) = stage3(None, &prefs) else {
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let source = webprobe_support::ext::Installed {
@@ -7336,11 +7332,7 @@ mod tests {
     #[test]
     fn montoya_scanner_matches_burp() {
         let Some(dir) = stage_extension("ScanCorpusExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         crate::scan::register_scan_hooks();
@@ -7420,11 +7412,7 @@ mod tests {
     #[test]
     fn montoya_editors_match_burp() {
         let Some(dir) = stage_extension("EditorCorpusExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::new();
@@ -7484,11 +7472,7 @@ mod tests {
     #[test]
     fn montoya_request_engine_arguments_match_burp() {
         let Some(dir) = stage_extension("EngineCorpusExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::new();
@@ -7548,11 +7532,7 @@ mod tests {
     #[test]
     fn montoya_start_audit() {
         let Some(dir) = stage_extension("StartAuditExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            skip_without_java();
             return;
         };
         // Register into THIS (test) copy of the engine: webprobe-core is a
@@ -7607,11 +7587,7 @@ mod tests {
     #[test]
     fn montoya_audit_configuration_and_ranges() {
         let Some(dir) = stage_extension("AuditConfigExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            skip_without_java();
             return;
         };
         crate::scan::register_scan_hooks();
@@ -7664,11 +7640,7 @@ mod tests {
     #[test]
     fn montoya_start_crawl() {
         let Some(dir) = stage_extension("StartCrawlExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::new();
@@ -7723,7 +7695,7 @@ mod tests {
         // #1351: the extension logs ai().isEnabled(), expected false.
         let _ai = crate::ext_ai::test_default_config();
         let Some(dir) = stage_extension("Stage4Extension") else {
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::new();
@@ -8366,7 +8338,7 @@ mod tests {
     #[test]
     fn stage5_proxy_hook_does_not_wait_for_a_scan_check() {
         let Some(dir) = stage_extension("LaneExtension") else {
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let opts = SidecarOptions {
@@ -8463,7 +8435,7 @@ mod tests {
     #[test]
     fn stage8_listener_interface_reports_the_listener_name() {
         let Some(dir) = stage_extension("ProxyListenerExtension") else {
-            eprintln!("skipping: no JDK or Montoya API jar");
+            skip_without_java();
             return;
         };
         let shared = crate::net::Shared::new();

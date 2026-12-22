@@ -53,51 +53,47 @@ final class Persist {
      *  List of those, Store (child object). */
     static final class Store {
         final Map<String, Map<String, Object>> kinds = new TreeMap<>();
-        Runnable onChange = () -> {};
-        /** The store this one is a child object of: changes bubble up. */
-        Store parent;
-        /** Its key under the parent's "ChildObject" kind. */
-        String keyInParent;
-        /** Set on the root of extensionData() only (M5, #635, ADR 0004): each
-         *  set or delete anywhere under it goes to WebProbe as one delta frame
-         *  instead of the whole store, fire-and-forget. */
+        /** Where this store is stored as a child object. */
+        final List<Owner> owners = new ArrayList<>();
+        /** Set on a root only (M5, #635, ADR 0004): each change anywhere under
+         *  it goes to WebProbe as one delta frame, fire-and-forget. */
         java.util.function.Consumer<String> deltaSink;
         /** The frame family a root's deltas use ("persist" for extension data,
          *  "prefs" for preferences) and, for preferences, the file they go to. */
         String frame = "persist";
         String fileKey;
 
-        /** One change: a delta frame when this store hangs under a root that
-         *  has a sink, else the old whole-store notification. A child that was
-         *  replaced or never attached reaches no root, so it sends nothing. */
-        void notify(String op, String kind, String key, Object v) {
+        /** One change, as a delta frame at every place this store sits under a
+         *  root: toJson writes a child held under two keys twice, so both
+         *  copies change. A detached or replaced child reaches no root. */
+        void delta(String op, String kind, String key, java.util.function.Supplier<String> rest) {
             java.util.ArrayDeque<String> path = new java.util.ArrayDeque<>();
-            Store at = this;
-            java.util.Set<Store> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
-            while (at.parent != null) {
-                if (!seen.add(at)) { at = null; break; }
-                Map<String, Object> kids = at.parent.kinds.get("ChildObject");
-                if (kids == null || kids.get(at.keyInParent) != at) { at = null; break; }
-                path.addFirst(at.keyInParent);
-                at = at.parent;
-            }
-            if (at != null && at.deltaSink != null) {
-                StringBuilder b = new StringBuilder("{\"type\":\"").append(at.frame).append('.').append(op).append('"');
-                if (at.fileKey != null) b.append(",\"file\":").append(Wire.Json.esc(at.fileKey));
+            Set<Store> on = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+            up(path, on, root -> {
+                StringBuilder b = new StringBuilder("{\"type\":\"").append(root.frame).append('.').append(op).append('"');
+                if (root.fileKey != null) b.append(",\"file\":").append(Wire.Json.esc(root.fileKey));
                 b.append(",\"path\":[");
                 int i = 0;
                 for (String p : path) b.append(i++ > 0 ? "," : "").append(Wire.Json.esc(p));
                 b.append("],\"kind\":").append(Wire.Json.esc(kind)).append(",\"key\":").append(Wire.Json.esc(key));
-                if (op.equals("put")) b.append(",\"value\":").append(value(v));
-                at.deltaSink.accept(b.append('}').toString());
-            } else {
-                changed();
-            }
+                // Inside a value, a store on this path is written as {}, as in toJson.
+                WRITING.get().addAll(on);
+                try { b.append(rest.get()); } finally { WRITING.get().removeAll(on); }
+                root.deltaSink.accept(b.append('}').toString());
+            });
         }
 
-        void changed() {
-            java.util.Set<Store> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
-            for (Store at = this; at != null && seen.add(at); at = at.parent) at.onChange.run();
+        /** Walks to every root above this store, keeping the keys passed. */
+        private void up(java.util.ArrayDeque<String> path, Set<Store> on, java.util.function.Consumer<Store> atRoot) {
+            if (!on.add(this)) return;
+            if (deltaSink != null) atRoot.accept(this);
+            else for (Owner o : owners) {
+                if (o.store.get(o.kind, o.key) != this) continue;
+                path.addFirst(o.key);
+                o.store.up(path, on, atRoot);
+                path.removeFirst();
+            }
+            on.remove(this);
         }
 
         // As Burp 2026.7 (qa/burp-captures-2026-12-09/montoya-persist): a
@@ -115,26 +111,17 @@ final class Persist {
         void put(String kind, String key, Object v) {
             key = String.valueOf(key);
             synchronized (LOCK) {
-                // A child that would make its own ancestors part of it keeps
-                // the parent it had, so change notices cannot loop.
-                if (v instanceof Store child && !isAncestorOrSelf(child)) { child.parent = this; child.keyInParent = key; }
-                if (v instanceof Backing b) b.owners.add(new Owner(this, kind, key));
+                hold(v, new Owner(this, kind, key));
                 kinds.computeIfAbsent(kind, k -> new HashMap<>()).put(key, v);
-                notify("put", kind, key, v);
+                delta("put", kind, key, () -> ",\"value\":" + value(v));
             }
-        }
-
-        private boolean isAncestorOrSelf(Store s) {
-            java.util.Set<Store> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
-            for (Store at = this; at != null && seen.add(at); at = at.parent) if (at == s) return true;
-            return false;
         }
 
         void delete(String kind, String key) {
             key = String.valueOf(key);
             synchronized (LOCK) {
                 Map<String, Object> m = kinds.get(kind);
-                if (m != null && m.containsKey(key)) { m.remove(key); notify("delete", kind, key, null); }
+                if (m != null && m.containsKey(key)) { m.remove(key); delta("delete", kind, key, () -> ""); }
             }
         }
 
@@ -236,17 +223,36 @@ final class Persist {
         return new PList<>(new Backing());
     }
 
-    /** Where a stored list sits, so a change to it reaches the store. */
+    /** Where a child object or list is stored, so a change to it reaches there. */
     record Owner(Store store, String kind, String key) {}
 
+    /** Note where a child object or list is now stored, once per place: a
+     *  second entry would send each of its list edits twice. */
+    static void hold(Object v, Owner o) {
+        List<Owner> owners = v instanceof Store s ? s.owners : v instanceof Backing b ? b.owners : null;
+        if (owners != null && !owners.contains(o)) owners.add(o);
+    }
+
     /** A list's values, shared by every PersistedList over it and by the
-     *  stores that hold it. ByteArray elements are kept as byte[] copies. */
+     *  stores that hold it. ByteArray elements are kept as byte[] copies.
+     *  Every in-place edit is told to WebProbe as one "list" delta (M5). */
     static final class Backing extends ArrayList<Object> {
         final List<Owner> owners = new ArrayList<>();
 
-        void changed() {
-            for (Owner o : owners) if (o.store.get(o.kind, o.key) == this) o.store.notify("put", o.kind, o.key, this);
+        private void edited(java.util.function.Supplier<String> edit) {
+            for (Owner o : owners) if (o.store.get(o.kind, o.key) == this) o.store.delta("list", o.kind, o.key, edit);
         }
+
+        /** `removed` values at `at` became the `added` ones now there. */
+        void spliced(int at, int removed, int added) {
+            edited(() -> ",\"op\":\"splice\",\"at\":" + at + ",\"remove\":" + removed + ",\"values\":" + value(subList(at, at + added)));
+        }
+
+        /** The values at these (old, ascending) indices are gone. */
+        void dropped(List<Integer> at) { edited(() -> ",\"op\":\"drop\",\"at\":" + at); }
+
+        /** The value now at i was at order[i]. */
+        void reordered(Integer[] order) { edited(() -> ",\"op\":\"order\",\"order\":" + Arrays.toString(order)); }
 
         @Override public boolean equals(Object o) { return this == o; }
         @Override public int hashCode() { return System.identityHashCode(this); }
@@ -302,31 +308,48 @@ final class Persist {
         @SuppressWarnings("unchecked")
         @Override public T get(int i) { synchronized (LOCK) { return (T) out(b.get(i)); } }
         @SuppressWarnings("unchecked")
-        @Override public T set(int i, T v) { synchronized (LOCK) { Object old = b.set(i, in(v)); b.changed(); return (T) out(old); } }
-        @Override public boolean add(T v) { synchronized (LOCK) { b.add(in(v)); b.changed(); return true; } }
-        @Override public void add(int i, T v) { synchronized (LOCK) { b.add(i, in(v)); b.changed(); } }
+        @Override public T set(int i, T v) { synchronized (LOCK) { Object old = b.set(i, in(v)); b.spliced(i, 1, 1); return (T) out(old); } }
+        @Override public boolean add(T v) { synchronized (LOCK) { b.add(in(v)); b.spliced(b.size() - 1, 0, 1); return true; } }
+        @Override public void add(int i, T v) { synchronized (LOCK) { b.add(i, in(v)); b.spliced(i, 0, 1); } }
         @SuppressWarnings("unchecked")
-        @Override public T remove(int i) { synchronized (LOCK) { Object old = b.remove(i); b.changed(); return (T) out(old); } }
-        @Override public boolean remove(Object o) { synchronized (LOCK) { int i = find(o, false); if (i < 0) return false; b.remove(i); b.changed(); return true; } }
+        @Override public T remove(int i) { synchronized (LOCK) { Object old = b.remove(i); b.spliced(i, 1, 0); return (T) out(old); } }
+        @Override public boolean remove(Object o) { synchronized (LOCK) { int i = find(o, false); if (i < 0) return false; b.remove(i); b.spliced(i, 1, 0); return true; } }
         @Override public boolean containsAll(Collection<?> c) { for (Object o : c) if (!contains(o)) return false; return true; }
         @Override public boolean addAll(Collection<? extends T> c) { return addAll(size(), c); }
         @Override public boolean addAll(int i, Collection<? extends T> c) {
-            synchronized (LOCK) { List<Object> xs = new ArrayList<>(); for (T v : c) xs.add(in(v)); boolean r = b.addAll(i, xs); if (r) b.changed(); return r; }
+            synchronized (LOCK) { List<Object> xs = new ArrayList<>(); for (T v : c) xs.add(in(v)); boolean r = b.addAll(i, xs); if (r) b.spliced(i, 0, xs.size()); return r; }
         }
         @Override public boolean removeAll(Collection<?> c) { return removeIf(c, true); }
         @Override public boolean retainAll(Collection<?> c) { return removeIf(c, false); }
         private boolean removeIf(Collection<?> c, boolean ifIn) {
             synchronized (LOCK) {
-                boolean r = b.removeIf(x -> { for (Object o : c) if (same(x, o)) return ifIn; return !ifIn; });
-                if (r) b.changed();
+                List<Integer> gone = new ArrayList<>();
+                int[] at = { 0 };
+                // ArrayList tests each value once, in order.
+                boolean r = b.removeIf(x -> {
+                    boolean drop = !ifIn;
+                    for (Object o : c) if (same(x, o)) { drop = ifIn; break; }
+                    if (drop) gone.add(at[0]);
+                    at[0]++;
+                    return drop;
+                });
+                if (r) b.dropped(gone);
                 return r;
             }
         }
         @SuppressWarnings("unchecked")
         @Override public void sort(Comparator<? super T> c) {
-            synchronized (LOCK) { b.sort((x, y) -> c.compare((T) out(x), (T) out(y))); b.changed(); }
+            synchronized (LOCK) {
+                // Sort positions, not values, so the edit can be sent as the new order.
+                Object[] was = b.toArray();
+                Integer[] order = new Integer[was.length];
+                for (int i = 0; i < order.length; i++) order[i] = i;
+                Arrays.sort(order, (x, y) -> c.compare((T) out(was[x]), (T) out(was[y])));
+                for (int i = 0; i < order.length; i++) b.set(i, was[order[i]]);
+                b.reordered(order);
+            }
         }
-        @Override public void clear() { synchronized (LOCK) { b.clear(); b.changed(); } }
+        @Override public void clear() { synchronized (LOCK) { int n = b.size(); b.clear(); if (n > 0) b.spliced(0, n, 0); } }
         @Override public Iterator<T> iterator() {
             List<Object> snap;
             synchronized (LOCK) { snap = new ArrayList<>(b); }
@@ -436,8 +459,7 @@ final class Persist {
             Map<String, Object> vals = new HashMap<>();
             for (Map.Entry<String, Object> e : ((Map<String, Object>) kind.getValue()).entrySet()) {
                 Object v = restore(kind.getKey(), e.getValue());
-                if (v instanceof Store child) { child.parent = s; child.keyInParent = e.getKey(); }
-                if (v instanceof Backing b) b.owners.add(new Owner(s, kind.getKey(), e.getKey()));
+                hold(v, new Owner(s, kind.getKey(), e.getKey()));
                 vals.put(e.getKey(), v);
             }
             s.kinds.put(kind.getKey(), vals);

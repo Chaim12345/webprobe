@@ -28,6 +28,7 @@ pub mod host_probe_state;
 pub mod intruder_run;
 pub mod js_recon;
 pub mod keystore;
+pub mod live_active;
 pub mod macros;
 pub mod mr_script;
 pub mod net;

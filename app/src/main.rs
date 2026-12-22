@@ -204,6 +204,11 @@ fn should_save_on_exit(autosave: bool, app: &App) -> bool {
         && app.proj.team.is_none()
 }
 
+/// Whether closing now would save the project, for what Restart says.
+pub(crate) fn saves_on_exit(app: &App) -> bool {
+    should_save_on_exit(autosave_enabled(), app)
+}
+
 /// Autosave once a minute when the project changed. While the project file
 /// failed to load the tick is inert: no save is queued, and neither the
 /// timer nor the latched signature moves, so a change made before the next
@@ -251,6 +256,8 @@ fn settings_signature(app: &App) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     app.shared.scope.lock().cache_key().hash(&mut h);
+    // The API tools change the project's collections without any traffic.
+    webprobe_core::api_client::revision(&app.shared).hash(&mut h);
     format!("{:?}", *app.shared.streaming().lock()).hash(&mut h);
     format!(
         "{:?}",
@@ -302,6 +309,13 @@ impl eframe::App for App {
         // run, as when Burp exits.
         webprobe_core::ext_store::unload_all(&self.shared);
         recovery::shutdown(self);
+        // Menu > Restart: after the save above, so the next instance reads
+        // the project as this one left it.
+        if let Some(args) = self.shell.restart.take()
+            && let Err(e) = ui::settings_menu::start_again(&args)
+        {
+            tracing::error!(target: "webprobe", event_code = "app.restart.failed", error = %e, "Could not start WebProbe again");
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -1282,6 +1296,8 @@ fn main() {
     // for the pool instead of skipping out-of-band probes.
     shared.oob.set_supplier(true);
     net::start_proxy(shared.clone());
+    // UG-2: live active audits, those restored with a project included.
+    webprobe_core::live_active::ensure_feeder(&shared);
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder {
