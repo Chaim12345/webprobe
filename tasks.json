@@ -2870,6 +2870,69 @@
         "NX-18"
       ],
       "notes": "Turbo Intruder, the scripting. Share the script engine chosen for AC-3 (on the 2026-12-22 roadmap) instead of adding a second one. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+    },
+    {
+      "id": "BP-1",
+      "epic": "BP — Burp project files (.burp)",
+      "priority": "P1",
+      "title": "Import a Burp project file",
+      "acceptance": "A project written by Burp 2026.11.3 with data in every tool imports with the counts Burp shows for Proxy history, site map, Repeater tabs, issues, scope and Organizer; notes, highlights and edited messages are kept; the Burp file is never written; what is not imported is listed to the user.",
+      "effort": "L",
+      "status": "todo",
+      "depends_on": [],
+      "notes": "Owner request 2026-12-22. Importer and format spec written (docs/specs/BURP-PROJECT-FORMAT.md); Burp 2026.11.3 opened a file changed from the spec (one item repointed, highlighted) with no error."
+    },
+    {
+      "id": "BP-2",
+      "epic": "BP — Burp project files (.burp)",
+      "priority": "P1",
+      "title": "Export new Proxy history into a Burp project (append to a copy)",
+      "acceptance": "Import a .burp, record requests in WebProbe, export: Burp 2026.11.3 opens the exported file with no error or repair prompt, shows the old and the new items, records a further request into it and reopens it. The base file is not changed.",
+      "effort": "L",
+      "status": "todo",
+      "depends_on": [
+        "BP-1"
+      ],
+      "notes": "Owner request 2026-12-22 (the flow: import, make requests, export as .burp)."
+    },
+    {
+      "id": "BP-3",
+      "epic": "BP — Burp project files (.burp)",
+      "priority": "P2",
+      "title": "Export Repeater tabs, issues, site map entries and Organizer items into a Burp project",
+      "acceptance": "Each kind written by WebProbe appears in Burp 2026.11.3 after the export, and changes made in WebProbe to imported items (notes, highlights) are written too.",
+      "effort": "M",
+      "status": "todo",
+      "depends_on": [
+        "BP-1"
+      ],
+      "notes": ""
+    },
+    {
+      "id": "BP-4",
+      "epic": "BP — Burp project files (.burp)",
+      "priority": "P2",
+      "title": "Write a Burp project with no base file",
+      "acceptance": "A WebProbe project that was never a Burp project exports to a .burp that Burp 2026.11.3 opens.",
+      "effort": "L",
+      "status": "todo",
+      "depends_on": [
+        "BP-1"
+      ],
+      "notes": "Needs every structure Burp requires in an empty project, written from the spec; no Burp-made file is bundled."
+    },
+    {
+      "id": "BP-5",
+      "epic": "BP — Burp project files (.burp)",
+      "priority": "P2",
+      "title": "Measure import of a large Burp project",
+      "acceptance": "Import time, peak memory and the resulting database project size for a Burp project of at least 1 GB, on the record in the spec.",
+      "effort": "S",
+      "status": "todo",
+      "depends_on": [
+        "BP-1"
+      ],
+      "notes": "engine/examples/burp_open.rs prints counts, times and sizes only, so a run on an engagement file can be shared."
     }
   ],
   "order_note": "2026-11-18 (user): core features before deferrable extension work. Order after R-05/R-06: R-07, R-09, R-10, R-11, R-12, R-17, R-15, R-13, R-18, R-19, D-12, R-01 remainder; then the deferred extension items R-20, R-14, R-16."

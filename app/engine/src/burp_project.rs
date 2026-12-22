@@ -260,9 +260,15 @@ fn read_segments(parts: &[&[u8]], path: &Path) -> Result<BurpProject, BurpProjec
         what,
     };
     let total: u64 = parts.iter().map(|p| p.len() as u64).sum();
+    // Read from the header itself: every other read goes through the
+    // segment size, so that one cannot.
+    let segment = head
+        .get(48..56)
+        .and_then(|b| b.try_into().ok())
+        .map_or(0, u64::from_be_bytes);
     let mut reader = Reader {
         parts,
-        segment: 0,
+        segment,
         total,
         copied: 0,
         referenced: 0,
@@ -271,7 +277,6 @@ fn read_segments(parts: &[&[u8]], path: &Path) -> Result<BurpProject, BurpProjec
         bodies: HashMap::new(),
         out: BurpProject::default(),
     };
-    reader.segment = reader.u64(48).unwrap_or(0);
     if reader.segment == 0 {
         return Err(damaged("the segment size is zero"));
     }
