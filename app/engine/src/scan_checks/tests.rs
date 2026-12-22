@@ -510,6 +510,9 @@ fn registry_order_is_pinned() {
             ("active.api-auth-not-enforced", Scope::Request, None),
             ("active.api-old-version", Scope::Request, None),
             ("active.dom-template-injection", Scope::Request, None),
+            ("active.shellshock", Scope::Request, None),
+            ("active.log4shell", Scope::Request, None),
+            ("active.struts-content-type", Scope::Request, None),
         ]
     );
     let mut ids: Vec<&str> = points
@@ -596,6 +599,9 @@ fn check_issue_names_resolve_to_burp_types() {
         "active.api-old-version",
         "active.tls-deprecated-protocol",
         "active.ssrf-in-band",
+        "active.shellshock",
+        "active.log4shell",
+        "active.struts-content-type",
     ];
     let issues = POINT_CHECKS
         .iter()
@@ -1300,7 +1306,7 @@ fn forced_http2_send_is_not_pooled() {
 
 /// One lab request/response cycle: read a full request (headers plus
 /// Content-Length body), answer with the handler's response.
-fn lab_serve(
+pub(super) fn lab_serve(
     l: std::net::TcpListener,
     handler: impl Fn(&str, &str, &str) -> String + Send + Sync + 'static,
 ) -> u16 {

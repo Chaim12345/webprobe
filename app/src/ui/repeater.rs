@@ -710,7 +710,8 @@ pub(crate) fn run_repeater_action(
         RepAction::FindReferences
         | RepAction::DiscoverContent
         | RepAction::ScheduleTask
-        | RepAction::CsrfPoc => {
+        | RepAction::CsrfPoc
+        | RepAction::GraphqlOperations => {
             let (Some(e), Some((req, service, _))) =
                 (tab_entry(app), crate::repeater_ops::current_tab(app))
             else {
@@ -737,6 +738,7 @@ pub(crate) fn run_repeater_action(
                 RepAction::ScheduleTask => {
                     app.eng.schedule.open_for(&request_url(&req, &service));
                 }
+                RepAction::GraphqlOperations => app.eng.graphql.open_for(Some(&e), ""),
                 _ => app.hist.csrf_poc = Some(crate::ui::csrf_poc_html(&e)),
             }
         }

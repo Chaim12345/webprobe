@@ -14,7 +14,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use webprobe_support::hist::HistEntry;
+use webprobe_support::hist::{HistEntry, HistSource};
 
 use super::{HEADER_LEN, MAGIC, MAX_FORWARDS, ProjectBurpOrigin};
 
@@ -62,6 +62,12 @@ pub(super) const ITEM_LAYOUT: [(u8, usize); 31] = [
 const COMMENT: u8 = 12;
 /// Larger messages do not fit a Burp array.
 const MAX_MESSAGE: usize = i32::MAX as usize - 8;
+/// The most Burp adds to a project file at a time.
+const GROWTH_STEP: u64 = 128 << 20;
+/// Burp's history pages have 200 slots; a page size over this is damage.
+const MAX_PAGE: u64 = 1 << 16;
+/// A registry of more services than this is damage.
+const MAX_SERVICES: u64 = 1 << 20;
 
 #[derive(Debug, thiserror::Error)]
 pub enum BurpExportError {
@@ -150,7 +156,8 @@ pub fn pending<'a>(
     origin: Option<&ProjectBurpOrigin>,
     base: Option<&Path>,
 ) -> Vec<&'a HistEntry> {
-    let from_origin = origin.filter(|o| base.is_none_or(|b| is_origin_file(o, b)));
+    let from_origin =
+        origin.filter(|o| is_origin_file(o, base.unwrap_or_else(|| Path::new(&o.path))));
     let mut items: Vec<&HistEntry> = history
         .iter()
         .filter(|e| from_origin.is_none_or(|o| !is_imported(o, e)))
@@ -160,15 +167,21 @@ pub fn pending<'a>(
 }
 
 /// The imported file itself, or a copy of it: same path, or same length and
-/// next-free address.
+/// next-free address. A Burp project only grows, so a smaller next-free
+/// address at the same path is another project saved over it: treating that
+/// one as the origin would leave the imported rows out of the export.
 fn is_origin_file(origin: &ProjectBurpOrigin, base: &Path) -> bool {
     let canonical = |p: &Path| std::fs::canonicalize(p).ok();
-    if canonical(base).is_some() && canonical(base) == canonical(Path::new(&origin.path)) {
-        return true;
-    }
-    header_of(base).is_ok_and(|h| h.length == origin.length && h.next_free == origin.next_free)
+    let imported = Path::new(&origin.path);
+    let same_path =
+        base == imported || (canonical(base).is_some() && canonical(base) == canonical(imported));
+    header_of(base).map_or(same_path, |h| {
+        (h.length == origin.length && h.next_free == origin.next_free)
+            || (same_path && h.next_free >= origin.next_free)
+    })
 }
 
+#[derive(PartialEq, Eq)]
 struct Header {
     length: u64,
     next_free: u64,
@@ -245,6 +258,13 @@ pub fn export(
     if header.split {
         return Err(BurpExportError::Split { path: base_path });
     }
+    let damaged = |what| BurpExportError::Damaged {
+        path: base_path.clone(),
+        what,
+    };
+    if header.next_free < HEADER_LEN as u64 || header.next_free > header.length {
+        return Err(damaged("the next-free address is outside the file"));
+    }
 
     let mut report = ExportReport {
         base: base_path.display().to_string(),
@@ -254,7 +274,8 @@ pub fn export(
     match origin {
         Some(o) if !is_origin_file(o, &base_path) => {
             report.notes.push(
-                "The base is not the imported file: every history item was appended".to_string(),
+                "The base is not the imported file, or was replaced since: every history item was appended"
+                    .to_string(),
             );
         }
         Some(o) if header.length != o.length || header.next_free != o.next_free => {
@@ -278,43 +299,83 @@ pub fn export(
         std::process::id(),
         webprobe_support::util::now_secs()
     ));
-    let temporary = Temporary(out.with_file_name(name));
+    let temporary = out.with_file_name(name);
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&temporary.0).map_err(io)?;
+    let mut file = options.open(&temporary).map_err(io)?;
+    // Only now is the file this export's own to remove: when it was already
+    // there, another export is writing it.
+    let temporary = Temporary(temporary);
     let mut source = File::open(&base_path).map_err(io)?;
     let length = std::io::copy(&mut source, &mut file).map_err(io)?;
+    // Burp may have the base open. A copy made while it wrote is no state the
+    // project was ever in, and an old next-free address would put the new
+    // items over Burp's.
+    if length != header.length
+        || header_of(&temporary.0)? != header
+        || header_of(&base_path)? != header
+    {
+        return Err(damaged(
+            "it changed while it was being copied (close it in Burp first)",
+        ));
+    }
 
     let mut target = Target {
         file,
         path: out,
+        base: &base_path,
         length,
         next_free: header.next_free,
     };
-    if header.next_free < HEADER_LEN as u64 || header.next_free > length {
-        return Err(target.damaged("the next-free address is outside the file"));
-    }
     target.append(&items, &mut report)?;
     target.put(56, &target.next_free.to_be_bytes())?;
     report.bytes_added = target.next_free - header.next_free;
     target.file.sync_all().map_err(io)?;
     drop(target);
 
-    // A hard link never replaces a file that appeared meanwhile. File
-    // systems without links get a rename after one more look.
-    match std::fs::hard_link(&temporary.0, out) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(exists()),
-        Err(_) if out.symlink_metadata().is_ok() => return Err(exists()),
-        Err(_) => std::fs::rename(&temporary.0, out).map_err(io)?,
-    }
+    place(&temporary.0, out).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            exists()
+        } else {
+            io(e)
+        }
+    })?;
     report.notes.push(
-        "Only Proxy history is written: Repeater tabs, issues, the site map, Organizer items and changes to imported items are not"
+        "Only Proxy history is written: Repeater tabs, issues, the site map, Organizer items, WebSocket messages and changes to imported items are not"
             .to_string(),
     );
     Ok(report)
+}
+
+/// Give the finished file its name without replacing a file that appeared
+/// meanwhile: `AlreadyExists` then.
+fn place(temporary: &Path, out: &Path) -> std::io::Result<()> {
+    match std::fs::hard_link(temporary, out) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+            // A file system without links: claim the name with an empty file
+            // of our own, which the rename then replaces.
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(out)?;
+            std::fs::rename(temporary, out).inspect_err(|_| {
+                let _ = std::fs::remove_file(out);
+            })
+        }
+        done => done,
+    }
+}
+
+/// The length a file of `length` bytes grows to so that `end` fits: doubled,
+/// in steps of at most [`GROWTH_STEP`], as Burp does.
+pub(super) fn grown(length: u64, end: u64) -> Option<u64> {
+    let mut size = length.max(1);
+    while size < end {
+        size = size.checked_add(size.min(GROWTH_STEP))?;
+    }
+    (size <= i64::MAX as u64).then_some(size)
 }
 
 /// The fields of a record: id to the address of its value.
@@ -324,6 +385,8 @@ type Fields = HashMap<u8, u64>;
 struct Target<'a> {
     file: File,
     path: &'a Path,
+    /// The file it is a copy of, which damage is reported against.
+    base: &'a Path,
     length: u64,
     next_free: u64,
 }
@@ -340,7 +403,7 @@ struct Context {
 impl Target<'_> {
     fn damaged(&self, what: &'static str) -> BurpExportError {
         BurpExportError::Damaged {
-            path: self.path.to_path_buf(),
+            path: self.base.to_path_buf(),
             what,
         }
     }
@@ -356,6 +419,16 @@ impl Target<'_> {
         match at.checked_add(len) {
             Some(end) if end <= self.length => Ok(()),
             _ => Err(self.damaged("an address points outside the file")),
+        }
+    }
+
+    /// Whether [at, at + len) can hold an object: after the header, before
+    /// the next free address. What lies past that is overwritten by the next
+    /// allocation, and what lies in the header must not be written as a slot.
+    fn live(&self, at: u64, len: u64) -> Result<(), BurpExportError> {
+        match at.checked_add(len) {
+            Some(end) if at >= HEADER_LEN as u64 && end <= self.next_free => Ok(()),
+            _ => Err(self.damaged("an address points outside the file's objects")),
         }
     }
 
@@ -396,16 +469,24 @@ impl Target<'_> {
             if at == 0 {
                 break;
             }
+            self.live(at, 4)?;
             let head = self.get(at, 1)?[0];
             if head & 1 == 0 {
-                let count = usize::from(self.u8(at + 3)?);
-                let table = self.get(at + 4, 3 * count)?;
-                return Ok(table
-                    .as_chunks::<3>()
-                    .0
-                    .iter()
-                    .map(|[id, high, low]| (*id, at + u64::from(u16::from_be_bytes([*high, *low]))))
-                    .collect());
+                let count = self.u8(at + 3)?;
+                let first = 4 + 3 * u64::from(count);
+                self.live(at, first)?;
+                let table = self.get(at + 4, 3 * usize::from(count))?;
+                let mut fields = Fields::new();
+                for [id, high, low] in table.as_chunks::<3>().0 {
+                    let offset = u64::from(u16::from_be_bytes([*high, *low]));
+                    if offset < first {
+                        return Err(self.damaged("a record cannot be read"));
+                    }
+                    self.live(at, offset + 1)?;
+                    // The first of two fields with one id, as the reader takes.
+                    fields.entry(*id).or_insert(at + offset);
+                }
+                return Ok(fields);
             }
             at = self.u64(at + 1)?;
         }
@@ -438,6 +519,20 @@ impl Target<'_> {
             .ok_or_else(|| self.damaged("a list or array has an impossible size"))
     }
 
+    /// The element count of the array at `array`, whose elements are `width`
+    /// bytes: checked to lie among the file's objects, header and data.
+    fn array_len(&mut self, array: u64, width: u64) -> Result<u64, BurpExportError> {
+        self.live(array, 8)?;
+        let total = u64::try_from(self.i32(array)?).unwrap_or(0);
+        let count = self.count(array + 4)?;
+        let whole = 8 + width * count;
+        if total < whole {
+            return Err(self.damaged("a list or array has an impossible size"));
+        }
+        self.live(array, whole)?;
+        Ok(count)
+    }
+
     /// The array a plain list holds, and its size.
     fn plain(&mut self, at: u64) -> Result<(u64, u64), BurpExportError> {
         let list = self.record(at)?;
@@ -448,7 +543,7 @@ impl Target<'_> {
     }
 
     fn slot(&mut self, array: u64, index: u64) -> Result<u64, BurpExportError> {
-        if array == 0 || index >= self.count(array + 4)? {
+        if array == 0 || index >= self.array_len(array, 8)? {
             return Err(self.damaged("a list is longer than its array"));
         }
         self.u64(array + 8 + 8 * index)
@@ -478,13 +573,16 @@ impl Target<'_> {
 
     /// Write `blob` at the next free address, doubling the file as Burp does.
     fn alloc(&mut self, blob: &[u8]) -> Result<u64, BurpExportError> {
-        let at = self.next_free + self.next_free % 2;
-        let end = at + blob.len() as u64;
+        let full = |target: &Self| target.damaged("it is as large as a file can be");
+        let at = self
+            .next_free
+            .checked_add(self.next_free % 2)
+            .ok_or_else(|| full(self))?;
+        let end = at
+            .checked_add(blob.len() as u64)
+            .ok_or_else(|| full(self))?;
         if end > self.length {
-            let mut size = self.length.max(1);
-            while size < end {
-                size *= 2;
-            }
+            let size = grown(self.length, end).ok_or_else(|| full(self))?;
             self.file.set_len(size).map_err(|e| self.io(e))?;
             self.length = size;
         }
@@ -513,9 +611,12 @@ impl Target<'_> {
 
     fn new_array(&mut self, count: usize, data: &[u8]) -> Result<u64, BurpExportError> {
         let total = 8 + data.len().max(1);
+        let (Ok(stored), Ok(count)) = (i32::try_from(total), i32::try_from(count)) else {
+            return Err(self.damaged("a list or text is too large for a Burp array"));
+        };
         let mut bytes = Vec::with_capacity(total);
-        bytes.extend_from_slice(&(total as i32).to_be_bytes());
-        bytes.extend_from_slice(&(count as i32).to_be_bytes());
+        bytes.extend_from_slice(&stored.to_be_bytes());
+        bytes.extend_from_slice(&count.to_be_bytes());
         bytes.extend_from_slice(data);
         bytes.resize(total, 0);
         self.alloc(&bytes)
@@ -582,7 +683,7 @@ impl Target<'_> {
         let capacity = if array == 0 {
             0
         } else {
-            self.count(array + 4)?
+            self.array_len(array, 8)?
         };
         if size >= capacity {
             let mut old = Vec::new();
@@ -593,7 +694,13 @@ impl Target<'_> {
             self.put(array_at, &ptr(array))?;
         }
         self.put(array + 8 + 8 * size, &ptr(item))?;
-        self.put(size_at, &int(size as i32 + 1))
+        self.put_size(size_at, size + 1)
+    }
+
+    fn put_size(&mut self, at: u64, size: u64) -> Result<(), BurpExportError> {
+        let size = i32::try_from(size)
+            .map_err(|_| self.damaged("a list or array has an impossible size"))?;
+        self.put(at, &int(size))
     }
 
     fn paged_append(&mut self, at: u64, item: u64) -> Result<(), BurpExportError> {
@@ -604,21 +711,27 @@ impl Target<'_> {
         let size = self.count(size_at)?;
         let width = self.count(width_at)?;
         let index = self.count(start_at)? + size;
-        if width == 0 {
-            return Err(self.damaged("a paged list has no page size"));
+        if width == 0 || width > MAX_PAGE {
+            return Err(self.damaged("a paged list has an impossible page size"));
         }
         let pages = self.pointer(&list, 2)?;
-        while self.plain(pages)?.1 <= index / width {
+        let held = self.plain(pages)?.1;
+        // The items before this one have their pages, so at most one is
+        // missing. A larger gap would be filled page by page without end.
+        if held < index / width {
+            return Err(self.damaged("a paged list has fewer pages than its size needs"));
+        }
+        if held == index / width {
             let page = self.new_pointers(&[], width)?;
             self.plain_append(pages, page)?;
         }
         let (array, _) = self.plain(pages)?;
         let page = self.slot(array, index / width)?;
-        if page == 0 || self.count(page + 4)? < width {
+        if page == 0 || self.array_len(page, 8)? < width {
             return Err(self.damaged("a history page is shorter than the page size"));
         }
         self.put(page + 8 + 8 * (index % width), &ptr(item))?;
-        self.put(size_at, &int(size as i32 + 1))
+        self.put_size(size_at, size + 1)
     }
 
     fn append(
@@ -669,13 +782,19 @@ impl Target<'_> {
                 report.leave_out("history item with a message too large for Burp");
                 continue;
             }
+            if entry.source != HistSource::Proxy {
+                report
+                    .leave_out("item of another tool (Scanner, crawler) written as Proxy history");
+            }
             number = number
                 .checked_add(1)
                 .ok_or_else(|| self.damaged("the item number is at its limit"))?;
             let item = self.item(entry, number, &mut context, report)?;
             // The history, then the filtered view the history table shows.
             self.paged_append(history, item)?;
-            self.paged_append(view, item)?;
+            if view != history {
+                self.paged_append(view, item)?;
+            }
             self.put(counter_at, &int(number))?;
             if report.items == 0 {
                 report.first_number = number.cast_unsigned();
@@ -701,14 +820,32 @@ impl Target<'_> {
         let notes = self.pointer(&first, 27)?;
         if notes != 0 {
             let notes = self.record(notes)?;
-            context.empty_text = Some(self.pointer(&notes, 1)?);
+            let text = self.pointer(&notes, 1)?;
+            // Items share this text, so one that holds a comment would give
+            // the comment to every new item.
+            if text != 0 && self.is_empty_text(text)? {
+                context.empty_text = Some(text);
+            }
         }
         Ok(())
+    }
+
+    /// Whether the text a notes record points at holds nothing.
+    fn is_empty_text(&mut self, at: u64) -> Result<bool, BurpExportError> {
+        let text = self.record(at)?;
+        if !text.contains_key(&1) {
+            return Ok(false);
+        }
+        let chunks = self.pointer(&text, 1)?;
+        Ok(chunks == 0 || self.paged_size(chunks)? == 0)
     }
 
     /// The project's registry of services.
     fn services(&mut self, context: &mut Context) -> Result<(), BurpExportError> {
         let (array, size) = self.plain(context.service_list)?;
+        if size > MAX_SERVICES {
+            return Err(self.damaged("its service registry has an impossible size"));
+        }
         for index in 0..size {
             let at = self.slot(array, index)?;
             let service = self.record(at)?;
@@ -729,7 +866,7 @@ impl Target<'_> {
         if chars == 0 {
             return Ok(String::new());
         }
-        let count = self.count(chars + 4)?.min(4096);
+        let count = self.array_len(chars, 2)?.min(4096);
         let bytes = self.get(chars + 8, count as usize * 2)?;
         let units: Vec<u16> = bytes
             .as_chunks::<2>()
@@ -872,7 +1009,14 @@ impl Target<'_> {
         );
         values.insert(28, long(start));
         values.insert(29, long(end));
-        values.insert(30, long(if end < 0 { -1 } else { sent + end }));
+        values.insert(
+            30,
+            long(if end < 0 {
+                -1
+            } else {
+                sent.saturating_add(end)
+            }),
+        );
 
         let mut layout = ITEM_LAYOUT.to_vec();
         match entry.note.as_deref().filter(|n| !n.is_empty()) {

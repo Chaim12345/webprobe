@@ -232,17 +232,33 @@ pub fn specs() -> Vec<ToolSpec> {
                     "limit": int_prop("rows to return, default 100, at most 1000"),
                     "messages": bool_prop("include request and response text, default false"),
                     "max_bytes": int_prop("bound on each message, default 16384"),
+                    "filter": str_prop("only rows this expression is true for, e.g. method == \"POST\" AND status >= 400 AND response.body contains \"admin\". Fields: tool, method, host, path, url, status, length, mime, time, request.body, response.body, request.header.NAME, response.header.NAME. Operators: == != < > <= >= contains, matches /regex/, AND OR NOT and parentheses"),
                 }),
                 &[],
             ),
         ),
         ToolSpec::new(
             "logger_control",
-            "Turn the Logger's capture on or off, or clear its rows. Returns the state. While off, traffic makes no rows.",
+            "Turn the Logger's capture on or off, clear its rows, or set its filter expression, highlight rules and regex columns (kept in the project). Returns the state. While off, traffic makes no rows.",
             schema(
                 json!({
                     "on": bool_prop("whether traffic becomes rows; left out: unchanged"),
                     "clear": bool_prop("remove every row, default false"),
+                    "expression": str_prop("the filter expression of the Logger tab, empty for none; left out: unchanged"),
+                    "highlights": {"type": "array", "description": "replaces the highlight rules; the first that is true colours the row", "items": {"type": "object", "properties": {"expression": {"type": "string"}, "colour": {"type": "string", "description": "red, orange, yellow, green, cyan, blue, pink, magenta or gray"}}}},
+                    "columns": {"type": "array", "description": "replaces the extra columns", "items": {"type": "object", "properties": {"name": {"type": "string"}, "field": {"type": "string", "description": "a field of the expression language"}, "pattern": {"type": "string", "description": "a regex; its first group is shown"}}}},
+                }),
+                &[],
+            ),
+        ),
+        ToolSpec::new(
+            "logger_export_set",
+            "Switch the Logger's continuous export on or off: each new row is appended to a CSV or JSON Lines file (by its extension: .csv, .jsonl, .ndjson). Returns the export's state; with no arguments only reads it. Lasts as long as this WebProbe process.",
+            schema(
+                json!({
+                    "on": bool_prop("true starts the export, false stops it; left out: unchanged"),
+                    "path": str_prop("the file to append to, needed to start"),
+                    "bodies": bool_prop("include the request and response messages (base64), default false"),
                 }),
                 &[],
             ),
@@ -373,6 +389,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
         "ca_certificate" => Ok(json!({"pem": ctx.shared.mitm.ca_pem()}).to_string()),
         "logger_rows" => logger_rows(ctx.shared, args),
         "logger_control" => logger_control(ctx.shared, args),
+        "logger_export_set" => logger_export_set(ctx.shared, args),
         "organizer_list" => organizer_list(ctx.shared),
         "organizer_add" => organizer_add(ctx.shared, args),
         "organizer_update" => organizer_update(ctx.shared, args),
@@ -444,20 +461,53 @@ fn logger_rows(shared: &Arc<Shared>, args: &Value) -> ToolReply {
         .get("messages")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let asked = match text("filter").filter(|f| !f.trim().is_empty()) {
+        Some(f) => Some(
+            crate::log_expr::Expr::parse(f)
+                .map_err(|e| ToolError(format!("logger_rows: filter {e}")))?,
+        ),
+        None => None,
+    };
     crate::net::sync_logger(shared);
-    let (total, page): (usize, Vec<_>) = {
+    let (mut kept, rules): (Vec<_>, _) = {
         let store = crate::net::log_store(shared);
         let state = store.lock();
-        let kept = || {
-            let rows = state.logger.entries.iter();
-            rows.filter(|x| tool.is_none_or(|t| x.tool.eq_ignore_ascii_case(t)))
-                .filter(|x| host.is_none_or(|h| x.host.eq_ignore_ascii_case(h)))
-        };
-        let page = kept().skip(offset).take(limit).cloned().collect();
-        (kept().count(), page)
+        let rows = state.logger.entries.iter();
+        let kept = rows
+            .filter(|x| tool.is_none_or(|t| x.tool.eq_ignore_ascii_case(t)))
+            .filter(|x| host.is_none_or(|h| x.host.eq_ignore_ascii_case(h)))
+            .cloned()
+            .collect();
+        (kept, state.rules.clone())
     };
-    let rows: Vec<Value> = page
+    if let Some(filter) = &asked {
+        // Without the lock: a stored body may be read from disk.
+        kept.retain(|x| {
+            let item = x.hist_id.and_then(|id| shared.history.get(id));
+            let exchange = match &item {
+                Some(i) => crate::log_expr::Exchange::new(
+                    x,
+                    i.https,
+                    Some(&i.req_raw),
+                    i.resp_raw.as_deref(),
+                ),
+                None => crate::log_expr::Exchange::new(
+                    x,
+                    x.https,
+                    x.request.as_deref(),
+                    x.response.as_deref(),
+                ),
+            };
+            filter.matches(&exchange)
+        });
+    }
+    // The stored expression is the tab's view; here only `filter` hides rows.
+    let compiled = crate::log_expr::Compiled::new(&rules);
+    let total = kept.len();
+    let rows: Vec<Value> = kept
         .iter()
+        .skip(offset)
+        .take(limit)
         .map(|x| {
             // A proxied row's messages and scheme are its history item's.
             let item = x.hist_id.and_then(|id| shared.history.get(id));
@@ -486,10 +536,114 @@ fn logger_rows(shared: &Arc<Shared>, args: &Value) -> ToolReply {
                 row["request"] = request.map(|r| bounded(r, max)).into();
                 row["response"] = response.map(|r| bounded(r, max)).into();
             }
+            if !rules.highlights.is_empty() || !rules.columns.is_empty() {
+                let verdict = crate::net::evaluate_logger_row(shared, &compiled, x);
+                row["highlight"] = verdict.colour.and_then(colour_name).into();
+                row["columns"] = rules
+                    .columns
+                    .iter()
+                    .zip(verdict.cells)
+                    .map(|(column, cell)| (column.name.clone(), Value::from(cell)))
+                    .collect::<serde_json::Map<_, _>>()
+                    .into();
+            }
             row
         })
         .collect();
     Ok(json!({"total": total, "rows": rows}).to_string())
+}
+
+fn colour_name(colour: u8) -> Option<String> {
+    webprobe_support::ext::HIGHLIGHT_COLOURS
+        .get(usize::from(colour))
+        .map(|c| c.to_ascii_lowercase())
+}
+
+/// The Logger's rules after `args`, or why they cannot be used. `None` when
+/// no argument changes them.
+fn logger_rules_from(
+    args: &Value,
+    now: &crate::log_expr::LoggerRules,
+) -> Result<Option<crate::log_expr::LoggerRules>, ToolError> {
+    use crate::log_expr::{Compiled, HighlightRule, LoggerRules, RegexColumn};
+    let mut rules: LoggerRules = now.clone();
+    let mut changed = false;
+    let text = |item: &Value, name: &str| {
+        item.get(name)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    if let Some(expression) = args.get("expression").and_then(Value::as_str) {
+        rules.expression = expression.to_string();
+        changed = true;
+    }
+    if let Some(list) = args.get("highlights").and_then(Value::as_array) {
+        rules.highlights = list
+            .iter()
+            .map(|item| -> Result<HighlightRule, ToolError> {
+                let name = text(item, "colour");
+                let colour = webprobe_support::ext::HIGHLIGHT_COLOURS
+                    .iter()
+                    .position(|c| c.eq_ignore_ascii_case(&name))
+                    .ok_or_else(|| {
+                        ToolError(format!(
+                            "logger_control: \"{name}\" is not a highlight colour"
+                        ))
+                    })?;
+                Ok(HighlightRule {
+                    expression: text(item, "expression"),
+                    colour: colour as u8,
+                })
+            })
+            .collect::<Result<_, ToolError>>()?;
+        changed = true;
+    }
+    if let Some(list) = args.get("columns").and_then(Value::as_array) {
+        rules.columns = list
+            .iter()
+            .map(|item| RegexColumn {
+                name: text(item, "name"),
+                field: text(item, "field"),
+                pattern: text(item, "pattern"),
+            })
+            .collect();
+        changed = true;
+    }
+    if !changed {
+        return Ok(None);
+    }
+    let errors = Compiled::new(&rules).errors;
+    if !errors.is_empty() {
+        return Err(ToolError(format!("logger_control: {}", errors.join("; "))));
+    }
+    Ok(Some(rules))
+}
+
+fn logger_export_set(shared: &Arc<Shared>, args: &Value) -> ToolReply {
+    match args.get("on").and_then(Value::as_bool) {
+        Some(true) => {
+            let path = args
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ToolError("logger_export_set needs a path to start".into()))?;
+            let bodies = args.get("bodies").and_then(Value::as_bool).unwrap_or(false);
+            crate::logger_export::start(shared, path, bodies)
+                .map_err(|e| ToolError(format!("logger_export_set: {e}")))?;
+        }
+        Some(false) => crate::logger_export::stop(shared),
+        None => {}
+    }
+    let status = crate::logger_export::status(shared);
+    Ok(json!({
+        "on": status.on,
+        "path": status.path,
+        "bodies": status.bodies,
+        "written": status.written,
+        "missed": status.missed,
+        "error": status.error,
+    })
+    .to_string())
 }
 
 fn logger_control(shared: &Arc<Shared>, args: &Value) -> ToolReply {
@@ -497,6 +651,10 @@ fn logger_control(shared: &Arc<Shared>, args: &Value) -> ToolReply {
     crate::net::sync_logger(shared);
     let store = crate::net::log_store(shared);
     let mut state = store.lock();
+    // Checked before anything changes, so a refused call changes nothing.
+    if let Some(rules) = logger_rules_from(args, &state.rules)? {
+        state.rules = Arc::new(rules);
+    }
     if args.get("clear").and_then(Value::as_bool).unwrap_or(false) {
         state.logger.clear();
     }
@@ -507,6 +665,7 @@ fn logger_control(shared: &Arc<Shared>, args: &Value) -> ToolReply {
         "on": state.on,
         "rows": state.logger.len(),
         "capture": state.logger.capture_filter_text(),
+        "rules": *state.rules,
     })
     .to_string())
 }

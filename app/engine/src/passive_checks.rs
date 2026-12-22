@@ -9,6 +9,7 @@
 // registered too and stay hidden unless "WebProbe extra checks" is on
 // (`scan::add_passive_issues`).
 
+use super::js_mining as mining;
 use super::pack;
 use super::*;
 
@@ -50,6 +51,9 @@ pub struct PassiveCtx<'a> {
     /// #1695: the request's parameters (`pack::request_params`), built
     /// once for the checks that read them.
     pub params: std::cell::OnceCell<Vec<super::pack::Param>>,
+    /// NX-11: the script this response carries, taken out once for the
+    /// mining checks.
+    pub script: std::cell::OnceCell<Option<super::js_mining::Script>>,
 }
 
 impl<'a> PassiveCtx<'a> {
@@ -94,6 +98,7 @@ impl<'a> PassiveCtx<'a> {
             links: std::cell::OnceCell::new(),
             mime: std::cell::OnceCell::new(),
             params: std::cell::OnceCell::new(),
+            script: std::cell::OnceCell::new(),
         }
     }
 }
@@ -423,6 +428,13 @@ pub static PASSIVE_CHECKS: &[PassiveCheck] = &[
     unit!(pack::CH_SOURCE_CODE, pack::source_code),
     unit!(pack::CH_SERIALIZED, pack::serialized_object),
     unit!(pack::CH_DB_CONNECTION, pack::db_connection_string),
+    // NX-11: script mining (WebProbe's own).
+    unit!(mining::CH_JS_SECRETS, mining::secrets),
+    unit!(mining::CH_JS_SOURCE_MAP, mining::source_map),
+    unit!(mining::CH_JS_NPM_PACKAGES, mining::npm_packages),
+    unit!(mining::CH_JS_CLOUD_URLS, mining::cloud_urls),
+    unit!(mining::CH_JS_SUBDOMAINS, mining::subdomains),
+    unit!(mining::CH_JS_ENDPOINTS, mining::endpoints),
 ];
 
 /// Every passive check's metadata, derived from [`PASSIVE_CHECKS`] (AR-10 /

@@ -454,7 +454,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
     };
     // Read in one go: the lock must not still be held where another field of
     // the document below takes it.
-    let (logger_rows, logging_on, capture) = {
+    let (logger_rows, logging_on, capture, rules) = {
         let log = app.log.store.lock();
         let rows = log
             .logger
@@ -488,6 +488,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             rows,
             log.on,
             (!capture.is_default()).then(|| capture.clone()),
+            (*log.rules).clone(),
         )
     };
     project::ProjectData {
@@ -693,6 +694,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             mime: app.log.filter.mime.clone(),
             logging_on,
             capture,
+            rules,
         },
         site_filter: project::ProjectSiteFilter {
             text: app.target.site_filter.text.clone(),
@@ -733,6 +735,8 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         ca_fingerprint: Some(app.shared.mitm.ca_fingerprint()),
         api_client: (*webprobe_core::api_client::current(&app.shared)).clone(),
         burp_origin: webprobe_core::burp_project::origin(&app.shared),
+        jwt_keys: (*webprobe_core::jwt_keys::current(&app.shared)).clone(),
+        authz: (*webprobe_core::authz::current(&app.shared)).clone(),
         ..project::ProjectData::default()
     }
 }
@@ -1075,6 +1079,8 @@ pub(crate) fn apply_project_with(
             .collect();
         webprobe_core::api_client::replace(&app.shared, data.api_client.clone());
         webprobe_core::burp_project::set_origin(&app.shared, data.burp_origin.clone());
+        webprobe_core::jwt_keys::replace(&app.shared, data.jwt_keys.clone());
+        webprobe_core::authz::replace(&app.shared, data.authz.clone());
         // Cross-response passive state belongs to the project it was built in.
         app.shared.passive().clear();
         // Montoya extensions get this project's extensionData().
@@ -1483,7 +1489,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         app.hist.proxy_sub = v.min(4);
     }
     if let Some(v) = l.target_sub {
-        app.target.sub = v.min(2);
+        app.target.sub = v.min(3);
     }
     if let Some(v) = l.target_view {
         app.target.view = v.min(1);
@@ -1662,6 +1668,8 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         let mut log = app.log.store.lock();
         let revision = log.logger.revision.wrapping_add(1);
         log.on = data.logger_filter.logging_on;
+        // NX-15: these rows are saved ones, not new traffic to export.
+        log.loaded += 1;
         log.logger = crate::logger::Logger::new(log.logger.cap);
         log.logger.revision = revision;
         log.logger.entries = data
