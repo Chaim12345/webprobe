@@ -17,6 +17,7 @@ pub mod catalog;
 pub mod collections;
 pub mod coordinator;
 pub mod graph;
+pub mod jwt_ops;
 pub mod model;
 pub mod ops;
 pub mod roles;

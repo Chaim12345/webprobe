@@ -133,7 +133,11 @@ pub fn annotations(name: &str) -> Value {
         "options_export",
         "ca_certificate",
     ];
-    const READ_NAMES: [&str; 11] = [
+    // The JWT tools only compute: nothing is stored or sent.
+    const READ_NAMES: [&str; 14] = [
+        "jwt_decode",
+        "jwt_sign",
+        "jwt_attack",
         "api_collection_get",
         "api_request_get",
         "sitemap",

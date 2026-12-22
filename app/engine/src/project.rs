@@ -139,6 +139,7 @@ use serde::{Deserialize, Serialize};
 use webprobe_upstream::upstream::UpstreamConfig;
 
 use crate::api_client::ProjectApiClient;
+use crate::jwt_keys::ProjectJwtKeys;
 
 /// First token of the header line that identifies a WebProbe project file.
 pub const PROJECT_MAGIC: &str = "WEBPROBE PROJECT";
@@ -3062,6 +3063,10 @@ pub struct ProjectData {
     /// files, and not written while there are none.
     #[serde(default, skip_serializing_if = "ProjectApiClient::is_empty")]
     pub api_client: ProjectApiClient,
+    /// The JWT editor's keys and secrets; absent in older files, and not
+    /// written while there are none.
+    #[serde(default, skip_serializing_if = "ProjectJwtKeys::is_empty")]
+    pub jwt_keys: ProjectJwtKeys,
     /// Sequencer live capture, embedded browser, Collaborator polling, new
     /// task auto-start and the default Repeater tab group.
     #[serde(
@@ -3153,6 +3158,7 @@ impl Default for ProjectData {
             organizer_view: ProjectOrganizerView::default(),
             comparer_view: ProjectComparerView::default(),
             api_client: ProjectApiClient::default(),
+            jwt_keys: ProjectJwtKeys::default(),
             tool_settings: Default::default(),
             burp_origin: None,
         }
@@ -3337,6 +3343,8 @@ pub fn settings_only(data: &ProjectData) -> ProjectData {
         // Collections and environments are project content, and may hold
         // credentials.
         api_client: blank.api_client,
+        // Keys never leave the project in an exported settings file.
+        jwt_keys: blank.jwt_keys,
         cookie_jar: data.cookie_jar.as_ref().map(|j| ProjectCookieJar {
             cookies: Vec::new(),
             ..j.clone()
@@ -3895,6 +3903,7 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
             rules: logger_rules,
             ..Default::default()
         },
+        jwt_keys: (*crate::jwt_keys::current(shared)).clone(),
         tool_settings: crate::tool_settings::get(shared),
         burp_origin: crate::burp_origin::origin(shared),
         ..Default::default()
@@ -3923,6 +3932,7 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
             rules: now.logger_filter.rules,
             ..base.logger_filter.clone()
         },
+        jwt_keys: now.jwt_keys,
         // #642: the id in force (an older file's migrated id included).
         project_id: crate::ext_calls::project_id(shared),
         ..base
@@ -4155,10 +4165,11 @@ pub fn apply_engine_content(shared: &crate::net::Shared, data: &ProjectData) {
     ProjectAuditLogEntry::restore(shared, &data.audit_log);
     crate::api_client::replace(shared, data.api_client.clone());
     crate::burp_origin::set_origin(shared, data.burp_origin.clone());
+    crate::jwt_keys::replace(shared, data.jwt_keys.clone());
     shared
-        .crawl
-        .items
-        .replace_all(data.crawl_items.iter().map(|h| h.to_entry()));
+    .crawl
+    .items
+    .replace_all(data.crawl_items.iter().map(|h| h.to_entry()));
     *shared.crawl.links.lock() = data.site_links.iter().cloned().collect();
     shared.ws.replace_history_with(
         data.websockets
@@ -5533,6 +5544,7 @@ mod tests {
                 window_open: true,
             },
             api_client: ProjectApiClient::default(),
+            jwt_keys: ProjectJwtKeys::default(),
             tool_settings: Default::default(),
             burp_origin: Some(ProjectBurpOrigin {
                 path: "/home/user/engagement.burp".into(),

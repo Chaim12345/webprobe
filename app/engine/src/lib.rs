@@ -30,6 +30,8 @@ pub mod fuzz;
 pub mod host_probe_state;
 pub mod intruder_run;
 pub mod js_recon;
+pub mod jwt_editor;
+pub mod jwt_keys;
 pub mod keystore;
 pub mod live_active;
 pub mod log_expr;
