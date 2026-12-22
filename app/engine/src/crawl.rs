@@ -2347,6 +2347,39 @@ fn http_get_local(port: u16, path: &str) -> Option<String> {
 }
 
 /// Evaluate a script that returns a JSON string and decode it.
+/// Tell the live view (#1665) where the browser is after `action`, and
+/// take a picture of the page when someone is watching. The picture is the
+/// only cost that matters (a render and a round trip), so an unwatched
+/// crawl pays for the page title alone.
+fn live_update(
+    cdp: &mut Cdp,
+    shared: &Shared,
+    action: &'static str,
+    (pages, queued): (usize, usize),
+) {
+    let counts = (pages, queued, cdp.seen.len());
+    let at: Option<(String, String)> =
+        eval_json(cdp, "JSON.stringify([location.href, document.title || ''])");
+    let (url, title) = at.unwrap_or_default();
+    crate::crawl_live::page(shared, &url, &title, action, counts);
+    if !crate::crawl_live::watched(shared) {
+        return;
+    }
+    // An engine without the method (Obscura has no renderer) answers with
+    // an error: the view then shows the page's address and no picture.
+    let shot = cdp
+        .call(
+            "Page.captureScreenshot",
+            serde_json::json!({"format": "jpeg", "quality": 55}),
+        )
+        .ok()
+        .and_then(|v| v.get("data").and_then(|d| d.as_str()).map(str::to_string))
+        .and_then(|data| webprobe_support::util::b64_decode(&data).ok());
+    if let Some(jpeg) = shot {
+        crate::crawl_live::frame(shared, jpeg);
+    }
+}
+
 fn eval_json<T: serde::de::DeserializeOwned>(cdp: &mut Cdp, js: &str) -> Option<T> {
     let v = cdp
         .call(
@@ -2431,7 +2464,10 @@ pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> BrowserCrawl {
     // Automatic (the default): the WebProbe build of Obscura when it is
     // installed (lighter than Chromium), and Chromium if it is not or its
     // crawl fails.
+    // Someone has the live view open (#1665): Obscura has no renderer and
+    // would give it no picture, so the automatic choice is Chromium then.
     if engine.is_empty()
+        && !crate::crawl_live::watched(shared)
         && webprobe_support::paths::obscura()
             .is_ok_and(|bin| obscura_ignores_cert_errors(&bin.display().to_string()))
         && let Ok(seen) = browser_crawl_with(shared, start_url, true)
@@ -2516,6 +2552,9 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
             "--disable-features=Translate,OptimizationHints,MediaRouter,AutofillServerCommunication,CertificateTransparencyComponentUpdater,SafeBrowsing",
             "--metrics-recording-only",
             "--ignore-certificate-errors",
+            // A desktop-sized page: sites lay out for it, and the live
+            // view's pictures (#1665) are readable.
+            "--window-size=1280,800",
             &format!("--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE {target_host}"),
             &format!("--remote-debugging-port={dport}"),
             &format!("--user-data-dir={}", profile.display()),
@@ -2552,6 +2591,8 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
         }
         cdp.call("Page.enable", serde_json::json!({}))?;
         cdp.call("Network.enable", serde_json::json!({}))?;
+        crate::crawl_live::start(shared, if obscura { "Obscura" } else { "Chromium" });
+        let _live = crate::crawl_live::Running(shared);
         // Extended crawl: page timers are fast-forwarded (crawlergo), so a
         // request a page delays with setTimeout or setInterval is sent
         // within the settle window. An engine without the method keeps
@@ -2626,6 +2667,7 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
             let run = shared.scan.run();
             run.done.store(pages, Ordering::SeqCst);
             run.total.store(pages + queue.len(), Ordering::SeqCst);
+            live_update(&mut cdp, shared, "Loaded the page", (pages, queue.len()));
             if depth >= limits.max_depth {
                 continue;
             }
@@ -2760,6 +2802,16 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
                     let _ = cdp.call("Runtime.evaluate", serde_json::json!({"expression": js}));
                     cdp.settle(1500, false);
                     cdp.collect_bodies(&origin);
+                    live_update(
+                        &mut cdp,
+                        shared,
+                        if filled {
+                            "Submitted a form, filled in"
+                        } else {
+                            "Submitted a form as it was"
+                        },
+                        (pages, queue.len()),
+                    );
                     // The page the submission leads to: its links join the
                     // queue (a "thanks, see your comment" page is often the
                     // only way to the page that shows what was stored).
@@ -2808,6 +2860,7 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
                 );
                 cdp.settle(1500, false);
                 cdp.collect_bodies(&origin);
+                live_update(&mut cdp, shared, "Clicked a control", (pages, queue.len()));
                 let here: Option<String> = cdp
                     .call(
                         "Runtime.evaluate",

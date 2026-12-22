@@ -565,6 +565,7 @@ fn ops_tools_cover_scan_decode_scope_repeater_and_project() {
         "enumerate_subdomains",
         "recon",
         "scan_status",
+        "crawl_live_status",
         "scan_pause",
         "scan_resume",
         "scan_cancel",
