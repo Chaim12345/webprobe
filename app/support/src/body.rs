@@ -337,6 +337,21 @@ fn spill_in(store: &Mutex<Store>, body: &Body) -> Body {
     if body.is_stored() || body.len() < MIN_SPILL {
         return body.clone();
     }
+    stash(store, body).unwrap_or_else(|| body.clone())
+}
+
+/// `bytes` as a [`Body`] in the on-disk store, copied once: no heap copy is
+/// made first, as [`spill`] would need. For bytes read out of another mapped
+/// file. Inline when small or when the store is unavailable.
+pub fn store_slice(bytes: &[u8]) -> Body {
+    if bytes.len() < MIN_SPILL {
+        return Body::from(bytes);
+    }
+    stash(store(), bytes).unwrap_or_else(|| Body::from(bytes))
+}
+
+/// Write `body` to the store; None when it could not be.
+fn stash(store: &Mutex<Store>, body: &[u8]) -> Option<Body> {
     let len = body.len();
     let reserved = {
         let mut st = store.lock();
@@ -344,7 +359,7 @@ fn spill_in(store: &Mutex<Store>, body: &Body) -> Body {
         // after that is a retry, which alone may clear the failure.
         let retry = st.retry_at.is_some();
         if st.retry_at.is_some_and(|t| std::time::Instant::now() < t) {
-            return body.clone();
+            return None;
         }
         match st.segment(len) {
             Ok((seg, off)) => {
@@ -360,7 +375,7 @@ fn spill_in(store: &Mutex<Store>, body: &Body) -> Body {
         }
     };
     let Ok((seg, off, retry)) = reserved else {
-        return body.clone();
+        return None;
     };
     #[cfg(not(test))]
     let written = write_at(&seg, off, body);
@@ -371,11 +386,11 @@ fn spill_in(store: &Mutex<Store>, body: &Body) -> Body {
             if retry {
                 store.lock().retry_at = None;
             }
-            Body(Repr::Stored { seg, off, len })
+            Some(Body(Repr::Stored { seg, off, len }))
         }
         Err(_e) => {
             store.lock().failed(Some(&seg));
-            body.clone()
+            None
         }
     }
 }

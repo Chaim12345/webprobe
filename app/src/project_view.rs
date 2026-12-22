@@ -40,6 +40,10 @@ pub struct ProjectView {
     /// the window shows only that the project is being opened
     /// (`project_start::poll_opening`).
     pub opening: Option<project_start::Opening>,
+    /// A `.burp` file the user asked to open: its import window opens on it.
+    pub burp_offer: Option<String>,
+    /// What the last Burp import brought in and left out, until dismissed.
+    pub import_summary: Option<Vec<String>>,
 }
 
 impl ProjectView {
@@ -69,6 +73,8 @@ impl Default for ProjectView {
             load_failed: false,
             team: None,
             opening: None,
+            burp_offer: None,
+            import_summary: None,
         }
     }
 }

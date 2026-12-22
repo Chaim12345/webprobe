@@ -112,6 +112,83 @@ pub fn burp_items_window(app: &mut App, ctx: &egui::Context) {
     });
 }
 
+pub fn burp_project_window_id() -> egui::Id {
+    egui::Id::unique("burp_project_import_window")
+}
+
+/// Project > Import Burp project file (.burp): choose the file and where it
+/// goes. It opens by itself when Project > Open is given a Burp project, and
+/// shows the summary once the import is done.
+pub fn burp_project_window(app: &mut App, ctx: &egui::Context) {
+    let id = burp_project_window_id();
+    let path_id = egui::Id::unique("burp_project_import_path");
+    let mut open: bool = ctx.data_mut(|d| d.get_temp(id)).unwrap_or(false);
+    let mut path: String = ctx.data_mut(|d| d.get_temp(path_id)).unwrap_or_default();
+    if let Some(offered) = app.proj.burp_offer.take() {
+        path = offered;
+        open = true;
+    }
+    burp_summary_window(app, ctx);
+    if open {
+        let mut into = None;
+        crate::dialog::window("Import Burp project").default_pos(crate::theme::window_pos(ctx)).resizable(false).show_dialog(ctx, &mut open, |ui| {
+            ui.label(RichText::new("A Burp Suite project file (.burp), closed in Burp. It is only read. History, site map, Repeater tabs, issues, scope, Organizer and WebSocket messages are imported; the summary lists what is left out.").size(12.5).color(theme::ink_dim()));
+            ui.add_space(4.0);
+            crate::file_chooser::path_field(ui, "burp_project_import", &mut path, "/path/to/project.burp", 420.0, crate::file_chooser::Mode::Open);
+            ui.add_space(4.0);
+            let ready = !path.trim().is_empty() && app.proj.opening.is_none();
+            ui.horizontal(|ui| {
+                if ui.add_enabled(ready, egui::Button::new("New project from this file")).clicked() {
+                    into = Some(false);
+                }
+                if ui
+                    .add_enabled(ready, egui::Button::new("Add to the current project"))
+                    .on_hover_text("Running scans and attacks stop")
+                    .clicked()
+                {
+                    into = Some(true);
+                }
+            });
+        });
+        if let Some(add) = into {
+            match crate::project_start::import_burp_in_background(app, path.trim(), add) {
+                Ok(()) => open = false,
+                Err(e) => feedback::toast(Level::Error, e),
+            }
+        }
+    }
+    ctx.data_mut(|d| {
+        d.insert_temp(id, open);
+        d.insert_temp(path_id, path);
+    });
+}
+
+fn burp_summary_window(app: &mut App, ctx: &egui::Context) {
+    let Some(lines) = &app.proj.import_summary else {
+        return;
+    };
+    let mut open = true;
+    let mut done = false;
+    crate::dialog::window("Burp import")
+        .default_pos(crate::theme::window_pos(ctx))
+        .resizable(false)
+        .show_dialog(ctx, &mut open, |ui| {
+            ui.set_max_width(560.0);
+            egui::ScrollArea::vertical()
+                .max_height(360.0)
+                .show(ui, |ui| {
+                    for line in lines {
+                        ui.label(line);
+                    }
+                });
+            ui.add_space(4.0);
+            done = ui.button("Close").clicked();
+        });
+    if done || !open {
+        app.proj.import_summary = None;
+    }
+}
+
 /// New-tab behaviour and automatic-position mode chosen in the Intruder menu
 /// (kept in egui memory: they are preferences of this session's UI).
 #[derive(Clone, Copy, PartialEq, Default)]

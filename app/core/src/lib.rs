@@ -26,6 +26,7 @@ pub mod mcp_server;
 pub mod openapi;
 pub use webprobe_engine::burp_config;
 pub use webprobe_engine::burp_items;
+pub use webprobe_engine::burp_project;
 pub use webprobe_engine::ca_export;
 pub mod collab_pump;
 pub use webprobe_collab::collaborator;
