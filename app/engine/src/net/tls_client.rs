@@ -544,6 +544,32 @@ pub struct EffectiveTlsPolicy {
     /// The negotiation settings the config was built under: part of the
     /// identity, so a connection made under other settings is not reused.
     negotiation: webprobe_support::tls::TlsNegotiation,
+    /// The project's HTTP/2 switch, read once with the rest of the policy
+    /// so one send cannot see two values of it.
+    http2: bool,
+}
+
+/// `config` offering exactly one protocol: `h2`, or else HTTP/1.1.
+fn offering_only(config: &rustls::ClientConfig, h2: bool) -> std::sync::Arc<rustls::ClientConfig> {
+    let mut config = config.clone();
+    config.alpn_protocols = vec![if h2 {
+        b"h2".to_vec()
+    } else {
+        b"http/1.1".to_vec()
+    }];
+    std::sync::Arc::new(config)
+}
+
+/// The TLS config of a tunnel that goes on in HTTP/1.1 (the proxy's
+/// WebSocket upgrade): the fallback config, without its `h2` offer when
+/// the HTTP/2 switch is off.
+pub fn upgrade_tls_config(shared: &Shared) -> std::sync::Arc<rustls::ClientConfig> {
+    let config = fallback_tls_config(shared);
+    if shared.conn.http2.load(Ordering::SeqCst) {
+        config
+    } else {
+        offering_only(&config, false)
+    }
 }
 
 /// The client-certificate rule a connection to `host` presents: the first
@@ -589,25 +615,34 @@ impl EffectiveTlsPolicy {
             identity,
             roots,
             negotiation,
+            http2: shared.conn.http2.load(Ordering::SeqCst),
         }
     }
 
-    /// The captured config with a send context's protocol choice (a
-    /// Repeater ALPN pin) applied (AR-04).
+    /// The protocol a send is held to: the sender's own pin (a Repeater
+    /// tab, an extension's `HttpMode`), else HTTP/1.1 when the HTTP/2
+    /// switch is off, else `None` (ALPN decides). The pool key, the ALPN
+    /// offer and the HTTP/3 upgrade all follow this one answer.
+    pub fn want_h2(&self, choice: Option<crate::net::Http2Choice>) -> Option<bool> {
+        choice
+            .and_then(|c| c.want_h2)
+            .or((!self.http2).then_some(false))
+    }
+
+    /// The captured config as it is, for QUIC: the HTTP/3 client names its
+    /// own protocol, and a send that asked for HTTP/3 is not an HTTP/2 one.
+    pub fn quic_config(&self) -> std::sync::Arc<rustls::ClientConfig> {
+        self.config.clone()
+    }
+
+    /// The captured config offering what [`Self::want_h2`] says: the one
+    /// place a send's ALPN list is chosen (AR-04).
     pub fn config_with_choice(
         &self,
         choice: Option<crate::net::Http2Choice>,
     ) -> std::sync::Arc<rustls::ClientConfig> {
-        match choice.and_then(|c| c.want_h2) {
-            Some(h2) => {
-                let mut c = (*self.config).clone();
-                c.alpn_protocols = vec![if h2 {
-                    b"h2".to_vec()
-                } else {
-                    b"http/1.1".to_vec()
-                }];
-                std::sync::Arc::new(c)
-            }
+        match self.want_h2(choice) {
+            Some(h2) => offering_only(&self.config, h2),
             None => self.config.clone(),
         }
     }

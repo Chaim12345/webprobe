@@ -2250,17 +2250,20 @@ mod save_restore_tests {
         std::thread::spawn(move || {
             let mut app = crate::App::new(net::Shared::in_memory());
             app.proj.path = p2;
-            webprobe_core::scan_config::shared_config(&app.shared)
-                .lock()
-                .http2_enabled = false;
+            app.shared
+                .conn
+                .http2
+                .store(false, std::sync::atomic::Ordering::SeqCst);
             save_project(&mut app, true).expect("project saves");
             let mut fresh = crate::App::new(net::Shared::in_memory());
             fresh.proj.path = app.proj.path.clone();
             restore_project(&mut fresh, true);
             let _ = tx.send((
-                webprobe_core::scan_config::shared_config(&fresh.shared)
-                    .lock()
-                    .http2_enabled,
+                fresh
+                    .shared
+                    .conn
+                    .http2
+                    .load(std::sync::atomic::Ordering::SeqCst),
                 fresh.proj.status.clone(),
             ));
         });

@@ -265,6 +265,8 @@ mod url_scope_tests;
 #[cfg(test)]
 mod h3_tests;
 #[cfg(test)]
+mod http2_switch_tests;
+#[cfg(test)]
 mod hist_tests;
 
 #[cfg(test)]

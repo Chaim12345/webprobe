@@ -133,9 +133,9 @@ impl TaskScanSettings {
     }
 
     /// Put these settings in force (they stay after the task, as the last
-    /// scan configuration applied). Only a scan's own settings: the project
-    /// HTTP options and the BChecks loaded in the Extensions tab, kept in the
-    /// same slot, are project-wide (as in Burp) and stay as they are now.
+    /// scan configuration applied). Only a scan's own settings: the BChecks
+    /// loaded in the Extensions tab, kept in the same slot, are project-wide
+    /// (as in Burp) and stay as they are now.
     pub fn install(&self, shared: &Shared) {
         let slot = crate::scan_config::shared_config(shared);
         let mut live = slot.lock();
@@ -1600,12 +1600,8 @@ mod tests {
             .lock()
             .disabled_checks
             .clear();
-        let h2 = !crate::scan_config::shared_config(&shared)
-            .lock()
-            .http2_enabled;
-        crate::scan_config::shared_config(&shared)
-            .lock()
-            .http2_enabled = h2;
+        let h2 = !shared.conn.http2.load(Ordering::SeqCst);
+        shared.conn.http2.store(h2, Ordering::SeqCst);
         assert_eq!(queued_settings(&shared, a).unwrap().speed, 0);
         assert_eq!(queued_settings(&shared, b), Some(later));
         drop(busy);
@@ -1616,9 +1612,7 @@ mod tests {
         assert!(!shared.scan_cfg.extra_checks.load(Ordering::SeqCst));
         assert_eq!(disabled(&shared), ["first-off".to_string()].into());
         assert_eq!(
-            crate::scan_config::shared_config(&shared)
-                .lock()
-                .http2_enabled,
+            shared.conn.http2.load(Ordering::SeqCst),
             h2,
             "not a scan setting"
         );

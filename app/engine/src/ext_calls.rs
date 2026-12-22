@@ -3433,11 +3433,7 @@ mod tests {
     fn project_options_import_applies_only_what_is_safe() {
         let shared = crate::net::Shared::new();
         shared.listen.proxy_port.store(8089, Ordering::SeqCst);
-        let http2 = |shared: &Shared| {
-            crate::scan_config::shared_config(shared)
-                .lock()
-                .http2_enabled
-        };
+        let http2 = |shared: &Shared| shared.conn.http2.load(Ordering::SeqCst);
         assert!(http2(&shared));
         let import = |json: &str| {
             dispatch(

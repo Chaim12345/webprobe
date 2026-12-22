@@ -1252,8 +1252,7 @@ pub fn handle_tls_websocket<C: ProxyIo>(
             return;
         }
     };
-    let conn = match rustls::ClientConnection::new(super::fallback_tls_config(shared), server_name)
-    {
+    let conn = match rustls::ClientConnection::new(super::upgrade_tls_config(shared), server_name) {
         Ok(conn) => conn,
         Err(e) => {
             shared.log(&format!("TLS WebSocket client setup failed: {e}"));
