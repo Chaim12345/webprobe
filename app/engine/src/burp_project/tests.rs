@@ -89,9 +89,89 @@ impl Image {
         self.record(&[(0, ptr(set))])
     }
 
-    fn url(&mut self, host: &str, path: &str) -> u64 {
+    fn service(&mut self, host: &str) -> u64 {
         let host = self.string(host);
-        let service = self.record(&[(0, ptr(host)), (1, int(8443)), (2, vec![1])]);
+        self.record(&[(0, ptr(host)), (1, int(8443)), (2, vec![1])])
+    }
+
+    /// An editable string in one chunk.
+    fn text(&mut self, text: &str) -> u64 {
+        let units: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        let count = units.len() / 2;
+        let chars = self.array(count, &units);
+        let chunks = self.list(&[chars]);
+        self.record(&[
+            (0, int(count as i32)),
+            (1, int(0)),
+            (2, int(32)),
+            (3, ptr(chunks)),
+        ])
+    }
+
+    /// One chunk of a comment, in an array with room for 100 characters.
+    fn chunk(&mut self, text: &str, next: u64) -> u64 {
+        let mut units: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        let len = units.len() / 2;
+        units.resize(200, 0);
+        let chars = self.array(100, &units);
+        self.record(&[(1, ptr(chars)), (2, int(len as i32)), (3, ptr(next))])
+    }
+
+    /// A comment as Burp stores it: the text at field 2, and at field 1 the
+    /// empty text all records share.
+    fn notes(&mut self, chunk: u64) -> u64 {
+        let nothing = self.paged(&[]);
+        let empty = self.record(&[(1, ptr(nothing))]);
+        self.record(&[(1, ptr(empty)), (2, ptr(chunk))])
+    }
+
+    /// An issue an extension raised, with one piece of evidence.
+    fn issue(&mut self, request: u64, texts: &[(u64, &str)]) -> u64 {
+        let service = self.service("shop.test");
+        let path = self.bytes(b"/a");
+        let message = self.record(&[(2, ptr(request))]);
+        let entry = self.record_of(1, &[(33, ptr(message))]);
+        let evidence = self.list(&[entry]);
+        let mut buckets = vec![0];
+        for (key, text) in texts {
+            let value = self.string(text);
+            let data: Vec<u8> = [*key, *key, value]
+                .into_iter()
+                .flat_map(u64::to_be_bytes)
+                .collect();
+            let entries = self.array(1, &data);
+            buckets.push(self.record(&[(0, int(1)), (1, ptr(entries))]));
+        }
+        let buckets = self.paged(&buckets);
+        let set = self.record(&[
+            (0, int(0)),
+            (2, int(texts.len() as i32)),
+            (1, int(24)),
+            (3, ptr(buckets)),
+        ]);
+        self.record(&[
+            (1, ptr(service)),
+            (2, ptr(path)),
+            (6, vec![3]),
+            (7, vec![3]),
+            (10, int(0)),
+            (12, ptr(evidence)),
+            (15, int(0x0800_0000)),
+            (16, ptr(set)),
+        ])
+    }
+
+    /// The site map with one path node that holds `issues`.
+    fn site_with(&mut self, issues: &[u64]) -> u64 {
+        let issues = self.list(issues);
+        let holder = self.record(&[(0, ptr(issues))]);
+        let node = self.record_of(3, &[(35, ptr(holder))]);
+        let map = self.map(&[node]);
+        self.record(&[(2, ptr(map))])
+    }
+
+    fn url(&mut self, host: &str, path: &str) -> u64 {
+        let service = self.service(host);
         let path = self.bytes(path.as_bytes());
         self.record(&[(0, ptr(service)), (1, ptr(path))])
     }
@@ -108,6 +188,30 @@ fn ptr(at: u64) -> Vec<u8> {
 }
 fn int(v: i32) -> Vec<u8> {
     v.to_be_bytes().to_vec()
+}
+
+fn long(v: u64) -> Vec<u8> {
+    ptr(v)
+}
+
+/// The word at `at` of an image.
+fn word_in(image: &[u8], at: usize) -> usize {
+    u64::from_be_bytes(image[at..at + 8].try_into().unwrap()) as usize
+}
+
+/// Where field `id` of the record at `record` lies in an image.
+fn field_in(image: &[u8], record: usize, id: u8) -> usize {
+    (0..usize::from(image[record + 3]))
+        .map(|i| &image[record + 4 + 3 * i..])
+        .find(|entry| entry[0] == id)
+        .map(|entry| record + usize::from(u16::from_be_bytes([entry[1], entry[2]])))
+        .unwrap()
+}
+
+/// How often the report counts something that contains `what`.
+fn skipped(burp: &BurpProject, what: &str) -> u64 {
+    let found = burp.report.skipped.iter().filter(|(w, _)| w.contains(what));
+    found.map(|(_, n)| n).sum()
 }
 
 fn parse(image: &[u8]) -> Result<BurpProject, BurpProjectError> {
@@ -333,6 +437,12 @@ const OLD_REQUEST: &[u8] = b"GET /old HTTP/1.1\r\nHost: shop.test\r\n\r\n";
 /// A project the writer accepts: one history item (and its filtered view) in
 /// pages of two slots, and a service registry.
 fn base_image() -> Vec<u8> {
+    base_with(true, "")
+}
+
+/// [`base_image`], with or without its item, whose notes record has
+/// `comment` in the text new items would share.
+fn base_with(held: bool, comment: &str) -> Vec<u8> {
     let mut w = Image::new();
     let host = w.string("shop.test");
     let service = w.record(&[
@@ -349,8 +459,14 @@ fn base_image() -> Vec<u8> {
     let url = w.record(&[(0, ptr(service)), (1, ptr(path))]);
     let method = w.string("GET");
     let request = w.bytes(OLD_REQUEST);
-    let empty_text = w.record(&[]);
-    let notes = w.record(&[(1, ptr(empty_text)), (2, ptr(0))]);
+    let chunks = if comment.is_empty() {
+        w.paged(&[])
+    } else {
+        let chunk = w.chunk(comment, 0);
+        w.paged(&[chunk])
+    };
+    let text = w.record(&[(1, ptr(chunks))]);
+    let notes = w.record(&[(1, ptr(text)), (2, ptr(0))]);
     let fields: Vec<(u8, Vec<u8>)> = write::ITEM_LAYOUT
         .iter()
         .map(|(id, width)| {
@@ -368,11 +484,15 @@ fn base_image() -> Vec<u8> {
         .collect();
     let item = w.record_of(1, &fields);
     let [history, view] = [(), ()].map(|()| {
+        if !held {
+            return w.paged(&[]);
+        }
         let page = w.pointers(&[item, 0]);
         let pages = w.list(&[page]);
         w.record(&[(0, int(1)), (1, int(2)), (2, ptr(pages)), (3, int(0))])
     });
-    let proxy = w.record(&[(0, ptr(history)), (1, ptr(view)), (4, int(1))]);
+    let last = int(i32::from(held));
+    let proxy = w.record(&[(0, ptr(history)), (1, ptr(view)), (4, last)]);
     let mut image = w.finish(&[(1, ptr(proxy)), (5, ptr(services))]);
     let end = image.len() as u64;
     image[56..64].copy_from_slice(&end.to_be_bytes());
@@ -624,19 +744,8 @@ fn a_changed_base_is_numbered_after_its_last_item() {
 
 /// The field ids of history item \`index\` of a written image.
 fn item_fields(image: &[u8], index: usize) -> Vec<u8> {
-    let u64_at = |at: usize| u64::from_be_bytes(image[at..at + 8].try_into().unwrap()) as usize;
-    let field = |record: usize, id: u8| {
-        (0..usize::from(image[record + 3]))
-            .find(|i| image[record + 4 + 3 * i] == id)
-            .map(|i| {
-                record
-                    + usize::from(u16::from_be_bytes([
-                        image[record + 5 + 3 * i],
-                        image[record + 6 + 3 * i],
-                    ]))
-            })
-            .unwrap()
-    };
+    let u64_at = |at: usize| word_in(image, at);
+    let field = |record: usize, id: u8| field_in(image, record, id);
     let proxy = u64_at(field(u64_at(64), 1));
     let history = u64_at(field(proxy, 0));
     let pages = u64_at(field(history, 2));
@@ -798,4 +907,632 @@ fn an_imported_project_starts_a_session_that_exports_only_what_is_new() {
     let out = dir.file("out.burp");
     let report = export_session(&shared, None, &out).unwrap();
     assert_eq!((report.items, report.first_number), (1, 2));
+}
+
+// What a review found: each of these was wrong once.
+
+/// A project with something of every kind that is imported.
+fn everything() -> Vec<u8> {
+    let mut w = Image::new();
+    let url = w.url("shop.test", "/a?x=1");
+    let request = w.bytes(b"GET /a?x=1 HTTP/1.1\r\nHost: shop.test\r\n\r\n");
+    let response = w.bytes(RESPONSE);
+    let chunk = w.chunk("seen", 0);
+    let notes = w.notes(chunk);
+    let (name, value) = (w.bytes(b":path"), w.bytes(b"/h2"));
+    let pair = w.record(&[(1, ptr(name)), (2, ptr(value))]);
+    let pairs = w.list(&[pair]);
+    let plain = w.record(&[
+        (0, int(1)),
+        (2, ptr(url)),
+        (11, long(1_797_000_000_000)),
+        (13, vec![6]),
+        (15, ptr(request)),
+        (18, ptr(response)),
+        (27, ptr(notes)),
+        (28, long(0)),
+        (29, long(3)),
+    ]);
+    let h2 = w.record(&[(0, int(2)), (2, ptr(url)), (21, ptr(pairs))]);
+    let history = w.paged(&[plain, h2]);
+    let message = w.record(&[
+        (1, ptr(url)),
+        (3, int(1)),
+        (4, long(1_797_000_000_000)),
+        (8, vec![1]),
+        (9, ptr(request)),
+        (14, int(1)),
+    ]);
+    let sockets = w.paged(&[message]);
+    let proxy = w.record(&[(0, ptr(history)), (2, ptr(sockets))]);
+
+    let name = w.text("login");
+    let service = w.service("shop.test");
+    let sent = w.record(&[(2, ptr(request)), (3, ptr(response))]);
+    let sent = w.list(&[sent]);
+    let tab = w.record(&[
+        (0, ptr(name)),
+        (2, ptr(sent)),
+        (3, ptr(service)),
+        (4, ptr(request)),
+    ]);
+    let tabs = w.list(&[tab]);
+    let repeater = w.record(&[(1, ptr(tabs))]);
+
+    let issue = w.issue(
+        request,
+        &[
+            (ISSUE_NAME, "Demo issue"),
+            (ISSUE_DETAIL, "<b>why</b><script>x</script>"),
+            (ISSUE_REMEDIATION, "fix it"),
+        ],
+    );
+    let site = w.site_with(&[issue]);
+
+    let prefix = w.string("http://shop.test/");
+    let rule = w.record(&[(0, vec![1]), (1, ptr(prefix)), (2, vec![0])]);
+    let rules = w.list(&[rule]);
+    let lists = w.record(&[(2, ptr(rules))]);
+    let target = w.record(&[(27, ptr(lists))]);
+    let settings = w.record(&[(7, ptr(target))]);
+
+    let tool = w.text("Proxy");
+    let item = w.record(&[
+        (1, ptr(request)),
+        (4, ptr(response)),
+        (6, ptr(tool)),
+        (7, ptr(notes)),
+        (8, vec![1]),
+        (10, ptr(url)),
+        (13, long(1_797_000_000_000)),
+        (14, vec![1]),
+    ]);
+    let items = w.paged(&[item]);
+    let organizer = w.record(&[(2, ptr(items))]);
+    w.finish(&[
+        (1, ptr(proxy)),
+        (2, ptr(repeater)),
+        (3, ptr(site)),
+        (4, ptr(settings)),
+        (13, ptr(organizer)),
+    ])
+}
+
+#[test]
+fn every_kind_is_read_and_nothing_else_is_reported() {
+    let burp = parse(&everything()).unwrap();
+    let kinds: Vec<&str> = burp.report.skipped.iter().map(|(w, _)| &w[..]).collect();
+    assert_eq!(
+        kinds,
+        ["HTTP/2 head rebuilt from its header list (no wire form is stored)"]
+    );
+    let item = &burp.history[0];
+    assert_eq!(item.comment.as_deref(), Some("seen"));
+    assert_eq!(item.highlight, Some(5));
+    // 0 ms is what a local server takes, not "unknown".
+    assert_eq!(
+        (item.response_start_ms, item.response_end_ms),
+        (Some(0), Some(3))
+    );
+    assert_eq!(burp.organizer[0].comment.as_deref(), Some("seen"));
+    assert_eq!(burp.repeater[0].name, "login");
+    assert_eq!((burp.websockets.len(), burp.scope.len()), (1, 1));
+
+    let (data, summary) = into_project(burp);
+    assert_eq!(summary.scope_rules, 1);
+    let issue = &data.issues[0];
+    assert_eq!(issue.name, "Demo issue");
+    assert_eq!(issue.type_id, 0x0800_0000);
+    assert_eq!(
+        (issue.severity.as_str(), issue.confidence.as_str()),
+        ("medium", "Certain")
+    );
+    assert!(issue.detail.starts_with("<b>why</b>"), "{}", issue.detail);
+    assert!(issue.detail.contains("fix it") && !issue.detail.contains("<script"));
+    assert_eq!(issue.evidence.len(), 1);
+}
+
+#[test]
+fn a_comment_runs_over_its_chunks_and_a_loop_of_them_ends() {
+    let mut w = Image::new();
+    let request = w.bytes(OLD_REQUEST);
+    let last = w.chunk("second look", 0);
+    let first = w.chunk("needs a ", last);
+    let good = w.notes(first);
+    // An empty chunk that names itself as the next one.
+    let looped = w.chunk("", 0);
+    let next = field_in(&w.0, looped as usize, 3);
+    w.0[next..next + 8].copy_from_slice(&looped.to_be_bytes());
+    let looped = w.notes(looped);
+    let items: Vec<u64> = [good, looped]
+        .iter()
+        .map(|notes| w.record(&[(15, ptr(request)), (27, ptr(*notes))]))
+        .collect();
+    let history = w.paged(&items);
+    let proxy = w.record(&[(0, ptr(history))]);
+    let burp = parse(&w.finish(&[(1, ptr(proxy))])).unwrap();
+    assert_eq!(
+        burp.history[0].comment.as_deref(),
+        Some("needs a second look")
+    );
+    assert_eq!(burp.history[1].comment, None);
+    assert_eq!(skipped(&burp, "unreadable text"), 1);
+}
+
+/// An empty page used to be dropped from the page list, which moved every
+/// later page one place to the front.
+#[test]
+fn an_empty_page_keeps_its_place() {
+    let mut w = Image::new();
+    let request = w.bytes(OLD_REQUEST);
+    let item = w.record(&[(15, ptr(request))]);
+    let page = w.pointers(&[item, 0]);
+    let pages = w.list(&[0, page]);
+    let [from_page_two, from_page_one] = [(1, 2), (3, 0)].map(|(size, start)| {
+        w.record(&[
+            (0, int(size)),
+            (1, int(2)),
+            (2, ptr(pages)),
+            (3, int(start)),
+        ])
+    });
+    let mut image = w;
+    let proxy = image.record(&[(0, ptr(from_page_two))]);
+    let other = image.record(&[(0, ptr(from_page_one))]);
+    let at = image.0.len();
+    let bytes = image.finish(&[(1, ptr(proxy))]);
+    let burp = parse(&bytes).unwrap();
+    assert_eq!(burp.history.len(), 1, "{:?}", burp.report);
+    assert_eq!(skipped(&burp, "damaged list"), 0);
+    // The same pages from the start: the missing page is reported.
+    let mut bytes = bytes;
+    let field = field_in(&bytes, at, 1);
+    bytes[field..field + 8].copy_from_slice(&other.to_be_bytes());
+    let burp = parse(&bytes).unwrap();
+    assert_eq!(burp.history.len(), 1, "{:?}", burp.report);
+    assert_eq!(skipped(&burp, "damaged list"), 1);
+}
+
+#[test]
+fn an_impossible_time_is_not_taken() {
+    let mut w = Image::new();
+    let request = w.bytes(OLD_REQUEST);
+    let item = w.record(&[(11, long(i64::MAX as u64)), (15, ptr(request))]);
+    let history = w.paged(&[item]);
+    let proxy = w.record(&[(0, ptr(history))]);
+    let burp = parse(&w.finish(&[(1, ptr(proxy))])).unwrap();
+    assert_eq!(burp.history[0].time_ms, 0);
+    assert_eq!(skipped(&burp, "year 9999"), 1);
+}
+
+/// Many records that name one large array: the work and the memory follow
+/// the size of the file, not the number of records times the array.
+#[test]
+fn shared_arrays_are_not_multiplied() {
+    // HTTP/2 messages that would each be rebuilt from the same bytes.
+    let mut w = Image::new();
+    let name = w.bytes(b"x");
+    let value = w.bytes(&vec![b'a'; 1 << 16]);
+    let pair = w.record(&[(1, ptr(name)), (2, ptr(value))]);
+    let pairs = w.list(&[pair]);
+    let items: Vec<u64> = (0..2000).map(|_| w.record(&[(21, ptr(pairs))])).collect();
+    let history = w.paged(&items);
+    let proxy = w.record(&[(0, ptr(history))]);
+    let image = w.finish(&[(1, ptr(proxy))]);
+    let burp = parse(&image).unwrap();
+    assert!(burp.report.bytes_of_messages <= 2 * image.len() as u64);
+    assert!(skipped(&burp, "copy limit") > 1000, "{:?}", burp.report);
+
+    // Evidence without a line end, searched for a request line.
+    let mut w = Image::new();
+    let blob = w.bytes(&vec![b'a'; 1 << 16]);
+    let message = w.record(&[(2, ptr(blob))]);
+    let entry = w.record(&[(33, ptr(message))]);
+    let evidence = w.list(&vec![entry; 1000]);
+    let issue = w.record(&[(12, ptr(evidence))]);
+    let site = w.site_with(&[issue]);
+    let burp = parse(&w.finish(&[(3, ptr(site))])).unwrap();
+    assert!(burp.issues[0].evidence.is_empty());
+    assert_eq!(skipped(&burp, "stopped early"), 1);
+
+    // One Repeater tab listed again and again.
+    let mut w = Image::new();
+    let request = w.bytes(OLD_REQUEST);
+    let tab = w.record(&[(4, ptr(request))]);
+    let tabs = w.list(&vec![tab; 20_000]);
+    let repeater = w.record(&[(1, ptr(tabs))]);
+    let image = w.finish(&[(2, ptr(repeater))]);
+    let burp = parse(&image).unwrap();
+    assert!(burp.repeater.len() as u64 <= image.len() as u64 / MIN_ITEM + 1024);
+    assert_eq!(skipped(&burp, "stopped early"), 1);
+}
+
+/// A name or host is copied into every row made from its record.
+#[test]
+fn long_names_are_not_copied_into_every_row() {
+    let mut w = Image::new();
+    let name = w.text(&"n".repeat(50_000));
+    let service = w.service(&"h".repeat(5000));
+    let request = w.bytes(b"GET /\xff HTTP/1.1\r\n\r\n");
+    let sent: Vec<u64> = (0..40).map(|_| w.record(&[(2, ptr(request))])).collect();
+    let sent = w.list(&sent);
+    let tab = w.record(&[
+        (0, ptr(name)),
+        (2, ptr(sent)),
+        (3, ptr(service)),
+        (4, ptr(request)),
+    ]);
+    let tabs = w.list(&[tab]);
+    let repeater = w.record(&[(1, ptr(tabs))]);
+    let burp = parse(&w.finish(&[(2, ptr(repeater))])).unwrap();
+    assert_eq!(skipped(&burp, "host name too long"), 1);
+    let (data, _) = into_project(burp);
+    assert_eq!(data.repeaters[0].name.len(), 50_000);
+    assert_eq!(data.history.len(), 41);
+    for row in &data.history {
+        assert!(row.host.is_empty() && row.note.as_ref().unwrap().len() < 200);
+    }
+}
+
+/// An empty expression matches every host, so an include whose host cannot
+/// be read must not be taken with an empty one.
+#[test]
+fn an_unreadable_include_does_not_widen_the_scope() {
+    let scope = |copies: usize| {
+        let mut w = Image::new();
+        let rule = w.record(&[(0, vec![1]), (1, int(0)), (2, ptr(u64::MAX - 1))]);
+        let rules = w.list(&vec![rule; copies]);
+        let lists = w.record(&[(1, ptr(rules))]);
+        let target = w.record(&[(27, ptr(lists)), (28, ptr(lists))]);
+        let settings = w.record(&[(7, ptr(target))]);
+        parse(&w.finish(&[(4, ptr(settings))])).unwrap()
+    };
+    let burp = scope(1);
+    assert_eq!(burp.scope.len(), 1);
+    assert!(matches!(
+        burp.scope[0],
+        BurpScopeRule::Advanced { include: false, .. }
+    ));
+    assert_eq!(skipped(&burp, "unreadable scope rule"), 1);
+    // Cut off anywhere, a scope could be wider than the file's.
+    let burp = scope(MAX_SCOPE_RULES + 1);
+    assert!(burp.scope.is_empty());
+    assert_eq!(skipped(&burp, "too many rules"), 1);
+}
+
+#[test]
+fn a_site_map_comment_survives_a_history_row_with_the_same_bytes() {
+    let entry = BurpSiteEntry {
+        request: OLD_REQUEST.into(),
+        comment: Some("mine".into()),
+        ..Default::default()
+    };
+    let burp = BurpProject {
+        history: vec![BurpHistoryItem {
+            request: BurpVersions {
+                received: Some(OLD_REQUEST.into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        }],
+        site_map: vec![
+            entry.clone(),
+            BurpSiteEntry {
+                comment: None,
+                ..entry
+            },
+        ],
+        ..Default::default()
+    };
+    let (data, _) = into_project(burp);
+    assert_eq!(data.crawl_items.len(), 1);
+    assert_eq!(data.crawl_items[0].note.as_deref(), Some("mine"));
+}
+
+#[test]
+fn merged_site_links_are_kept_once() {
+    let link = |path: &str| ("http://h".to_string(), path.to_string());
+    let mut current = ProjectData::new_project();
+    current.site_links = vec![link("/a")];
+    let mut imported = ProjectData::new_project();
+    imported.site_links = vec![link("/b"), link("/a"), link("/b")];
+    let merged = merge(current, imported, &mut ImportSummary::default());
+    assert_eq!(merged.site_links, [link("/a"), link("/b")]);
+}
+
+#[test]
+fn an_empty_history_takes_items() {
+    let dir = Scratch::new("empty", &base_with(false, ""));
+    let out = dir.file("out.burp");
+    let history = [row(1, "shop.test", "/one"), row(2, "shop.test", "/two")];
+    let report = export(&history, None, Some(&dir.file("base.burp")), &out).unwrap();
+    assert_eq!((report.first_number, report.last_number), (1, 2));
+    let burp = read(&out).unwrap();
+    let paths: Vec<&str> = burp.history.iter().map(|h| h.path.as_str()).collect();
+    assert_eq!(paths, ["/one", "/two"]);
+}
+
+/// New items share the empty text of the first item's notes, but only when
+/// it is empty.
+#[test]
+fn the_first_items_comment_is_not_given_to_new_items() {
+    let dir = Scratch::new("shared-text", &base_with(true, "theirs"));
+    let out = dir.file("out.burp");
+    let history = [row(2, "shop.test", "/new")];
+    export(&history, None, Some(&dir.file("base.burp")), &out).unwrap();
+    let burp = read(&out).unwrap();
+    assert_eq!(burp.history[0].comment.as_deref(), Some("theirs"));
+    assert_eq!(burp.history[1].comment, None);
+}
+
+/// The next-free address at the file's very end, odd or even.
+#[test]
+fn a_full_file_grows_from_its_end() {
+    for extra in 0..2 {
+        let mut base = base_image();
+        base.resize(base.len() + extra, 0);
+        let end = base.len() as u64;
+        base[56..64].copy_from_slice(&end.to_be_bytes());
+        let dir = Scratch::new(&format!("end-{extra}"), &base);
+        let out = dir.file("out.burp");
+        let entry = row(2, "shop.test", "/new");
+        export(
+            std::slice::from_ref(&entry),
+            None,
+            Some(&dir.file("base.burp")),
+            &out,
+        )
+        .unwrap();
+        let burp = read(&out).unwrap();
+        assert_eq!(
+            burp.history[1].request.received.as_deref(),
+            Some(&entry.req_raw[..])
+        );
+        assert!(burp.source.next_free > end && burp.source.next_free <= burp.source.length);
+    }
+}
+
+#[test]
+fn a_file_grows_by_doubling_and_then_in_steps() {
+    const KB: u64 = 1 << 10;
+    const MB: u64 = 1 << 20;
+    const GB: u64 = 1 << 30;
+    for (length, end, grown) in [
+        (32 * KB, 32 * KB, 32 * KB),
+        (32 * KB, 32 * KB + 1, 64 * KB),
+        (32 * KB, 200 * KB, 256 * KB),
+        (128 * MB, 128 * MB + 1, 256 * MB),
+        (4 * GB, 4 * GB + 1, 4 * GB + 128 * MB),
+        (5 * GB, 5 * GB + 300 * MB, 5 * GB + 384 * MB),
+    ] {
+        assert_eq!(write::grown(length, end), Some(grown), "{length} to {end}");
+    }
+    let most = i64::MAX as u64;
+    assert_eq!(write::grown(most, most + 1), None);
+}
+
+#[test]
+fn a_damaged_base_is_refused_and_leaves_nothing() {
+    let base = base_image();
+    let root = word_in(&base, 64);
+    let proxy = word_in(&base, field_in(&base, root, 1));
+    let history = word_in(&base, field_in(&base, proxy, 0));
+    let pages = word_in(&base, field_in(&base, history, 2));
+    let array = field_in(&base, pages, 1);
+    let first_page = word_in(&base, array) + 8;
+    let services = word_in(&base, field_in(&base, root, 5));
+    let (width, start) = (field_in(&base, history, 1), field_in(&base, history, 3));
+    let far = u64::MAX.to_be_bytes();
+    let wraps = (u64::MAX - 3).to_be_bytes();
+    let inside_header = 40u64.to_be_bytes();
+    let past_the_end = (base.len() as u64 + 1).to_be_bytes();
+    let cases: [(usize, &[u8]); 12] = [
+        (56, &10u64.to_be_bytes()),
+        (56, &past_the_end),
+        (array, &far),
+        (array, &wraps),
+        (array, &inside_header),
+        (first_page, &far),
+        (first_page, &wraps),
+        (field_in(&base, services, 1), &wraps),
+        (width, &int(0)),
+        (width, &int(-1)),
+        // Pages that do not exist would each be written.
+        (start, &int(50)),
+        (start, &int(i32::MAX)),
+    ];
+    for (at, bytes) in cases {
+        let mut image = base.clone();
+        image[at..at + bytes.len()].copy_from_slice(bytes);
+        let dir = Scratch::new("damaged", &image);
+        let from = dir.file("base.burp");
+        let history = [row(2, "shop.test", "/x")];
+        let result = export(&history, None, Some(&from), &dir.file("out.burp"));
+        assert!(
+            matches!(&result, Err(BurpExportError::Damaged { path, .. }) if *path == from),
+            "{bytes:?} at {at}: {result:?}"
+        );
+        assert_eq!(std::fs::read(&from).unwrap(), image);
+        assert_eq!(dir.names(), ["base.burp"]);
+    }
+}
+
+/// Two exports to one name in the same second: the second must not remove
+/// the file the first is writing.
+#[test]
+fn another_exports_temporary_file_is_left_alone() {
+    let dir = Scratch::new("temporary", &base_image());
+    let now = webprobe_support::util::now_secs();
+    let pid = std::process::id();
+    for second in now..now + 120 {
+        let name = format!(".out.burp.{pid}-{second}.tmp");
+        std::fs::write(dir.file(&name), b"theirs").unwrap();
+    }
+    let before = dir.names();
+    let history = [row(2, "shop.test", "/x")];
+    let result = export(
+        &history,
+        None,
+        Some(&dir.file("base.burp")),
+        &dir.file("out.burp"),
+    );
+    assert!(
+        matches!(result, Err(BurpExportError::Io { .. })),
+        "{result:?}"
+    );
+    assert_eq!(dir.names(), before);
+}
+
+/// Another project saved over the imported file does not hold its rows.
+#[test]
+fn a_replaced_base_gets_every_item() {
+    let base = base_image();
+    let dir = Scratch::new("replaced", &base);
+    let from = dir.file("base.burp");
+    let origin = ProjectBurpOrigin {
+        path: from.display().to_string(),
+        length: base.len() as u64 * 2,
+        next_free: base.len() as u64 + 1,
+        last_number: 9,
+        newest_time: u64::MAX,
+        imported: vec![(1, 9)],
+    };
+    let history = [row(2, "shop.test", "/x")];
+    assert_eq!(pending(&history, Some(&origin), None).len(), 1);
+    let report = export(&history, Some(&origin), None, &dir.file("out.burp")).unwrap();
+    assert_eq!(report.items, 1);
+    assert!(report.notes[0].contains("replaced"), "{:?}", report.notes);
+}
+
+#[test]
+fn extreme_times_and_other_tools_rows_are_written() {
+    let dir = Scratch::new("extreme", &base_image());
+    let mut entry = row(2, "shop.test", "/x");
+    entry.ts = u64::MAX;
+    entry.source = webprobe_support::hist::HistSource::Scanner;
+    entry.timing = Some(Timing {
+        sent_ms: i64::MAX as u64,
+        start_nanos: Some(0),
+        end_nanos: Some(u64::MAX),
+    });
+    let out = dir.file("out.burp");
+    let report = export(&[entry], None, Some(&dir.file("base.burp")), &out).unwrap();
+    assert!(
+        report.left_out.iter().any(|(w, _)| w.contains("Scanner")),
+        "{report:?}"
+    );
+    assert_eq!(read(&out).unwrap().history[1].response_start_ms, Some(0));
+}
+
+/// splitmix64, as in the core crate's fuzz tests: seeded, so a failure
+/// reproduces.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n.max(1) as u64) as usize
+    }
+}
+
+/// Break an image where it hurts: addresses, counts and record tables.
+fn mutate(rng: &mut Rng, image: &[u8]) -> Vec<u8> {
+    let mut v = image.to_vec();
+    for _ in 0..1 + rng.below(4) {
+        let len = v.len() as u64;
+        // The magic stays, or nothing after it is reached.
+        let at = 4 + rng.below(v.len().saturating_sub(4));
+        let new: Vec<u8> = match rng.below(8) {
+            0 => vec![rng.next() as u8],
+            1..=3 => {
+                let any = rng.next() % (len + 1);
+                let words = [
+                    0,
+                    1,
+                    64,
+                    HEADER_LEN as u64,
+                    len.saturating_sub(1),
+                    len,
+                    i64::MAX as u64,
+                    u64::MAX - 3,
+                    u64::MAX,
+                    any,
+                    any,
+                ];
+                words[rng.below(words.len())].to_be_bytes().to_vec()
+            }
+            4..=5 => {
+                let counts = [-1, 0, 1, 255, (len / 8) as i32, i32::MAX, i32::MIN];
+                counts[rng.below(counts.len())].to_be_bytes().to_vec()
+            }
+            6 => {
+                let from = rng.below(v.len());
+                v[from..].iter().take(40).copied().collect()
+            }
+            _ => {
+                if rng.below(4) == 0 {
+                    v.truncate(at);
+                }
+                Vec::new()
+            }
+        };
+        for (old, new) in v.iter_mut().skip(at).zip(new) {
+            *old = new;
+        }
+    }
+    v
+}
+
+/// The equivalent of the core crate's `parsers_survive_random_and_mutated_input`
+/// for Burp projects: no panic, and no more copied than the file allows.
+#[test]
+fn the_reader_survives_random_and_mutated_images() {
+    let mut rng = Rng(0x5eed_b0b0);
+    let seeds = [sample(), base_image(), everything()];
+    for round in 0..4000 {
+        let image = if round % 8 == 0 {
+            let mut noise = Image::new().0;
+            let more = rng.below(600);
+            noise.extend((0..more).map(|_| rng.next() as u8));
+            let root = rng.below(noise.len()) as u64;
+            noise[64..72].copy_from_slice(&root.to_be_bytes());
+            noise
+        } else {
+            let pick = rng.below(seeds.len());
+            mutate(&mut rng, &seeds[pick])
+        };
+        if let Ok(burp) = parse(&image) {
+            assert!(burp.report.bytes_of_messages <= 2 * image.len() as u64);
+            let (data, summary) = into_project(burp);
+            let _ = merge(data.clone(), data, &mut summary.clone());
+            let _ = summary.lines();
+        }
+    }
+}
+
+/// An export onto a damaged base never panics, never changes the base, and
+/// leaves no file behind when it fails.
+#[test]
+fn the_writer_survives_mutated_bases() {
+    let mut rng = Rng(0x5eed_b0b1);
+    let good = base_image();
+    let dir = Scratch::new("fuzz", &good);
+    let (from, out) = (dir.file("base.burp"), dir.file("out.burp"));
+    let history: Vec<HistEntry> = (2..5).map(|id| row(id, "new.test", "/x")).collect();
+    for _ in 0..400 {
+        let image = mutate(&mut rng, &good);
+        std::fs::write(&from, &image).unwrap();
+        if export(&history, None, Some(&from), &out).is_ok() {
+            let _ = read(&out).map(into_project);
+            std::fs::remove_file(&out).unwrap();
+        }
+        assert_eq!(std::fs::read(&from).unwrap(), image);
+        assert_eq!(dir.names(), ["base.burp"]);
+    }
 }

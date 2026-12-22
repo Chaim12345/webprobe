@@ -35,6 +35,7 @@ use crate::msgpane::Transform;
 use crate::net;
 use crate::theme;
 use crate::util;
+use webprobe_core::body_convert::BodyFormat;
 
 // ====================== E-02 Follow redirections ======================
 
@@ -1883,6 +1884,12 @@ pub enum RepAction {
     ToOrganizer,
     ChangeMethod,
     BodyEncoding(BodyEncoding),
+    /// "Convert body": form, JSON and XML into one another.
+    ConvertBody(BodyFormat),
+    /// Engagement tools > GraphQL operations, for the tab's request.
+    GraphqlOperations,
+    /// Engagement tools > Guess parameters, on this request.
+    GuessParameters,
     ConvertSelection(Transform),
     InsertCollaboratorPayload,
     RequestInBrowser,
@@ -2016,6 +2023,7 @@ pub const REQUEST_MENU: &[MenuEntry] = &[
         Needs::Nothing,
     ),
     Sub("Change body encoding", ENCODING_MENU),
+    Sub("Convert body", CONVERT_BODY_MENU),
     Separator,
     Item(
         "Save entire history",
@@ -2080,6 +2088,16 @@ const ENGAGEMENT_MENU: &[MenuEntry] = &[
     ),
     Item("Schedule task", RepAction::ScheduleTask, Needs::Nothing),
     Item("Generate CSRF PoC", RepAction::CsrfPoc, Needs::Nothing),
+    Item(
+        "Guess parameters",
+        RepAction::GuessParameters,
+        Needs::Nothing,
+    ),
+    Item(
+        "GraphQL operations",
+        RepAction::GraphqlOperations,
+        Needs::Nothing,
+    ),
 ];
 
 const ENCODING_MENU: &[MenuEntry] = &[
@@ -2096,6 +2114,24 @@ const ENCODING_MENU: &[MenuEntry] = &[
     Item(
         "JSON",
         RepAction::BodyEncoding(BodyEncoding::Json),
+        Needs::Nothing,
+    ),
+];
+
+const CONVERT_BODY_MENU: &[MenuEntry] = &[
+    Item(
+        "URL-encoded form",
+        RepAction::ConvertBody(BodyFormat::Form),
+        Needs::Nothing,
+    ),
+    Item(
+        "JSON",
+        RepAction::ConvertBody(BodyFormat::Json),
+        Needs::Nothing,
+    ),
+    Item(
+        "XML",
+        RepAction::ConvertBody(BodyFormat::Xml),
         Needs::Nothing,
     ),
 ];
@@ -3000,6 +3036,18 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 ),
             }
         }
+        RepAction::ConvertBody(to) => {
+            let mut reps = app.shared.repeaters.lock();
+            if let Some(i) = selected(app.repeater.sel, reps.len()) {
+                crate::convert_body_ui::apply(&mut reps[i].request, to);
+            }
+        }
+        RepAction::GuessParameters => {
+            if let Some(e) = tab_entry(app) {
+                let raw = util::restore_binary_body(&e.req_raw);
+                app.eng.guess.open_for(e.https, &e.host, e.port, &raw);
+            }
+        }
         RepAction::ConvertSelection(transform) => {
             let sel = app.repeater.req_pane.sel;
             let mut text = req;
@@ -3164,7 +3212,8 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
         | RepAction::FindReferences
         | RepAction::DiscoverContent
         | RepAction::ScheduleTask
-        | RepAction::CsrfPoc => return false,
+        | RepAction::CsrfPoc
+        | RepAction::GraphqlOperations => return false,
     }
     true
 }

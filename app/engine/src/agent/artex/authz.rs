@@ -1,0 +1,317 @@
+//! The authorization matrix's tools (ledger NX-5): set the identities, run
+//! requests as each of them and as nobody, read the verdicts. Catalog only
+//! (REST, MCP, CLI): no agent role is offered them. No result carries a
+//! credential.
+
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+
+use serde_json::{Value, json};
+
+use crate::authz::{self, NONE_LABEL, RunOptions, Verdict};
+
+use super::model::{ToolCall, ToolSpec};
+use super::suite::{ToolError, ToolReply};
+use super::tools::{ToolCtx, ToolOutcome};
+
+/// Requests one call sends at most unless it says otherwise.
+const DEFAULT_MAX_REQUESTS: usize = 500;
+/// Rows one `authz_results` call returns at most unless it says otherwise.
+const DEFAULT_ROWS: usize = 100;
+/// Characters of a response body handed back as evidence.
+const PREVIEW: usize = 4096;
+
+fn schema(properties: Value, required: &[&str]) -> Value {
+    json!({"type": "object", "properties": properties, "required": required})
+}
+
+/// Every authorization tool.
+pub fn specs() -> Vec<ToolSpec> {
+    vec![
+        ToolSpec::new(
+            "authz_identities_set",
+            "Replace the identities of the authorization matrix, highest privilege first. Each has a name, the whole Cookie header value and/or headers to send, and further session headers to remove. Values are not written to the project file or returned by any tool.",
+            schema(
+                json!({
+                    "identities": {
+                        "type": "array",
+                        "description": "{name, cookies: \"a=1; b=2\", headers: [{name, value} or \"Name: value\"], remove: [header names]}",
+                        "items": {"type": "object"},
+                    },
+                }),
+                &["identities"],
+            ),
+        ),
+        ToolSpec::new(
+            "authz_run",
+            "Send requests again as every identity and with no credential at all, and compare each answer with the original: bypassed (same answer), enforced (refused) or unclear (different). Give history items or a scope branch URL. A request is sent only when it is in the project's target scope and in the call's origins, and only GET, HEAD and OPTIONS unless include_state_changing is true. Returns the new rows.",
+            schema(
+                json!({
+                    "items": {"type": "array", "items": {"type": "integer"}, "description": "proxy history ids"},
+                    "scope": {"type": "string", "description": "a site map branch, e.g. https://api.test/v1/"},
+                    "include_state_changing": {"type": "boolean", "description": "also send POST, PUT, PATCH, DELETE and other methods (default false)"},
+                    "max_requests": {"type": "integer", "description": "request cap (default 500, 0 for none)"},
+                }),
+                &[],
+            ),
+        ),
+        ToolSpec::new(
+            "authz_results",
+            "The authorization matrix's rows: for each request the verdict per identity and with no credential, and the lowest identity that still gets the original answer. Pass evidence (an id from a row) for that request and response, credentials hidden.",
+            schema(
+                json!({
+                    "verdict": {"type": "string", "enum": ["bypassed", "unclear", "enforced", "not_sent", "error"], "description": "only rows with a replay of this verdict"},
+                    "offset": {"type": "integer"},
+                    "limit": {"type": "integer", "description": "default 100"},
+                    "evidence": {"type": "integer", "description": "evidence id"},
+                }),
+                &[],
+            ),
+        ),
+    ]
+}
+
+/// Handle one of [`specs`]' tools; `None` means another module owns the name.
+pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
+    let args = &call.args;
+    let result = match call.name.as_str() {
+        "authz_identities_set" => identities_set(ctx, args),
+        "authz_run" => return Some(run(ctx, args)),
+        "authz_results" => results(ctx, args),
+        _ => return None,
+    };
+    Some(match result {
+        Ok(content) => ToolOutcome::ok(content),
+        Err(ToolError(why)) => ToolOutcome::err(why),
+    })
+}
+
+fn identities_set(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
+    let identities = authz::parse_identities(args.get("identities").unwrap_or(&Value::Null))
+        .map_err(|e| ToolError(e.to_string()))?;
+    let listed: Vec<Value> = identities
+        .iter()
+        .map(|i| {
+            json!({
+                "name": i.name,
+                "cookies": !i.cookies.is_empty(),
+                "headers": i.headers.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(),
+                "remove": i.remove,
+            })
+        })
+        .collect();
+    authz::set_identities(ctx.shared, identities).map_err(|e| ToolError(e.to_string()))?;
+    Ok(json!({"identities": listed}).to_string())
+}
+
+fn run(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    let ids: Vec<u64> = args
+        .get("items")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_u64)
+        .collect();
+    let branch = args.get("scope").and_then(Value::as_str);
+    let items = match (ids.is_empty(), branch) {
+        (false, None) => authz::history_items(ctx.shared, &ids),
+        (true, Some(url)) => authz::branch_items(ctx.shared, url),
+        _ => return ToolOutcome::err("authz_run takes either items or scope".into()),
+    };
+    let items = match items {
+        Ok(items) => items,
+        Err(e) => return ToolOutcome::err(e.to_string()),
+    };
+    if ctx.sends_left == 0 {
+        return ToolOutcome::err("denied: no sends are left for this call".into());
+    }
+    let options = RunOptions {
+        include_state_changing: args
+            .get("include_state_changing")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        max_requests: args
+            .get("max_requests")
+            .and_then(Value::as_u64)
+            .map_or(DEFAULT_MAX_REQUESTS, |n| n as usize),
+    };
+    let (scope, cancel, deadline) = (ctx.scope, ctx.cancel, ctx.deadline);
+    let allowed = |url: &str| scope.in_scope_or_unscoped(url);
+    let stop = || cancel.load(Ordering::SeqCst) || Instant::now() >= deadline;
+    let done = match authz::run(ctx.shared, &items, options, &allowed, &stop) {
+        Ok(done) => done,
+        Err(e) => return ToolOutcome::err(e.to_string()),
+    };
+    let section = authz::current(ctx.shared);
+    let rows: Vec<Value> = section
+        .rows
+        .iter()
+        .filter(|r| done.rows.contains(&r.id))
+        .take(DEFAULT_ROWS)
+        .map(|r| row_json(r))
+        .collect();
+    let out = json!({
+        "rows": rows,
+        "added": done.rows.len(),
+        "sent": done.sent,
+        "not_sent": done.not_sent,
+        "stopped": done.stopped,
+    });
+    ToolOutcome {
+        sends: u32::try_from(done.sent).unwrap_or(u32::MAX),
+        ..ToolOutcome::ok(out.to_string())
+    }
+}
+
+/// A row without its messages; the query string is shown as recorded.
+fn row_json(row: &authz::Row) -> Value {
+    let cells: Vec<Value> = row
+        .cells
+        .iter()
+        .map(|c| {
+            json!({
+                "identity": c.identity,
+                "verdict": c.verdict.key(),
+                "status": c.status,
+                "length": c.length,
+                "similarity": c.similarity,
+                "note": c.note,
+                "evidence": c.exchange.as_ref().map(|e| e.id),
+            })
+        })
+        .collect();
+    json!({
+        "id": row.id,
+        "history_id": row.history_id,
+        "method": row.method,
+        "url": crate::agent::tools::redact_for_model(&row.url),
+        "original": {
+            "status": row.original_status,
+            "length": row.original_length,
+            "evidence": row.original.id,
+        },
+        "cells": cells,
+        "lowest_identity_with_the_original_answer": row.lowest(),
+        "without_credential": row.cells.iter().find(|c| c.anonymous).map(|c| c.verdict.key()),
+        "note": row.note,
+    })
+}
+
+fn message(row: &authz::Row, raw: &[u8]) -> String {
+    let hidden = row.redacted(raw);
+    let parts = webprobe_support::util::parse_http(&hidden);
+    let head = String::from_utf8_lossy(&hidden[..parts.head_len.min(hidden.len())]);
+    let body = if parts.method == "RESPONSE" {
+        crate::api_client::decoded_body(&hidden)
+    } else {
+        hidden[parts.head_len.min(hidden.len())..].to_vec()
+    };
+    let body: String = String::from_utf8_lossy(&body)
+        .chars()
+        .take(PREVIEW)
+        .collect();
+    crate::agent::tools::redact_for_model(&format!("{head}{body}"))
+}
+
+fn results(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
+    let section = authz::current(ctx.shared);
+    if let Some(id) = args.get("evidence").and_then(Value::as_u64) {
+        let (row, found) = section
+            .rows
+            .iter()
+            .find_map(|r| r.exchange(id).map(|e| (r, e)))
+            .ok_or_else(|| ToolError(format!("there is no evidence {id}")))?;
+        return Ok(json!({
+            "evidence": id,
+            "row": row.id,
+            "request": message(row, &found.request),
+            "response": message(row, &found.response),
+        })
+        .to_string());
+    }
+    let wanted = match args.get("verdict").and_then(Value::as_str) {
+        None => None,
+        Some(key) => Some(
+            Verdict::ALL
+                .into_iter()
+                .find(|v| v.key() == key)
+                .ok_or_else(|| ToolError(format!("unknown verdict {key}")))?,
+        ),
+    };
+    let number = |key: &str, default: usize| {
+        args.get(key)
+            .and_then(Value::as_u64)
+            .map_or(default, |n| n as usize)
+    };
+    let matching: Vec<_> = section
+        .rows
+        .iter()
+        .filter(|r| wanted.is_none_or(|v| r.cells.iter().any(|c| c.verdict == v)))
+        .collect();
+    let rows: Vec<Value> = matching
+        .iter()
+        .skip(number("offset", 0))
+        .take(number("limit", DEFAULT_ROWS))
+        .map(|r| row_json(r))
+        .collect();
+    Ok(json!({
+        "identities": section.identities.iter().map(|i| i.name.as_str()).chain([NONE_LABEL]).collect::<Vec<_>>(),
+        "total": matching.len(),
+        "rows": rows,
+    })
+    .to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::net::Shared;
+    use std::sync::Arc;
+
+    fn call(shared: &Arc<Shared>, origins: &[String], name: &str, args: Value) -> (bool, String) {
+        let out = super::super::catalog::call(shared, 1, "test", "goal", origins, name, args);
+        (
+            out["ok"] == true,
+            out["content"].as_str().unwrap_or_default().to_string(),
+        )
+    }
+
+    #[test]
+    fn the_tools_set_run_and_read_the_matrix_without_showing_a_credential() {
+        let site = crate::authz::tests::Site::start();
+        let shared = crate::authz::tests::shared_for(&site);
+        let origins = [format!("http://127.0.0.1:{}/", site.port)];
+        let (ok, text) = call(
+            &shared,
+            &origins,
+            "authz_identities_set",
+            json!({"identities": [{"name": "user", "cookies": "sid=user-session"}]}),
+        );
+        assert!(ok, "{text}");
+        assert!(!text.contains("user-session"), "{text}");
+        crate::authz::tests::proxied(&shared, &site, "GET", "/admin", 1);
+        // As for every tool that sends: the call must name the target.
+        let (ok, text) = call(&shared, &[], "authz_run", json!({"items": [1]}));
+        assert!(ok, "{text}");
+        assert!(text.contains("pass it in origins"), "{text}");
+        assert!(site.seen().is_empty());
+        let (ok, text) = call(&shared, &origins, "authz_run", json!({"items": [1]}));
+        assert!(ok, "{text}");
+        assert!(
+            text.contains("\"without_credential\":\"enforced\""),
+            "{text}"
+        );
+        let enforced = json!({"verdict": "enforced"});
+        let (ok, text) = call(&shared, &origins, "authz_results", enforced);
+        assert!(ok, "{text}");
+        let found: Value = serde_json::from_str(&text).unwrap();
+        let evidence = found["rows"][0]["original"]["evidence"].as_u64().unwrap();
+        let asked = json!({"evidence": evidence});
+        let (ok, text) = call(&shared, &origins, "authz_results", asked);
+        assert!(ok, "{text}");
+        assert!(!text.contains("admin-session"), "{text}");
+        let both = json!({"scope": origins[0], "items": [1]});
+        let (ok, text) = call(&shared, &origins, "authz_run", both);
+        assert!(!ok, "{text}");
+    }
+}

@@ -59,6 +59,8 @@ pub(crate) use search::*;
 pub(crate) mod title_bar;
 
 #[cfg(test)]
+mod authz_tests;
+#[cfg(test)]
 mod frame_cost;
 #[cfg(test)]
 mod tests;

@@ -5422,3 +5422,124 @@ mod site_map_window_tests {
         assert!(files[0].1.starts_with(b"GET /one HTTP/1.1"));
     }
 }
+
+#[cfg(test)]
+mod jwt_tab_tests {
+    use crate::msgpane::{PaneState, editable_pane, message_pane};
+    use eframe::egui;
+
+    const ALICE: &str = concat!(
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+        ".",
+        "eyJzdWIiOiJhbGljZSIsImFkbWluIjpmYWxzZX0",
+        ".",
+        "p5Mus55cZcSzfRV3lM0GbOiQTAx1egOxVPXF1CIlARY"
+    );
+
+    fn frame(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        draw: &mut dyn FnMut(&mut egui::Ui),
+    ) -> Vec<(String, egui::Pos2)> {
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 1600.0));
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| draw(ui));
+        });
+        let texts = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) => Some((
+                    t.galley.text().to_string(),
+                    egui::Rect::from_min_size(t.pos, t.galley.size()).center(),
+                )),
+                _ => None,
+            })
+            .collect();
+        out.drop_without_applying_deltas();
+        texts
+    }
+
+    fn click(
+        ctx: &egui::Context,
+        label: &str,
+        draw: &mut dyn FnMut(&mut egui::Ui),
+    ) -> Vec<(String, egui::Pos2)> {
+        let texts = frame(ctx, Vec::new(), draw);
+        let at = texts
+            .iter()
+            .find(|(t, _)| t == label)
+            .unwrap_or_else(|| panic!("{label:?} is not painted: {texts:?}"))
+            .1;
+        frame(ctx, vec![egui::Event::PointerMoved(at)], draw);
+        for pressed in [true, false] {
+            let press = egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame(ctx, vec![press], draw);
+        }
+        frame(ctx, Vec::new(), draw)
+    }
+
+    fn painted(texts: &[(String, egui::Pos2)], part: &str) -> bool {
+        texts.iter().any(|(t, _)| t.contains(part))
+    }
+
+    fn request() -> String {
+        format!("GET / HTTP/1.1\r\nHost: h.test\r\nAuthorization: Bearer {ALICE}\r\n\r\n")
+    }
+
+    #[test]
+    fn the_tab_is_offered_only_for_a_message_that_holds_a_token() {
+        let ctx = egui::Context::default();
+        let mut st = PaneState {
+            view: 1,
+            ..Default::default()
+        };
+        let plain = b"GET / HTTP/1.1\r\nHost: h.test\r\n\r\n".to_vec();
+        let with = request().into_bytes();
+        let texts = frame(&ctx, Vec::new(), &mut |ui| {
+            message_pane(ui, "jwt", "Request", Some(&plain), &mut st, false, 1500.0);
+        });
+        assert!(!painted(&texts, "JSON Web Token"), "{texts:?}");
+        let mut draw = |ui: &mut egui::Ui| {
+            message_pane(ui, "jwt", "Request", Some(&with), &mut st, false, 1500.0);
+        };
+        let texts = click(&ctx, "JSON Web Token", &mut draw);
+        assert!(painted(&texts, "alice"), "{texts:?}");
+        assert!(painted(&texts, "Authorization bearer"), "{texts:?}");
+        assert!(painted(&texts, "read-only"), "{texts:?}");
+    }
+
+    #[test]
+    fn applying_from_the_tab_writes_the_token_back_and_leaves_an_unchanged_one() {
+        let ctx = egui::Context::default();
+        crate::jwt_tab::publish(&ctx, &webprobe_core::net::Shared::in_memory());
+        let mut st = PaneState {
+            view: 1,
+            ..Default::default()
+        };
+        let mut text = request();
+        let mut draw = |ui: &mut egui::Ui| {
+            editable_pane(ui, "jwt", "Request", &mut text, &mut st, 1500.0);
+        };
+        click(&ctx, "JSON Web Token", &mut draw);
+        let texts = click(&ctx, "Apply to message", &mut draw);
+        assert!(painted(&texts, "unchanged"), "{texts:?}");
+        click(&ctx, "None algorithm", &mut draw);
+        click(&ctx, "Apply to message", &mut draw);
+        assert!(text.starts_with("GET / HTTP/1.1\r\nHost: h.test\r\nAuthorization: Bearer "));
+        let found = webprobe_core::jwt_editor::find(text.as_bytes());
+        assert_eq!(found.len(), 1, "{text}");
+        assert_eq!(found[0].jwt.alg(), "none");
+        assert_eq!(found[0].jwt.signature_b64, "");
+    }
+}

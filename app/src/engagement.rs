@@ -52,6 +52,10 @@ pub struct State {
     pub manual_issue: crate::manual_issue_ui::State,
     /// Engagement tools > Analyze target.
     pub analyze: crate::target_analysis_ui::State,
+    /// "Guess parameters" on one request (history, Repeater).
+    pub guess: crate::param_guess_ui::State,
+    /// Engagement tools > GraphQL operations.
+    pub graphql: crate::graphql_ui::State,
 }
 
 /// (URL, text) rows of the Find results window.
@@ -812,6 +816,7 @@ pub enum Tool {
     Schedule,
     /// A Contents row only; the caller has the row's messages and makes it.
     CsrfPoc,
+    GraphqlOperations,
     GuessParameters,
     ScanPorts,
     Recon,
@@ -853,6 +858,11 @@ pub(crate) const ENGAGEMENT_TOOLS: &[(&str, Tool, &str)] = &[
         "Scan this URL, pause or resume tasks, or save the project at a set time",
     ),
     ("Generate CSRF PoC", Tool::CsrfPoc, ""),
+    (
+        "GraphQL operations",
+        Tool::GraphqlOperations,
+        "Queries and mutations from an introspection answer or a schema file, with a request for each (InQL style)",
+    ),
     (
         "Guess parameters",
         Tool::GuessParameters,
@@ -949,6 +959,10 @@ pub(crate) fn run_engagement_tool(app: &mut crate::App, tool: Tool, origin: &str
         Tool::Discover => app.eng.discovery.open_for(origin, branch),
         Tool::Schedule => app.eng.schedule.open_for(&url),
         Tool::CsrfPoc => {}
+        Tool::GraphqlOperations => {
+            let rows = site_entries(app);
+            app.eng.graphql.open_for_branch(&rows, origin, branch);
+        }
         Tool::GuessParameters => app.eng.job = ToolJob::guess_params(app.shared.clone(), url),
         Tool::ScanPorts => app.eng.job = Some(ToolJob::scan_ports(app.shared.clone(), origin)),
         Tool::Recon => app.eng.job = Some(ToolJob::recon_site(app.shared.clone(), origin)),
@@ -1399,6 +1413,7 @@ pub fn windows(app: &mut crate::App, ctx: &egui::Context) {
     crate::sitemap_compare_ui::window(app, ctx);
     browser_recovery_window(app, ctx);
     crate::manual_issue_ui::windows(app, ctx);
+    crate::param_guess_ui::window(app, ctx);
 }
 
 /// Burp's in-browser session recovery prompt: a "check session" rule found

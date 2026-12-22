@@ -102,7 +102,9 @@ pub fn send_raw_with(
         request = std::borrow::Cow::Owned(fresh);
     }
     let mut preempted = false;
-    if let Some(authed) = super::platform_auth::preemptive(shared, host, port, false, &request) {
+    if !ctx.as_written
+        && let Some(authed) = super::platform_auth::preemptive(shared, host, port, false, &request)
+    {
         request = std::borrow::Cow::Owned(authed);
         preempted = true;
     }
@@ -116,8 +118,9 @@ pub fn send_raw_with(
     // And one that asks now is answered, once. A response a sink already
     // passed on as a streaming one stays as it is; the server is
     // remembered for the next send either way.
-    if let Some(authed) =
-        super::platform_auth::answer(shared, host, port, false, &request, preempted, &up)
+    if !ctx.as_written
+        && let Some(authed) =
+            super::platform_auth::answer(shared, host, port, false, &request, preempted, &up)
         && !sink.as_ref().is_some_and(|s| s.streamed())
     {
         up = match (sink.as_mut(), tool_sink.as_mut()) {

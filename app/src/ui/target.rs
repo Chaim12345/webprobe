@@ -2203,9 +2203,39 @@ pub(crate) fn start_url_scan(
     crate::tasks::set_config_name(&app.shared, id, Some(label));
 }
 
+/// Target > Authorization, and what it asks of the rest of the app.
+pub(crate) fn authz_tab(app: &mut App, ui: &mut Ui) {
+    use crate::authz_view::{Command, show};
+    let issue_menu = |ui: &mut Ui| crate::manual_issue_ui::record_menu(ui, true, true);
+    match show(&mut app.target.authz, &app.shared, &issue_menu, ui) {
+        Some(Command::Repeater(entry)) => send_entry_to_repeater(app, &entry),
+        Some(Command::Issue {
+            pick,
+            entry,
+            messages,
+        }) => {
+            let refs: Vec<(&[u8], Option<&[u8]>)> = messages
+                .iter()
+                .map(|(q, s)| (q.as_slice(), s.as_deref()))
+                .collect();
+            crate::manual_issue_ui::open_for_entries(app, pick, &entry, &refs);
+        }
+        None => {}
+    }
+}
+
+/// Proxy history rows sent to the authorization matrix.
+pub(crate) fn authz_run_items(app: &mut App, entries: Vec<net::HistEntry>) {
+    app.tab = Tab::Target;
+    app.target.sub = crate::authz_view::SUB_TAB;
+    crate::authz_view::run_items(&app.target.authz, &app.shared, entries);
+}
+
 pub(crate) fn target(app: &mut App, ui: &mut Ui) {
     // Burp's Target: Site map | Scope | Issues (live 52685 reference).
-    if let Some(v) = sub_tabs(ui, &["Site map", "Scope", "Issues"], app.target.sub) {
+    // "Authorization" is WebProbe's: what Autorize adds to Burp.
+    let labels = ["Site map", "Scope", "Issues", "Authorization"];
+    if let Some(v) = sub_tabs(ui, &labels, app.target.sub) {
         app.target.sub = v;
     }
     ui.add_space(6.0);
@@ -2220,6 +2250,10 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
             // #955: Burp's Target > Issues is the issue definitions
             // reference; the scanner panel is "All issues" (status bar).
             crate::issue_view::issue_definitions(app, ui);
+            return;
+        }
+        crate::authz_view::SUB_TAB => {
+            authz_tab(app, ui);
             return;
         }
         _ => {}
@@ -3144,6 +3178,11 @@ pub(crate) fn run_site_menu(
     let cmd = match pick {
         RowPick::Tool(crate::engagement::Tool::CsrfPoc) => {
             app.hist.csrf_poc = Some(csrf_poc_html(&clicked));
+            return;
+        }
+        // A row has its own message to read the schema and headers from.
+        RowPick::Tool(crate::engagement::Tool::GraphqlOperations) => {
+            app.eng.graphql.open_for(Some(&clicked), "");
             return;
         }
         RowPick::Tool(tool) => {
