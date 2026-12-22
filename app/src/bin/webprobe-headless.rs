@@ -2007,7 +2007,10 @@ fn scan_urls(mut args: Vec<String>) {
         hosts.dedup();
         for host in &hosts {
             let kept = webprobe_core::crawl_login::seed(&shared, host, cookies);
-            eprintln!("session: {kept} cookie(s) set for {host}");
+            eprintln!(
+                "{}",
+                webprobe_core::util::plurals(format!("session: {kept} cookie(s) set for {host}"))
+            );
         }
         if hosts.is_empty() {
             eprintln!("session: --session-cookie-env needs a URL to scan; no cookie was set");

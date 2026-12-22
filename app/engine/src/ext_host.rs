@@ -578,6 +578,19 @@ impl JavaSidecar {
         let classes = webprobe_support::paths::montoya_bridge_classes(&java, &api_jar)
             .map_err(SidecarError::Resource)?;
         let mut cmd = Command::new(&java);
+        // The bridge talks to WebProbe in UTF-8 whatever the locale is:
+        // under a C or POSIX locale Java writes "?" for every non-ASCII
+        // character on its standard streams.
+        cmd.arg("-Dstdout.encoding=UTF-8")
+            .arg("-Dstderr.encoding=UTF-8")
+            .arg("-Dfile.encoding=UTF-8");
+        // File names and the arguments of processes an extension starts
+        // follow the locale and no property changes that, so a JVM that
+        // would start with no locale (or C) gets a UTF-8 one.
+        #[cfg(unix)]
+        if locale_is_unset() {
+            cmd.env("LC_ALL", "C.UTF-8");
+        }
         let writable = webprobe_support::sandbox::default_writable();
         if opts.headless {
             cmd.arg("-Djava.awt.headless=true");
@@ -1855,6 +1868,15 @@ pub fn sidecar_class_path(
             .into_iter()
             .chain(library_jars.iter().map(std::path::PathBuf::as_path)),
     )
+}
+
+/// No locale is set for character types, or it is the C one.
+#[cfg(unix)]
+fn locale_is_unset() -> bool {
+    let value = ["LC_ALL", "LC_CTYPE", "LANG"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok().filter(|v| !v.is_empty()));
+    matches!(value.as_deref(), None | Some("C") | Some("POSIX"))
 }
 
 #[cfg(test)]

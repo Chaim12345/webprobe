@@ -1156,4 +1156,5 @@ mod tests {
         webprobe_core::project::wait_for_saves();
         assert!(!dir.join("failed.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
-    }}
+    }
+}

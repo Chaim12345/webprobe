@@ -37,15 +37,6 @@ fn toast_max() -> usize {
 pub use crate::notice::{Level, toast};
 
 /// The colour a notice level is drawn in (the level itself is engine data).
-/// "1 item" / "3 items", for feedback text.
-pub fn items(n: usize) -> String {
-    if n == 1 {
-        "1 item".to_string()
-    } else {
-        format!("{n} items")
-    }
-}
-
 pub fn level_colour(level: Level) -> egui::Color32 {
     match level {
         Level::Info => theme::ink_faint(),

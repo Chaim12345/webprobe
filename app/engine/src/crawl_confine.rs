@@ -334,7 +334,15 @@ mod tests {
             s.spawn(|| confine.serve());
             s.spawn(move || {
                 let (mut c, _) = l.accept().unwrap();
-                let (head, rest) = read_head(&mut c).unwrap();
+                let (head, mut rest) = read_head(&mut c).unwrap();
+                // The body may come in a later segment than the head.
+                let mut buf = [0u8; 16];
+                while rest.len() < 3 {
+                    match c.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => rest.extend_from_slice(&buf[..n]),
+                    }
+                }
                 let head = String::from_utf8(head).unwrap();
                 assert!(head.starts_with("POST /api?x=1 HTTP/1.1\r\n"), "{head}");
                 assert!(head.contains("Connection: close"), "{head}");
