@@ -1,0 +1,30 @@
+{{7*7}}
+{{7*'7'}}
+${7*7}
+#{7*7}
+*{7*7}
+@{7*7}
+<%= 7*7 %>
+${{7*7}}
+{7*7}
+{{= 7*7}}
+[[7*7]]
+[[${7*7}]]
+#set($x=7*7)$x
+{{config}}
+{{self}}
+{{request}}
+{{settings}}
+{{ ''.__class__.__mro__ }}
+{% debug %}
+{% if 1 %}probe{% endif %}
+{php}echo 7*7;{/php}
+{$smarty.version}
+{{_self.env}}
+{{dump()}}
+${T(java.lang.System).getProperty("java.version")}
+<#assign x=7*7>${x}
+<%= system("id") %>
+{{range.constructor("return 7*7")()}}
+{{#with "s"}}{{this}}{{/with}}
+${{<%[%'"}}%\

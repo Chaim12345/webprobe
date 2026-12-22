@@ -392,7 +392,8 @@ pub(crate) fn install(app: &mut App, data: &crate::project::ProjectData) -> Resu
 }
 
 /// Intruder > "Configure predefined payload lists": a directory of the
-/// user's own `*.pay` lists, shown in "Add from list" after Burp's.
+/// user's own `*.pay` lists, shown in "Add from list" after the built-in
+/// ones; one with a built-in list's name takes its place.
 /// Choosing one of its files selects the file's directory.
 fn predefined_lists_panel(ui: &mut Ui, dir: &mut String) {
     ui.label(
@@ -402,7 +403,7 @@ fn predefined_lists_panel(ui: &mut Ui, dir: &mut String) {
             .color(theme::ink()),
     );
     ui.label(
-        RichText::new("A directory of your own .pay files (one payload per line). Its lists appear in \"Add from list\" after the built-in ones.")
+        RichText::new("A directory of your own .pay files (one payload per line). Its lists appear in \"Add from list\" after the built-in ones; a list with a built-in list's name replaces it.")
             .size(12.5)
             .color(theme::ink_dim()),
     );

