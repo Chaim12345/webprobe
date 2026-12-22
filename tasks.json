@@ -2696,8 +2696,8 @@
       "title": "JWT tab in the message editor: decode, edit, verify, re-sign",
       "acceptance": "A request or response holding a JWT offers a tab with header, claims and signature; edits re-sign with an HMAC secret, keep the old signature, or use the none algorithm, and write the token back where it was; a secret can be checked against the signature; an unchanged token is not rewritten. Works from the desktop app, webprobe-headless and the agent tool catalog; loopback tests.",
       "effort": "M",
-      "status": "todo",
-      "notes": "JSON Web Tokens and the everyday part of JWT Editor. Decoding and HMAC exist in app/support/src/jwt.rs. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+      "status": "done",
+      "notes": "JSON Web Tokens and the everyday part of JWT Editor. Decoding and HMAC exist in app/support/src/jwt.rs. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md. 2026-12-22, batch 3: the JWT tab (find, decode, edit, verify, re-sign with HMAC or none, keep the signature, write back where the token came from) and the engine module jwt_editor; 12 tests."
     },
     {
       "id": "NX-4",
@@ -2706,11 +2706,11 @@
       "title": "JWT keys and attacks from the editor tab",
       "acceptance": "Sign with RSA and EC private keys held per project (never written to a report or log); one-step embedded jwk, algorithm confusion, kid and zero-signature ECDSA forgeries; verify with a public key; a weak-secret run with a chosen word list. Works from the desktop app, webprobe-headless and the agent tool catalog; loopback tests.",
       "effort": "M",
-      "status": "todo",
+      "status": "done",
       "depends_on": [
         "NX-3"
       ],
-      "notes": "Rest of JWT Editor, except JWE, which is left out: say so in the PR if a use appears. Forgeries exist for the scanner in app/support/src/jwt.rs; the zero-signature probe is new. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+      "notes": "Rest of JWT Editor, except JWE, which is left out: say so in the PR if a use appears. Forgeries exist for the scanner in app/support/src/jwt.rs; the zero-signature probe is new. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md. 2026-12-22, batch 3: RSA and EC keys per project in PEM or JWK (never in a report, log or tool answer), the four one-step attacks, a weak-secret run, agent tools jwt_decode, jwt_sign, jwt_attack, jwt_keys_list. Left out: ES512, EdDSA, JWE, encrypted PEM, adding project keys from headless."
     },
     {
       "id": "NX-5",
@@ -2719,8 +2719,8 @@
       "title": "Authorization matrix: replay requests as several identities and none",
       "acceptance": "Given history items or a scope branch and named identities (cookies and headers), each request is sent as every identity and with no credential; each cell is enforced, bypassed or unclear, with both responses kept; state-changing methods are sent only when asked for; credentials are not shown in exports. Works from the desktop app, webprobe-headless and the agent tool catalog; loopback tests.",
       "effort": "M",
-      "status": "todo",
-      "notes": "Autorize and the base for Auth Analyzer. One engine shared with AC-5 (docs/specs/API-CLIENT-plan.md phase 5, on the 2026-12-22 roadmap). Response comparison exists in app/core/src/sitemap_compare.rs. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+      "status": "done",
+      "notes": "Autorize and the base for Auth Analyzer. One engine shared with AC-5 (docs/specs/API-CLIENT-plan.md phase 5, on the 2026-12-22 roadmap). Response comparison exists in app/core/src/sitemap_compare.rs. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md. 2026-12-22, batch 3: engine::authz: every request as each identity and with no credential, verdict per cell with evidence, scope enforced, GET, HEAD and OPTIONS unless state-changing methods are asked for; Target > Authorization; webprobe-headless authz; agent tools. 9 tests on a loopback app with public, per-user and admin-only pages."
     },
     {
       "id": "NX-6",
@@ -2729,11 +2729,11 @@
       "title": "Desktop authorization view that follows proxied traffic",
       "acceptance": "With it switched on, each new in-scope proxied request is replayed for the configured identities and listed with its verdicts; off by default; its own requests are not replayed again; rows open both exchanges and can raise an issue; a UI test.",
       "effort": "M",
-      "status": "todo",
+      "status": "done",
       "depends_on": [
         "NX-5"
       ],
-      "notes": "The Autorize way of working. Desktop only: headless and agent use NX-5. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+      "notes": "The Autorize way of working. Desktop only: headless and agent use NX-5. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md. 2026-12-22, batch 3: the follow switch (off by default) replays each new in-scope proxied request, bounded queue of 200 with its own pause; 4 tests."
     },
     {
       "id": "NX-7",
@@ -2755,8 +2755,8 @@
       "title": "Guess parameters: cookies, any request, chosen location and word list, issues",
       "acceptance": "Cookie names can be guessed; the desktop action is offered on a request in history and Repeater with location and word list; hits can be recorded as issues with their evidence. Works from the desktop app, webprobe-headless and the agent tool catalog; loopback tests.",
       "effort": "M",
-      "status": "todo",
-      "notes": "Param Miner. Engine: app/engine/src/param_discovery.rs. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+      "status": "done",
+      "notes": "Param Miner. Engine: app/engine/src/param_discovery.rs. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md. 2026-12-22, batch 3: cookie names, any request, location and word list (built-in or a file), hits recorded once as issues; the dialog from Proxy history and Repeater; discover_params options. Left out: the old site map entry and the params subcommand do not record issues."
     },
     {
       "id": "NX-9",
@@ -2765,8 +2765,8 @@
       "title": "Convert a request body between form, JSON and XML",
       "acceptance": "From the editor menu: URL-encoded, JSON and XML convert into one another with Content-Type and Content-Length set; a body that cannot be converted without loss is left alone with a message; round-trip tests. Works from the desktop app, webprobe-headless and the agent tool catalog; loopback tests.",
       "effort": "M",
-      "status": "todo",
-      "notes": "Content Type Converter. Extends toggle_body_encoding in app/src/repeater_ops.rs. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+      "status": "done",
+      "notes": "Content Type Converter. Extends toggle_body_encoding in app/src/repeater_ops.rs. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md. 2026-12-22, batch 3: engine::body_convert, the Convert body submenu in Repeater and Intercept, request_convert_body; lossy conversions are refused with the reason. 10 tests."
     },
     {
       "id": "NX-10",
@@ -2785,8 +2785,8 @@
       "title": "JavaScript mining as a passive check: secrets, source maps, packages, cloud URLs",
       "acceptance": "Scripts are read as they are captured and findings become issues with masked secrets; source maps are read into their files; npm package names, cloud storage URLs and subdomains are reported; any request to a third party such as a package registry is off by default. Works from the desktop app, webprobe-headless and the agent tool catalog; loopback tests.",
       "effort": "M",
-      "status": "todo",
-      "notes": "JS Miner. Builds on app/engine/src/js_recon.rs. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+      "status": "done",
+      "notes": "JS Miner. Builds on app/engine/src/js_recon.rs. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md. 2026-12-22, batch 3: scan::js_mining: masked secrets, source maps, package names, storage and API addresses, subdomains, endpoints into the site map; each its own switch, 2 MiB and 250 ms caps; nothing is fetched. They report only with the WebProbe extra checks on (owner decision pending on the default)."
     },
     {
       "id": "NX-12",
@@ -2795,8 +2795,8 @@
       "title": "Scan checks for named server vulnerabilities",
       "acceptance": "Built-in non-destructive checks for Shellshock, Log4Shell (Collaborator) and the Struts header remote code execution bugs, each with a vulnerable and a safe loopback fixture and a switch in the scan configuration. Works from the desktop app, webprobe-headless and the agent tool catalog; loopback tests.",
       "effort": "M",
-      "status": "todo",
-      "notes": "Active Scan++. Probes are WebProbe's own, written from the public advisories. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+      "status": "done",
+      "notes": "Active Scan++. Probes are WebProbe's own, written from the public advisories. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md. 2026-12-22, batch 3: Shellshock, Log4Shell (only with a configured Collaborator) and the Struts Content-Type probe, each with a vulnerable and a safe loopback fixture; gated by the extra checks. The Struts expression has only the simulated fixture behind it."
     },
     {
       "id": "NX-13",
@@ -2815,8 +2815,8 @@
       "title": "Logger filter expressions, highlight rules and regex columns without Java",
       "acceptance": "A small expression language over tool, method, URL, status, headers and bodies filters the Logger and colours rows; a column can show a regex group; the same expression works in logger_rows; rows are not re-parsed every frame. Works from the desktop app, webprobe-headless and the agent tool catalog; loopback tests.",
       "effort": "M",
-      "status": "todo",
-      "notes": "Logger++. A Bambda does this today but needs a JVM. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+      "status": "done",
+      "notes": "Logger++. A Bambda does this today but needs a JVM. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md. 2026-12-22, batch 3: engine::log_expr (fields, ==, !=, <, >, <=, >=, contains, matches, AND, OR, NOT, parentheses; errors with position), highlight rules, regex columns, stored in the project; logger_rows takes a filter. 9 tests."
     },
     {
       "id": "NX-15",
@@ -2825,8 +2825,8 @@
       "title": "Logger continuous export to a file",
       "acceptance": "When switched on, each new Logger row is appended to a CSV or JSON Lines file off the UI thread; write failures are reported once; headless and desktop. Works from the desktop app, webprobe-headless and the agent tool catalog; loopback tests.",
       "effort": "S",
-      "status": "todo",
-      "notes": "Logger++ automatic export. Export to a search server is not included. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+      "status": "done",
+      "notes": "Logger++ automatic export. Export to a search server is not included. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md. 2026-12-22, batch 3: engine::logger_export: CSV or JSON Lines off the UI thread, bodies only on request, a write failure reported once; desktop, --logger-export, logger_export_set. The switch is not saved in the project on purpose."
     },
     {
       "id": "NX-16",
@@ -2835,8 +2835,8 @@
       "title": "GraphQL schema to operations",
       "acceptance": "From an introspection answer or a schema file, list queries and mutations and build a request for each with placeholder variables; send them to Repeater, Intruder or a scan. Works from the desktop app, webprobe-headless and the agent tool catalog; loopback tests.",
       "effort": "M",
-      "status": "todo",
-      "notes": "InQL. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+      "status": "done",
+      "notes": "InQL. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md. 2026-12-22, batch 3: engine::graphql: operations from an introspection answer, a file or a fetch in scope; placeholder variables, depth 3, cycles cut; to Repeater, Intruder, scan, site map or an API collection; agent tools. SDL files are not read."
     },
     {
       "id": "NX-17",
@@ -2845,8 +2845,8 @@
       "title": "GraphQL view in the message editor",
       "acceptance": "A GraphQL request has a tab showing the query and variables formatted; edits are written back to the JSON, form or URL carrier; an unchanged message stays byte for byte the same; a UI test.",
       "effort": "M",
-      "status": "todo",
-      "notes": "InQL and GraphQL Raider. Parsing exists in app/engine/src/scan_checks/graphql.rs graphql_query. Desktop only. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+      "status": "done",
+      "notes": "InQL and GraphQL Raider. Parsing exists in app/engine/src/scan_checks/graphql.rs graphql_query. Desktop only. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md. 2026-12-22, batch 3: the GraphQL tab for JSON, URL-query and form carriers; unedited messages keep their bytes; found once per message. 9 tests."
     },
     {
       "id": "NX-18",
@@ -2878,9 +2878,9 @@
       "title": "Import a Burp project file",
       "acceptance": "A project written by Burp 2026.11.3 with data in every tool imports with the counts Burp shows for Proxy history, site map, Repeater tabs, issues, scope and Organizer; notes, highlights and edited messages are kept; the Burp file is never written; what is not imported is listed to the user.",
       "effort": "L",
-      "status": "todo",
+      "status": "done",
       "depends_on": [],
-      "notes": "Owner request 2026-12-22. Importer and format spec written (docs/specs/BURP-PROJECT-FORMAT.md); Burp 2026.11.3 opened a file changed from the spec (one item repointed, highlighted) with no error. 2026-12-22, batch 2: a project Burp 2026.11.3 wrote with every tool filled imports with Burp's counts (31 history, 5 site map, 3 Repeater tabs, 2 issues, 2 scope rules, 3 Organizer). Open (#1760): custom issue names and detail, and a check of notes and highlights against Burp."
+      "notes": "Owner request 2026-12-22. Importer and format spec written (docs/specs/BURP-PROJECT-FORMAT.md); Burp 2026.11.3 opened a file changed from the spec (one item repointed, highlighted) with no error. 2026-12-22, batch 2: a project Burp 2026.11.3 wrote with every tool filled imports with Burp's counts (31 history, 5 site map, 3 Repeater tabs, 2 issues, 2 scope rules, 3 Organizer). Open (#1760): custom issue names and detail, and a check of notes and highlights against Burp. 2026-12-22, batch 3: after an Opus review fixed the reader: the Burp 2026.11.3 demo project imports with Burp's counts, the two issue names and severities, and the notes and highlights of rows 2, 4, 5 and 11 exactly as Burp shows them; 18 new tests including two fuzz tests. Not imported, and listed to the user: Logger, Intruder, Sequencer, Comparer, Decoder, Collaborator, tasks, crawl data, Organizer collections."
     },
     {
       "id": "BP-2",
