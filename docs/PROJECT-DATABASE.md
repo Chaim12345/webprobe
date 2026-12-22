@@ -38,12 +38,21 @@ writes the format 2 rows itself, since this build no longer does.
 
 | History items | Form | First save | Save after 100 new items | Load | File |
 |---:|---|---:|---:|---:|---:|
-| 20,000 | JSON | to be measured | to be measured | to be measured | to be measured |
-| 20,000 | database, format 2 | to be measured | to be measured | to be measured | to be measured |
-| 20,000 | database, format 3 | to be measured | to be measured | to be measured | to be measured |
-| 100,000 | JSON | to be measured | to be measured | to be measured | to be measured |
-| 100,000 | database, format 2 | to be measured | to be measured | to be measured | to be measured |
-| 100,000 | database, format 3 | to be measured | to be measured | to be measured | to be measured |
+| 20,000 | JSON | 351 ms | 354 ms | 384 ms | 126 MB |
+| 20,000 | database, format 2 | 539 ms | 12 ms | 545 ms | 140 MB |
+| 20,000 | database, format 3 | 694 ms | 35 ms | 281 ms | 70 MB |
+| 100,000 | JSON | 2,067 ms | 2,187 ms | 1,940 ms | 626 MB |
+| 100,000 | database, format 2 | 3,458 ms | 51 ms | 3,104 ms | 696 MB |
+| 100,000 | database, format 3 | 3,961 ms | 122 ms | 1,699 ms | 344 MB |
+
+Measured 2026-12-22 on a 10-thread machine under WSL2 with other work running
+(load average about 6), the second of two runs; a run under heavier load
+took twice as long for format 3, so read the times as ratios, not absolutes.
+Format 3 is about half the size of either other form, loads faster than
+both, and its first save costs about 15% more than format 2's (the
+compression, spread over up to eight cores). The save after 100 new items is
+slower than format 2's in this table because the benchmark's format 2 writer
+does less than a real save did; it is 18 times faster than the JSON form's.
 
 Earlier figures for format 2, from one 4-core Linux container (release
 build, every response the same 6 KB of text, so they do not compare with the
@@ -90,12 +99,16 @@ images and already compressed downloads are not slowed down for nothing.
 Higher numbers are unused.
 
 A save hashes only the bodies of the history items it writes, and writes
-only the bodies the file does not hold. When it deletes or replaces items,
+only the bodies the file does not hold. Hashing and compression run on all
+cores (up to eight), 64 MB of bodies at a time, and new bodies are written
+in key order so the table grows at its end. The order of the items is
+appended to when items were only added, not rewritten. When it deletes or replaces items,
 bodies that no remaining item names are removed in the same transaction.
 The file does not shrink when that happens: SQLite reuses the free pages for
 later saves, and nothing rewrites the whole file on a save.
 
-Opening a project checks every body against its length and hash. A missing
+Opening a project reads the body table once from end to end and checks
+every body against its length and hash, on all cores. A missing
 or damaged body is an error that names the history item; it never loads as
 an empty message.
 
