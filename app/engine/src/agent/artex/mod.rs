@@ -24,6 +24,7 @@ pub mod model;
 pub mod ops;
 pub mod roles;
 pub mod session;
+pub mod smuggling;
 pub mod suite;
 pub mod tools;
 

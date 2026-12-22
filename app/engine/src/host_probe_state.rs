@@ -99,6 +99,12 @@ impl AttemptScope {
             attempted: Mutex::new(HashSet::new()),
         })
     }
+
+    /// A scope of its own, for a run that is no scan's: what other scans
+    /// already probed does not keep it from running, nor it them.
+    pub(crate) fn detached() -> Arc<Self> {
+        Self::new(Arc::default(), Arc::default())
+    }
 }
 #[derive(Default)]
 pub struct SessionClaims(Mutex<HashMap<String, Claim>>);

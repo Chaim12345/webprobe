@@ -195,9 +195,15 @@ request.
   (`engine/src/scan/timing/smuggling.rs`), CL.0 (`cl0.rs`) and client-side desync including the
   pause-based pass (`client_desync.rs`). Tests `a_front_end_and_back_end_pair_is_found_and_consistent_ones_are_not`
   (`smuggling_tests.rs`), `h2_te_smuggling_is_found_on_a_downgrading_front_end`
-  (`engine/src/scan_checks/tests.rs`).
-- **Missing:** H2.CL; a "probe this request" action outside a scan; a follow-up that shows the
-  smuggled request poisoning another (a confirm or exploit helper).
+  (`engine/src/scan_checks/tests.rs`). H2.CL, by timeout and then a differential request (in a
+  scan only with the WebProbe extra checks on). "Smuggling probe" on one request in Proxy
+  history, Repeater and the site map, `webprobe-headless smuggling` and the `smuggling_probe`
+  agent tool (`engine/src/scan_checks/smuggling_probe.rs`), with the attack and follow-up
+  exchanges of every technique. Test
+  `h2_cl_is_found_on_a_front_end_that_trusts_the_clients_content_length`.
+- **Missing:** a follow-up that shows the smuggled request poisoning another (a confirm or exploit
+  helper). H2.CL is reported from timing alone on purpose: the poisoning form would leave a
+  prefix for whoever uses the connection next.
 
 ### 11. Logger++: partly
 

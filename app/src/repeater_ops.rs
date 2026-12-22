@@ -1890,6 +1890,8 @@ pub enum RepAction {
     GraphqlOperations,
     /// Engagement tools > Guess parameters, on this request.
     GuessParameters,
+    /// Engagement tools > Smuggling probe, on this request.
+    SmugglingProbe,
     ConvertSelection(Transform),
     InsertCollaboratorPayload,
     RequestInBrowser,
@@ -2091,6 +2093,11 @@ const ENGAGEMENT_MENU: &[MenuEntry] = &[
     Item(
         "Guess parameters",
         RepAction::GuessParameters,
+        Needs::Nothing,
+    ),
+    Item(
+        crate::smuggling_probe_ui::LABEL,
+        RepAction::SmugglingProbe,
         Needs::Nothing,
     ),
     Item(
@@ -3046,6 +3053,12 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
             if let Some(e) = tab_entry(app) {
                 let raw = util::restore_binary_body(&e.req_raw);
                 app.eng.guess.open_for(e.https, &e.host, e.port, &raw);
+            }
+        }
+        RepAction::SmugglingProbe => {
+            if let Some(e) = tab_entry(app) {
+                let raw = util::restore_binary_body(&e.req_raw);
+                app.eng.smuggling.open_for(e.https, &e.host, e.port, &raw);
             }
         }
         RepAction::ConvertSelection(transform) => {

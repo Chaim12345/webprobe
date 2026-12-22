@@ -81,7 +81,7 @@ fn negotiated_version(request: &Value) -> &'static str {
 
 /// Annotations for a tool, from what its name says it does.
 pub fn annotations(name: &str) -> Value {
-    const SENDS: [&str; 26] = [
+    const SENDS: [&str; 27] = [
         "api_request_send",
         "authz_run",
         "graphql_operations",
@@ -102,6 +102,7 @@ pub fn annotations(name: &str) -> Value {
         "js_recon",
         "identify_technologies",
         "bypass_forbidden",
+        "smuggling_probe",
         "websocket_send",
         "collaborator_payload",
         "collaborator_interactions",

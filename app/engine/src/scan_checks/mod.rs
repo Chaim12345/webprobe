@@ -54,6 +54,7 @@ mod race_checks;
 mod request_checks;
 mod reset_flow_checks;
 mod session_checks;
+pub mod smuggling_probe;
 mod sspp_checks;
 mod ssrf_checks;
 mod stored_input;
@@ -103,6 +104,8 @@ pub use upload_checks::*;
 mod graphql_tests;
 #[cfg(test)]
 mod named_vuln_tests;
+#[cfg(test)]
+mod smuggling_probe_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

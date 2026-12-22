@@ -348,6 +348,48 @@ URL is asked for again in about 40 variants:
 A variant counts as a bypass when its answer is a 2xx (not HEAD or OPTIONS)
 that differs from the original answer and from the answer to a made-up path.
 
+## Request smuggling probe
+
+`webprobe-headless smuggling URL` (or `smuggling --request FILE [--https]`),
+the `smuggling_probe` agent tool and the desktop's menu item
+**Engagement tools > Smuggling probe** (on a request in Proxy history,
+Repeater or the site map's Contents) run the scanner's request smuggling and
+desync checks, and no others, on one request. Each technique gets a row with
+its verdict, the longest wait and every request and response it sent:
+
+1. CL.TE and TE.CL, each with seven ways to write the Transfer-Encoding
+   header.
+2. H2.TE (two ways) and H2.CL, over HTTPS to a server that speaks HTTP/2.
+   H2.CL declares a `content-length` one byte longer than the body it sends.
+   A front end that copies the header into an HTTP/1.1 request makes the back
+   end wait for the missing byte. The hang must repeat four times out of four
+   while the full request is answered, and then the short body with its true
+   length must be answered too.
+3. CL.0 and client-side desync, on a request without a body.
+
+**Other users of a shared server can be affected.** The techniques in 1 and 2
+carry no second request, but each hang holds a back-end connection until it
+times out. H2.CL never sends more than it declares, so it leaves nothing on
+that connection. The TE.CL attack ends in one extra byte, which would spoil
+the next request on a server that is open to CL.TE instead; CL.TE is
+therefore always tried first and a finding ends the run of techniques. The
+checks in 3 put a second request in a body and follow it at once with
+the request meant to receive its answer. Behind a front end that shares
+back-end connections, another user's request can come between the two.
+`--no-follow-ups` (`follow_ups: false`, or the checkbox in the window) leaves
+them out. Once a technique in 1 or 2 is found, the rest of them and CL.0 are
+not sent.
+
+The probe keeps to Target scope, the scan resource pool and the scan
+configuration's switches for `request-smuggling-timeout` and
+`client-side-desync` (`--disable-check` on the command line), and records
+issues as a scan does. A server that answers its ordinary requests more slowly
+than the 9 s wait gets no verdict. On most hosts the client-side desync pause
+makes the run take about a minute. `--json` prints one object per row.
+
+In a scan, H2.CL runs only with the WebProbe extra checks on
+(`--extra-checks`), because Burp's scan does not send it.
+
 ## Subdomain enumeration
 
 `webprobe-headless subdomains DOMAIN`, the `enumerate_subdomains` agent tool
@@ -973,6 +1015,7 @@ optional `delay_ms` between them).
 | `set_goals` | Add goals the task must reach. |
 | `settings_get` | Current scan speed, accuracy, extra checks, concurrency, whether scanner and crawler requests are listed in HTTP history, proxy port and interception state. |
 | `settings_set` | Set scan speed (0-2), accuracy (0-2), extra checks, concurrency, and whether scanner and crawler requests are listed in HTTP history (`scanner_history`). |
+| `smuggling_probe` | Run only the request smuggling and desync checks on one request (URL, history item, Repeater tab or raw text); a row per technique with timing, verdict and messages. Other users of a shared server can be affected. |
 | `sitemap` | Unique host and path entries seen in proxy history. |
 | `target_scope_list` | The Target scope: the simple rules (scope_add, scope_remove), the advanced rules (scope_add_urls) and which of the two lists decides. |
 | `task_engine` | Read the task execution engine's state, or pause or resume every scan task at once. |
