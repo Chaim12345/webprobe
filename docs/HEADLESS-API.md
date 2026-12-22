@@ -869,6 +869,7 @@ optional `delay_ms` between them).
 | `scan_resume` | Resume a paused task. |
 | `scan_start` | Queue an active scan. Pass history_ids to audit captured requests, or urls to fetch and crawl them first (audit_only audits just those URLs). Returns the task id. |
 | `scan_status` | One task's progress by id, or every task when no id is given. |
+| `crawl_live_status` | What the crawl browser is doing now: page address, title, last action, pages loaded and queued, requests seen. With `frame: true` also the newest picture of the page (`frame_base64`, JPEG). Asking for a picture makes a running crawl take them for the next few seconds, so the first call may return none: call again. Pictures need the Chromium engine (`engine` in the answer says which one runs); with the engine left on automatic, a crawl started within a few seconds of a `frame: true` call uses Chromium. Pictures are never stored in the project. |
 | `scanner_passive` | Run the passive checks over one exchange; sends nothing. |
 | `scope_add` | Add a Target scope rule. |
 | `scope_add_urls` | Add URLs to the Target scope as Burp's Scope tab does: one advanced rule per URL (that protocol, host and port, every file under that path), and advanced scope control turned on. Use this for a target on a non-default port: the sending tools only reach such a port through a rule that names it. |

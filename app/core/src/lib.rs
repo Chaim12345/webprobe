@@ -29,6 +29,7 @@ pub use webprobe_engine::ca_export;
 pub mod collab_pump;
 pub use webprobe_collab::collaborator;
 pub use webprobe_engine::crawl;
+pub use webprobe_engine::crawl_live;
 pub use webprobe_engine::crawl_login;
 pub use webprobe_engine::discovery;
 pub use webprobe_engine::ext_ai;

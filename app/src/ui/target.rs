@@ -840,6 +840,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         super::event_log_table(ui, "dash_events", events, &mut app.dash.events);
                     }
                     5 => audit_log_tab(app, ui),
+                    6 => crate::crawl_live_ui::show(app, ui),
                     _ => {
                         let task = match app.dash.task {
                             crate::dash_view::DashCard::Task(id) => Some(id),

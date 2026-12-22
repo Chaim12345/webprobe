@@ -255,10 +255,16 @@ const TASK_TABS: [&str; 6] = [
 /// one sub-tab (Summary, with the crawl's own panels); the live audit and
 /// scan tasks have the six above (live Burp 2026.7.3, 2026-12-09; #1324).
 pub fn task_tabs(card: DashCard) -> Vec<&'static str> {
-    if card == DashCard::Crawl {
-        vec!["Summary"]
-    } else {
-        TASK_TABS.to_vec()
+    match card {
+        DashCard::Crawl => vec!["Summary"],
+        // #1665: a scan task also has the crawl browser's live view. It is
+        // WebProbe's own tab, so it comes after Burp's six.
+        DashCard::Task(_) => {
+            let mut tabs = TASK_TABS.to_vec();
+            tabs.push("Live view");
+            tabs
+        }
+        _ => TASK_TABS.to_vec(),
     }
 }
 
@@ -279,7 +285,8 @@ mod tests {
     fn the_live_crawl_card_has_only_the_summary_tab() {
         assert_eq!(task_tabs(DashCard::Crawl), vec!["Summary"]);
         assert_eq!(task_tabs(DashCard::Audit).len(), 6);
-        assert_eq!(task_tabs(DashCard::Task(1004)).len(), 6);
+        assert_eq!(task_tabs(DashCard::Task(1004)).len(), 7);
+        assert_eq!(task_tabs(DashCard::Task(1004))[6], "Live view");
         assert_eq!(task_sub(DashCard::Crawl, 0), 0);
         assert_eq!(
             task_sub(DashCard::Crawl, 1),

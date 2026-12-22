@@ -229,6 +229,14 @@ pub fn specs() -> Vec<ToolSpec> {
             schema(json!({"id": int_prop("task id")}), &[]),
         ),
         ToolSpec::new(
+            "crawl_live_status",
+            "What the crawl browser is doing now: the page it is on, its title, the last action, pages loaded and queued, requests seen. With frame=true also the newest picture of the page (JPEG, base64); asking for one makes a running crawl take pictures for the next few seconds, so ask again to get it.",
+            schema(
+                json!({"frame": bool_prop("include the newest picture of the page (default false)")}),
+                &[],
+            ),
+        ),
+        ToolSpec::new(
             "scan_pause",
             "Pause a queued or running task.",
             schema(json!({"id": int_prop("task id")}), &["id"]),
@@ -532,6 +540,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
         "enumerate_subdomains" => enumerate_subdomains(ctx, args),
         "recon" => recon(ctx, args),
         "scan_status" => scan_status(ctx, args),
+        "crawl_live_status" => crawl_live_status(ctx, args),
         "scan_pause" => task_control(ctx, args, "pause"),
         "scan_resume" => task_control(ctx, args, "resume"),
         "scan_cancel" => task_control(ctx, args, "cancel"),
@@ -1171,6 +1180,34 @@ fn scan_status(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         let rows: Vec<Value> = tasks.iter().map(task_json).collect();
         ToolOutcome::ok(json!({"total": rows.len(), "tasks": rows}).to_string())
     }
+}
+
+/// The crawl browser's live state (#1665).
+fn crawl_live_status(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    let with_frame = args.get("frame").and_then(Value::as_bool).unwrap_or(false);
+    if with_frame {
+        crate::crawl_live::watch(ctx.shared.as_ref());
+    }
+    let snap = crate::crawl_live::snapshot(ctx.shared.as_ref());
+    let mut out = json!({
+        "running": snap.running,
+        "engine": snap.engine,
+        "url": snap.url,
+        "title": snap.title,
+        "action": snap.action,
+        "pages": snap.pages,
+        "queued": snap.queued,
+        "requests": snap.requests,
+        "elapsed_secs": snap.elapsed_secs,
+        "page_age_secs": snap.page_age_secs,
+        "frame_seq": snap.frame_seq,
+        "has_frame": snap.frame.is_some(),
+    });
+    if with_frame && let Some(frame) = &snap.frame {
+        out["frame_mime"] = json!("image/jpeg");
+        out["frame_base64"] = json!(webprobe_support::util::b64_encode(frame));
+    }
+    ToolOutcome::ok(out.to_string())
 }
 
 fn task_control(ctx: &mut ToolCtx<'_>, args: &Value, action: &str) -> ToolOutcome {

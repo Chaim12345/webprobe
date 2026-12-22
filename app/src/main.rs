@@ -24,6 +24,7 @@ use search_view::SearchView;
 #[cfg(feature = "agent")]
 mod agent_card;
 mod api_workbench_ui;
+mod crawl_live_ui;
 mod dash_view;
 mod event_log_view;
 use dash_view::DashView;
@@ -1648,6 +1649,21 @@ fn main() {
         && !text.is_empty()
     {
         feedback::toast(feedback::Level::Success, text);
+    }
+    // WEBPROBE_LIVE_CRAWL=<url> starts a browser crawl of that address and
+    // opens its task on the Live view tab (screenshots of #1665).
+    if let Ok(url) = std::env::var("WEBPROBE_LIVE_CRAWL")
+        && !url.is_empty()
+    {
+        webprobe_core::crawl_live::watch(&app.shared);
+        let id = webprobe_core::tasks::enqueue(
+            &app.shared,
+            "Live crawl",
+            webprobe_core::tasks::TaskKind::Crawl { urls: vec![url] },
+        );
+        app.tab = ui::Tab::Dashboard;
+        app.dash.task = dash_view::DashCard::Task(id);
+        app.dash.sub = 6;
     }
     let restoring = autosave_enabled() && recovery::startup(&mut app);
     if !restoring {
