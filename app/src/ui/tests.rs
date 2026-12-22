@@ -4721,3 +4721,286 @@ fn site_map_expand_commands_open_the_tree() {
         );
     }
 }
+
+/// The API tab (docs/specs/API-CLIENT-plan.md, phase 2).
+mod api_tab_tests {
+    use super::*;
+    use crate::api_client::tree::{NodeKey, delete_node, import_text};
+    use webprobe_core::api_client::{self as engine, Environment, EnvVariable, Item};
+
+    /// A collection "Shop API": a folder "Auth" with a request "Login".
+    fn postman(url: &str) -> String {
+        serde_json::json!({
+            "info": {"name": "Shop API", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+            "item": [{"name": "Auth", "item": [{"name": "Login", "request": {
+                "method": "GET",
+                "url": url,
+                "header": [{"key": "X-Client", "value": "desk"}],
+            }}]}],
+        })
+        .to_string()
+    }
+
+    /// An app on the API tab with that collection, and the collection's and
+    /// request's ids.
+    fn shop(url: &str) -> (App, String, String) {
+        let shared = net::Shared::in_memory();
+        import_text(&shared, &postman(url)).unwrap();
+        let section = engine::current(&shared);
+        let c = &section.collections[0];
+        let Item::Folder(folder) = &c.items[0] else {
+            panic!("a folder")
+        };
+        let Item::Request(request) = &folder.items[0] else {
+            panic!("a request")
+        };
+        let ids = (c.id.clone(), request.id.clone());
+        let mut app = App::new(shared);
+        app.tab = Tab::Api;
+        (app, ids.0, ids.1)
+    }
+
+    fn draw(app: &mut App, ctx: &egui::Context) -> Vec<(String, egui::Pos2)> {
+        painted_frame(ctx, Vec::new(), app, show);
+        painted_frame(ctx, Vec::new(), app, show)
+    }
+
+    fn click(app: &mut App, ctx: &egui::Context, label: &str) -> Vec<(String, egui::Pos2)> {
+        click_text(ctx, app, show, label, egui::PointerButton::Primary)
+    }
+
+    #[test]
+    fn the_tree_lists_an_imported_collection() {
+        let (mut app, ..) = shop("https://api.test/login");
+        let ctx = egui::Context::default();
+        let texts = draw(&mut app, &ctx);
+        for want in ["Shop API", "Auth", "Login", "Import", "New collection"] {
+            assert!(has_text(&texts, want), "{want:?} painted: {texts:?}");
+        }
+        // A closed folder hides what it holds.
+        let texts = click(&mut app, &ctx, "Auth");
+        assert!(!has_text(&texts, "Login"), "{texts:?}");
+    }
+
+    #[test]
+    fn opening_a_request_shows_its_fields() {
+        let (mut app, ..) = shop("https://api.test/login?q=oldvalue");
+        let ctx = egui::Context::default();
+        let texts = click(&mut app, &ctx, "Login");
+        for want in [
+            "https://api.test/login?q=oldvalue",
+            "Send",
+            "Params",
+            "oldvalue",
+        ] {
+            assert!(has_text(&texts, want), "{want:?} painted: {texts:?}");
+        }
+    }
+
+    #[test]
+    fn editing_a_param_changes_the_built_request() {
+        let (mut app, ..) = shop("https://api.test/login?q=oldvalue");
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, "Login");
+        click(&mut app, &ctx, "oldvalue");
+        painted_frame(&ctx, vec![egui::Event::Text("Z".into())], &mut app, show);
+        draw(&mut app, &ctx);
+        let tab = &app.rops.api.tabs[0];
+        assert!(tab.dirty);
+        let value = tab.draft.params[0].value.clone();
+        assert!(value.contains('Z'), "{value}");
+        let sent = tab.prepare(&Default::default()).unwrap().raw;
+        let line = format!("GET /login?q={value} HTTP/1.1\r\n");
+        assert!(sent.starts_with(line.as_bytes()), "{line}");
+    }
+
+    #[test]
+    fn raw_edits_round_trip() {
+        let (mut app, collection, request) = shop("{{base}}/login?q=1");
+        engine::update(&app.shared, |section| {
+            section.collections[0]
+                .variables
+                .push(engine::Param::new("base", "https://api.test"));
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .unwrap();
+        let ctx = egui::Context::default();
+        draw(&mut app, &ctx);
+        app.rops.api.open(&app.shared, &collection, &request);
+        app.rops.api.tabs[0].sub = 4;
+        draw(&mut app, &ctx);
+        let tab = &mut app.rops.api.tabs[0];
+        let before = tab.draft.clone();
+        let shown = tab.raw.as_ref().expect("the Raw view").text.clone();
+        assert!(shown.starts_with("GET /login?q=1 HTTP/1.1\r\n"), "{shown}");
+        tab.raw_typed(&Default::default());
+        assert_eq!(tab.draft.url, before.url);
+        assert_eq!(tab.draft.params, before.params);
+        assert_eq!(tab.draft.headers, before.headers);
+        tab.raw.as_mut().unwrap().text = shown.replacen("/login", "/logout", 1);
+        tab.raw_typed(&Default::default());
+        assert_eq!(tab.draft.url, "{{base}}/logout");
+        assert_eq!(tab.url, "{{base}}/logout?q=1");
+        assert!(tab.dirty);
+    }
+
+    #[test]
+    fn variables_resolve_from_the_selected_environment() {
+        let (mut app, collection, request) = shop("{{base}}/login");
+        engine::update(&app.shared, |section| {
+            for (name, base) in [("staging", "http://staging.test"), ("prod", "http://api.test")] {
+                section.environments.push(Environment {
+                    id: name.into(),
+                    name: name.into(),
+                    variables: vec![EnvVariable {
+                        name: "base".into(),
+                        value: base.into(),
+                        secret: false,
+                    }],
+                    save_secrets: false,
+                });
+            }
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .unwrap();
+        let ctx = egui::Context::default();
+        draw(&mut app, &ctx);
+        app.rops.api.open(&app.shared, &collection, &request);
+        draw(&mut app, &ctx);
+        click(&mut app, &ctx, "No environment");
+        click(&mut app, &ctx, "staging");
+        let tab = &app.rops.api.tabs[0];
+        assert_eq!(tab.prepare(&Default::default()).unwrap().host, "staging.test");
+        assert_eq!(tab.context.sources["base"].1, "environment staging");
+    }
+
+    #[test]
+    fn send_shows_the_response_and_writes_a_logger_row() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut got = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = s.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                got.extend_from_slice(&buf[..n]);
+            }
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello")
+                .unwrap();
+            got
+        });
+        let (mut app, ..) = shop(&format!("http://127.0.0.1:{port}/me"));
+        // The collection's auth, which the request inherits: no header typed.
+        engine::update(&app.shared, |section| {
+            section.collections[0].auth = engine::Auth::Bearer {
+                token: "fixture-token".into(),
+            };
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .unwrap();
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, "Login");
+        click(&mut app, &ctx, "Send");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.rops.api.tabs[0].send.busy() {
+            assert!(std::time::Instant::now() < deadline, "no answer");
+            std::thread::yield_now();
+            painted_frame(&ctx, Vec::new(), &mut app, show);
+        }
+        let texts = draw(&mut app, &ctx);
+        assert!(has_text(&texts, "200 OK"), "{texts:?}");
+        assert!(texts.iter().any(|(t, _)| t.contains("hello")), "{texts:?}");
+        let got = String::from_utf8(server.join().unwrap()).unwrap();
+        assert!(got.starts_with("GET /me HTTP/1.1\r\n"), "{got}");
+        assert!(got.contains("Authorization: Bearer fixture-token\r\n"), "{got}");
+        assert!(
+            app.log
+                .store
+                .lock()
+                .logger
+                .entries
+                .iter()
+                .any(|e| e.tool == "API")
+        );
+    }
+
+    #[test]
+    fn the_row_menu_sends_a_request_to_repeater() {
+        let (mut app, ..) = shop("https://api.test/login");
+        let ctx = egui::Context::default();
+        click_text(&ctx, &mut app, show, "Login", egui::PointerButton::Secondary);
+        click(&mut app, &ctx, "Send to Repeater");
+        assert!(app.tab == Tab::Repeater);
+        let tabs = app.shared.repeaters.lock();
+        let last = tabs.last().unwrap();
+        assert!(last.request.starts_with("GET /login HTTP/1.1"), "{}", last.request);
+        assert_eq!(last.host, "api.test");
+    }
+
+    #[test]
+    fn a_deleted_request_comes_back_with_undo() {
+        let (mut app, collection, _) = shop("https://api.test/login");
+        let key = NodeKey {
+            collection,
+            path: vec![0, 0],
+        };
+        let count = |app: &App| engine::counts(&engine::current(&app.shared).collections[0].items).1;
+        delete_node(&app.shared, &mut app.shell.toasts, &key);
+        assert_eq!(count(&app), 0);
+        assert!(app.shell.toasts.press_action("api_tree_delete"));
+        crate::api_client::poll_undo(&app.shared, &mut app.shell.toasts);
+        assert_eq!(count(&app), 1);
+    }
+
+    #[test]
+    fn a_history_item_is_saved_into_a_collection() {
+        let shared = net::Shared::in_memory();
+        let e = net::HistEntry {
+            host: "api.test".into(),
+            port: 443,
+            https: true,
+            req_raw: b"GET /items?page=2 HTTP/1.1\r\nHost: api.test\r\n\r\n"
+                .to_vec()
+                .into(),
+            ..Default::default()
+        };
+        crate::api_client::save_history(&shared, None, &e);
+        let section = engine::current(&shared);
+        let Item::Request(r) = &section.collections[0].items[0] else {
+            panic!("a request")
+        };
+        assert_eq!(r.url, "https://api.test/items");
+        assert_eq!(r.params[0].name, "page");
+    }
+
+    #[test]
+    fn a_large_collection_draws_only_the_rows_in_view() {
+        let shared = net::Shared::in_memory();
+        super::super::frame_cost::add_requests(&shared, 2_000);
+        let mut app = App::new(shared);
+        app.tab = Tab::Api;
+        let ctx = egui::Context::default();
+        let texts = draw(&mut app, &ctx);
+        let rows = texts.iter().filter(|(t, _)| t.starts_with("request ")).count();
+        assert!(rows > 0 && rows < 100, "{rows} rows painted");
+    }
+
+    #[test]
+    fn the_api_tab_can_be_hidden() {
+        let mut app = App::new(net::Shared::in_memory());
+        let ctx = egui::Context::default();
+        assert!(has_text(&draw(&mut app, &ctx), "API"));
+        let before = crate::ui_prefs::get();
+        let mut hidden = before.clone();
+        hidden.hidden_tabs.push("API".into());
+        crate::ui_prefs::set(hidden);
+        let texts = draw(&mut app, &ctx);
+        crate::ui_prefs::set(before);
+        assert!(!has_text(&texts, "API"), "{texts:?}");
+    }
+}

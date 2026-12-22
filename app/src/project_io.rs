@@ -14,7 +14,7 @@ use crate::theme;
 use crate::tools::{burp_options_json, hint};
 
 /// Top-level tool names for the project layout (same words as WEBPROBE_TAB).
-const TAB_NAMES: [(&str, crate::nav::Tab); 17] = [
+const TAB_NAMES: [(&str, crate::nav::Tab); 18] = [
     ("dashboard", crate::nav::Tab::Dashboard),
     ("target", crate::nav::Tab::Target),
     ("proxy", crate::nav::Tab::Proxy),
@@ -32,6 +32,7 @@ const TAB_NAMES: [(&str, crate::nav::Tab); 17] = [
     ("extensions", crate::nav::Tab::Extensions),
     ("burp_ai", crate::nav::Tab::BurpAi),
     ("discover", crate::nav::Tab::Discover),
+    ("api", crate::nav::Tab::Api),
 ];
 
 fn tab_name(t: crate::nav::Tab) -> &'static str {

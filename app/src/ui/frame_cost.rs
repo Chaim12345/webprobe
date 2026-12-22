@@ -61,6 +61,7 @@ fn full_app(history: u64) -> App {
             true,
         );
     }
+    add_requests(&shared, 2_000);
     let mut app = App::new(shared);
     for _ in 0..40 {
         app.comparer.push_bytes(large.as_bytes());
@@ -68,6 +69,57 @@ fn full_app(history: u64) -> App {
     app.hist.sel = Some(history);
     app.target.node = Some(("https://host1.example.com".into(), "/".into()));
     app
+}
+
+/// A collection of `n` requests in folders of 50, as the API tab lists it.
+pub(super) fn add_requests(shared: &net::Shared, n: usize) {
+    use webprobe_core::api_client::{self, Collection, Folder, Item, SavedRequest};
+    let items = (0..n.div_ceil(50))
+        .map(|f| {
+            Item::Folder(Folder {
+                name: format!("folder {f}"),
+                items: (f * 50..n.min((f + 1) * 50))
+                    .map(|i| {
+                        Item::Request(Box::new(SavedRequest {
+                            name: format!("request {i}"),
+                            method: "GET".into(),
+                            url: format!("https://api.test/items/{i}"),
+                            ..SavedRequest::default()
+                        }))
+                    })
+                    .collect(),
+                ..Folder::default()
+            })
+        })
+        .collect();
+    let added = api_client::update(shared, |section| {
+        api_client::add_collection(
+            section,
+            Collection {
+                name: "Large".into(),
+                items,
+                ..Collection::default()
+            },
+        );
+        Ok::<_, std::convert::Infallible>(())
+    });
+    assert!(added.is_ok());
+}
+
+/// The API tab's goal (docs/specs/API-CLIENT-plan.md): a collection of 2,000
+/// requests draws in under 2 ms.
+#[test]
+#[ignore = "timings: for a release build on a quiet machine"]
+fn a_tree_of_2000_requests_draws_in_under_2_ms() {
+    let shared = net::Shared::in_memory();
+    add_requests(&shared, 2_000);
+    let mut app = App::new(shared);
+    app.tab = Tab::Api;
+    let ctx = egui::Context::default();
+    settle(&mut app, &ctx);
+    let mut runs: Vec<f64> = (0..40).map(|_| frame(&mut app, &ctx).0).collect();
+    runs.sort_by(f64::total_cmp);
+    assert!(runs[20] < 2.0, "the usual frame took {:.2} ms", runs[20]);
 }
 
 /// A frame, its build and its tessellation in ms, and how many shapes it has.
@@ -350,6 +402,7 @@ fn frame_cost() {
         ("Extensions", Tab::Extensions, 0),
         ("AI", Tab::BurpAi, 0),
         ("Discover", Tab::Discover, 0),
+        ("API", Tab::Api, 0),
     ];
     for (name, tab, sub) in &tabs {
         app.tab = *tab;

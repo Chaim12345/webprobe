@@ -1138,6 +1138,7 @@ fn proxy_history_with_browser_launcher(
                 if menu_action(ui, "Send to Organizer\tCtrl+O") {
                     pending_menu = Some((e.clone(), "organizer"));
                 }
+                crate::api_client::save_menu(ui, &ext_shared, e);
                 if menu_action(ui, "Send to Comparer (request)") {
                     pending_menu = Some((e.clone(), "cmp_req"));
                 }

@@ -6,10 +6,10 @@ use serde_json::{Value, json};
 use webprobe_support::util;
 
 use crate::api_client::{
-    self, Auth, Collection, EnvVariable, Environment, Folder, Item, ProjectApiClient, SavedRequest,
-    add_collection, export_postman, import_openapi, import_postman,
+    self, Collection, EnvVariable, Environment, Item, Prepared, ProjectApiClient,
+    active_environment, add_collection, counts, find_environment, find_request, import_openapi,
+    import_postman, inherited_auth, rewrite_strings, secrets, variables,
 };
-use crate::api_workbench::{Vars, unresolved};
 
 use super::model::{ToolCall, ToolSpec};
 use super::suite::{ToolError, ToolReply};
@@ -17,9 +17,6 @@ use super::tools::{ToolCtx, ToolOutcome};
 
 /// What stands in for a secret variable's value in anything a tool returns.
 const MASK: &str = "********";
-
-/// The Logger's name for these sends.
-const TOOL: &str = "API";
 
 /// Characters of a response body handed back.
 const PREVIEW: usize = 4096;
@@ -158,37 +155,6 @@ fn collection<'a>(section: &'a ProjectApiClient, id: &str) -> Result<&'a Collect
         .ok_or_else(|| ToolError(format!("there is no collection {id}")))
 }
 
-/// A request and the folders above it, outermost first.
-fn find<'a>(items: &'a [Item], id: &str, above: &mut Vec<&'a Folder>) -> Option<&'a SavedRequest> {
-    for item in items {
-        match item {
-            Item::Request(r) if r.id == id => return Some(r),
-            Item::Request(_) => {}
-            Item::Folder(f) => {
-                above.push(f);
-                if let Some(found) = find(&f.items, id, above) {
-                    return Some(found);
-                }
-                above.pop();
-            }
-        }
-    }
-    None
-}
-
-/// Folders and requests under `items`, at any depth.
-fn counts(items: &[Item]) -> (usize, usize) {
-    items
-        .iter()
-        .fold((0, 0), |(folders, requests), item| match item {
-            Item::Request(_) => (folders, requests + 1),
-            Item::Folder(f) => {
-                let (inner_folders, inner_requests) = counts(&f.items);
-                (folders + 1 + inner_folders, requests + inner_requests)
-            }
-        })
-}
-
 fn list(section: &ProjectApiClient) -> String {
     let collections: Vec<Value> = section
         .collections
@@ -257,66 +223,17 @@ fn get(section: &ProjectApiClient, args: &Value) -> ToolReply {
     Ok(json!({"id": c.id, "name": c.name, "items": tree(&c.items)}).to_string())
 }
 
-/// The secret variables of every environment as (name, value), the longest
-/// value first so that one secret inside another cannot leave a part behind.
-fn secrets(section: &ProjectApiClient) -> Vec<(&str, &str)> {
-    let mut out: Vec<(&str, &str)> = section
-        .environments
-        .iter()
-        .flat_map(|e| &e.variables)
-        .filter(|v| v.secret && !v.value.is_empty())
-        .map(|v| (v.name.as_str(), v.value.as_str()))
-        .collect();
-    out.sort_by_key(|(_, value)| std::cmp::Reverse(value.len()));
-    out
-}
-
 fn mask(text: &str, secrets: &[(&str, &str)]) -> String {
     secrets
         .iter()
         .fold(text.to_string(), |out, (_, value)| out.replace(value, MASK))
 }
 
-/// `change` applied to every string in `v`.
-fn rewrite(v: &mut Value, change: &dyn Fn(&str) -> String) {
-    match v {
-        Value::String(s) => *s = change(s),
-        Value::Array(list) => list.iter_mut().for_each(|v| rewrite(v, change)),
-        Value::Object(map) => map.values_mut().for_each(|v| rewrite(v, change)),
-        _ => {}
-    }
-}
-
-fn environment<'a>(section: &'a ProjectApiClient, wanted: &str) -> Option<&'a Environment> {
-    section
-        .environments
-        .iter()
-        .find(|e| e.id == wanted)
-        .or_else(|| section.environments.iter().find(|e| e.name == wanted))
-}
-
-fn active(section: &ProjectApiClient) -> Option<&Environment> {
-    let id = section.active_environment_id.as_ref()?;
-    section.environments.iter().find(|e| e.id == *id)
-}
-
-/// The collection's variables with the environment's over them.
-fn variables(c: &Collection, env: Option<&Environment>) -> Vars {
-    let mut vars = Vars::default();
-    for v in c.variables.iter().filter(|v| v.enabled) {
-        vars.set(&v.name, &v.value);
-    }
-    for v in env.into_iter().flat_map(|e| &e.variables) {
-        vars.set(&v.name, &v.value);
-    }
-    vars
-}
-
 fn request_get(section: &ProjectApiClient, args: &Value) -> ToolReply {
     let c = collection(section, required(args, "collection")?)?;
     let id = required(args, "request")?;
     let mut above = Vec::new();
-    let r = find(&c.items, id, &mut above)
+    let r = find_request(&c.items, id, &mut above)
         .ok_or_else(|| ToolError(format!("collection {} has no request {id}", c.id)))?;
     let mut request = serde_json::to_value(r).map_err(|e| ToolError(e.to_string()))?;
     if let Some(fields) = request.as_object_mut() {
@@ -326,7 +243,7 @@ fn request_get(section: &ProjectApiClient, args: &Value) -> ToolReply {
             fields.insert("raw_text".into(), json!(String::from_utf8_lossy(raw)));
         }
     }
-    let env = active(section);
+    let env = active_environment(section);
     let secret_name =
         |name: &str| env.is_some_and(|e| e.variables.iter().any(|v| v.secret && v.name == name));
     let in_force: Vec<Value> = variables(c, env)
@@ -345,7 +262,7 @@ fn request_get(section: &ProjectApiClient, args: &Value) -> ToolReply {
         "variables": in_force,
     });
     let secrets = secrets(section);
-    rewrite(&mut out, &|s| mask(s, &secrets));
+    rewrite_strings(&mut out, &|s| mask(s, &secrets));
     Ok(out.to_string())
 }
 
@@ -356,15 +273,7 @@ fn export(section: &ProjectApiClient, args: &Value) -> ToolReply {
     {
         return Err(format!("unknown format {format}: use postman").into());
     }
-    let mut doc = export_postman(c);
-    // A secret written out literally goes back to being a reference, so the
-    // export still works and does not carry the value.
-    let secrets = secrets(section);
-    rewrite(&mut doc, &|s| {
-        secrets.iter().fold(s.to_string(), |out, (name, value)| {
-            out.replace(value, &format!("{{{{{name}}}}}"))
-        })
-    });
+    let doc = api_client::export_without_secrets(section, c);
     let Some(path) = args.get("path").and_then(Value::as_str) else {
         return Ok(doc.to_string());
     };
@@ -444,51 +353,25 @@ fn environment_set(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
     })
 }
 
-/// A saved request made ready for the wire.
-struct Prepared {
-    https: bool,
-    host: String,
-    port: u16,
-    raw: Vec<u8>,
-    missing: Vec<String>,
-}
-
 fn prepare(section: &ProjectApiClient, args: &Value) -> Result<Prepared, ToolError> {
     let c = collection(section, required(args, "collection")?)?;
     let id = required(args, "request")?;
     let mut above = Vec::new();
-    let r = find(&c.items, id, &mut above)
+    let r = find_request(&c.items, id, &mut above)
         .ok_or_else(|| ToolError(format!("collection {} has no request {id}", c.id)))?;
     let env = match args.get("environment").and_then(Value::as_str) {
         Some(wanted) => Some(
-            environment(section, wanted)
+            find_environment(section, wanted)
                 .ok_or_else(|| ToolError(format!("there is no environment {wanted}")))?,
         ),
-        None => active(section),
+        None => active_environment(section),
     };
     let vars = variables(c, env);
-    // The nearest folder that says something, else the collection.
-    let inherited = above
-        .iter()
-        .rev()
-        .map(|f| &f.auth)
-        .find(|a| **a != Auth::Inherit)
-        .unwrap_or(&c.auth);
     // No file is read: a collection may name any path.
-    let raw = r
-        .to_raw_with(&vars, inherited, &|_: &str| {
-            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
-        })
-        .map_err(|e| ToolError(e.to_string()))?;
-    let (https, host, port) = r.destination(&vars).map_err(|e| ToolError(e.to_string()))?;
-    let missing = unresolved(&String::from_utf8_lossy(&raw), &vars);
-    Ok(Prepared {
-        https,
-        host,
-        port,
-        raw,
-        missing,
+    api_client::prepare(r, inherited_auth(c, &above), &vars, &|_: &str| {
+        Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
     })
+    .map_err(|e| ToolError(e.to_string()))
 }
 
 /// The rule `repeater_send` keeps: the call's origins name the target, port
@@ -525,16 +408,7 @@ fn send(ctx: &ToolCtx<'_>, args: &Value) -> ToolOutcome {
     if ctx.sends_left == 0 || ctx.cancel.load(std::sync::atomic::Ordering::SeqCst) {
         return ToolOutcome::err("denied: no sends are left for this call".into());
     }
-    let started = std::time::Instant::now();
-    let up = {
-        let _tool = crate::net::tool_scope(TOOL);
-        if p.https {
-            crate::net::send_tls_raw(ctx.shared, &p.host, p.port, &p.raw)
-        } else {
-            crate::net::send_raw(ctx.shared, &p.host, p.port, &p.raw)
-        }
-    };
-    let time_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let (up, time_ms) = api_client::send(ctx.shared, &p);
     let resp = match up.resp.filter(|r| !r.is_empty()) {
         Some(resp) => resp,
         None => {
@@ -550,7 +424,7 @@ fn send(ctx: &ToolCtx<'_>, args: &Value) -> ToolOutcome {
     out["protocol"] = json!(up.protocol);
     out["url"] = json!(crate::net::request_url(&p.host, p.port, p.https, &p.raw));
     out["unresolved"] = json!(p.missing);
-    rewrite(&mut out, &|s| mask(s, &secrets));
+    rewrite_strings(&mut out, &|s| mask(s, &secrets));
     ToolOutcome {
         sends: 1,
         ..ToolOutcome::ok(out.to_string())
@@ -572,16 +446,7 @@ fn response_json(resp: &[u8]) -> Value {
         .iter()
         .map(|(k, v)| crate::agent::tools::redact_for_model(&format!("{k}: {v}")))
         .collect();
-    let mut body = resp[parts.head_len.min(resp.len())..].to_vec();
-    if util::get_header(&parts.headers, "transfer-encoding")
-        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
-        && let Some((plain, _)) = webprobe_codec::codec::decode_chunked(&body)
-    {
-        body = plain;
-    }
-    if let Some(encoding) = util::get_header(&parts.headers, "content-encoding") {
-        body = webprobe_codec::codec::decode_content(&body, &encoding);
-    }
+    let body = api_client::decoded_body(resp);
     let text = crate::agent::tools::redact_for_model(&String::from_utf8_lossy(&body));
     let preview: String = text.chars().take(PREVIEW).collect();
     json!({
