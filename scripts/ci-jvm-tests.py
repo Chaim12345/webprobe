@@ -43,6 +43,62 @@ JAR_DEPENDENT_TESTS = (
 DEMO_TEST = "ext_host::tests::java_sidecar_runs_a_real_montoya_extension"
 
 
+# CI-4: the Montoya corpus and persistence tests that ci.yml's core job owns
+# (`ci-jvm-tests.py corpus`). Their names come from the source, so a test that
+# did not run is missed by name, and a filter that matches nothing cannot pass.
+CORPUS_FILTERS = ("ext_host::tests::montoya_", "ext_host::tests::persist_")
+CORPUS_MIN_TESTS = 50
+CORPUS_SOURCE = Path(__file__).resolve().parent.parent / "app/engine/src/ext_host.rs"
+
+
+def corpus_tests(source):
+    names = re.findall(
+        r"#\[test\]\s*(?:#\[[^\]]*\]\s*)*fn ((?:montoya|persist)_\w+)", source
+    )
+    return {f"ext_host::tests::{name}" for name in names}
+
+
+def validate_corpus_log(text, expected):
+    if re.search(r"\bskipping\s*:", text, re.IGNORECASE):
+        raise ValueError("a corpus test skipped its prerequisites")
+    if len(expected) < CORPUS_MIN_TESTS:
+        raise ValueError(f"only {len(expected)} corpus tests found in the source")
+    executed = set(re.findall(r"^test (\S+) \.\.\.", text, re.MULTILINE))
+    missing = expected - executed
+    if missing:
+        raise ValueError(f"corpus tests absent: {sorted(missing)}")
+    results = re.findall(
+        r"test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;", text
+    )
+    if len(results) != 1:
+        raise ValueError("expected exactly one corpus test result")
+    passed, failed, ignored = map(int, results[0])
+    if passed < len(expected) or failed or ignored:
+        raise ValueError(f"expected {len(expected)} passing corpus tests, got {results[0]}")
+
+
+def run_corpus():
+    api = Path(os.environ.get("WEBPROBE_BURP_JAR", ""))
+    if not api.is_file():
+        raise ValueError("WEBPROBE_BURP_JAR must name the pinned Montoya API jar")
+    command = ["cargo", "test", "-p", "webprobe-engine", "--locked", "--lib",
+               "--", "--test-threads=1", *CORPUS_FILTERS]
+    output = []
+    # Line by line, so a job that times out still shows which test hung.
+    with subprocess.Popen(
+        command, env=dict(os.environ, WEBPROBE_REQUIRE_JAVA="1"),
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    ) as process:
+        for line in process.stdout:
+            print(line, end="", flush=True)
+            output.append(line)
+    if process.returncode:
+        return process.returncode
+    source = CORPUS_SOURCE.read_text(encoding="utf-8")
+    validate_corpus_log("".join(output), corpus_tests(source))
+    return 0
+
+
 def validate_log(text):
     if re.search(r"\bskipping\s*:", text, re.IGNORECASE):
         raise ValueError("a required JVM test skipped its prerequisites")
@@ -98,6 +154,10 @@ def validate_legacy_log(text):
 
 
 def main():
+    if sys.argv[1:] == ["corpus"]:
+        return run_corpus()
+    if sys.argv[1:]:
+        raise ValueError(f"unknown arguments: {sys.argv[1:]}")
     java_home = os.environ.get("JAVA_HOME")
     if not java_home:
         raise ValueError("JAVA_HOME must name a full JDK 21")

@@ -113,12 +113,14 @@ jobs:
       - name: Restore and verify pinned Montoya test API
         uses: ./.github/actions/montoya-api
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false' }}
-      - name: Montoya public API regressions (required)
+      - name: Montoya public API and persistence regressions (required)
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false' }}
         env:
           WEBPROBE_REQUIRE_JAVA: '1'
           WEBPROBE_BURP_JAR: ${{ runner.temp }}/montoya-api.jar
-        run: cargo test -p webprobe-engine --locked ext_host::tests::montoya_ -- --test-threads=1
+        run: |
+          python3 ../scripts/test-ci-jvm-tests.py
+          python3 ../scripts/ci-jvm-tests.py corpus
       - name: Active Bambda scan check in a real JVM (required)
         if: ${{ needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false' }}
         env:
