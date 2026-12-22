@@ -44,10 +44,8 @@ pub fn write_backup(path: &Path, data: ProjectData, done: SaveDone) {
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(
-                        &written,
-                        std::fs::Permissions::from_mode(0o600),
-                    );
+                    let _ =
+                        std::fs::set_permissions(&written, std::fs::Permissions::from_mode(0o600));
                 }
                 std::fs::rename(&written, &target).map_err(|source| ProjectError::Replace {
                     path: target.clone(),
@@ -180,15 +178,17 @@ mod tests {
 
     #[test]
     fn in_scope_only_drops_traffic_outside_the_scope() {
-        let item = |host: &str| project::ProjectHistory::from_entry(&{
-            webprobe_core::net::HistEntry {
-                host: host.into(),
-                port: 443,
-                https: true,
-                path: "/".into(),
-                ..Default::default()
-            }
-        });
+        let item = |host: &str| {
+            project::ProjectHistory::from_entry(&{
+                webprobe_core::net::HistEntry {
+                    host: host.into(),
+                    port: 443,
+                    https: true,
+                    path: "/".into(),
+                    ..Default::default()
+                }
+            })
+        };
         let mut data = ProjectData {
             history: vec![item("api.test"), item("h.test")],
             ..Default::default()

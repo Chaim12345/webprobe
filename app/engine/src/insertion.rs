@@ -954,10 +954,15 @@ pub(crate) fn request_parameters(req: &[u8]) -> Vec<(IpKind, String)> {
         BodyKind::Form => {
             let lower = ct.to_ascii_lowercase();
             if lower.trim().is_empty() || lower.contains("x-www-form-urlencoded") {
-                out.extend(body.trim_end().split('&').filter(|x| !x.is_empty()).map(|kv| {
-                    let name = kv.split_once('=').map_or(kv, |(k, _)| k);
-                    (IpKind::Body, decode(name))
-                }));
+                out.extend(
+                    body.trim_end()
+                        .split('&')
+                        .filter(|x| !x.is_empty())
+                        .map(|kv| {
+                            let name = kv.split_once('=').map_or(kv, |(k, _)| k);
+                            (IpKind::Body, decode(name))
+                        }),
+                );
             }
         }
         BodyKind::None => {}

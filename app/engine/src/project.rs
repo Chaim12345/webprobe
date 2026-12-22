@@ -3103,6 +3103,7 @@ impl Default for ProjectData {
             traffic_logging: None,
             platform_authentication: None,
             tls_negotiation: None,
+            network: None,
             session_rules: Vec::new(),
             cookie_jar: None,
             intercept_rules: None,

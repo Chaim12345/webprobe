@@ -5665,8 +5665,10 @@ mod tests {
             .map(|(n, w)| crate::table::Column::new(*n, *w))
             .collect();
         cols.push(crate::table::Column::new("Mine", 160.0));
-        let mut st = State::default();
-        st.ws_rows = crate::row_cache::RowCache::holding((0..2000).map(|k| (k, k)).collect());
+        let mut st = State {
+            ws_rows: crate::row_cache::RowCache::holding((0..2000).map(|k| (k, k)).collect()),
+            ..Default::default()
+        };
         let ctx = egui::Context::default();
         let draw = |ui: &mut Ui, st: &mut State| {
             ws_table(ui, &shared, st, &cols, 200.0, &|id| {

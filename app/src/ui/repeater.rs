@@ -831,6 +831,7 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
     h2.reuse = net::ConnReuse {
         h1: Some(app.rops.reuse_h1),
         h2: Some(app.rops.reuse_h2),
+        client_header: false,
     };
     webprobe_core::util::spawn_contained("ui", move || {
         let _tool = net::tool_scope("Repeater");

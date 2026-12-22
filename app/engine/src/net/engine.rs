@@ -831,7 +831,9 @@ fn serve_mitm_conn<S: ProxyIo>(
         && tls.conn.is_handshaking()
         && e.kind() == std::io::ErrorKind::InvalidData
     {
-        shared.log(&format!("HTTPS client handshake for {host}:{port} failed: {e}"));
+        shared.log(&format!(
+            "HTTPS client handshake for {host}:{port} failed: {e}"
+        ));
         pass_through_after_failure(&shared, host);
         return;
     }

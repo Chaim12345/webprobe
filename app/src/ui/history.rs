@@ -229,46 +229,85 @@ pub(crate) fn history_menu_windows(app: &mut App, ctx: &egui::Context) {
         let mut open = true;
         // The history in its own window, kept open beside the work: a
         // floating panel.
-        crate::dialog::panel("HTTP history").default_pos(crate::theme::window_pos(ctx)).default_size(egui::vec2(900.0, 420.0)).show_panel(ctx, &mut open, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut app.hist.window_filter).hint_text("Search").desired_width(260.0));
-            let q = app.hist.window_filter.to_ascii_lowercase();
-            // Rebuilt only when the history or the filter changes: filtering
-            // and copying every entry under the history lock on every frame
-            // held up the proxy threads that record traffic.
-            let stamp = {
-                let (len, last) = app.shared.history.stamp();
-                (len, last, q.clone())
-            };
-            let history = &app.shared.history;
-            let rows = app.hist.window_rows.rows_for(stamp, || {
-                history.rows().into_iter().rev().filter(|e| q.is_empty() || history_url(e).to_ascii_lowercase().contains(&q)).collect()
-            });
-            let cols = [table::Column::new("#", 50.0), table::Column::new("Host", 180.0), table::Column::new("Method", 60.0), table::Column::new("URL", 300.0), table::Column::new("Status code", 80.0), table::Column::new("Length", 70.0)];
-            let mut st = app.hist.window_table.clone();
-            let mut pick = None;
-            let h = ui.available_height();
-let view = st.view();
-            table::table_body(ui, "hist_window", &cols, &rows[..], &mut st, 19.0, h, &mut |e, ui| {
-                let row = ui.horizontal(|ui| {
-                    table::cells(ui, &cols, &view, 19.0, &[
-                        (0, e.id.to_string(), None),
-                        (1, history_host(e), None),
-                        (2, e.method.clone(), None),
-                        (3, e.path.clone(), None),
-                        (4, e.status.clone(), None),
-                        (5, e.resp_len.to_string(), None),
-                    ]);
-                }).response.interact(egui::Sense::click());
-                if row.clicked() {
-                    pick = Some(e.id);
+        crate::dialog::panel("HTTP history")
+            .default_pos(crate::theme::window_pos(ctx))
+            .default_size(egui::vec2(900.0, 420.0))
+            .show_panel(ctx, &mut open, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut app.hist.window_filter)
+                        .hint_text("Search")
+                        .desired_width(260.0),
+                );
+                let q = app.hist.window_filter.to_ascii_lowercase();
+                // Rebuilt only when the history or the filter changes: filtering
+                // and copying every entry under the history lock on every frame
+                // held up the proxy threads that record traffic.
+                let stamp = {
+                    let (len, last) = app.shared.history.stamp();
+                    (len, last, q.clone())
+                };
+                let history = &app.shared.history;
+                let rows = app.hist.window_rows.rows_for(stamp, || {
+                    history
+                        .rows()
+                        .into_iter()
+                        .rev()
+                        .filter(|e| {
+                            q.is_empty() || history_url(e).to_ascii_lowercase().contains(&q)
+                        })
+                        .collect()
+                });
+                let cols = [
+                    table::Column::new("#", 50.0),
+                    table::Column::new("Host", 180.0),
+                    table::Column::new("Method", 60.0),
+                    table::Column::new("URL", 300.0),
+                    table::Column::new("Status code", 80.0),
+                    table::Column::new("Length", 70.0),
+                ];
+                let mut st = app.hist.window_table.clone();
+                let mut pick = None;
+                let h = ui.available_height();
+                let view = st.view();
+                table::table_body(
+                    ui,
+                    "hist_window",
+                    &cols,
+                    &rows[..],
+                    &mut st,
+                    19.0,
+                    h,
+                    &mut |e, ui| {
+                        let row = ui
+                            .horizontal(|ui| {
+                                table::cells(
+                                    ui,
+                                    &cols,
+                                    &view,
+                                    19.0,
+                                    &[
+                                        (0, e.id.to_string(), None),
+                                        (1, history_host(e), None),
+                                        (2, e.method.clone(), None),
+                                        (3, e.path.clone(), None),
+                                        (4, e.status.clone(), None),
+                                        (5, e.resp_len.to_string(), None),
+                                    ],
+                                );
+                            })
+                            .response
+                            .interact(egui::Sense::click());
+                        if row.clicked() {
+                            pick = Some(e.id);
+                        }
+                        row.context_menu(table::copy_menu);
+                    },
+                );
+                app.hist.window_table = st;
+                if pick.is_some() {
+                    app.hist.sel = pick;
                 }
-                row.context_menu(table::copy_menu);
             });
-            app.hist.window_table = st;
-            if pick.is_some() {
-                app.hist.sel = pick;
-            }
-        });
         if !open {
             app.hist.window_open = false;
         }

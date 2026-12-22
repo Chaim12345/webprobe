@@ -591,10 +591,7 @@ pub fn response_rules_and_pass_through(app: &mut App, ui: &mut Ui) {
             &mut m.update_response_length,
             "Automatically update Content-Length header when the response is edited",
         );
-        ui.checkbox(
-            &mut m.unpack_responses,
-            "Unpack compressed responses",
-        );
+        ui.checkbox(&mut m.unpack_responses, "Unpack compressed responses");
         ui.checkbox(
             &mut m.set_connection_header_on_requests,
             "Set \"Connection\" header on incoming requests when using HTTP/1",

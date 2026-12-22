@@ -293,7 +293,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         ui.data_mut(|d| d.insert_temp(crate::ui::menus::project_window_id(), true));
                         ui.close();
                     }
-                    if ui.button("Import Burp project file (.burp)\u{2026}").clicked() {
+                    if ui
+                        .button("Import Burp project file (.burp)\u{2026}")
+                        .clicked()
+                    {
                         ui.data_mut(|d| {
                             d.insert_temp(crate::ui::menus::burp_project_window_id(), true)
                         });

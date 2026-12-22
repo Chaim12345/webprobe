@@ -1142,7 +1142,9 @@ fn hide_headers(lines: &mut Vec<(LineKind, String)>, names: &[String]) -> usize 
     lines.retain(|(kind, line)| {
         *kind != LineKind::Header
             || line.split_once(':').is_none_or(|(name, _)| {
-                !names.iter().any(|n| n.trim().eq_ignore_ascii_case(name.trim()))
+                !names
+                    .iter()
+                    .any(|n| n.trim().eq_ignore_ascii_case(name.trim()))
             })
     });
     before - lines.len()
@@ -2751,6 +2753,7 @@ impl Default for InspectorState {
             open: crate::ui_prefs::with(|p| p.side_panel.open_widgets.iter().cloned().collect()),
             edit: None,
             edit_req: 0,
+            sections: Default::default(),
         }
     }
 }
@@ -2830,7 +2833,9 @@ pub fn inspector_ex(
     let mut switched: Option<&'static str> = None;
     let sections = st
         .sections
-        .rows_for((key, resp.map(response_head_key)), || insp::sections(req, resp));
+        .rows_for((key, resp.map(response_head_key)), || {
+            insp::sections(req, resp)
+        });
     egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, |ui| {
         let hidden = crate::ui_prefs::with(|p| p.side_panel.hidden_widgets.clone());
         for (section, rows) in sections.iter().map(|(section, rows)| (*section, rows)) {

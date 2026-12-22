@@ -64,11 +64,17 @@ fn environment_selector(view: &ApiView, shared: &net::Shared, ui: &mut Ui) {
         .selected_text(shown)
         .width(160.0)
         .show_ui(ui, |ui| {
-            if ui.selectable_label(active.is_none(), "No environment").clicked() {
+            if ui
+                .selectable_label(active.is_none(), "No environment")
+                .clicked()
+            {
                 pick = Some(None);
             }
             for (id, name) in &view.environments {
-                if ui.selectable_label(active == Some(id.as_str()), name.as_str()).clicked() {
+                if ui
+                    .selectable_label(active == Some(id.as_str()), name.as_str())
+                    .clicked()
+                {
                     pick = Some(Some(id.clone()));
                 }
             }
@@ -101,7 +107,11 @@ pub fn show(view: &mut ApiView, shared: &Arc<net::Shared>, ui: &mut Ui) {
     ui.horizontal(|ui| {
         let before = tab.draft.method.clone();
         egui::ComboBox::from_id_salt("api_method")
-            .selected_text(if before.is_empty() { "RAW" } else { before.as_str() })
+            .selected_text(if before.is_empty() {
+                "RAW"
+            } else {
+                before.as_str()
+            })
             .width(86.0)
             .show_ui(ui, |ui| {
                 for m in METHODS {
@@ -248,8 +258,9 @@ fn auth(tab: &mut RequestTab, ui: &mut Ui) {
         tab.draft.auth = a;
         changed = true;
     }
-    egui::Grid::new("api_auth_fields").num_columns(2).show(ui, |ui| {
-        match &mut tab.draft.auth {
+    egui::Grid::new("api_auth_fields")
+        .num_columns(2)
+        .show(ui, |ui| match &mut tab.draft.auth {
             Auth::Inherit => {
                 ui.label(format!(
                     "{} from {}",
@@ -285,8 +296,7 @@ fn auth(tab: &mut RequestTab, ui: &mut Ui) {
                 ui.label("An auth kind kept as Postman wrote it.");
                 ui.end_row();
             }
-        }
-    });
+        });
     if changed {
         tab.edited();
     }

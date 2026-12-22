@@ -110,11 +110,13 @@ pub(crate) fn scope_first_entry(app: &mut App, ctx: &egui::Context, choice: Scop
             ScopeLogging::DoNothing => {}
         }
     }
-    if crate::confirm::show(ctx, ask, || crate::confirm::Confirm {
+    if crate::confirm::show(ctx, ask, || {
+        crate::confirm::Confirm {
         title: "Proxy history logging".to_string(),
         question: "You added an item to the target scope. Stop sending out-of-scope items to Proxy history and live tasks?".to_string(),
         detail: "Settings > Tools > Proxy changes this later.".to_string(),
         action: "Stop logging".to_string(),
+    }
     }) {
         stop_out_of_scope_logging(app);
     }
@@ -182,7 +184,10 @@ pub(crate) fn intruder_settings(ui: &mut Ui) {
         heading(ui, "New tab configuration");
         for (value, label) in [
             (NewIntruderTab::Default, "Use default attack configuration"),
-            (NewIntruderTab::CopyFirst, "Copy configuration from first tab"),
+            (
+                NewIntruderTab::CopyFirst,
+                "Copy configuration from first tab",
+            ),
             (NewIntruderTab::CopyLast, "Copy configuration from last tab"),
         ] {
             ui.radio_value(&mut p.intruder_new_tab, value, label);
@@ -203,7 +208,10 @@ pub(crate) fn repeater_settings(app: &mut App, ui: &mut Ui) {
             ui.radio_value(&mut app.rops.follow, m, m.label());
         }
     });
-    ui.checkbox(&mut app.rops.process_cookies, "Process cookies in redirects");
+    ui.checkbox(
+        &mut app.rops.process_cookies,
+        "Process cookies in redirects",
+    );
     ui.checkbox(
         &mut app.rops.enforce_protocol_in_redirections,
         "Use selected protocol for cross-domain redirects",
@@ -248,10 +256,7 @@ pub(crate) fn sequencer_live_capture(app: &mut App, ui: &mut Ui) {
             );
         });
         ui.horizontal(|ui| {
-            ui.checkbox(
-                &mut ignore,
-                "Ignore tokens whose length deviates by",
-            );
+            ui.checkbox(&mut ignore, "Ignore tokens whose length deviates by");
             ui.add(
                 egui::DragValue::new(&mut s.max_length_deviation)
                     .range(0..=tool_settings::MAX_LENGTH_DEVIATION),
@@ -410,7 +415,9 @@ pub(crate) fn user_options_from(
     let section = json.pointer(&format!("/user_options/misc/{USER_KEY}"))?;
     let mut merged = serde_json::to_value(current).unwrap_or_default();
     let (Some(into), Some(from)) = (merged.as_object_mut(), section.as_object()) else {
-        notes.push(format!("user_options.misc.{USER_KEY} is not an object; ignored"));
+        notes.push(format!(
+            "user_options.misc.{USER_KEY} is not an object; ignored"
+        ));
         return None;
     };
     for (key, value) in from {

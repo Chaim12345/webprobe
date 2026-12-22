@@ -1163,6 +1163,7 @@ pub fn send_burst(
             reuse: ConnReuse {
                 h1: Some(false),
                 h2: None,
+                client_header: false,
             },
         }),
         response_timeout_ms: Some((wait.as_millis() as u64).max(1)),
@@ -1293,6 +1294,7 @@ pub fn send_h2_probe(
             reuse: ConnReuse {
                 h1: Some(false),
                 h2: Some(false),
+                client_header: false,
             },
         }),
         response_timeout_ms: Some((timeout.as_millis() as u64).max(1)),
@@ -1372,6 +1374,7 @@ pub fn send_pair(
             reuse: ConnReuse {
                 h1: Some(false),
                 h2: None,
+                client_header: false,
             },
         }),
         response_timeout_ms: Some((wait.as_millis() as u64).max(1)),

@@ -954,12 +954,24 @@ pub(crate) fn run_engagement_tool(app: &mut crate::App, tool: Tool, origin: &str
             let mut rows: Rows = r
                 .secrets
                 .iter()
-                .map(|s| (s.source.clone(), format!("Secret: {}  {}", s.kind, s.masked)))
+                .map(|s| {
+                    (
+                        s.source.clone(),
+                        format!("Secret: {}  {}", s.kind, s.masked),
+                    )
+                })
                 .collect();
             rows.extend(r.endpoints.iter().map(|e| {
                 (
-                    e.sources.first().cloned().unwrap_or_else(|| origin.to_string()),
-                    format!("Endpoint: {}\n\nSeen in:\n{}", e.value, e.sources.join("\n")),
+                    e.sources
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| origin.to_string()),
+                    format!(
+                        "Endpoint: {}\n\nSeen in:\n{}",
+                        e.value,
+                        e.sources.join("\n")
+                    ),
                 )
             }));
             if rows.is_empty() {

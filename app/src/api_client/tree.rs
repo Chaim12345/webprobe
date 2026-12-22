@@ -95,7 +95,10 @@ fn list_mut<'a>(c: &'a mut Collection, folder: &[usize]) -> Option<&'a mut Vec<I
 }
 
 fn item<'a>(section: &'a ProjectApiClient, key: &NodeKey) -> Option<&'a Item> {
-    let c = section.collections.iter().find(|c| c.id == key.collection)?;
+    let c = section
+        .collections
+        .iter()
+        .find(|c| c.id == key.collection)?;
     let (&last, folders) = key.path.split_last()?;
     let mut items = &c.items;
     for &i in folders {
@@ -547,12 +550,7 @@ fn delete_question(section: &ProjectApiClient, key: &NodeKey) -> String {
     format!("Delete {name} and its {requests} {what}?")
 }
 
-pub fn show(
-    view: &mut ApiView,
-    shared: &net::Shared,
-    toasts: &mut feedback::Toasts,
-    ui: &mut Ui,
-) {
+pub fn show(view: &mut ApiView, shared: &net::Shared, toasts: &mut feedback::Toasts, ui: &mut Ui) {
     ui.horizontal_wrapped(|ui| {
         if ui.button("New collection").clicked() {
             new_collection(shared);

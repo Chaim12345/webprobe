@@ -362,12 +362,12 @@ impl<'a> Reader<'a> {
                 let table = self.bytes(at.checked_add(4)?, 3 * u64::from(count))?;
                 let first = 4 + 3 * u16::from(count);
                 let mut fields = Vec::with_capacity(usize::from(count));
-                for entry in table.chunks_exact(3) {
-                    let offset = u16::from_be_bytes([entry[1], entry[2]]);
+                for [id, high, low] in table.as_chunks::<3>().0 {
+                    let offset = u16::from_be_bytes([*high, *low]);
                     if offset < first {
                         return None;
                     }
-                    fields.push((entry[0], offset));
+                    fields.push((*id, offset));
                 }
                 self.out.report.records_read += 1;
                 return Some(Record {
@@ -496,8 +496,10 @@ impl<'a> Reader<'a> {
         }
         Some(
             self.bytes(data, count * 2)?
-                .chunks_exact(2)
-                .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_be_bytes(*c))
                 .collect(),
         )
     }
@@ -554,8 +556,10 @@ impl<'a> Reader<'a> {
         }
         Some(
             self.bytes(data, take * 8)?
-                .chunks_exact(8)
-                .filter_map(|c| c.try_into().ok().map(u64::from_be_bytes))
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|c| u64::from_be_bytes(*c))
                 .filter(|p| *p != 0)
                 .collect(),
         )
@@ -654,7 +658,9 @@ impl<'a> Reader<'a> {
                 }
                 let data = self.bytes(array.checked_add(8)?, len)?;
                 Some(
-                    data.chunks_exact(24)
+                    data.as_chunks::<24>()
+                        .0
+                        .iter()
                         .filter_map(|e| {
                             let word = |i: usize| e[i..i + 8].try_into().map(u64::from_be_bytes);
                             Some((word(8).ok()?, word(16).ok()?))

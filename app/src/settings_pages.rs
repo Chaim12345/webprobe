@@ -35,7 +35,10 @@ pub fn dns_page(ui: &mut Ui) {
     let mut policy = dns::lookup_policy();
     let before = policy;
     for (value, label) in [
-        (dns::LookupPolicy::SystemDefault, "Use system's default behavior"),
+        (
+            dns::LookupPolicy::SystemDefault,
+            "Use system's default behavior",
+        ),
         (dns::LookupPolicy::PreferIpv4, "Prefer IPv4"),
         (dns::LookupPolicy::PreferIpv6, "Prefer IPv6"),
     ] {
@@ -105,7 +108,11 @@ fn add_custom_ca(app: &mut App, path: &str) {
         return;
     };
     let mut options = webprobe_core::net::network_options(&app.shared);
-    if options.custom_ca_certificates.iter().any(|c| c.pem == ca.pem) {
+    if options
+        .custom_ca_certificates
+        .iter()
+        .any(|c| c.pem == ca.pem)
+    {
         toast(Level::Warn, format!("{} is already in the list", ca.name));
         return;
     }
@@ -175,7 +182,10 @@ fn server_certificate_list(ui: &mut Ui) {
         }
     };
     if rows.is_empty() {
-        hint(ui, "None yet: certificates appear as WebProbe connects to servers.");
+        hint(
+            ui,
+            "None yet: certificates appear as WebProbe connects to servers.",
+        );
         return;
     }
     let row_height = ui.text_style_height(&egui::TextStyle::Body);
@@ -263,7 +273,10 @@ pub fn message_editor_page(ui: &mut Ui) {
     ui.checkbox(&mut e.highlight_requests, "Highlight request syntax");
     ui.checkbox(&mut e.highlight_responses, "Highlight response syntax");
     let mut pretty = e.default_view == EditorView::Pretty;
-    if ui.checkbox(&mut pretty, "Pretty print by default").changed() {
+    if ui
+        .checkbox(&mut pretty, "Pretty print by default")
+        .changed()
+    {
         e.default_view = if pretty {
             EditorView::Pretty
         } else {
@@ -274,7 +287,10 @@ pub fn message_editor_page(ui: &mut Ui) {
     let named = ![CHARSET_AUTO, CHARSET_DEFAULT, CHARSET_RAW].contains(&e.charset.as_str());
     for (value, label) in [
         (CHARSET_DEFAULT, "Use the platform default (UTF-8)"),
-        (CHARSET_AUTO, "Recognize automatically based on message headers"),
+        (
+            CHARSET_AUTO,
+            "Recognize automatically based on message headers",
+        ),
         (CHARSET_RAW, "Display as raw bytes"),
     ] {
         if ui.radio(e.charset == value, label).clicked() {
@@ -313,7 +329,11 @@ pub fn message_editor_page(ui: &mut Ui) {
         &mut e.hide_response_headers,
         "Hide the following headers by default: ",
     );
-    header_list(ui, "hidden_response_headers", &mut e.hidden_response_headers);
+    header_list(
+        ui,
+        "hidden_response_headers",
+        &mut e.hidden_response_headers,
+    );
     hint(
         ui,
         "Hidden headers are left out of the Pretty view only. Raw, Hex and the stored message keep them. View, wrap and search choices apply to panes opened from now on.",
@@ -395,7 +415,11 @@ pub fn side_panel_page(app: &mut App, ui: &mut Ui) {
 // ---- Suite ----
 
 /// The suite settings as a page edits them; written back when changed.
-fn edit_suite(app: &mut App, ui: &mut Ui, page: impl FnOnce(&mut App, &mut Ui, &mut ui_prefs::Suite)) {
+fn edit_suite(
+    app: &mut App,
+    ui: &mut Ui,
+    page: impl FnOnce(&mut App, &mut Ui, &mut ui_prefs::Suite),
+) {
     let before = ui_prefs::with(|p| p.suite.clone());
     let mut suite = before.clone();
     page(app, ui, &mut suite);
@@ -411,8 +435,14 @@ pub fn startup_page(app: &mut App, ui: &mut Ui) {
     title(ui, "Startup behavior");
     edit_suite(app, ui, |_, ui, s| {
         section(ui, "Automated tasks on startup");
-        ui.checkbox(&mut s.pause_tasks_on_start, "Pause automated tasks by default");
-        hint(ui, "Applies when WebProbe starts and when it opens a project.");
+        ui.checkbox(
+            &mut s.pause_tasks_on_start,
+            "Pause automated tasks by default",
+        );
+        hint(
+            ui,
+            "Applies when WebProbe starts and when it opens a project.",
+        );
     });
 }
 
@@ -466,7 +496,10 @@ pub fn temp_files_page(app: &mut App, ui: &mut Ui) {
             String::new()
         };
         if custom && !usable {
-            hint(ui, "Enter the full path of a folder; until then the default is used.");
+            hint(
+                ui,
+                "Enter the full path of a folder; until then the default is used.",
+            );
         }
         hint(
             ui,
@@ -483,7 +516,10 @@ pub fn backup_page(app: &mut App, ui: &mut Ui) {
     title(ui, "Automatic backup");
     edit_suite(app, ui, |app, ui, s| {
         ui.horizontal(|ui| {
-            ui.checkbox(&mut s.backup_enabled, "Automatically back up the project every");
+            ui.checkbox(
+                &mut s.backup_enabled,
+                "Automatically back up the project every",
+            );
             ui.add_enabled(
                 s.backup_enabled,
                 egui::DragValue::new(&mut s.backup_minutes).range(1..=24 * 60),
@@ -527,7 +563,10 @@ fn new_api_key() -> String {
 pub(crate) fn start_rest_api(app: &mut App) {
     let state = api_state(&app.shared);
     let api = state.config.lock().clone();
-    if state.started.swap(true, std::sync::atomic::Ordering::SeqCst) {
+    if state
+        .started
+        .swap(true, std::sync::atomic::Ordering::SeqCst)
+    {
         return;
     }
     let definitions = webprobe_report::report::KnowledgeBase::discover().rest_api_definitions();

@@ -840,12 +840,8 @@ impl CollaboratorState {
     ) -> Result<String, crate::interactsh::RegisterError> {
         self.stop_remote();
         let token = self.remote_token.clone();
-        let session = crate::interactsh::Session::register_over(
-            server,
-            Some(&token),
-            route,
-            self.poll_http,
-        )?;
+        let session =
+            crate::interactsh::Session::register_over(server, Some(&token), route, self.poll_http)?;
         Ok(self.attach_session(session))
     }
 

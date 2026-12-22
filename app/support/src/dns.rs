@@ -255,7 +255,10 @@ pub fn set_lookup_policy(policy: LookupPolicy) {
 
 /// `addrs` with the preferred family first; the resolver's order is kept
 /// within each family.
-pub fn prefer(mut addrs: Vec<std::net::SocketAddr>, policy: LookupPolicy) -> Vec<std::net::SocketAddr> {
+pub fn prefer(
+    mut addrs: Vec<std::net::SocketAddr>,
+    policy: LookupPolicy,
+) -> Vec<std::net::SocketAddr> {
     match policy {
         LookupPolicy::SystemDefault => {}
         LookupPolicy::PreferIpv4 => addrs.sort_by_key(|a| !a.is_ipv4()),

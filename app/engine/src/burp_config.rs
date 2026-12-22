@@ -5660,7 +5660,10 @@ mod network_options_tests {
                 Some(set.clone())
             );
         }
-        assert_eq!(network_from_options(&json!({"dns": {}}), &set, &mut notes), None);
+        assert_eq!(
+            network_from_options(&json!({"dns": {}}), &set, &mut notes),
+            None
+        );
         assert!(notes.is_empty(), "{notes:?}");
     }
 

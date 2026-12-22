@@ -291,7 +291,9 @@ fn a_screen_left_alone_does_no_work_that_grows_with_its_data() {
 fn guard_screens() {
     let parses = || crate::util::PARSE_HTTP_CALLS.load(std::sync::atomic::Ordering::SeqCst);
     let mut app = full_app(GUARD_ROWS);
-    app.shared.history.update_where(|_| true, |e| e.audited = true);
+    app.shared
+        .history
+        .update_where(|_| true, |e| e.audited = true);
     let issue = app.shared.issues.lock()[0].clone();
     app.shared
         .issues
@@ -349,7 +351,9 @@ fn guard_screens() {
         }
         let after = rebuilds(&app);
         if after != built {
-            failed.push(format!("{screen}: rows built again, {built:?} -> {after:?}"));
+            failed.push(format!(
+                "{screen}: rows built again, {built:?} -> {after:?}"
+            ));
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));

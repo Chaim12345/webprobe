@@ -13,7 +13,7 @@ use std::sync::Arc;
 /// a `Vec` of rows as a rule; it is shared, so handing it to a frame or a
 /// worker never copies it. Dereferences to `V`.
 #[derive(Clone, Debug)]
-pub(crate) struct RowCache<K, V> {
+pub struct RowCache<K, V> {
     /// `None` until the first build, and after [`Self::invalidate`].
     key: Option<K>,
     rows: Arc<V>,

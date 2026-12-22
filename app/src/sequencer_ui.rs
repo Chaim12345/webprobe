@@ -873,7 +873,10 @@ impl CaptureRun {
                 return format!("live capture stopped ({} tokens)", taken());
             }
             if taken() >= self.limit {
-                return format!("live capture stopped: token limit reached ({} tokens)", taken());
+                return format!(
+                    "live capture stopped: token limit reached ({} tokens)",
+                    taken()
+                );
             }
             if !self.throttle.is_zero() {
                 let at = {
@@ -1171,7 +1174,10 @@ mod seq_tests {
         assert_eq!(run(3, 0).0, 3, "three requests in flight at once");
         let (_, elapsed) = run(1, 150);
         // Three answered and one refused: starts 150 ms apart.
-        assert!(elapsed >= std::time::Duration::from_millis(400), "{elapsed:?}");
+        assert!(
+            elapsed >= std::time::Duration::from_millis(400),
+            "{elapsed:?}"
+        );
     }
 
     /// "Ignore tokens whose length deviates by" N characters.

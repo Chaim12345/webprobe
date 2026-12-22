@@ -106,7 +106,7 @@ pub fn annotations(name: &str) -> Value {
         "proxy_start",
         "scan_resume",
     ];
-    const DESTRUCTIVE: [&str; 10] = [
+    const DESTRUCTIVE: [&str; 11] = [
         "api_collection_delete",
         "cookie_jar_clear",
         "organizer_remove",

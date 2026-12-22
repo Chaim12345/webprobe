@@ -190,7 +190,12 @@ impl RequestTab {
     /// The bytes and target a Send of this tab uses.
     pub fn prepare(&self, allowed: &BTreeSet<String>) -> Result<Prepared, ApiClientError> {
         let read = super::response::reader(allowed);
-        engine::prepare(&self.draft, &self.context.inherited, &self.context.vars, &read)
+        engine::prepare(
+            &self.draft,
+            &self.context.inherited,
+            &self.context.vars,
+            &read,
+        )
     }
 
     /// `path` as the request builder will ask for it.
@@ -244,7 +249,10 @@ pub fn bar(view: &mut ApiView, ui: &mut Ui) {
                         view.current = i;
                     }
                     if ui
-                        .add(egui::Button::new(RichText::new("\u{d7}").color(theme::ink_dim())).frame(false))
+                        .add(
+                            egui::Button::new(RichText::new("\u{d7}").color(theme::ink_dim()))
+                                .frame(false),
+                        )
                         .on_hover_text("Close tab")
                         .clicked()
                     {

@@ -186,7 +186,11 @@ pub fn save_history(shared: &net::Shared, collection: Option<&str>, e: &net::His
                 },
             ),
         };
-        let c = section.collections.iter_mut().find(|c| c.id == id).ok_or(())?;
+        let c = section
+            .collections
+            .iter_mut()
+            .find(|c| c.id == id)
+            .ok_or(())?;
         c.items.push(engine::Item::Request(Box::new(request)));
         Ok::<_, ()>(c.name.clone())
     });

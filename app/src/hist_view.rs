@@ -6,7 +6,7 @@ use crate::*;
 /// What the history view was built from, besides the rows themselves: new
 /// rows are merged into the view and edited ones patched in place.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct HistoryKey {
+pub struct HistoryKey {
     pub filter: String,
     pub sort_col: usize,
     pub sort_asc: bool,

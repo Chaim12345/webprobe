@@ -236,9 +236,8 @@ fn https_request(
     } else {
         // Production TLS for our own service: WebPKI roots plus any operator
         // extra roots (WEBPROBE_EXTRA_CA, for a private-server CA; #610).
-        let mut cfg = (*webprobe_support::tls::verified_service_config()
-            .map_err(|e| e.to_string())?)
-        .clone();
+        let mut cfg =
+            (*webprobe_support::tls::verified_service_config().map_err(|e| e.to_string())?).clone();
         cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
         Some(Arc::new(cfg))
     };
@@ -870,7 +869,16 @@ mod tests {
             .with_root_certificates(roots)
             .with_no_client_auth();
         cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
-        https_request_with(host, port, route, Some(Arc::new(cfg)), None, method, path, body)
+        https_request_with(
+            host,
+            port,
+            route,
+            Some(Arc::new(cfg)),
+            None,
+            method,
+            path,
+            body,
+        )
     }
 
     fn tls_server_config(

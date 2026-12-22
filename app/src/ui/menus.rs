@@ -271,13 +271,13 @@ pub fn intruder_menu(app: &mut App, ui: &mut Ui) {
         use crate::ui_prefs::NewIntruderTab;
         for (value, label) in [
             (NewIntruderTab::Default, "Use default attack configuration"),
-            (NewIntruderTab::CopyFirst, "Copy configuration from first tab"),
+            (
+                NewIntruderTab::CopyFirst,
+                "Copy configuration from first tab",
+            ),
             (NewIntruderTab::CopyLast, "Copy configuration from last tab"),
         ] {
-            if ui
-                .radio(prefs.intruder_new_tab == value, label)
-                .clicked()
-            {
+            if ui.radio(prefs.intruder_new_tab == value, label).clicked() {
                 prefs.intruder_new_tab = value;
                 ui.close();
             }

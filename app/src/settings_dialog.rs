@@ -1250,7 +1250,14 @@ mod tests {
         p.auto_backoff = false;
         assert_eq!(
             pool_row(&p, 0, 10),
-            ["Default resource pool", "0", "Unlimited", "500 ms", "Yes", "No"]
+            [
+                "Default resource pool",
+                "0",
+                "Unlimited",
+                "500 ms",
+                "Yes",
+                "No"
+            ]
         );
     }
 

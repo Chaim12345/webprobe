@@ -316,6 +316,7 @@ fn poll_and_deregister_use_the_selected_route() {
         token: None,
         key: rsa::PrivateKey::new(&mut webprobe_support::tls::OsRandom, 1024).unwrap(),
         route: http_route(&proxy),
+        plain: false,
     };
     let _ = session.poll();
     session.deregister();

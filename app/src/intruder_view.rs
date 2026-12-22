@@ -102,9 +102,8 @@ impl IntruderView {
     /// tab's title (Montoya `sendToIntruder(request, tabName)`); None
     /// numbers it. Returns its index.
     pub fn new_tab(&mut self, name: Option<String>) -> usize {
-        let (from, collapsed) = crate::ui_prefs::with(|p| {
-            (p.tools.intruder_new_tab, p.tools.intruder_panel_collapsed)
-        });
+        let (from, collapsed) =
+            crate::ui_prefs::with(|p| (p.tools.intruder_new_tab, p.tools.intruder_panel_collapsed));
         self.new_tab_from(name, from, collapsed)
     }
 

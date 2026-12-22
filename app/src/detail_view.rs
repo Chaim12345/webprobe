@@ -72,9 +72,8 @@ impl DetailView {
     pub fn follow_original_selection(&mut self, sel: Option<u64>) {
         if self.original_for != sel {
             self.original_for = sel;
-            let (request, response) = crate::ui_prefs::with(|p| {
-                (p.tools.original_requests, p.tools.original_responses)
-            });
+            let (request, response) =
+                crate::ui_prefs::with(|p| (p.tools.original_requests, p.tools.original_responses));
             self.req_original = request;
             self.resp_original = response;
         }

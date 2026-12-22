@@ -650,23 +650,6 @@ pub enum InterceptAtStart {
     Disable,
 }
 
-impl InterceptAtStart {
-    /// The name in user options JSON.
-    pub fn key(self) -> &'static str {
-        match self {
-            Self::Restore => "restore",
-            Self::Enable => "enable",
-            Self::Disable => "disable",
-        }
-    }
-
-    pub fn from_key(key: &str) -> Option<Self> {
-        [Self::Restore, Self::Enable, Self::Disable]
-            .into_iter()
-            .find(|v| v.key() == key)
-    }
-}
-
 /// "Proxy history logging": what happens when the scope gets its first entry.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -677,22 +660,6 @@ pub enum ScopeLogging {
     #[default]
     Ask,
     DoNothing,
-}
-
-impl ScopeLogging {
-    pub fn key(self) -> &'static str {
-        match self {
-            Self::Stop => "stop",
-            Self::Ask => "ask",
-            Self::DoNothing => "do_nothing",
-        }
-    }
-
-    pub fn from_key(key: &str) -> Option<Self> {
-        [Self::Stop, Self::Ask, Self::DoNothing]
-            .into_iter()
-            .find(|v| v.key() == key)
-    }
 }
 
 /// Where a new Intruder tab's configuration comes from.
@@ -1202,6 +1169,7 @@ mod tests {
                 ..Default::default()
             },
             editor_font_scale: 1.25,
+            tools: Default::default(),
             hidden_tabs: vec!["Sequencer".into()],
             hidden_status: vec!["Memory".into()],
             striped_rows: false,

@@ -284,7 +284,9 @@ pub fn stop(shared: &net::Shared) -> bool {
         let _ = s.set_read_timeout(Some(wait));
         let _ = std::io::Read::read(&mut s, &mut [0u8; 1]);
     }
-    state.started.store(false, std::sync::atomic::Ordering::SeqCst);
+    state
+        .started
+        .store(false, std::sync::atomic::Ordering::SeqCst);
     true
 }
 

@@ -190,7 +190,10 @@ pub fn start(tab: &mut RequestTab, shared: &Arc<net::Shared>, allowed: &BTreeSet
             if !request.missing.is_empty() {
                 feedback::toast(
                     feedback::Level::Warn,
-                    format!("Sent with unresolved variables: {}", request.missing.join(", ")),
+                    format!(
+                        "Sent with unresolved variables: {}",
+                        request.missing.join(", ")
+                    ),
                 );
             }
             tab.send.start(shared, request);

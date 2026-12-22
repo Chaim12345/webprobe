@@ -4734,7 +4734,7 @@ fn site_map_expand_commands_open_the_tree() {
 mod api_tab_tests {
     use super::*;
     use crate::api_client::tree::{NodeKey, delete_node, import_text};
-    use webprobe_core::api_client::{self as engine, Environment, EnvVariable, Item};
+    use webprobe_core::api_client::{self as engine, EnvVariable, Environment, Item};
 
     /// A collection "Shop API": a folder "Auth" with a request "Login".
     fn postman(url: &str) -> String {
@@ -4856,7 +4856,10 @@ mod api_tab_tests {
     fn variables_resolve_from_the_selected_environment() {
         let (mut app, collection, request) = shop("{{base}}/login");
         engine::update(&app.shared, |section| {
-            for (name, base) in [("staging", "http://staging.test"), ("prod", "http://api.test")] {
+            for (name, base) in [
+                ("staging", "http://staging.test"),
+                ("prod", "http://api.test"),
+            ] {
                 section.environments.push(Environment {
                     id: name.into(),
                     name: name.into(),
@@ -4878,7 +4881,10 @@ mod api_tab_tests {
         click(&mut app, &ctx, "No environment");
         click(&mut app, &ctx, "staging");
         let tab = &app.rops.api.tabs[0];
-        assert_eq!(tab.prepare(&Default::default()).unwrap().host, "staging.test");
+        assert_eq!(
+            tab.prepare(&Default::default()).unwrap().host,
+            "staging.test"
+        );
         assert_eq!(tab.context.sources["base"].1, "environment staging");
     }
 
@@ -4920,12 +4926,21 @@ mod api_tab_tests {
             std::thread::yield_now();
             painted_frame(&ctx, Vec::new(), &mut app, show);
         }
-        let texts = draw(&mut app, &ctx);
+        let mut texts = draw(&mut app, &ctx);
         assert!(has_text(&texts, "200 OK"), "{texts:?}");
-        assert!(texts.iter().any(|(t, _)| t.contains("hello")), "{texts:?}");
+        // The message pane lays the body out off the frame that got the answer.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !texts.iter().any(|(t, _)| t.contains("hello")) {
+            assert!(std::time::Instant::now() < deadline, "{texts:?}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            texts = draw(&mut app, &ctx);
+        }
         let got = String::from_utf8(server.join().unwrap()).unwrap();
         assert!(got.starts_with("GET /me HTTP/1.1\r\n"), "{got}");
-        assert!(got.contains("Authorization: Bearer fixture-token\r\n"), "{got}");
+        assert!(
+            got.contains("Authorization: Bearer fixture-token\r\n"),
+            "{got}"
+        );
         assert!(
             app.log
                 .store
@@ -4941,12 +4956,22 @@ mod api_tab_tests {
     fn the_row_menu_sends_a_request_to_repeater() {
         let (mut app, ..) = shop("https://api.test/login");
         let ctx = egui::Context::default();
-        click_text(&ctx, &mut app, show, "Login", egui::PointerButton::Secondary);
+        click_text(
+            &ctx,
+            &mut app,
+            show,
+            "Login",
+            egui::PointerButton::Secondary,
+        );
         click(&mut app, &ctx, "Send to Repeater");
         assert!(app.tab == Tab::Repeater);
         let tabs = app.shared.repeaters.lock();
         let last = tabs.last().unwrap();
-        assert!(last.request.starts_with("GET /login HTTP/1.1"), "{}", last.request);
+        assert!(
+            last.request.starts_with("GET /login HTTP/1.1"),
+            "{}",
+            last.request
+        );
         assert_eq!(last.host, "api.test");
     }
 
@@ -4957,7 +4982,8 @@ mod api_tab_tests {
             collection,
             path: vec![0, 0],
         };
-        let count = |app: &App| engine::counts(&engine::current(&app.shared).collections[0].items).1;
+        let count =
+            |app: &App| engine::counts(&engine::current(&app.shared).collections[0].items).1;
         delete_node(&app.shared, &mut app.shell.toasts, &key);
         assert_eq!(count(&app), 0);
         assert!(app.shell.toasts.press_action("api_tree_delete"));
@@ -4994,7 +5020,10 @@ mod api_tab_tests {
         app.tab = Tab::Api;
         let ctx = egui::Context::default();
         let texts = draw(&mut app, &ctx);
-        let rows = texts.iter().filter(|(t, _)| t.starts_with("request ")).count();
+        let rows = texts
+            .iter()
+            .filter(|(t, _)| t.starts_with("request "))
+            .count();
         assert!(rows > 0 && rows < 100, "{rows} rows painted");
     }
 

@@ -203,7 +203,11 @@ pub fn set_store_dir(dir: PathBuf) {
 
 /// Where the store puts its files: `WEBPROBE_BODY_DIR`, else the chosen
 /// directory, else the default.
-fn pick_dir(env: Option<PathBuf>, chosen: Option<PathBuf>, default: Option<PathBuf>) -> Option<PathBuf> {
+fn pick_dir(
+    env: Option<PathBuf>,
+    chosen: Option<PathBuf>,
+    default: Option<PathBuf>,
+) -> Option<PathBuf> {
     env.or(chosen).or(default)
 }
 
