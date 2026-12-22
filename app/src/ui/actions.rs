@@ -479,6 +479,11 @@ pub(crate) fn entry_command(app: &mut App, e: &net::HistEntry, cmd: &str, tool: 
             app.sequencer.req_sel = Some(app.sequencer.requests.len() - 1);
             app.tab = Tab::Sequencer;
         }
+        // The request, as Repeater's "Send to Decoder" sends it.
+        "decoder" => {
+            app.decoder.input = util::restore_binary_body(request_for_tools(&e.req_raw).as_bytes());
+            app.tab = Tab::Decoder;
+        }
         "cmp_req" => {
             {
                 let text = request_for_tools(&e.req_raw);
