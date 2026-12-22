@@ -71,7 +71,16 @@ pub struct IdleConns(std::collections::HashMap<IdleKey, Vec<(UpstreamConn, std::
 /// plain). A connection opened directly must not carry a request after an
 /// upstream proxy is configured, nor one made without a client certificate
 /// after a certificate rule is added. The HTTP/2 pool keys the same way.
-pub type IdleKey = (String, u16, String, u64);
+///
+/// The route is the upstream configuration itself, compared field by field
+/// (#1695: it used to be its `Debug` text, formatted for every send). A
+/// direct route is three empty strings, so its key costs no allocation.
+pub type IdleKey = (
+    String,
+    u16,
+    webprobe_upstream::upstream::UpstreamConfig,
+    u64,
+);
 
 impl IdleConns {
     /// Idle connections kept per host; one more is closed instead.
@@ -315,6 +324,114 @@ impl H2Pool {
 mod idle_conns_tests {
     use super::*;
     use std::net::{TcpListener, TcpStream};
+    use webprobe_upstream::upstream::{UpstreamConfig, UpstreamKind};
+
+    /// The direct route, or one through an upstream HTTP proxy.
+    fn route(proxied: bool) -> UpstreamConfig {
+        UpstreamConfig {
+            kind: if proxied {
+                UpstreamKind::Http
+            } else {
+                UpstreamKind::None
+            },
+            host: if proxied { "proxy.example" } else { "" }.into(),
+            ..UpstreamConfig::default()
+        }
+    }
+
+    /// #1695: the pools key on the upstream configuration itself instead of
+    /// its `Debug` text. Two configurations are equal (and hash alike)
+    /// exactly when they format the same, so they share a pool exactly as
+    /// before. Every pair of a set that varies each field is compared,
+    /// including values that only differ in case, in white space or by
+    /// moving text from one field to the next.
+    #[test]
+    fn route_key_equality_is_the_debug_text_equality() {
+        use std::hash::{BuildHasher, RandomState};
+        let texts = [
+            "",
+            "a",
+            "A",
+            "a ",
+            "a\", b\"",
+            "proxy.example",
+            "8080",
+            "\\",
+        ];
+        let mut all = Vec::new();
+        for kind in [UpstreamKind::None, UpstreamKind::Http, UpstreamKind::Socks5] {
+            for host in texts {
+                for port in ["", "8080", "a"] {
+                    for username in ["", "a", "8080"] {
+                        for password in ["", "a", "\", b\""] {
+                            all.push(UpstreamConfig {
+                                kind,
+                                host: host.into(),
+                                port: port.into(),
+                                username: username.into(),
+                                password: password.into(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        let hasher = RandomState::new();
+        let texts: Vec<String> = all.iter().map(|c| format!("{c:?}")).collect();
+        for (i, a) in all.iter().enumerate() {
+            for (j, b) in all.iter().enumerate() {
+                assert_eq!(a == b, texts[i] == texts[j], "{a:?} / {b:?}");
+                if a == b {
+                    assert_eq!(hasher.hash_one(a), hasher.hash_one(b));
+                }
+            }
+        }
+        // Every field takes part: the struct has exactly these five, so a
+        // field added later must be listed here (and is compared by the
+        // derive).
+        let UpstreamConfig {
+            kind: _,
+            host: _,
+            port: _,
+            username: _,
+            password: _,
+        } = route(true);
+    }
+
+    /// #1695 timing, printed and not asserted: building the pool key of
+    /// one send the old way (the configuration's `Debug` text) and the new
+    /// way (a clone). `cargo test -p webprobe-engine --lib
+    /// pool_key_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "timing loop, run by hand"]
+    fn pool_key_timing() {
+        for (label, config) in [("direct", route(false)), ("HTTP proxy", route(true))] {
+            let n = 200_000u32;
+            let mut old = std::time::Duration::MAX;
+            let mut new = std::time::Duration::MAX;
+            for _ in 0..5 {
+                let t = std::time::Instant::now();
+                for _ in 0..n {
+                    let config = std::hint::black_box(&config);
+                    std::hint::black_box((
+                        "shop.example".to_string(),
+                        443u16,
+                        format!("{config:?}"),
+                        0u64,
+                    ));
+                }
+                old = old.min(t.elapsed() / n);
+                let t = std::time::Instant::now();
+                for _ in 0..n {
+                    let config = std::hint::black_box(&config);
+                    let key: IdleKey = ("shop.example".to_string(), 443, config.clone(), 0);
+                    std::hint::black_box(key);
+                }
+                new = new.min(t.elapsed() / n);
+            }
+            println!("pool key, {label}: Debug text {old:?}, configuration clone {new:?} per key");
+        }
+    }
 
     /// Several idle connections per host are kept and handed out newest
     /// first; one the peer closed is skipped; the count per host is capped.
@@ -322,8 +439,8 @@ mod idle_conns_tests {
     fn several_idle_connections_per_host_are_kept_and_stale_ones_skipped() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let key: IdleKey = ("127.0.0.1".to_string(), addr.port(), "direct".into(), 0);
-        let proxied: IdleKey = (key.0.clone(), key.1, "via proxy".into(), 0);
+        let key: IdleKey = ("127.0.0.1".to_string(), addr.port(), route(false), 0);
+        let proxied: IdleKey = (key.0.clone(), key.1, route(true), 0);
         let pair = || {
             let client = TcpStream::connect(addr).unwrap();
             let (server, _) = listener.accept().unwrap();
@@ -380,7 +497,7 @@ mod idle_conns_tests {
             peers.push(server);
             UpstreamConn::Plain(client)
         };
-        let key = |host: &str| -> IdleKey { (host.to_string(), addr.port(), "direct".into(), 0) };
+        let key = |host: &str| -> IdleKey { (host.to_string(), addr.port(), route(false), 0) };
         let mut pool = IdleConns::default();
         pool.put_limited(key("a.example"), connect(), 8);
         pool.put_limited(key("b.example"), connect(), 8);
@@ -413,8 +530,14 @@ mod h2_pool_tests {
     use super::*;
     use std::net::{TcpListener, TcpStream};
 
-    fn key(host: &str) -> (String, u16, String, u64, Option<bool>) {
-        (host.to_string(), 443, "direct".into(), 0, None)
+    fn key(host: &str) -> crate::net::conn_reuse::H2PoolKey {
+        (
+            host.to_string(),
+            443,
+            webprobe_upstream::upstream::UpstreamConfig::default(),
+            0,
+            None,
+        )
     }
 
     fn conn(

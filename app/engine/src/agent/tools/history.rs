@@ -15,17 +15,33 @@ pub const HISTORY_PAGE_ROWS: usize = 50;
 /// 16 KiB).
 pub const EXCHANGE_MESSAGE_BYTES: usize = 16 * 1024;
 
-/// Args: `page` (default 0). Rows newest-first, metadata only: id,
-/// method, host, port, path, status, response length. Out-of-scope rows
-/// the task never sees.
+/// Args: `page` (default 0), `source` (`proxy`, `scanner` or `crawler`;
+/// default every row, #1666). Rows newest-first, metadata only: id,
+/// method, host, port, path, status, response length, and the source of
+/// a row that is not the proxy's. Out-of-scope rows the task never sees.
 pub fn history_list(shared: &Shared, scope: &ScopeRules, args: &serde_json::Value) -> ToolResult {
     let page = args
         .get("page")
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(0) as usize;
+    let source = match args.get("source").and_then(serde_json::Value::as_str) {
+        None => None,
+        Some(name) => match webprobe_support::hist::HistSource::parse(name) {
+            Some(source) => Some(source),
+            None => {
+                return ToolResult {
+                    result: "rejected:bad_args".into(),
+                    context: format!("unknown source {name}: use proxy, scanner or crawler"),
+                    history: vec![],
+                    sends: None,
+                };
+            }
+        },
+    };
     let rows = shared.history.snapshot();
     let mut scoped: Vec<_> = rows
         .iter()
+        .filter(|e| source.is_none_or(|source| source == e.source))
         .filter(|e| {
             scope.has_includes() && scope.in_scope_exchange(e.https, &e.host, e.port, &e.path)
         })
@@ -47,8 +63,14 @@ pub fn history_list(shared: &Shared, scope: &ScopeRules, args: &serde_json::Valu
         // an exchange by id (reviewer + CTO, #1354 r1; the loop also
         // re-redacts every tool context centrally).
         let path = e.path.split('?').next().unwrap_or("");
+        // A proxied row reads as it always did; another tool's says so.
+        let from = if e.source.is_proxy() {
+            String::new()
+        } else {
+            format!(" [{}]", e.source.key())
+        };
         context.push_str(&format!(
-            "#{} {} {}:{}{} -> {} ({} bytes)\n",
+            "#{} {} {}:{}{} -> {} ({} bytes){from}\n",
             e.id, e.method, e.host, e.port, path, e.status, e.resp_len
         ));
     }

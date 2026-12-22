@@ -1,5 +1,6 @@
 //! The Extensions tab: installed extensions, the BApp store, the extension's own UI, custom scan checks and Bambda checks.
 
+use crate::dialog::WindowExt as _;
 use eframe::egui::{self, RichText, Ui};
 
 use crate::App;
@@ -48,11 +49,11 @@ pub fn show_ai_consent(app: &mut App, ctx: &egui::Context) {
         }
     };
     let mut answer = None;
-    egui::Window::new("WebProbe AI")
+    let mut open = true;
+    crate::dialog::window("WebProbe AI")
         .default_pos(theme::window_pos(ctx))
-        .collapsible(false)
         .resizable(false)
-        .show(ctx, |ui| {
+        .show_dialog(ctx, &mut open, |ui| {
             ui.label(format!("The extension \"{ext}\" wants to use WebProbe AI."));
             ui.label("The prompt content it sends goes to the configured AI endpoint.");
             ui.label("Allow it for this session?");
@@ -65,6 +66,10 @@ pub fn show_ai_consent(app: &mut App, ctx: &egui::Context) {
                 }
             });
         });
+    // Escape or the close button: not allowed, the answer that sends nothing.
+    if !open {
+        answer = answer.or(Some(false));
+    }
     if let Some(allow) = answer {
         let q = app.ext.ai_consent.pending.lock().unwrap().pop_front();
         if let Some((_, tx)) = q {
@@ -159,9 +164,9 @@ fn extension_settings(ui: &mut Ui) {
     let jars = s.library_jars().len();
     if !s.java_library_dir.trim().is_empty() {
         ui.label(
-            RichText::new(format!(
+            RichText::new(webprobe_core::util::plurals(format!(
                 "{jars} jar(s) in the folder go on every Java extension's class path."
-            ))
+            )))
             .size(12.0)
             .color(theme::ink_dim()),
         );
@@ -552,6 +557,12 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
             .collect();
         let mut st = app.ext.table.clone();
         let mut rows = rows;
+        // #1703: say why the list is empty.
+        st.empty_message = Some(if search.trim().is_empty() {
+            "No extensions installed. Add one with the Add button.".into()
+        } else {
+            "No extension matches the search.".into()
+        });
         crate::table::sort_rows(&mut rows, &st, |r, col| match col {
             0 => r.1.to_string(),
             1 => r.2.clone(),
@@ -1035,12 +1046,10 @@ fn add_dialog(app: &mut App, ctx: &egui::Context) {
         }
         return;
     }
-    egui::Window::new("Load extension")
+    crate::dialog::window("Load extension")
         .default_pos(crate::theme::window_pos(ctx))
-        .open(&mut open)
-        .collapsible(false)
         .default_width(600.0)
-        .show(ctx, |ui| {
+        .show_dialog(ctx, &mut open, |ui| {
             if let Some(r) = &result {
                 ui.label(
                     RichText::new(if r.loaded {
@@ -1287,16 +1296,16 @@ fn ext_ui_section(
         );
     }
     if u.request_editors + u.response_editors > 0 {
-        also.push(format!(
+        also.push(webprobe_core::util::plurals(format!(
             "{} message editor(s) (Repeater request menu > Extension editors)",
             u.request_editors + u.response_editors
-        ));
+        )));
     }
     if u.active_checks + u.passive_checks > 0 {
-        also.push(format!(
+        also.push(webprobe_core::util::plurals(format!(
             "{} active and {} passive scan check(s) (run in every scan)",
             u.active_checks, u.passive_checks
-        ));
+        )));
     }
     if !u.generators.is_empty() {
         also.push(format!(

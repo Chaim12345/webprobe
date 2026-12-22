@@ -432,6 +432,14 @@ pub fn tls_negotiation(shared: &Shared) -> webprobe_support::tls::TlsNegotiation
         .clone()
 }
 
+/// `host` is on the settings' legacy TLS list (#1709). Read on every new
+/// TLS connection, so it does not copy the settings.
+pub fn legacy_tls_host(shared: &Shared, host: &str) -> bool {
+    let slot = shared.tool_state.get_or_insert::<TlsNegotiationSlot>();
+    let settings = slot.0.0.lock();
+    !settings.0.legacy_tls_hosts.is_empty() && settings.0.legacy_host(host)
+}
+
 /// Put TLS negotiation settings in force for new connections. Settings
 /// this build cannot honour at all (no usable protocol or cipher, or trust
 /// enforced with no roots) are refused and the previous ones stay.

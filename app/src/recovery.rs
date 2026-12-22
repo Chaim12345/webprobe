@@ -20,6 +20,7 @@
 
 pub(crate) use crate::project_io::temporary_project_path;
 
+use crate::dialog::WindowExt as _;
 use eframe::egui;
 
 use std::path::{Path, PathBuf};
@@ -185,17 +186,20 @@ pub fn shutdown(app: &mut crate::App) {
     }
 }
 
-/// The recovery prompt window.
-pub fn prompt_window(app: &mut crate::App, ctx: &egui::Context) {
+/// The recovery prompt window. True when the user chose "Restore the
+/// autosaved project": the caller starts that restore
+/// (`project_start::recovery_prompt`).
+pub fn prompt_window(app: &mut crate::App, ctx: &egui::Context) -> bool {
     let Some(p) = app.eng.recovery.clone() else {
-        return;
+        return false;
     };
     let mut choice = 0;
-    egui::Window::new("Restore project")
-        .collapsible(false)
+    // One of the three answers is needed: there is no close button and
+    // Escape does nothing.
+    crate::dialog::window("Restore project")
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .show(ctx, |ui| {
+        .show_required(ctx, |ui| {
             ui.label(egui::RichText::new("WebProbe did not shut down cleanly last time.").strong());
             ui.add_space(4.0);
             ui.label(format!(
@@ -224,7 +228,7 @@ pub fn prompt_window(app: &mut crate::App, ctx: &egui::Context) {
         1 => {
             app.eng.recovery = None;
             app.eng.suppress_autosave = false;
-            crate::project_io::restore_project(app, false);
+            return true;
         }
         2 => {
             app.eng.recovery = None;
@@ -262,6 +266,7 @@ pub fn prompt_window(app: &mut crate::App, ctx: &egui::Context) {
         }
         _ => {}
     }
+    false
 }
 
 #[cfg(test)]

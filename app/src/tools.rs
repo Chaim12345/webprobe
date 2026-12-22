@@ -2,12 +2,12 @@
 // Comparer, session rules/macros, WebSocket history, cross-tool search,
 // local Collaborator, project persistence, and the extension blocker.
 
+use crate::dialog::WindowExt as _;
 use std::sync::atomic::Ordering;
 
 use eframe::egui::{self, RichText, Ui};
 
 use crate::App;
-use crate::analysis;
 use crate::net;
 use crate::theme;
 use crate::upstream::UpstreamKind;
@@ -77,10 +77,10 @@ fn out_of_scope_handling(app: &mut App, ui: &mut Ui) {
                 + s.custom.advanced_rules().iter().filter(|r| r.include).count();
             let excludes = s.custom.len() + s.custom.advanced_rules().len() - includes;
             ui.label(
-                RichText::new(format!(
+                RichText::new(webprobe_core::util::plurals(format!(
                     "{includes} include and {excludes} exclude rule(s), from a project options file \
                      (connections.out_of_scope_requests). With no include rule, every request is dropped."
-                ))
+                )))
                 .size(12.0)
                 .color(theme::ink_dim()),
             );
@@ -109,7 +109,10 @@ pub(crate) fn import_message(
     use crate::feedback::Level;
     let side = if include { "include" } else { "exclude" };
     let bad = if out.bad > 0 {
-        format!("; {} line(s) were not http:// or https:// URLs", out.bad)
+        webprobe_core::util::plurals(format!(
+            "; {} line(s) skipped (not an http:// or https:// URL)",
+            out.bad
+        ))
     } else {
         String::new()
     };
@@ -122,7 +125,9 @@ pub(crate) fn import_message(
         (0, 0) => (Level::Warn, format!("No URL in the {from}{bad}")),
         (0, n) => (
             Level::Info,
-            format!("All {n} URL(s) in the {from} are already in the table{bad}"),
+            webprobe_core::util::plurals(format!(
+                "All {n} URL(s) in the {from} are already in the table{bad}"
+            )),
         ),
         (n, _) => (
             if out.bad > 0 {
@@ -130,7 +135,9 @@ pub(crate) fn import_message(
             } else {
                 Level::Success
             },
-            format!("Added {n} {side} rule(s) from the {from}{present}{bad}"),
+            webprobe_core::util::plurals(format!(
+                "Added {n} {side} rule(s) from the {from}{present}{bad}"
+            )),
         ),
     }
 }
@@ -451,12 +458,10 @@ fn scope_rule_dialog(ctx: &egui::Context, shared: &net::Shared, st: &mut ScopeTa
     };
     let mut open = true;
     let mut done = None;
-    egui::Window::new("Edit scope rule")
+    crate::dialog::window("Edit scope rule")
         .id(egui::Id::unique("scope_adv_edit"))
-        .collapsible(false)
         .resizable(false)
-        .open(&mut open)
-        .show(ctx, |ui| {
+        .show_dialog(ctx, &mut open, |ui| {
             let rule = &mut edit.draft;
             egui::Grid::new("scope_adv_edit_grid")
                 .num_columns(2)
@@ -519,16 +524,14 @@ fn scope_load_window(ctx: &egui::Context, st: &mut ScopeTablesUi) {
     };
     let mut open = true;
     let mut close = false;
-    egui::Window::new(if include {
+    crate::dialog::window(if include {
         "Load include URLs"
     } else {
         "Load exclude URLs"
     })
     .id(egui::Id::unique("scope_adv_load"))
-    .collapsible(false)
     .resizable(false)
-    .open(&mut open)
-    .show(ctx, |ui| {
+    .show_dialog(ctx, &mut open, |ui| {
         ui.label("A text file with one URL per line; lines starting with # are skipped.");
         ui.add_enabled(
             st.loading.is_none(),
@@ -913,7 +916,9 @@ pub fn tls_negotiation(app: &mut App, ui: &mut Ui) {
     );
     hint(
         ui,
-        "How WebProbe negotiates TLS with destination servers. This build speaks TLS 1.3 and          1.2 with the ciphers listed; older protocols and other ciphers cannot be enabled.          Changes apply to new connections.",
+        "How WebProbe negotiates TLS with destination servers. This build speaks TLS 1.3 and 1.2 \
+         with the ciphers listed. Servers that speak only TLS 1.0 or 1.1, or only old cipher \
+         suites, go on the legacy list below. Changes apply to new connections.",
     );
     let before = webprobe_core::net::tls_negotiation(&app.shared);
     let mut now = before.clone();
@@ -992,6 +997,41 @@ pub fn tls_negotiation(app: &mut App, ui: &mut Ui) {
                 .color(theme::issue_colour("Medium")),
         );
     }
+    // #1709: hosts reached through the legacy connector.
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new("Legacy TLS hosts")
+            .size(12.5)
+            .color(theme::ink_dim()),
+    );
+    hint(
+        ui,
+        if webprobe_core::net::legacy_tls::AVAILABLE {
+            "One host per line (exact, or *.example.com). Requests to these hosts use TLS 1.0 to \
+             1.2 with old cipher suites allowed, over HTTP/1.1, and the server's certificate is \
+             not checked."
+        } else {
+            "This build cannot speak TLS 1.0 or 1.1: it was built without the legacy-tls feature. \
+             Hosts listed here are kept with the project and refused until a build has it."
+        },
+    );
+    let hosts_id = egui::Id::unique("legacy_tls_hosts_text");
+    let listed = now.legacy_tls_hosts.join("\n");
+    // The text as typed is kept while it still means the same list, so a
+    // trailing new line is not eaten while the next host is typed.
+    let mut text: String = ui
+        .data_mut(|d| d.get_temp::<String>(hosts_id))
+        .filter(|t| legacy_host_lines(t) == now.legacy_tls_hosts)
+        .unwrap_or(listed);
+    ui.add(
+        egui::TextEdit::multiline(&mut text)
+            .desired_rows(3)
+            .desired_width(320.0)
+            .hint_text("old-appliance.example\n*.plant.example")
+            .font(egui::TextStyle::Monospace),
+    );
+    now.legacy_tls_hosts = legacy_host_lines(&text);
+    ui.data_mut(|d| d.insert_temp(hosts_id, text));
     if now != before
         && let Err(e) = webprobe_core::net::set_tls_negotiation(&app.shared, now)
     {
@@ -1000,6 +1040,15 @@ pub fn tls_negotiation(app: &mut App, ui: &mut Ui) {
             format!("TLS negotiation not changed: {e}"),
         );
     }
+}
+
+/// The hosts in the legacy TLS box: one per line, blanks dropped.
+pub fn legacy_host_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// Settings > Network > Connections > Platform authentication: the
@@ -1387,106 +1436,6 @@ pub fn upstream_options(app: &mut App, ui: &mut Ui) {
 
 // ================= WebSocket history =================
 
-// ================= Cross-tool search =================
-
-pub fn search(app: &mut App, ui: &mut Ui) {
-    ui.heading(RichText::new("Search").color(theme::ink()).size(15.0));
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.add(
-            egui::TextEdit::singleline(&mut app.search.query)
-                .desired_width(360.0)
-                .font(egui::TextStyle::Monospace),
-        );
-        ui.checkbox(&mut app.search.case, "case sensitive");
-        if ui.button("Search all tools").clicked() && !app.search.query.trim().is_empty() {
-            let mut records = Vec::new();
-            for e in app.shared.history.snapshot().iter() {
-                records.push(analysis::SearchRecord {
-                    id: e.id.to_string(),
-                    tool: "Proxy".into(),
-                    title: format!("{} {}:{}{}", e.method, e.host, e.port, e.path),
-                    body: format!(
-                        "{}\n{}",
-                        String::from_utf8_lossy(&e.req_raw),
-                        e.resp_raw
-                            .as_deref()
-                            .map(|r| String::from_utf8_lossy(r).into_owned())
-                            .unwrap_or_default()
-                    ),
-                });
-            }
-            for r in app.shared.repeaters.lock().iter() {
-                records.push(analysis::SearchRecord {
-                    id: format!("repeater-{}", r.name),
-                    tool: "Repeater".into(),
-                    title: r.name.clone(),
-                    body: format!(
-                        "{}\n{}",
-                        r.request,
-                        r.response
-                            .as_deref()
-                            .map(|x| String::from_utf8_lossy(x).into_owned())
-                            .unwrap_or_default()
-                    ),
-                });
-            }
-            for i in app.shared.issues.lock().iter() {
-                records.push(analysis::SearchRecord {
-                    id: i.id.to_string(),
-                    tool: "Scanner".into(),
-                    title: format!("{} {}", i.name, i.host),
-                    body: format!("{} {}\n{}", i.host, i.path, i.detail),
-                });
-            }
-            app.shared.ws.history.with_rows(|rows| {
-                for w in rows {
-                    records.push(analysis::SearchRecord {
-                        id: w.id.to_string(),
-                        tool: "WebSocket".into(),
-                        title: format!("{} {}", w.direction, w.opcode),
-                        body: w.text().into_owned(),
-                    });
-                }
-            });
-            app.search.results =
-                analysis::search_records(app.search.case, &app.search.query, &records);
-        }
-    });
-    ui.add_space(6.0);
-    egui::ScrollArea::vertical()
-        .id_salt("search_results_scroll")
-        .show(ui, |ui| {
-            for hit in &app.search.results {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(hit.tool.clone())
-                            .size(12.0)
-                            .color(theme::accent()),
-                    );
-                    ui.label(
-                        RichText::new(hit.title.clone())
-                            .size(12.5)
-                            .color(theme::ink_dim()),
-                    );
-                });
-                ui.monospace(
-                    RichText::new(hit.excerpt.clone())
-                        .size(12.0)
-                        .color(theme::ink_faint()),
-                );
-                ui.add_space(4.0);
-            }
-            if app.search.results.is_empty() {
-                ui.label(
-                    RichText::new("no results yet")
-                        .size(12.0)
-                        .color(theme::ink_faint()),
-                );
-            }
-        });
-}
-
 // ================= Appearance (M-05) =================
 
 /// Appearance editor: palette, density and font scale. Changes apply live and
@@ -1535,6 +1484,11 @@ pub fn appearance_options(ui: &mut Ui) {
                     .speed(0.05)
                     .range(0.85..=1.4)
                     .suffix("×"),
+            )
+            .on_hover_text(
+                "Scales the whole interface: all text, icons, rows and spacing. \
+                 It multiplies your own zoom (Ctrl+Plus, Ctrl+Minus); Ctrl+0 \
+                 returns to this size. Applied when you release the mouse.",
             )
             .changed()
         {
@@ -3889,6 +3843,8 @@ mod save_restore_tests {
         f.hide_without_response = true;
         f.only_parameterized = true;
         f.show_status = [false, true, false, true];
+        // #1666: the source boxes (Proxy, Scanner, Crawler).
+        f.show_sources = [true, false, true];
         f.open = true;
         app.log.filter.text = "api".into();
         app.log.filter.tool = Some("Repeater".into());
@@ -3935,6 +3891,7 @@ mod save_restore_tests {
         assert_eq!(g.hide_items, "php");
         assert!(g.hide_without_response && g.only_parameterized);
         assert_eq!(g.show_status, [false, true, false, true]);
+        assert_eq!(g.show_sources, [true, false, true]);
         assert!(!g.open, "the settings popup is not a saved view");
         assert_eq!(fresh.log.filter.text, "api");
         assert_eq!(fresh.log.filter.tool.as_deref(), Some("Repeater"));
@@ -4164,6 +4121,32 @@ mod save_restore_tests {
 mod scope_table_tests {
     use crate::net;
 
+    /// #1698: Escape closes "Edit scope rule" and the Load window.
+    #[test]
+    fn escape_closes_the_scope_dialogs() {
+        let shared = net::Shared::in_memory();
+        let ctx = eframe::egui::Context::default();
+        let mut st = super::ScopeTablesUi {
+            editing: Some(super::ScopeEdit {
+                index: 0,
+                original: Default::default(),
+                draft: Default::default(),
+            }),
+            ..Default::default()
+        };
+        crate::dialog::testing::frames_then_escape(&ctx, |ui| {
+            super::scope_rule_dialog(ui.ctx(), &shared, &mut st)
+        });
+        assert!(st.editing.is_none());
+
+        let ctx = eframe::egui::Context::default();
+        st.load_into = Some(true);
+        crate::dialog::testing::frames_then_escape(&ctx, |ui| {
+            super::scope_load_window(ui.ctx(), &mut st)
+        });
+        assert!(st.load_into.is_none());
+    }
+
     fn fresh_file(name: &str, body: &[u8]) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("wp-scope-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -4351,4 +4334,16 @@ pub(crate) fn move_rule_key_to_key_store(
     rule.key_keychain = reference;
     rule.key_path.clear();
     Ok(())
+}
+
+#[cfg(test)]
+mod legacy_tls_host_tests {
+    #[test]
+    fn the_box_is_one_host_per_line_without_blanks() {
+        assert_eq!(
+            super::legacy_host_lines(" old.test \n\n*.plant.example\n"),
+            ["old.test", "*.plant.example"]
+        );
+        assert!(super::legacy_host_lines("\n  \n").is_empty());
+    }
 }

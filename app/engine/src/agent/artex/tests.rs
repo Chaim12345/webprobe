@@ -316,6 +316,94 @@ fn catalog_lists_and_dispatches_tools() {
     );
 }
 
+/// #1706: `history_search` runs the Search engine. The old arguments keep
+/// their meaning, the new ones reach the engine, and the task scope stays a
+/// boundary.
+#[test]
+fn history_search_keeps_its_old_arguments_and_takes_the_search_options() {
+    let shared = Shared::in_memory();
+    for (id, host, body) in [
+        (1u64, "a.example", "Token=abc123"),
+        (2, "b.example", "plain"),
+    ] {
+        shared.history.push(crate::net::HistEntry {
+            id,
+            method: "GET".into(),
+            host: host.into(),
+            port: 443,
+            https: true,
+            path: format!("/p{id}"),
+            status: "200".into(),
+            req_raw: format!("GET /p{id} HTTP/1.1\r\nHost: {host}\r\n\r\n")
+                .into_bytes()
+                .into(),
+            resp_raw: Some(format!("HTTP/1.1 200 OK\r\n\r\n{body}").into_bytes().into()),
+            ..Default::default()
+        });
+    }
+    let call = |origins: &[String], args: serde_json::Value| {
+        let result =
+            super::catalog::call(&shared, 1, "test", "goal", origins, "history_search", args);
+        let content: serde_json::Value =
+            serde_json::from_str(result["content"].as_str().unwrap_or("null")).unwrap_or_default();
+        (result["ok"] == true, content)
+    };
+    let ids = |content: &serde_json::Value| -> Vec<u64> {
+        content["hits"]
+            .as_array()
+            .expect("hits")
+            .iter()
+            .map(|h| h["id"].as_u64().unwrap())
+            .collect()
+    };
+    // The old call: a case-insensitive substring, the old row fields.
+    let (ok, content) = call(&[], json!({ "q": "TOKEN=" }));
+    assert!(ok, "{content}");
+    assert_eq!(ids(&content), [1]);
+    let hit = &content["hits"][0];
+    assert_eq!(
+        (
+            &hit["method"],
+            &hit["host"],
+            &hit["port"],
+            &hit["path"],
+            &hit["status"]
+        ),
+        (
+            &json!("GET"),
+            &json!("a.example"),
+            &json!(443),
+            &json!("/p1"),
+            &json!("200")
+        )
+    );
+    assert_eq!(hit["location"], "Response body");
+    let (_, content) = call(&[], json!({ "q": "HTTP/1.1", "limit": 1 }));
+    assert_eq!(ids(&content), [1]);
+    assert_eq!(content["truncated"], true);
+    // The new options.
+    let (_, content) = call(&[], json!({ "q": "token=", "case_sensitive": true }));
+    assert!(ids(&content).is_empty());
+    let (_, content) = call(&[], json!({ "q": r"token=[a-c]+\d+", "regex": true }));
+    assert_eq!(ids(&content), [1]);
+    let (_, content) = call(&[], json!({ "q": "token=", "negative_match": true }));
+    assert_eq!(ids(&content), [2]);
+    let (_, content) = call(&[], json!({ "q": "token=", "in_response_body": false }));
+    assert!(ids(&content).is_empty());
+    let (_, content) = call(&[], json!({ "q": "token=", "tools": ["repeater"] }));
+    assert!(ids(&content).is_empty());
+    let (ok, _) = call(&[], json!({ "q": "(", "regex": true }));
+    assert!(!ok, "a bad pattern is an error");
+    let (ok, _) = call(&[], json!({ "q": "x", "tools": ["nope"] }));
+    assert!(!ok, "an unknown tool is an error");
+    // Task scope.
+    let (_, content) = call(
+        &["https://b.example".to_string()],
+        json!({ "q": "HTTP/1.1" }),
+    );
+    assert_eq!(ids(&content), [2]);
+}
+
 /// Run the native loop with a real OpenAI-compatible model. Ignored by
 /// default: set `WEBPROBE_AGENT_AI_ENDPOINT`, `WEBPROBE_AGENT_AI_MODEL` and
 /// `WEBPROBE_AGENT_AI_KEY`, then run
@@ -1610,4 +1698,129 @@ fn recon_reads_a_live_site_and_respects_scope() {
         json!({"target": "elsewhere.example.test"}),
     );
     assert_eq!(out["ok"], false, "{out}");
+}
+
+/// #1666: `history_list`, `history_search` and `history_rows` take an
+/// optional `source`, and say each row's source. Without it every row is
+/// listed, whatever sent it.
+#[test]
+fn history_tools_take_a_source_and_report_it() {
+    use webprobe_support::hist::HistSource;
+    let shared = Shared::in_memory();
+    for (id, source) in [
+        (1u64, HistSource::Proxy),
+        (2, HistSource::Scanner),
+        (3, HistSource::Crawler),
+    ] {
+        shared.history.push(crate::net::HistEntry {
+            id,
+            method: "GET".into(),
+            host: "a.example".into(),
+            port: 443,
+            https: true,
+            path: format!("/p{id}"),
+            status: "200".into(),
+            req_raw: format!("GET /p{id} HTTP/1.1\r\nHost: a.example\r\n\r\n")
+                .into_bytes()
+                .into(),
+            resp_raw: Some(b"HTTP/1.1 200 OK\r\n\r\nmarker".to_vec().into()),
+            source,
+            ..Default::default()
+        });
+    }
+    let origins = ["https://a.example".to_string()];
+    let call = |tool: &str, args: serde_json::Value| {
+        let result = super::catalog::call(&shared, 1, "test", "goal", &origins, tool, args);
+        (
+            result["ok"] == true,
+            result["content"].as_str().unwrap_or_default().to_string(),
+        )
+    };
+    let parsed = |text: &str| -> serde_json::Value { serde_json::from_str(text).unwrap() };
+
+    // history_search: every source by default, each hit says its own.
+    let (ok, text) = call("history_search", json!({ "q": "marker" }));
+    assert!(ok, "{text}");
+    let hits = parsed(&text)["hits"].clone();
+    let listed: Vec<(u64, String)> = hits
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| {
+            (
+                h["id"].as_u64().unwrap(),
+                h["source"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (1, "proxy".to_string()),
+            (2, "scanner".to_string()),
+            (3, "crawler".to_string())
+        ]
+    );
+    for (source, id) in [("proxy", 1u64), ("scanner", 2), ("Crawler", 3)] {
+        let (_, text) = call("history_search", json!({ "q": "marker", "source": source }));
+        let hits = parsed(&text)["hits"].clone();
+        let ids: Vec<u64> = hits
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| h["id"].as_u64().unwrap())
+            .collect();
+        assert_eq!(ids, [id], "{source}");
+    }
+    let (ok, text) = call("history_search", json!({ "q": "marker", "source": "nope" }));
+    assert!(!ok && text.contains("unknown source"), "{text}");
+
+    // history_rows: the source field and the filter.
+    let (ok, text) = call("history_rows", json!({}));
+    assert!(ok, "{text}");
+    let rows = parsed(&text)["rows"].clone();
+    let sources: Vec<&str> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["source"].as_str().unwrap())
+        .collect();
+    assert_eq!(sources, ["crawler", "scanner", "proxy"], "newest first");
+    let (_, text) = call("history_rows", json!({ "source": "scanner" }));
+    let rows = parsed(&text)["rows"].clone();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(
+        (&rows[0]["id"], &rows[0]["source"]),
+        (&json!(2), &json!("scanner"))
+    );
+    let (ok, text) = call("history_rows", json!({ "source": "nope" }));
+    assert!(!ok && text.contains("unknown source"), "{text}");
+
+    // history_list: text rows, a tool's row ends with its source.
+    let (ok, text) = call("history_list", json!({}));
+    assert!(ok, "{text}");
+    assert!(text.starts_with("3 exchanges in scope"), "{text}");
+    let line = |id: u64| {
+        text.lines()
+            .find(|l| l.starts_with(&format!("#{id} ")))
+            .unwrap_or_default()
+            .to_string()
+    };
+    assert!(line(1).ends_with("bytes)"), "{}", line(1));
+    assert!(line(2).ends_with("[scanner]"), "{}", line(2));
+    assert!(line(3).ends_with("[crawler]"), "{}", line(3));
+    let (_, text) = call("history_list", json!({ "source": "crawler" }));
+    assert!(text.starts_with("1 exchanges in scope"), "{text}");
+    assert!(text.contains("#3 ") && !text.contains("#2 "), "{text}");
+    let (ok, text) = call("history_list", json!({ "source": "nope" }));
+    assert!(!ok && text.contains("unknown source"), "{text}");
+
+    // The setting is readable and settable through the settings tools.
+    let (_, text) = call("settings_get", json!({}));
+    assert_eq!(parsed(&text)["scanner_history"], true);
+    let (ok, _) = call("settings_set", json!({ "scanner_history": false }));
+    assert!(ok);
+    assert!(!crate::net::incoming_request_edits(&shared).tool_requests_in_history);
+    let (_, text) = call("settings_get", json!({}));
+    assert_eq!(parsed(&text)["scanner_history"], false);
 }

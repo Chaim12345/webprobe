@@ -30,6 +30,9 @@ pub struct ApiRequest {
     /// A Postman request's own auth (or its nearest folder's), as Postman
     /// writes it; `noauth` and `inherit` are left out.
     pub auth: Option<Value>,
+    /// What the import left out of the request and why (a curl command's
+    /// `@file` body, which is not read): for the user to see.
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -816,9 +819,335 @@ fn shell_commands(text: &str) -> Result<Vec<Vec<String>>, ApiDefError> {
     Ok(cmds)
 }
 
+/// curl's long options that take a value (curl 8.x `curl --help all`),
+/// without the leading `--`. Every other long option is a switch.
+const CURL_VALUE_OPTIONS: &[&str] = &[
+    "abstract-unix-socket",
+    "alt-svc",
+    "aws-sigv4",
+    "cacert",
+    "capath",
+    "cert",
+    "cert-type",
+    "ciphers",
+    "config",
+    "connect-timeout",
+    "connect-to",
+    "continue-at",
+    "cookie",
+    "cookie-jar",
+    "create-file-mode",
+    "crlfile",
+    "curves",
+    "data",
+    "data-ascii",
+    "data-binary",
+    "data-raw",
+    "data-urlencode",
+    "delegation",
+    "dns-interface",
+    "dns-ipv4-addr",
+    "dns-ipv6-addr",
+    "dns-servers",
+    "doh-url",
+    "dump-header",
+    "ech",
+    "egd-file",
+    "engine",
+    "etag-compare",
+    "etag-save",
+    "expect100-timeout",
+    "form",
+    "form-string",
+    "ftp-account",
+    "ftp-alternative-to-user",
+    "ftp-method",
+    "ftp-port",
+    "ftp-ssl-ccc-mode",
+    "happy-eyeballs-timeout-ms",
+    "haproxy-clientip",
+    "header",
+    "hostpubmd5",
+    "hostpubsha256",
+    "hsts",
+    "interface",
+    "ip-tos",
+    "ipfs-gateway",
+    "json",
+    "keepalive-cnt",
+    "keepalive-time",
+    "key",
+    "key-type",
+    "knownhosts",
+    "krb",
+    "libcurl",
+    "limit-rate",
+    "local-port",
+    "login-options",
+    "mail-auth",
+    "mail-from",
+    "mail-rcpt",
+    "max-filesize",
+    "max-redirs",
+    "max-time",
+    "netrc-file",
+    "noproxy",
+    "oauth2-bearer",
+    "output",
+    "output-dir",
+    "parallel-max",
+    "parallel-max-host",
+    "pass",
+    "pinnedpubkey",
+    "preproxy",
+    "proto",
+    "proto-default",
+    "proto-redir",
+    "proxy",
+    "proxy-cacert",
+    "proxy-capath",
+    "proxy-cert",
+    "proxy-cert-type",
+    "proxy-ciphers",
+    "proxy-crlfile",
+    "proxy-header",
+    "proxy-key",
+    "proxy-key-type",
+    "proxy-pass",
+    "proxy-pinnedpubkey",
+    "proxy-service-name",
+    "proxy-tls13-ciphers",
+    "proxy-tlsauthtype",
+    "proxy-tlspassword",
+    "proxy-tlsuser",
+    "proxy-user",
+    "proxy1.0",
+    "pubkey",
+    "quote",
+    "random-file",
+    "range",
+    "rate",
+    "referer",
+    "request",
+    "request-target",
+    "resolve",
+    "retry",
+    "retry-delay",
+    "retry-max-time",
+    "sasl-authzid",
+    "service-name",
+    "sigalgs",
+    "socks4",
+    "socks4a",
+    "socks5",
+    "socks5-gssapi-service",
+    "socks5-hostname",
+    "speed-limit",
+    "speed-time",
+    "ssl-sessions",
+    "stderr",
+    "telnet-option",
+    "tftp-blksize",
+    "time-cond",
+    "tls-max",
+    "tls13-ciphers",
+    "tlsauthtype",
+    "tlspassword",
+    "tlsuser",
+    "trace",
+    "trace-ascii",
+    "trace-config",
+    "unix-socket",
+    "upload-file",
+    "upload-flags",
+    "url",
+    "url-query",
+    "user",
+    "user-agent",
+    "variable",
+    "vlan-priority",
+    "write-out",
+];
+
+/// The long name of a short option that takes a value.
+fn curl_short_value(c: char) -> Option<&'static str> {
+    Some(match c {
+        'A' => "user-agent",
+        'b' => "cookie",
+        'c' => "cookie-jar",
+        'C' => "continue-at",
+        'd' => "data",
+        'D' => "dump-header",
+        'e' => "referer",
+        'E' => "cert",
+        'F' => "form",
+        'H' => "header",
+        'K' => "config",
+        'm' => "max-time",
+        'o' => "output",
+        'P' => "ftp-port",
+        'Q' => "quote",
+        'r' => "range",
+        't' => "telnet-option",
+        'T' => "upload-file",
+        'u' => "user",
+        'U' => "proxy-user",
+        'w' => "write-out",
+        'x' => "proxy",
+        'X' => "request",
+        'y' => "speed-time",
+        'Y' => "speed-limit",
+        'z' => "time-cond",
+        _ => return None,
+    })
+}
+
+/// One argument of a curl command: an option under its long name (a URL
+/// word is `url`), as it was written, and its value (empty for a switch).
+struct CurlArg {
+    name: String,
+    shown: String,
+    value: String,
+}
+
+/// The arguments of one curl command (`words[0]` is `curl`). A value-taking
+/// option consumes its value, whether it is the next word, follows `=`
+/// (`--request=PUT`) or follows a short option directly (`-XPUT`); short
+/// switches may be combined (`-sSL`, `-sXPUT`).
+fn curl_args(words: Vec<String>) -> Result<Vec<CurlArg>, ApiDefError> {
+    let mut out = Vec::new();
+    let mut it = words.into_iter().skip(1);
+    let mut only_urls = false;
+    let needs = |shown: &str| ApiDefError::Curl(format!("{shown} needs a value"));
+    while let Some(w) = it.next() {
+        if w == "-" {
+            continue;
+        }
+        if only_urls || !w.starts_with('-') {
+            out.push(CurlArg {
+                name: "url".into(),
+                shown: String::new(),
+                value: w,
+            });
+            continue;
+        }
+        if w == "--" {
+            only_urls = true;
+            continue;
+        }
+        if let Some(long) = w.strip_prefix("--") {
+            let (name, inline) = match long.split_once('=') {
+                Some((n, v)) => (n, Some(v.to_string())),
+                None => (long, None),
+            };
+            let shown = format!("--{name}");
+            let value = if CURL_VALUE_OPTIONS.contains(&name) {
+                match inline.or_else(|| it.next()) {
+                    Some(v) => v,
+                    None => return Err(needs(&shown)),
+                }
+            } else {
+                String::new()
+            };
+            out.push(CurlArg {
+                name: name.to_string(),
+                shown,
+                value,
+            });
+            continue;
+        }
+        let chars: Vec<char> = w.chars().skip(1).collect();
+        for (i, &ch) in chars.iter().enumerate() {
+            let shown = format!("-{ch}");
+            let Some(name) = curl_short_value(ch) else {
+                let name = match ch {
+                    'G' => "get".to_string(),
+                    'I' => "head".to_string(),
+                    other => other.to_string(),
+                };
+                out.push(CurlArg {
+                    name,
+                    shown,
+                    value: String::new(),
+                });
+                continue;
+            };
+            let rest: String = chars[i + 1..].iter().collect();
+            let value = if rest.is_empty() {
+                match it.next() {
+                    Some(v) => v,
+                    None => return Err(needs(&shown)),
+                }
+            } else {
+                rest
+            };
+            out.push(CurlArg {
+                name: name.to_string(),
+                shown,
+                value,
+            });
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// Whether a URL's authority names a host: a host name, an IPv4 address or
+/// a bracketed IPv6 address, with an optional port. A bare number (the
+/// value of an option, taken for a URL) does not.
+fn plausible_authority(authority: &str) -> bool {
+    let hostport = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    if hostport.contains("{{") {
+        return true;
+    }
+    let port_ok = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    if let Some(r) = hostport.strip_prefix('[') {
+        let Some((h, after)) = r.split_once(']') else {
+            return false;
+        };
+        return h.contains(':')
+            && h.chars()
+                .all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.' | '%'))
+            && (after.is_empty() || after.strip_prefix(':').is_some_and(port_ok));
+    }
+    let host = match hostport.rsplit_once(':') {
+        Some((h, p)) if port_ok(p) => h,
+        Some(_) => return false,
+        None => hostport,
+    };
+    let labels: Vec<&str> = host.split('.').collect();
+    let label_ok = |l: &&str| {
+        !l.is_empty()
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.chars()
+                .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
+    };
+    let numeric = labels.iter().all(|l| l.bytes().all(|b| b.is_ascii_digit()));
+    labels.iter().all(label_ok) && (!numeric || labels.len() == 4)
+}
+
+/// One `--data-urlencode` / `--url-query` value, encoded as curl does:
+/// `content`, `=content`, `name=content`, and `@file` / `name@file`, whose
+/// file is not read (`Err` holds the name part, if any).
+fn curl_urlencode(v: &str) -> Result<String, Option<String>> {
+    match v.find(['=', '@']) {
+        Some(i) if v[i..].starts_with('@') => Err((i > 0).then(|| v[..i].to_string())),
+        Some(0) => Ok(enc(&v[1..])),
+        Some(i) => Ok(format!("{}={}", &v[..i], enc(&v[i + 1..]))),
+        None => Ok(enc(v)),
+    }
+}
+
 /// One request per `curl` command: `-X`, `-H`, `-d` and its `--data-*`
-/// forms (joined with `&`), `--json`, `-F` (sent url-encoded), `-u`, `-b`,
-/// `-A`, `-e`, `-G`, `-I`, `--url`; other options are ignored.
+/// forms (joined with `&`), `--json`, `-F` (sent url-encoded), `-u`,
+/// `--oauth2-bearer`, `-b`, `-A`, `-e`, `-r`, `-G`, `-I`, `-T`, `--url` and
+/// `--url-query`; other options are skipped, with their values.
+///
+/// Local files are never read: where curl would read one (`-d @file`,
+/// `--json @file`, `--data-urlencode name@file`, `-F name=@file`,
+/// `-b file`, `-T file`, `-H @file`, `-K file`) that part is left out and
+/// the request's `notes` say so.
 fn curl_commands(text: &str, base: Option<&str>) -> Result<Vec<ApiRequest>, ApiDefError> {
     let mut out = Vec::new();
     for words in shell_commands(text)? {
@@ -828,119 +1157,181 @@ fn curl_commands(text: &str, base: Option<&str>) -> Result<Vec<ApiRequest>, ApiD
         let (mut method, mut url) = (None::<String>, None::<String>);
         let mut headers: Vec<(String, String)> = Vec::new();
         let mut data: Vec<String> = Vec::new();
-        let (mut json, mut form, mut get, mut head) = (false, false, false, false);
-        let mut it = words.into_iter().skip(1);
-        while let Some(w) = it.next() {
-            let (flag, inline) = match w.split_once('=') {
-                Some((f, v)) if w.starts_with("--") => (f.to_string(), Some(v.to_string())),
-                _ => (w.clone(), None),
-            };
-            // A short option's value may follow it directly (-XPOST).
-            let (flag, inline) = if inline.is_none()
-                && flag.len() > 2
-                && flag.starts_with('-')
-                && !flag.starts_with("--")
-                && matches!(&flag[1..2], "X" | "H" | "d" | "u" | "b" | "A" | "e" | "F")
-            {
-                (flag[..2].to_string(), Some(flag[2..].to_string()))
-            } else {
-                (flag, inline)
-            };
-            let mut value = || {
-                inline
-                    .clone()
-                    .or_else(|| it.next())
-                    .ok_or_else(|| ApiDefError::Curl(format!("{flag} needs a value")))
-            };
-            match flag.as_str() {
-                "-X" | "--request" => method = Some(value()?.to_ascii_uppercase()),
-                "-H" | "--header" => {
-                    let h = value()?;
-                    if let Some((k, v)) = h.split_once(':') {
-                        headers.push((k.trim().to_string(), v.trim().to_string()));
+        let mut query: Vec<String> = Vec::new();
+        let mut notes: Vec<String> = Vec::new();
+        // `has_data`: a body option was given, even if its file was not read.
+        let (mut json, mut has_data, mut get, mut head, mut upload) =
+            (false, false, false, false, false);
+        let not_read = |shown: &str, value: &str, what: &str| {
+            format!(
+                "{shown} {value}: curl reads a local file here; the import does not read local files, so {what}"
+            )
+        };
+        for CurlArg { name, shown, value } in curl_args(words)? {
+            match name.as_str() {
+                "url" => {
+                    if url.is_some() {
+                        notes.push(format!(
+                            "{value}: only the first URL of a command is imported"
+                        ));
+                    } else {
+                        url = Some(value);
                     }
                 }
-                "-d" | "--data" | "--data-raw" | "--data-binary" | "--data-ascii" => {
-                    data.push(value()?);
+                "request" => method = Some(value.to_ascii_uppercase()),
+                "header" => {
+                    if value.starts_with('@') {
+                        notes.push(not_read(&shown, &value, "its headers are left out"));
+                    } else if let Some((k, v)) = value.split_once(':') {
+                        headers.push((k.trim().to_string(), v.trim().to_string()));
+                    } else if let Some(k) = value.strip_suffix(';') {
+                        // curl's form for a header with an empty value.
+                        headers.push((k.trim().to_string(), String::new()));
+                    }
                 }
-                "--data-urlencode" => {
-                    let v = value()?;
-                    data.push(match v.split_once('=') {
-                        Some((k, val)) => format!("{k}={}", enc(val)),
-                        None => enc(&v),
-                    });
+                "data" | "data-binary" | "data-ascii" | "json" => {
+                    has_data = true;
+                    json |= name == "json";
+                    if value.starts_with('@') {
+                        notes.push(not_read(&shown, &value, "that part of the body is empty"));
+                    } else {
+                        data.push(value);
+                    }
                 }
-                "--json" => {
-                    data.push(value()?);
-                    json = true;
+                "data-raw" => {
+                    has_data = true;
+                    data.push(value);
                 }
-                "-F" | "--form" | "--form-string" => {
-                    let v = value()?;
-                    let (k, val) = v.split_once('=').unwrap_or((v.as_str(), ""));
+                "data-urlencode" => {
+                    has_data = true;
+                    match curl_urlencode(&value) {
+                        Ok(part) => data.push(part),
+                        Err(field) => {
+                            notes.push(not_read(&shown, &value, "that value is empty"));
+                            data.extend(field.map(|f| format!("{f}=")));
+                        }
+                    }
+                }
+                "url-query" => match value.strip_prefix('+') {
+                    Some(raw) => query.push(raw.to_string()),
+                    None => match curl_urlencode(&value) {
+                        Ok(part) => query.push(part),
+                        Err(field) => {
+                            notes.push(not_read(&shown, &value, "that value is empty"));
+                            query.extend(field.map(|f| format!("{f}=")));
+                        }
+                    },
+                },
+                "form" | "form-string" => {
+                    has_data = true;
+                    let (k, val) = value.split_once('=').unwrap_or((value.as_str(), ""));
+                    let val = if name == "form" && val.starts_with(['@', '<']) {
+                        notes.push(not_read(&shown, &value, "that field is empty"));
+                        ""
+                    } else {
+                        val
+                    };
                     data.push(format!("{}={}", enc(k), enc(val)));
-                    form = true;
                 }
-                "-u" | "--user" => {
-                    let v = value()?;
-                    headers.push((
-                        "Authorization".into(),
-                        format!("Basic {}", webprobe_support::util::b64_encode(v.as_bytes())),
-                    ));
+                "user" => headers.push((
+                    "Authorization".into(),
+                    format!(
+                        "Basic {}",
+                        webprobe_support::util::b64_encode(value.as_bytes())
+                    ),
+                )),
+                "oauth2-bearer" => {
+                    headers.push(("Authorization".into(), format!("Bearer {value}")));
                 }
-                "-b" | "--cookie" => headers.push(("Cookie".into(), value()?)),
-                "-A" | "--user-agent" => headers.push(("User-Agent".into(), value()?)),
-                "-e" | "--referer" => headers.push(("Referer".into(), value()?)),
-                "--url" => url = Some(value()?),
-                "-G" | "--get" => get = true,
-                "-I" | "--head" => head = true,
-                // Options that take a value but do not change the request.
-                "-o" | "--output" | "-m" | "--max-time" | "--connect-timeout" | "-x"
-                | "--proxy" | "--cacert" | "--cert" | "--key" | "-w" | "--write-out"
-                | "--retry" | "-c" | "--cookie-jar" | "--resolve" => {
-                    value()?;
+                // curl sends a value with `=` as cookies and reads any
+                // other as a cookie file.
+                "cookie" => {
+                    if value.contains('=') {
+                        headers.push(("Cookie".into(), value));
+                    } else {
+                        notes.push(not_read(&shown, &value, "no Cookie header is sent"));
+                    }
                 }
-                f if f.starts_with('-') => {}
-                _ => url = url.or(Some(w)),
+                "user-agent" => headers.push(("User-Agent".into(), value)),
+                "referer" => headers.push(("Referer".into(), value)),
+                "range" => headers.push(("Range".into(), format!("bytes={value}"))),
+                "upload-file" => {
+                    upload = true;
+                    notes.push(not_read(&shown, &value, "the body is empty"));
+                }
+                "config" => {
+                    notes.push(not_read(&shown, &value, "its options are not applied"));
+                }
+                "get" => get = true,
+                "head" => head = true,
+                // Every other option: its value, if it takes one, was
+                // consumed with it.
+                _ => {}
             }
         }
         let Some(url) = url else {
             return Err(ApiDefError::Curl("a curl command has no URL".into()));
         };
-        let url = if url.contains("://") {
-            url
-        } else {
-            format!("http://{url}")
-        };
-        let url = match base {
-            Some(b) => {
-                let rest = &url[url.find("://").map_or(0, |i| i + 3)..];
-                format!(
-                    "{}{}",
-                    b.trim_end_matches('/'),
-                    rest.find('/').map_or("", |i| &rest[i..])
-                )
+        let named = url.clone();
+        let mut url = match url.split_once("://") {
+            Some((scheme, _))
+                if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") =>
+            {
+                format!("{}{}", scheme.to_ascii_lowercase(), &url[scheme.len()..])
             }
+            Some(_) => {
+                return Err(ApiDefError::Curl(format!(
+                    "{named:?} is not an http:// or https:// URL"
+                )));
+            }
+            None => format!("http://{url}"),
+        };
+        // The authority ends at the path, the query or the fragment.
+        let start = url.find("://").map_or(0, |i| i + 3);
+        let end = url[start..]
+            .find(['/', '?', '#'])
+            .map_or(url.len(), |i| start + i);
+        // With a base URL a command may name only a path (`curl /v1/x`).
+        let path_only = base.is_some() && start == end && url[end..].starts_with('/');
+        if !path_only && !plausible_authority(&url[start..end]) {
+            return Err(ApiDefError::Curl(format!(
+                "{named:?} is not a URL or a host name, so the command is not imported"
+            )));
+        }
+        if !url[end..].starts_with('/') {
+            url.insert(end, '/');
+        }
+        if let Some(i) = url.find('#') {
+            url.truncate(i);
+        }
+        let url = match base {
+            Some(b) => format!("{}{}", b.trim_end_matches('/'), &url[end..]),
             None => url,
         };
         let (https, authority, mut path) = split_url(&url)?;
         if path.is_empty() {
             path = "/".into();
         }
+        if get {
+            query.append(&mut data);
+        }
+        if !query.is_empty() {
+            path.push(if path.contains('?') { '&' } else { '?' });
+            path.push_str(&query.join("&"));
+        }
         let body_text = data.join("&");
         let method = method.unwrap_or_else(|| {
             if head {
                 "HEAD".into()
-            } else if !data.is_empty() && !get {
+            } else if upload {
+                "PUT".into()
+            } else if has_data && !get {
                 "POST".into()
             } else {
                 "GET".into()
             }
         });
-        let body = if get && !data.is_empty() {
-            path.push(if path.contains('?') { '&' } else { '?' });
-            path.push_str(&body_text);
-            None
-        } else if data.is_empty() {
+        let body = if get || !has_data {
             None
         } else if json {
             if !headers
@@ -951,13 +1342,12 @@ fn curl_commands(text: &str, base: Option<&str>) -> Result<Vec<ApiRequest>, ApiD
             }
             Some(("application/json", body_text))
         } else {
-            let _ = form;
             Some(("application/x-www-form-urlencoded", body_text))
         };
         let name = format!("{method} {}", path.split('?').next().unwrap_or("/"));
-        out.push(build(
-            name, https, &authority, &method, &path, &headers, body,
-        ));
+        let mut r = build(name, https, &authority, &method, &path, &headers, body);
+        r.notes = notes;
+        out.push(r);
     }
     Ok(out)
 }
@@ -1484,6 +1874,191 @@ curl -G https://api.test/s --data-urlencode 'q=a b' -I
             requests("curl 'https://x", None),
             Err(ApiDefError::Curl(_))
         ));
+    }
+
+    #[test]
+    fn curl_option_values_are_not_urls() {
+        // The value of an option the import does not use is skipped with it.
+        for cmd in [
+            "curl --max-redirs 5 https://api.test/x",
+            "curl --limit-rate 100k --retry-delay 2 --retry 3 https://api.test/x",
+            "curl -K cfg.txt --aws-sigv4 aws:amz:us-east-1:s3 --interface eth0 https://api.test/x",
+            "curl --connect-timeout 5 -m 10 --resolve api.test:443:127.0.0.1 https://api.test/x",
+            "curl --cacert ca.pem -E client.pem --key k.pem -x proxy:8080 https://api.test/x",
+            "curl -o out.bin -w '%{http_code}' -c jar.txt -D hdr.txt https://api.test/x",
+            "curl --ciphers ECDHE --tls-max 1.2 --proto =https --connect-to a:1:b:2 https://api.test/x",
+            "curl --dns-servers 1.1.1.1 --local-port 4000 --max-filesize 9 --noproxy x https://api.test/x",
+            "curl -U u:p --socks5 s:1080 --socks5-hostname s:1080 --unix-socket /s https://api.test/x",
+            "curl -y 5 -Y 10 -z yesterday --trace t.txt --trace-ascii a.txt --stderr e.txt https://api.test/x",
+            "curl --variable a=b --proxy-header 'X: 1' -C 10 --max-redirs=5 https://api.test/x",
+            "curl -sSL --compressed -k -m5 -oout.bin https://api.test/x",
+        ] {
+            let got = requests(cmd, None).unwrap_or_else(|e| panic!("{cmd}: {e}"));
+            assert_eq!(got.len(), 1, "{cmd}");
+            let t = text_of(&got[0]);
+            assert!(
+                got[0].https && t.starts_with("GET /x HTTP/1.1\r\nHost: api.test\r\n\r\n"),
+                "{cmd}: {t}"
+            );
+        }
+    }
+
+    #[test]
+    fn curl_short_options_combine_and_long_options_take_equals() {
+        let got = requests(
+            "curl -sSXPOST -H'X-A: 1' --header='X-B: 2' -dq=1 --url=https://api.test/p",
+            None,
+        )
+        .unwrap();
+        let t = text_of(&got[0]);
+        assert!(
+            t.starts_with("POST /p HTTP/1.1\r\nHost: api.test\r\nX-A: 1\r\nX-B: 2\r\n")
+                && t.ends_with("\r\n\r\nq=1"),
+            "{t}"
+        );
+        // -G moves the data to the query; --url-query adds to it.
+        let got = requests(
+            "curl -sG api.test?a=1 --url-query 'b=x y' -d c=3 -r 0-9",
+            None,
+        )
+        .unwrap();
+        let t = text_of(&got[0]);
+        assert!(
+            t.starts_with(
+                "GET /?a=1&b=x%20y&c=3 HTTP/1.1\r\nHost: api.test\r\nRange: bytes=0-9\r\n"
+            ),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn curl_url_must_name_a_host() {
+        for cmd in [
+            // An option this import does not know, with a value.
+            "curl --some-new-option 5 https://api.test/x",
+            "curl 5",
+            "curl 10/x",
+            "curl 'not a url'",
+            "curl http://",
+            "curl ftp://files.test/a",
+            "curl api.test:port/x",
+        ] {
+            assert!(
+                matches!(requests(cmd, None), Err(ApiDefError::Curl(_))),
+                "{cmd}: {:?}",
+                requests(cmd, None)
+            );
+        }
+        for (cmd, host) in [
+            ("curl localhost:8080/x", "localhost:8080"),
+            ("curl 127.0.0.1/x", "127.0.0.1"),
+            ("curl 'http://[::1]:8080/x'", "[::1]:8080"),
+            ("curl HTTP://api.test/x", "api.test"),
+            ("curl my_host.internal/x", "my_host.internal"),
+        ] {
+            let got = requests(cmd, None).unwrap_or_else(|e| panic!("{cmd}: {e}"));
+            assert!(
+                text_of(&got[0]).starts_with(&format!("GET /x HTTP/1.1\r\nHost: {host}\r\n")),
+                "{cmd}: {}",
+                text_of(&got[0])
+            );
+        }
+        // With a base URL a command may name only the path.
+        let got = requests("curl /v1/x", Some("https://api.test")).unwrap();
+        assert!(text_of(&got[0]).starts_with("GET /v1/x HTTP/1.1\r\nHost: api.test\r\n"));
+    }
+
+    #[test]
+    fn curl_data_files_are_not_read_or_sent_as_text() {
+        let text = r#"curl https://api.test/a -d @body.json
+curl https://api.test/b --data-binary @f.bin -d x=1
+curl https://api.test/c --json @f.json
+curl https://api.test/d --data-urlencode name@f.txt --data-urlencode '=a b' --data-urlencode @g.txt
+curl https://api.test/e --data-raw @literal
+curl https://api.test/f -F file=@up.png -F a=b --form-string c=@d
+"#;
+        let got = requests(text, None).unwrap();
+        let body = |r: &ApiRequest| {
+            let t = text_of(r);
+            t.split_once("\r\n\r\n")
+                .map(|(_, b)| b.to_string())
+                .unwrap()
+        };
+        // The file's part of the body is empty, and a note says why.
+        assert!(text_of(&got[0]).starts_with("POST /a HTTP/1.1"));
+        assert!(text_of(&got[0]).contains("Content-Length: 0\r\n"));
+        assert_eq!(body(&got[0]), "");
+        assert_eq!(got[0].notes.len(), 1);
+        assert!(
+            got[0].notes[0].contains("-d @body.json") && got[0].notes[0].contains("local file"),
+            "{:?}",
+            got[0].notes
+        );
+        assert_eq!(body(&got[1]), "x=1");
+        assert!(got[1].notes[0].contains("--data-binary @f.bin"));
+        assert_eq!(body(&got[2]), "");
+        assert!(text_of(&got[2]).contains("Content-Type: application/json\r\n"));
+        assert!(got[2].notes[0].contains("--json @f.json"));
+        assert_eq!(body(&got[3]), "name=&a%20b");
+        assert_eq!(got[3].notes.len(), 2, "{:?}", got[3].notes);
+        assert!(got[3].notes[0].contains("--data-urlencode name@f.txt"));
+        // --data-raw and --form-string take `@` as text.
+        assert_eq!(body(&got[4]), "@literal");
+        assert!(got[4].notes.is_empty());
+        assert_eq!(body(&got[5]), "file=&a=b&c=@d");
+        assert_eq!(got[5].notes.len(), 1, "{:?}", got[5].notes);
+        // No request carries a file name as its body.
+        for r in &got[..4] {
+            assert!(!body(r).contains('@'), "{}", text_of(r));
+        }
+    }
+
+    #[test]
+    fn curl_cookie_file_is_not_sent_as_a_cookie() {
+        let got = requests(
+            "curl -b cookies.txt https://api.test/x\ncurl -b 'sid=1; t=2' https://api.test/x",
+            None,
+        )
+        .unwrap();
+        assert!(!text_of(&got[0]).to_ascii_lowercase().contains("cookie"));
+        assert!(
+            got[0].notes.len() == 1 && got[0].notes[0].contains("-b cookies.txt"),
+            "{:?}",
+            got[0].notes
+        );
+        assert!(text_of(&got[1]).contains("Cookie: sid=1; t=2\r\n"));
+        assert!(got[1].notes.is_empty());
+    }
+
+    #[test]
+    fn curl_oauth2_bearer_and_upload_file() {
+        let got = requests(
+            "curl --oauth2-bearer tok123 https://api.test/me\n\
+             curl -T report.pdf https://api.test/files/report.pdf\n\
+             curl -X POST --upload-file report.pdf https://api.test/files",
+            None,
+        )
+        .unwrap();
+        let a = text_of(&got[0]);
+        assert!(
+            a.starts_with("GET /me HTTP/1.1") && a.contains("Authorization: Bearer tok123\r\n"),
+            "{a}"
+        );
+        let b = text_of(&got[1]);
+        assert!(
+            b.starts_with("PUT /files/report.pdf HTTP/1.1")
+                && !b.contains("report.pdf\r\n\r\nreport"),
+            "{b}"
+        );
+        assert!(b.ends_with("\r\n\r\n"), "{b}");
+        assert!(
+            got[1].notes.len() == 1 && got[1].notes[0].contains("-T report.pdf"),
+            "{:?}",
+            got[1].notes
+        );
+        // -X wins over the method -T implies.
+        assert!(text_of(&got[2]).starts_with("POST /files HTTP/1.1"));
+        assert_eq!(got[2].notes.len(), 1);
     }
 
     fn text_of(r: &ApiRequest) -> String {

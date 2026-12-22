@@ -277,6 +277,8 @@ pub fn record_entry_verbatim(
         listener_port,
         ip: String::new(),
         diffs: 0,
+        source: Default::default(),
+        mime_memo: Default::default(),
     };
     let mut e = e;
     annotate(&mut e, ann);
@@ -316,6 +318,9 @@ pub fn record_entry_verbatim(
     let tracker: DiffTrackerSlot = shared.tool_state.get_or_insert();
     e.diffs = tracker.lock().diff(&loc, diff_attrs(&e));
     e.audited = shared.scan_cfg.enabled.load(Ordering::SeqCst) && e.path != "/favicon.ico";
+    // Worked out here, once, so the history table's filter and MIME column
+    // find it on the row instead of parsing the response on the UI thread.
+    burp_mime_of(&e);
     shared.push_history(e.clone());
     crate::traffic_log::record(
         shared,
@@ -520,13 +525,16 @@ pub fn burp_mime_of(entry: &HistEntry) -> &'static str {
     let Some(resp) = &entry.resp_raw else {
         return "";
     };
-    let parts = webprobe_support::util::parse_http(resp);
-    let types = parts
-        .headers
-        .iter()
-        .filter(|(k, _)| k.eq_ignore_ascii_case("Content-Type"))
-        .map(|(_, v)| v.as_str());
-    webprobe_support::mime::burp_mime_all(types, &resp[parts.head_len.min(resp.len())..])
+    let code = entry.mime_memo.code_for(resp, || {
+        let parts = webprobe_support::util::parse_http(resp);
+        let types = parts
+            .headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("Content-Type"))
+            .map(|(_, v)| v.as_str());
+        webprobe_support::mime::burp_mime_code_all(types, &resp[parts.head_len.min(resp.len())..])
+    });
+    webprobe_support::mime::label(code)
 }
 
 #[cfg(test)]

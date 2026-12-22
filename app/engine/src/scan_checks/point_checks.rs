@@ -574,7 +574,9 @@ fn jwt_public_keys(cx: &ScanCtx, token: &webprobe_support::jwt::Jwt) -> Vec<(Vec
     let mut seen = Vec::new();
     for store in [&cx.shared.history, &cx.shared.crawl.items] {
         store.with_rows(|rows| {
-            for e in rows.iter().rev().take(5000) {
+            // Proxied rows and crawl items (both stores hold only those,
+            // but for the scan's own requests listed in history, #1666).
+            for e in rows.iter().rev().filter(|e| e.source.is_proxy()).take(5000) {
                 if e.host == cx.entry.host
                     && e.port == cx.entry.port
                     && let Some(r) = &e.resp_raw

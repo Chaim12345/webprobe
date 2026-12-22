@@ -3479,6 +3479,7 @@ fn tls_ws_messages_are_held_edited_and_forwarded_end_to_end() {
 fn listener_restart_keeps_history() {
     let shared = Shared::new();
     shared.history.push(HistEntry {
+        mime_memo: Default::default(),
         id: 1,
         ts: 0,
         method: "GET".into(),
@@ -3503,6 +3504,7 @@ fn listener_restart_keeps_history() {
         listener_port: 0,
         ip: String::new(),
         diffs: 0,
+        source: Default::default(),
         item_uuid: None,
         timing: None,
     });

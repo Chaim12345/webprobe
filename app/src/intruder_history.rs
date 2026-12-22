@@ -6,6 +6,7 @@
 //! or is discarded, and the Dashboard lists the kept attacks, reopens their
 //! windows and deletes them. The history lives in `App::dash`.
 
+use crate::dialog::WindowExt as _;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -492,14 +493,12 @@ fn dialog(app: &mut App, ctx: &egui::Context) {
     };
     let mut open = true;
     let mut answer = None;
-    egui::Window::new(title)
+    crate::dialog::window(title)
         .id(egui::Id::unique("intr_close_prompt"))
-        .open(&mut open)
-        .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .order(egui::Order::Foreground)
-        .show(ctx, |ui| {
+        .show_dialog(ctx, &mut open, |ui| {
             for line in lines {
                 ui.label(RichText::new(*line).size(13.0).color(theme::ink()));
             }
@@ -535,7 +534,7 @@ fn dialog(app: &mut App, ctx: &egui::Context) {
             remember(&mut app.dash.attacks.close, p.prompt, d);
         }
         apply(app, p.target, d);
-    } else if !open || crate::intruder_ui::escape_closes_window(ctx) {
+    } else if !open {
         // Closing the dialog cancels the close: the window stays open.
         app.dash.attacks.pending = None;
     } else {

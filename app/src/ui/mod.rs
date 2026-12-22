@@ -52,6 +52,9 @@ pub(crate) use target::*;
 mod views;
 pub(crate) use views::*;
 
+mod search;
+pub(crate) use search::*;
+
 pub(crate) mod title_bar;
 
 #[cfg(test)]
@@ -175,6 +178,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     settings_window(app, ctx);
     crate::ui::menus::project_window(app, ctx);
     crate::ui::menus::burp_items_window(app, ctx);
+    crate::help_guides::window(ctx);
     crate::intruder_ui::attack_config::window(app, ctx);
     crate::project_start::window(app, ctx);
     // Toasts are drawn once, by App::ui after this function returns, so
@@ -836,7 +840,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             Tab::Organizer => organizer_view(app, ui),
             Tab::Sessions => crate::sessions_ui::sessions(app, ui),
             Tab::Decoder => decoder(app, ui),
-            Tab::Search => crate::tools::search(app, ui),
+            Tab::Search => search_view(app, ui),
             Tab::Collaborator => {
                 let shared = &app.shared;
                 let mut state = app.collab_state.lock();

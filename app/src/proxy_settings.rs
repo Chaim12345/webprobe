@@ -2,6 +2,7 @@
 // the listeners table, the CA certificate buttons and the request
 // interception rules table.
 
+use crate::dialog::WindowExt as _;
 use eframe::egui::{self, RichText, Ui};
 
 use crate::App;
@@ -278,14 +279,13 @@ pub(crate) fn ca_export_dir_id() -> egui::Id {
 }
 
 /// #1038: the folder CA exports go to, one value shared by Proxy settings
-/// and Discover; the working directory until the user types another.
+/// and Discover; the default folder for saves (#1702) until the user types
+/// another.
 pub(crate) fn ca_folder_field(ui: &mut Ui) -> String {
     let dir_id = ca_export_dir_id();
-    let mut dir: String = ui.data_mut(|d| d.get_temp(dir_id)).unwrap_or_else(|| {
-        std::env::current_dir()
-            .map(|d| d.display().to_string())
-            .unwrap_or_else(|_| ".".into())
-    });
+    let mut dir: String = ui
+        .data_mut(|d| d.get_temp(dir_id))
+        .unwrap_or_else(|| crate::save_dir::default_dir().display().to_string());
     ui.label(RichText::new("Folder").size(12.0).color(theme::ink_faint()));
     ui.add(
         egui::TextEdit::singleline(&mut dir)
@@ -304,11 +304,10 @@ pub(crate) fn export_ca(app: &App, dir: &str, name: &'static str, bytes: Vec<u8>
     webprobe_core::util::spawn_contained("ca-export", move || {
         match webprobe_core::ca_export::write_ca(&dir, name, &bytes) {
             Ok(path) => {
-                shared.log(&format!("CA certificate exported to {}", path.display()));
-                feedback::toast(
-                    Level::Success,
-                    format!("CA certificate written to {}", path.display()),
-                );
+                crate::save_dir::remember(&path);
+                let path = crate::save_dir::full_path(&path.display().to_string());
+                shared.log(&format!("CA certificate exported to {path}"));
+                feedback::toast(Level::Success, format!("CA certificate written to {path}"));
             }
             Err(e) => feedback::toast(Level::Error, e.to_string()),
         }
@@ -583,6 +582,13 @@ pub fn response_rules_and_pass_through(app: &mut App, ui: &mut Ui) {
         ui.checkbox(
             &mut m.disable_out_of_scope_logging,
             "Don't send items to Proxy history or live tasks, if out of scope",
+        );
+        ui.checkbox(
+            &mut m.tool_requests_in_history,
+            "Add scanner and crawler requests to HTTP history",
+        )
+        .on_hover_text(
+            "Each request the Scanner and its crawl send is also listed in Proxy > HTTP history, with Scanner or Crawler in the Source column. A scan sends many requests: the history and the project file grow with them. The Logger lists the requests either way.",
         );
         ui.checkbox(
             &mut m.http10_to_server,
@@ -1044,12 +1050,10 @@ pub(crate) fn ws_rule_dialog(
 ) -> WsEdit {
     let mut out = None;
     let mut open = true;
-    egui::Window::new("Edit WebSocket match/replace rule")
+    crate::dialog::window("Edit WebSocket match/replace rule")
         .id(egui::Id::unique("ws_mr_edit_window"))
-        .collapsible(false)
         .resizable(false)
-        .open(&mut open)
-        .show(ctx, |ui| {
+        .show_dialog(ctx, &mut open, |ui| {
             egui::Grid::new("ws_mr_edit_grid")
                 .num_columns(2)
                 .spacing([8.0, 6.0])
@@ -1135,6 +1139,20 @@ mod ws_rule_column_tests {
         })
         .drop_without_applying_deltas();
         assert!(matches!(seen, Some(super::WsEdit::Open(r)) if r == rule));
+    }
+
+    /// #1698: Escape is Cancel.
+    #[test]
+    fn escape_cancels_the_edit_dialog() {
+        let ctx = egui::Context::default();
+        let rule = webprobe_core::ws_rules::WsRule::new(true, "a", "b");
+        let mut last = None;
+        crate::dialog::testing::frames_then_escape(&ctx, |ui| {
+            if !matches!(last, Some(super::WsEdit::Cancel)) {
+                last = Some(super::ws_rule_dialog(ui.ctx(), rule.clone()));
+            }
+        });
+        assert!(matches!(last, Some(super::WsEdit::Cancel)));
     }
 }
 

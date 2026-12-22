@@ -14,6 +14,7 @@
 
 pub(crate) use crate::site_index::{origin_of, site_entries, url_of};
 
+use crate::dialog::WindowExt as _;
 use eframe::egui;
 
 use std::collections::BTreeSet;
@@ -30,9 +31,15 @@ pub struct State {
     /// "Guess parameters" or "Scan ports" running in the background.
     pub job: Option<ToolJob>,
     pub discovery: crate::discovery::DiscoveryUi,
+    /// Engagement tools > Schedule task: the window and the schedule.
+    pub schedule: crate::schedule::ScheduleUi,
     /// "Compare site maps" wizard and results.
     pub compare: crate::sitemap_compare_ui::CompareUi,
     pub recovery: Option<crate::recovery::Prompt>,
+    /// The command line's settings, kept while the recovery prompt is up
+    /// so "Restore the autosaved project" puts them over the project as a
+    /// normal start does.
+    pub recovery_overrides: Option<crate::project_start::StartupOverrides>,
     /// Quiet (auto)saves are held back while the recovery prompt is open, so
     /// the crashed project is not overwritten before the user decides.
     pub suppress_autosave: bool,
@@ -371,11 +378,13 @@ fn tool_job_window(app: &mut crate::App, ctx: &egui::Context) {
         return;
     }
     let mut stop = false;
-    egui::Window::new("Site map tool")
+    // A running job: it goes away when the job ends or Stop is clicked,
+    // not on Escape.
+    crate::dialog::window("Site map tool")
         .default_pos(crate::theme::window_pos(ctx))
         .id(egui::Id::unique("engagement_tool_job"))
         .resizable(false)
-        .show(ctx, |ui| {
+        .show_required(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(&job.running);
@@ -748,7 +757,7 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
             crate::scan::audit_entries(app.shared.clone(), entries);
             crate::feedback::toast(
                 crate::feedback::Level::Info,
-                format!("Active scan of {n} item(s) started"),
+                webprobe_core::util::plurals(format!("Active scan of {n} item(s) started")),
             );
         } else {
             for e in &entries {
@@ -759,7 +768,7 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
             }
             crate::feedback::toast(
                 crate::feedback::Level::Success,
-                format!("Passive scan of {n} item(s) done"),
+                webprobe_core::util::plurals(format!("Passive scan of {n} item(s) done")),
             );
         }
         ui.close();
@@ -806,7 +815,7 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
             crate::scan::audit_log_note_deleted(&app.shared, &gone);
             crate::feedback::toast(
                 crate::feedback::Level::Success,
-                format!("Deleted {} issue(s)", ids.len()),
+                webprobe_core::util::plurals(format!("Deleted {} issue(s)", ids.len())),
             );
             ui.close();
         }
@@ -836,7 +845,7 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
         app.hist.cache_key.clear();
         crate::feedback::toast(
             crate::feedback::Level::Success,
-            format!("Deleted {removed} item(s)"),
+            webprobe_core::util::plurals(format!("Deleted {removed} item(s)")),
         );
         ui.close();
     }
@@ -849,7 +858,7 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
         ui.ctx().copy_text(urls.join("\n"));
         crate::feedback::toast(
             crate::feedback::Level::Success,
-            format!("Copied {n} URL(s)"),
+            webprobe_core::util::plurals(format!("Copied {n} URL(s)")),
         );
     };
     if ui.button("Copy URLs in this host").clicked() {
@@ -894,6 +903,15 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
         }
         if ui.button("Discover content").clicked() {
             app.eng.discovery.open_for(origin, branch);
+            ui.close();
+        }
+        if ui
+            .button("Schedule task")
+            .on_hover_text("Scan this URL, pause or resume tasks, or save the project at a set time")
+            .clicked()
+        {
+            let path = if branch.is_empty() { "/" } else { branch };
+            app.eng.schedule.open_for(&format!("{origin}{path}"));
             ui.close();
         }
         if ui
@@ -1048,14 +1066,14 @@ fn find_window(app: &mut crate::App, ctx: &egui::Context) {
         return;
     };
     let mut open = true;
-    egui::Window::new(f.title.clone())
+    // A results list kept open beside the site map: a floating panel.
+    crate::dialog::panel(f.title.clone())
         .default_pos(crate::theme::window_pos(ctx))
         .id(egui::Id::unique("engagement_find"))
-        .open(&mut open)
         .resizable(true)
         .default_width(760.0)
         .default_height(460.0)
-        .show(ctx, |ui| {
+        .show_panel(ctx, &mut open, |ui| {
             ui.horizontal(|ui| {
                 ui.label(format!("{} results", f.rows.len()));
                 if ui.button("Copy all").clicked() {
@@ -1117,11 +1135,13 @@ fn find_window(app: &mut crate::App, ctx: &egui::Context) {
 /// Draw every window this area owns. Called once per frame from
 /// `ui::settings_window`, which runs on every tab.
 pub fn windows(app: &mut crate::App, ctx: &egui::Context) {
-    crate::recovery::prompt_window(app, ctx);
+    crate::project_start::recovery_prompt(app, ctx);
     crate::report::report_window(app, ctx);
     find_window(app, ctx);
     tool_job_window(app, ctx);
     crate::discovery::discovery_window(app, ctx);
+    crate::schedule::poll(app);
+    crate::schedule::window(app, ctx);
     crate::sitemap_compare_ui::window(app, ctx);
     browser_recovery_window(app, ctx);
     crate::manual_issue_ui::windows(app, ctx);
@@ -1134,12 +1154,12 @@ fn browser_recovery_window(app: &mut crate::App, ctx: &egui::Context) {
     let Some(p) = app.shared.session.browser_recovery.pending() else {
         return;
     };
-    egui::Window::new("Session recovery")
+    let mut open = true;
+    crate::dialog::window("Session recovery")
         .id(egui::Id::unique(("browser_recovery", p.id)))
         .default_pos(crate::theme::window_pos(ctx))
-        .collapsible(false)
         .resizable(false)
-        .show(ctx, |ui| {
+        .show_dialog(ctx, &mut open, |ui| {
             ui.label(format!("Session handling rule \"{}\" found that the session with {} is no longer valid.", p.rule, p.host));
             ui.label("Log in again in the browser (its traffic goes through the proxy and refreshes the cookie jar), then click Done. The waiting request is then sent with the new session.");
             ui.add_space(8.0);
@@ -1155,6 +1175,10 @@ fn browser_recovery_window(app: &mut crate::App, ctx: &egui::Context) {
                 }
             });
         });
+    // Escape or the close button is Cancel.
+    if !open {
+        app.shared.session.browser_recovery.answer(false);
+    }
     ctx.request_repaint_after(std::time::Duration::from_millis(500));
 }
 

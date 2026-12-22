@@ -7,6 +7,7 @@
 // as a user setting (kept with the installation) or a project setting (kept
 // in the project file), which is what the pills filter on.
 
+use crate::dialog::WindowExt as _;
 use eframe::egui::{self, RichText, Ui};
 
 use crate::App;
@@ -185,11 +186,22 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
     if let Some(section) = section {
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Asked first (#1700): one click must not undo a page of
+                // settings.
+                let confirm_id = egui::Id::unique("confirm_restore_page_defaults");
                 if ui
                     .small_button("Restore defaults")
                     .on_hover_text("Put the settings on this page back to their defaults")
                     .clicked()
                 {
+                    crate::confirm::open(ui.ctx(), confirm_id);
+                }
+                if crate::confirm::show(ui.ctx(), confirm_id, || crate::confirm::Confirm {
+                    title: "Restore defaults".to_string(),
+                    question: "Put the settings on this page back to their defaults?".to_string(),
+                    detail: "The settings on the other pages stay as they are.".to_string(),
+                    action: "Restore".to_string(),
+                }) {
                     // #698 c: never drop an unrecoverable key silently.
                     match crate::project_io::reset_keeping_client_keys(app, |app| {
                         snapshot(app).and_then(|current| {
@@ -203,7 +215,7 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
                             if n > 0 {
                                 crate::feedback::toast(
                                     crate::feedback::Level::Warn,
-                                    format!("Restore defaults kept {n} client certificate private key(s): they have no file to come back from."),
+                                    webprobe_core::util::plurals(format!("Restore defaults kept {n} client certificate private key(s): they have no file to come back from.")),
                                 );
                             }
                             crate::feedback::toast(
@@ -220,6 +232,7 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
             });
         });
     }
+    restore_all_confirmation(app, ui.ctx());
     match pane {
         SettingsPane::Appearance => crate::tools::appearance_options(ui),
         SettingsPane::Hotkeys => crate::shortcuts::settings_panel(app, ui),
@@ -407,9 +420,12 @@ fn predefined_lists_panel(ui: &mut Ui, dir: &mut String) {
     let found = webprobe_core::paths::payload_list_names(std::path::Path::new(dir.trim()));
     if !dir.trim().is_empty() {
         ui.label(
-            RichText::new(format!("{} list(s) found", found.len()))
-                .size(12.5)
-                .color(theme::ink_dim()),
+            RichText::new(webprobe_core::util::plurals(format!(
+                "{} list(s) found",
+                found.len()
+            )))
+            .size(12.5)
+            .color(theme::ink_dim()),
         );
     }
 }
@@ -487,6 +503,27 @@ fn manage_menu(app: &mut App, ui: &mut Ui) {
     }
     ui.separator();
     if ui.button("Restore defaults").clicked() {
+        crate::confirm::open(ui.ctx(), restore_all_id());
+        ui.close();
+    }
+    ui.data_mut(|d| d.insert_temp(path_id, path));
+}
+
+fn restore_all_id() -> egui::Id {
+    egui::Id::unique("confirm_restore_all_defaults")
+}
+
+/// The question behind Manage settings > Restore defaults (#1700), asked
+/// from the dialog itself: the menu that opened it has closed by then.
+fn restore_all_confirmation(app: &mut App, ctx: &egui::Context) {
+    use crate::feedback::{Level, toast};
+    if crate::confirm::show(ctx, restore_all_id(), || crate::confirm::Confirm {
+        title: "Restore defaults".to_string(),
+        question: "Put every setting back to its default?".to_string(),
+        detail: "Project and user settings on all pages are reset. History and issues are kept."
+            .to_string(),
+        action: "Restore".to_string(),
+    }) {
         match crate::project_io::reset_keeping_client_keys(app, |app| {
             snapshot(app)
                 .and_then(|current| install(app, &crate::project::with_default_settings(&current)))
@@ -495,18 +532,16 @@ fn manage_menu(app: &mut App, ui: &mut Ui) {
                 if n > 0 {
                     toast(
                         Level::Warn,
-                        format!(
+                        webprobe_core::util::plurals(format!(
                             "Restore defaults kept {n} client certificate private key(s): they have no file to come back from."
-                        ),
+                        )),
                     );
                 }
                 toast(Level::Success, "Settings restored to their defaults")
             }
             Err(e) => toast(Level::Error, format!("Could not restore defaults: {e}")),
         }
-        ui.close();
     }
-    ui.data_mut(|d| d.insert_temp(path_id, path));
 }
 
 /// Burp's scan configuration: insertion point types and the audit checks.
@@ -521,9 +556,93 @@ fn scan_configuration(app: &mut App, ui: &mut Ui) {
     }
 }
 
+/// How many frames in a row a new search is looked for: a dialog's first
+/// frames are sizing passes, and a scroll asked for in one of them is lost.
+const FIND_FRAMES: u8 = 3;
+
+/// The word to look for on the page this frame: the search text, for the
+/// first few frames of each new search or page, so the page is scrolled to
+/// the match when the search changes and left alone afterwards (the user
+/// may scroll away).
+fn search_to_find(ctx: &egui::Context, query: &str, pane: SettingsPane) -> Option<String> {
+    let word = query.trim().to_lowercase();
+    let id = egui::Id::unique("settings_search_found");
+    let last: Option<(String, SettingsPane, u8)> = ctx.data_mut(|d| d.get_temp(id));
+    let frames_left = match last {
+        Some((w, p, left)) if w == word && p == pane => left,
+        _ => FIND_FRAMES,
+    };
+    if frames_left == 0 {
+        return None;
+    }
+    ctx.data_mut(|d| d.insert_temp(id, (word.clone(), pane, frames_left - 1)));
+    (word.chars().count() >= 2).then_some(word)
+}
+
+/// Draw `contents` and say where the first text holding `word` (lower
+/// case) was drawn, also when that is outside what the scroll area shows.
+///
+/// Widgets skip painting what is outside the clip rectangle, so for this
+/// one frame the contents are drawn without one, and each shape is then
+/// given the real clip rectangle back: what reaches the screen is the same.
+pub(crate) fn show_and_find(
+    ui: &mut Ui,
+    word: &str,
+    contents: impl FnOnce(&mut Ui),
+) -> Option<egui::Rect> {
+    let clip = ui.clip_rect();
+    let layer = ui.layer_id();
+    let start = ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
+    ui.set_clip_rect(egui::Rect::EVERYTHING);
+    contents(ui);
+    ui.set_clip_rect(clip);
+    ui.ctx().graphics_mut(|g| {
+        let list = g.entry(layer);
+        let end = list.next_idx();
+        let mut found = None;
+        for i in start.0..end.0 {
+            list.mutate_shape(egui::layers::ShapeIdx(i), |shape| {
+                if found.is_none() {
+                    found = text_rect(&shape.shape, word);
+                }
+                shape.clip_rect = shape.clip_rect.intersect(clip);
+            });
+        }
+        found
+    })
+}
+
+/// Where `shape` draws a text that holds `word`, if it does.
+fn text_rect(shape: &egui::Shape, word: &str) -> Option<egui::Rect> {
+    match shape {
+        egui::Shape::Text(text) => text
+            .galley
+            .text()
+            .to_lowercase()
+            .contains(word)
+            .then(|| egui::Rect::from_min_size(text.pos, text.galley.size())),
+        egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| text_rect(s, word)),
+        _ => None,
+    }
+}
+
 /// Where the dialog keeps its search text and scope pill between frames.
 pub(crate) fn state_id() -> egui::Id {
     egui::Id::unique("settings_dialog_state")
+}
+
+/// QA hook: `WEBPROBE_SETTINGS_SEARCH=<text>` is the search text of the
+/// first Settings window of the run (used by the screenshot checks, with
+/// `WEBPROBE_SETTINGS`).
+fn qa_search() -> (String, u8) {
+    static TAKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if TAKEN.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return Default::default();
+    }
+    (
+        std::env::var("WEBPROBE_SETTINGS_SEARCH").unwrap_or_default(),
+        0,
+    )
 }
 
 pub fn window(app: &mut App, ctx: &egui::Context) {
@@ -536,15 +655,15 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
     let mut open = app.shell.settings_open;
     let mut close = false;
     let state_id = state_id();
-    let (mut query, mut pill): (String, u8) =
-        ctx.data_mut(|d| d.get_temp(state_id)).unwrap_or_default();
-    egui::Window::new("Settings")
-        .open(&mut open)
+    let (mut query, mut pill): (String, u8) = ctx
+        .data_mut(|d| d.get_temp(state_id))
+        .unwrap_or_else(qa_search);
+    crate::dialog::window("Settings")
         .default_pos(ctx.content_rect().center() - egui::vec2(470.0, 300.0))
         .resizable(true)
         .default_width(940.0)
         .default_height(600.0)
-        .show(ctx, |ui| {
+        .show_dialog(ctx, &mut open, |ui| {
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut query)
@@ -630,18 +749,34 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                         // Both axes scroll and the area keeps the dialog's size,
                         // so a wide page (Tasks) no longer stretches the window
                         // over the whole app and pushes the page list off screen.
+                        // #1673: a new search brings the first control
+                        // that carries the searched word into view.
+                        let find = search_to_find(ui.ctx(), &query, pane);
                         egui::ScrollArea::both()
                             .id_salt("settings_page")
                             .auto_shrink([false, false])
-                            .show(ui, |ui| page(app, ui, pane));
+                            .show(ui, |ui| match find {
+                                None => page(app, ui, pane),
+                                Some(word) => {
+                                    let found = show_and_find(ui, &word, |ui| page(app, ui, pane));
+                                    if let Some(rect) = found {
+                                        ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                                    }
+                                }
+                            });
                     }
                 });
             });
         });
-    ctx.data_mut(|d| d.insert_temp(state_id, (query, pill)));
     if !open || close {
+        // #1670: forgotten in the frame that closes it. The check at the top
+        // alone misses a close and a reopening that reach the app in one
+        // frame (the gear is drawn before this window is).
+        ctx.data_mut(|d| d.remove::<(String, u8)>(state_id));
         app.shell.settings_open = false;
         checkpoint_settings(app);
+    } else {
+        ctx.data_mut(|d| d.insert_temp(state_id, (query, pill)));
     }
 }
 
@@ -1015,5 +1150,52 @@ mod tests {
         webprobe_core::project::wait_for_saves();
         assert!(!dir.join("failed.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1673: the search finds a control that is far below what the page
+    /// shows, and what it draws on the way stays inside the page's area.
+    #[test]
+    fn a_search_finds_a_control_below_the_visible_part_of_the_page() {
+        let ctx = egui::Context::default();
+        let mut found = None;
+        let mut area = egui::Rect::NOTHING;
+        crate::dialog::testing::frame(&ctx, vec![], |ui| {
+            egui::ScrollArea::vertical()
+                .max_height(120.0)
+                .show(ui, |ui| {
+                    area = ui.clip_rect();
+                    found = show_and_find(ui, "theme file", |ui| {
+                        for row in 0..200 {
+                            ui.label(format!("Row {row}"));
+                        }
+                        let _ = ui.button("Theme file");
+                    });
+                    let layer = ui.layer_id();
+                    let outside = ui.ctx().graphics(|g| {
+                        g.get(layer).is_some_and(|list| {
+                            list.all_entries()
+                                .any(|shape| !area.contains_rect(shape.clip_rect))
+                        })
+                    });
+                    assert!(!outside, "nothing may be drawn outside the page's area");
+                });
+        });
+        let rect = found.expect("the button's text is found");
+        assert!(rect.top() > area.bottom(), "{rect:?} is below {area:?}");
+        // The same search and page are not looked for again.
+        let pane = SettingsPane::Appearance;
+        for _ in 0..FIND_FRAMES {
+            assert_eq!(search_to_find(&ctx, " Theme ", pane), Some("theme".into()));
+        }
+        assert_eq!(search_to_find(&ctx, "theme", pane), None);
+        assert_eq!(
+            search_to_find(&ctx, "theme", SettingsPane::Network),
+            Some("theme".into())
+        );
+        assert_eq!(
+            search_to_find(&ctx, "t", pane),
+            None,
+            "one letter is no search"
+        );
     }
 }

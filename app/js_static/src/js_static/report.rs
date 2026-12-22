@@ -13,7 +13,7 @@
 //! lower.
 
 use super::taint::{Finding, findings_from_literal_until, findings_until};
-use super::{Deadline, Program, Unit, script_units, script_units_with};
+use super::{Deadline, Program, Unit, script_units, script_units_parsed};
 use std::time::Duration;
 use webprobe_support::issues::issue_type_id;
 
@@ -308,6 +308,24 @@ pub fn analyse_within(response: &[u8], budget: Duration) -> Vec<StaticIssue> {
     analyse_as(script_units(response), None, Deadline::after(budget))
 }
 
+/// [`analyse_within`] for a response already parsed (`parts` is
+/// `util::parse_http(response)`; #1695).
+pub fn analyse_within_parsed(
+    response: &[u8],
+    parts: &webprobe_support::util::HttpParts,
+    budget: Duration,
+) -> Vec<StaticIssue> {
+    if budget.is_zero() {
+        return Vec::new();
+    }
+    let deadline = Deadline::after(budget);
+    analyse_as(
+        script_units_parsed(response, parts, &mut |_| None),
+        None,
+        deadline,
+    )
+}
+
 /// [`analyse_within`] for a page whose external scripts are known:
 /// `external` is asked for each `<script src>` as written and gives the
 /// script's absolute URL and text. They join the page's program in
@@ -326,13 +344,43 @@ pub fn analyse_page(
     analyse_as(page_units(response, external), None, deadline)
 }
 
+/// [`analyse_page`] for a response already parsed (`parts` is
+/// `util::parse_http(response)`; #1695).
+pub fn analyse_page_parsed(
+    response: &[u8],
+    parts: &webprobe_support::util::HttpParts,
+    external: &mut dyn FnMut(&str) -> Option<(String, String)>,
+    budget: Duration,
+) -> Vec<StaticIssue> {
+    if budget.is_zero() {
+        return Vec::new();
+    }
+    let deadline = Deadline::after(budget);
+    analyse_as(page_units_parsed(response, parts, external), None, deadline)
+}
+
 /// The units of a page with the external scripts that fit the size limit.
 fn page_units(
     response: &[u8],
     external: &mut dyn FnMut(&str) -> Option<(String, String)>,
 ) -> Vec<Unit> {
-    let mut size: usize = script_units(response).iter().map(|u| u.text.len()).sum();
-    script_units_with(response, &mut |src| {
+    page_units_parsed(
+        response,
+        &webprobe_support::util::parse_http(response),
+        external,
+    )
+}
+
+fn page_units_parsed(
+    response: &[u8],
+    parts: &webprobe_support::util::HttpParts,
+    external: &mut dyn FnMut(&str) -> Option<(String, String)>,
+) -> Vec<Unit> {
+    let mut size: usize = script_units_parsed(response, parts, &mut |_| None)
+        .iter()
+        .map(|u| u.text.len())
+        .sum();
+    script_units_parsed(response, parts, &mut |src| {
         let (url, text) = external(src)?;
         (size + text.len() <= MAX_SOURCE_BYTES).then(|| {
             size += text.len();

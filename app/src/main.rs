@@ -27,7 +27,10 @@ mod api_workbench_ui;
 mod dash_view;
 mod event_log_view;
 use dash_view::DashView;
+mod help_guides;
 mod hist_view;
+mod macro_editor;
+mod schedule;
 use hist_view::HistView;
 mod target_view;
 use target_view::TargetView;
@@ -42,12 +45,14 @@ use log_view::LogView;
 mod bambda_tables;
 mod bambda_ui;
 mod custom_actions;
+mod dialog;
 use webprobe_core::collaborator;
 use webprobe_core::compare;
 use webprobe_core::cookie_jar;
 use webprobe_core::crawl;
 mod collab_runtime;
 mod collaborator_ui;
+mod confirm;
 use webprobe_core::decoder_ops;
 mod discovery;
 mod engagement;
@@ -66,7 +71,6 @@ mod intruder_ui;
 use webprobe_core::logger;
 mod manual_issue_ui;
 mod mcp_hook;
-use webprobe_core::macros;
 mod msgpane;
 mod nav;
 mod reqfmt;
@@ -85,6 +89,7 @@ mod project_io;
 mod project_start;
 mod proxy_settings;
 mod recovery;
+mod repaint;
 mod repeater_groups;
 mod repeater_ops;
 mod report;
@@ -92,6 +97,8 @@ mod sequencer_ui;
 mod sessions_ui;
 use webprobe_core::rules;
 mod rules_ui;
+mod save_as;
+mod save_dir;
 use webprobe_core::scan;
 use webprobe_core::scan_config;
 use webprobe_core::seq_bits;
@@ -196,6 +203,12 @@ type HistRow = (
     Option<String>,
 );
 
+/// Whether the Logger mirrors this history row: the proxy's rows only. A
+/// tool's send has its own Logger row, from the tool exchange log.
+fn mirrored_to_logger(e: &net::HistEntry) -> bool {
+    e.source.is_proxy()
+}
+
 impl App {
     /// Mirror proxy history into the Logger, once per history id.
     ///
@@ -234,6 +247,12 @@ impl App {
         let filtering = capture.capture_enabled && !capture.is_default();
         let newest = entries.iter().map(|e| e.id).max().unwrap_or(0);
         for e in &entries {
+            // #1666: a Scanner or crawl request listed in history reaches
+            // the Logger as a tool exchange (below); mirroring its history
+            // row too would list it twice.
+            if !mirrored_to_logger(e) {
+                continue;
+            }
             // The capture filter: an exchange it turns away never becomes
             // a row (and is not looked at again: `seen` moves past it).
             if filtering && e.id > self.log.seen {
@@ -382,8 +401,14 @@ pub(crate) fn autosave_enabled() -> bool {
 /// writes.
 fn should_save_on_exit(autosave: bool, app: &App) -> bool {
     // Attached to a team server, the server holds the project: there is
-    // nothing local to save on exit.
-    autosave && !app.proj.chooser.open && !app.proj.load_failed && app.proj.team.is_none()
+    // nothing local to save on exit. While the restore at start is still
+    // reading the file, the session is not that project yet: leaving then
+    // leaves the file as it was.
+    autosave
+        && !app.proj.chooser.open
+        && !app.proj.load_failed
+        && !app.proj.restoring_at_start()
+        && app.proj.team.is_none()
 }
 
 /// Autosave once a minute when the project changed. While the project file
@@ -394,6 +419,9 @@ fn should_save_on_exit(autosave: bool, app: &App) -> bool {
 fn tick_minute_autosave(app: &mut App) {
     if autosave_enabled()
         && !app.proj.load_failed
+        // The restore at start is still reading the file: the timer and
+        // the latched signature wait for the project, as above.
+        && !app.proj.restoring_at_start()
         // Attached to a team server, the server holds the project.
         && app.proj.team.is_none()
         && app.proj.autosave_at.elapsed() >= std::time::Duration::from_secs(60)
@@ -492,8 +520,20 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         theme::apply_current(ctx);
+        // #1694: the restore at start reads the project behind the window.
+        // Until it is in, the window shows only that; the tools, the
+        // autosave and everything else below wait for the project.
+        if self.proj.restoring_at_start() && project_start::poll_opening(self) {
+            project_start::restoring_view(self, ui);
+            // A driver on the egui-mcp socket still gets its answers.
+            self.diag.mcp.frame(ctx);
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            return;
+        }
         // Montoya project(): the extension bridge learns which file is open.
         webprobe_core::ext_calls::set_open_project(&self.shared, &self.proj.path);
+        // #1702: saves and exports default to the project's folder.
+        save_dir::set_project(&self.proj.path);
         // Autosave once a minute when the project changed.
         tick_minute_autosave(self);
         // A project being read for Open: switch over when it is ready, and
@@ -508,7 +548,12 @@ impl eframe::App for App {
             if let Some(imported) = slot.imported.lock().take() {
                 self.rops.apply_options(&imported);
             }
-            *slot.current.lock() = self.rops.options_snapshot();
+            let mirrored = self.rops.options_snapshot();
+            let mut current = slot.current.lock();
+            if *current != mirrored {
+                *current = mirrored;
+            }
+            drop(current);
             // The same for Sequencer's options.
             let slot = webprobe_core::burp_config::sequencer_state(&self.shared);
             if let Some(imported) = slot.imported.lock().take() {
@@ -547,7 +592,11 @@ impl eframe::App for App {
         intruder_history::show(self, ctx);
         // F-21: an unanswered AI consent question, over whichever tab is shown.
         extensions_ui::show_ai_consent(self, ctx);
+        // #1702: the "Save as" chooser of Save item, and its write.
+        save_as::show(ctx);
         self.shell.toasts.show(ctx);
+        // A toast's Undo, whichever tab is shown.
+        ui::poll_history_undo(self);
         // After the UI: frame-time stats cover the whole build, highlights
         // draw on top.
         self.diag.mcp.frame(ctx);
@@ -567,28 +616,38 @@ impl eframe::App for App {
             notice::set_waker(Arc::new(move || c.request_repaint()));
             self.diag.waker_installed = true;
         }
-        // Live proxy traffic counts as busy: Shared::wake coalesces bursts,
-        // so the events at the tail of a burst rely on the periodic repaint;
-        // the busy cadence (200 ms) shows them promptly instead of the idle
-        // one (1 s).
+        // Shared::wake coalesces bursts of traffic, so the events at the tail
+        // of a burst rely on the periodic repaint (see repaint.rs).
         let messages = self.shared.conn.messages.load(Ordering::SeqCst);
         let fresh_traffic = messages != self.diag.last_messages;
         self.diag.last_messages = messages;
-        let busy = self.shared.scan.is_busy()
+        let working = self.shared.scan.is_busy()
             || self.shared.rep.is_busy()
             || crate::intruder_ui::is_running(self)
             || self.intr.parked_running()
             || self.dash.attacks.any_running()
-            || fresh_traffic
             || self
                 .sequencer
                 .live_stop
                 .as_ref()
                 .is_some_and(|s| !s.load(Ordering::SeqCst));
-        ctx.request_repaint_after(std::time::Duration::from_millis(if busy {
-            200
-        } else {
-            1000
+        // #1692: a hidden window, an idle one and one whose visible tab
+        // shows no traffic are redrawn less often.
+        let hidden = ctx.input(|i| {
+            let v = i.viewport();
+            v.minimized == Some(true) || v.occluded == Some(true)
+        });
+        let traffic_view = repaint::shows_traffic(self.tab);
+        self.shared
+            .wakeup
+            .traffic_unseen
+            .store(hidden || !traffic_view, Ordering::Relaxed);
+        ctx.request_repaint_after(repaint::after(repaint::Inputs {
+            hidden,
+            working,
+            fresh_traffic,
+            traffic_view,
+            notices: !self.shell.toasts.is_empty(),
         }));
 
         // Optional self test: route one request through our own proxy so the
@@ -608,10 +667,10 @@ impl eframe::App for App {
                             "GET {path} HTTP/1.1\r\nHost: {auth}\r\nUser-Agent: WebProbe/1.0\r\nConnection: close\r\n\r\n"
                         );
                         let out = crate::send_internal_probe(port, req.as_bytes());
-                        sh.log(&format!(
+                        sh.log(&webprobe_core::util::plurals(format!(
                             "Selftest probe got {} byte(s) via proxy :{port}",
                             out.len()
-                        ));
+                        )));
                         // verify a request rule was applied if one was preloaded
                         if !sh.mr.request.lock().is_empty() {
                             std::thread::sleep(std::time::Duration::from_millis(500));
@@ -648,6 +707,8 @@ impl eframe::App for App {
 
         if let Some(path) = self.diag.screenshot.clone() {
             self.diag.frames += 1;
+            // The screenshot is taken on a counted frame: keep them coming.
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
             if self.diag.frames == 100 && !self.diag.shot_added {
                 // paint callback runs while the frame's own framebuffer still holds the image
                 let rect = ctx.viewport_rect();
@@ -818,6 +879,9 @@ fn startup_settings_pane(value: &str) -> ui::SettingsPane {
         "hotkeys" => ui::SettingsPane::Hotkeys,
         "library" => ui::SettingsPane::ConfigurationLibrary,
         "suite" => ui::SettingsPane::Suite,
+        "network" => ui::SettingsPane::Network,
+        "sessions" => ui::SettingsPane::Sessions,
+        "proxy" => ui::SettingsPane::Proxy,
         _ => ui::SettingsPane::Appearance,
     }
 }
@@ -847,6 +911,33 @@ fn project_file_usable(path: &std::path::Path) -> Result<(), &'static str> {
 /// the run is scripted.
 fn start_paused(unpause_flag: bool, scripted: bool) -> bool {
     !unpause_flag && !scripted
+}
+
+/// Whether the restore at start has to finish before the window exists
+/// (#1694). It normally does not: the window comes up and the project is
+/// read behind it (`project_start::restore_at_start`). These runs keep the
+/// old order, because something in them counts on the project being in
+/// before the first frame:
+/// - `--screenshot` draws a counted number of frames and exits, and its
+///   self test (`WEBPROBE_SELFTEST`, `WEBPROBE_SELFTEST_SCAN`) sends through
+///   the proxy on the fifth of them;
+/// - `WEBPROBE_SEED_REP_GROUP` puts its Repeater tabs over the restored
+///   project's, right after the restore.
+///
+/// The other scripted hooks (`WEBPROBE_TAB`, `WEBPROBE_NO_START_SCREEN`,
+/// `WEBPROBE_SEED_HISTORY`, `WEBPROBE_SELECT_ID`, ...) set state before the
+/// restore in either order and nothing reads it until the project is in,
+/// so they need no exception. `WEBPROBE_TEMP_PROJECT` and
+/// `WEBPROBE_NO_AUTOSAVE` restore nothing.
+fn restore_before_window(screenshot: bool, env_set: impl Fn(&str) -> bool) -> bool {
+    screenshot
+        || [
+            "WEBPROBE_SELFTEST",
+            "WEBPROBE_SELFTEST_SCAN",
+            "WEBPROBE_SEED_REP_GROUP",
+        ]
+        .into_iter()
+        .any(env_set)
 }
 
 fn startup_chooser_allowed(autosave: bool, project_file: Option<&str>) -> bool {
@@ -1319,6 +1410,7 @@ fn main() {
                 body
             );
             hist.push(net::HistEntry {
+                mime_memo: Default::default(),
                 id,
                 ts: i as u64,
                 item_uuid: None,
@@ -1347,6 +1439,7 @@ fn main() {
                 listener_port: 6566,
                 ip: String::new(),
                 diffs: 0,
+                source: Default::default(),
             });
         }
         shared.history.extend(hist);
@@ -1450,9 +1543,7 @@ fn main() {
     // directory WebProbe was started from (a checkout must not collect one).
     // --project-file opens that project instead (Burp's flag).
     let project_path = project_file.clone().unwrap_or_else(|| {
-        webprobe_core::paths::Lookup::process()
-            .data_dir()
-            .join("webprobe-project.json")
+        project_start::default_project_file(&webprobe_core::paths::Lookup::process().data_dir())
             .display()
             .to_string()
     });
@@ -1464,9 +1555,18 @@ fn main() {
     // Debug hook: WEBPROBE_PALETTE=<query> opens the command palette with that
     // text already typed (used by the screenshot checks).
     let palette_query = std::env::var("WEBPROBE_PALETTE").unwrap_or_default();
-    // QA hook: WEBPROBE_DENSITY=compact|comfortable and WEBPROBE_THEME=light|dark.
-    if std::env::var("WEBPROBE_DENSITY").is_ok() || std::env::var("WEBPROBE_THEME").is_ok() {
+    // QA hook: WEBPROBE_DENSITY=compact|comfortable, WEBPROBE_THEME=light|dark
+    // and WEBPROBE_FONT_SCALE=<number> (the Font size setting).
+    if std::env::var("WEBPROBE_DENSITY").is_ok()
+        || std::env::var("WEBPROBE_THEME").is_ok()
+        || std::env::var("WEBPROBE_FONT_SCALE").is_ok()
+    {
         let (p, d, f) = theme::appearance();
+        let f = std::env::var("WEBPROBE_FONT_SCALE")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite())
+            .map_or(f, |v| v.clamp(0.5, 3.0));
         let p = std::env::var("WEBPROBE_THEME")
             .map(|v| theme::Palette::parse(&v))
             .unwrap_or(p);
@@ -1542,48 +1642,53 @@ fn main() {
         webprobe_core::tasks::set_pause_on_open(&app.shared, true);
         webprobe_core::tasks::set_task_execution_paused(&app.shared, true);
     }
+    // WEBPROBE_TOAST=<text> raises a notification at start (scripted runs
+    // and screenshots, like WEBPROBE_TAB).
+    if let Ok(text) = std::env::var("WEBPROBE_TOAST")
+        && !text.is_empty()
+    {
+        feedback::toast(feedback::Level::Success, text);
+    }
     let restoring = autosave_enabled() && recovery::startup(&mut app);
     if !restoring {
         // #940: no project file to restore, so this is a new session: it
         // starts with the preset rules (a later restore replaces them).
         project_io::install_preset_rules(&app);
     }
-    if restoring {
-        project_io::restore_project(&mut app, true);
+    if restoring || app.eng.recovery.is_some() {
         // The command line is the later, explicit source: it wins over the
-        // setting the project was saved with.
-        if http_explicit {
-            webprobe_core::scan_config::apply_http_options(&app.shared, &http);
-        }
-        if let Some(scope) = config_scope.clone() {
-            *app.shared.scope.lock() = scope;
-        }
-        if let Some(oos) = config_oos.clone() {
-            net::set_out_of_scope_requests(&app.shared, oos);
-        }
-        if let Some(t) = config_timeouts {
-            webprobe_core::dns::set_project_timeouts(t);
-        }
-        if let Some(rows) = config_hostnames.clone() {
-            webprobe_core::dns::set_hostname_overrides(rows);
-        }
-        if let Some(logging) = config_logging.clone() {
-            webprobe_core::traffic_log::set(&app.shared, logging);
-        }
-        if let Some(r) = config_redirections {
-            net::set_redirections(&app.shared, r);
-        }
-        if let Some(a) = config_platform_auth.clone() {
-            net::platform_auth::set(&app.shared, a);
-        }
-        if let Some(n) = config_tls_negotiation.clone()
-            && let Err(e) = net::set_tls_negotiation(&app.shared, n)
-        {
-            eprintln!("--config-file: ssl.negotiation: {e}");
+        // settings the project was saved with (StartupOverrides::apply).
+        let overrides = project_start::StartupOverrides {
+            http: http_explicit.then(|| http.clone()),
+            scope: config_scope.clone(),
+            out_of_scope: config_oos.clone(),
+            timeouts: config_timeouts,
+            hostnames: config_hostnames.clone(),
+            logging: config_logging.clone(),
+            redirections: config_redirections,
+            platform_auth: config_platform_auth.clone(),
+            tls_negotiation: config_tls_negotiation.clone(),
+        };
+        // #1694: the window comes up first and the project is read behind
+        // it, unless this run counts frames or seeds over the restored
+        // project (restore_before_window).
+        let restored = if !restoring {
+            // The recovery prompt is up: nothing is restored until the
+            // user asks, and then these go over the project.
+            app.eng.recovery_overrides = Some(overrides);
+            Ok(())
+        } else if restore_before_window(app.diag.screenshot.is_some(), |name| {
+            std::env::var_os(name).is_some()
+        }) {
+            project_io::restore_project(&mut app, true);
+            overrides.apply(&mut app)
+        } else {
+            project_start::restore_at_start(&mut app, overrides)
+        };
+        if let Err(line) = restored {
+            eprintln!("{line}");
             std::process::exit(1);
         }
-        project_io::apply_config_file_options(&mut app);
-        app.proj.autosave_sig = autosave_signature(&app);
     }
     // A successful restore already put `--config-file` certificates in front
     // of the project's. This covers a skipped, deferred or failed restore,
@@ -1736,6 +1841,32 @@ mod tests {
         assert!(!startup_chooser_allowed(true, Some("chosen.json")));
         assert!(startup_chooser_allowed(true, None));
         assert!(!startup_chooser_allowed(false, None));
+    }
+
+    /// #1694: the project is read behind the window unless the run counts
+    /// frames (`--screenshot` and its self test) or seeds over the restored
+    /// project. The usual scripted hooks do not hold the window back.
+    #[test]
+    fn the_restore_runs_behind_the_window_unless_a_hook_needs_it_first() {
+        let none = |_: &str| false;
+        assert!(!restore_before_window(false, none));
+        assert!(restore_before_window(true, none));
+        for hook in [
+            "WEBPROBE_SELFTEST",
+            "WEBPROBE_SELFTEST_SCAN",
+            "WEBPROBE_SEED_REP_GROUP",
+        ] {
+            assert!(restore_before_window(false, |name| name == hook), "{hook}");
+        }
+        for hook in [
+            "WEBPROBE_TAB",
+            "WEBPROBE_NO_START_SCREEN",
+            "WEBPROBE_SEED_HISTORY",
+            "WEBPROBE_SELECT_ID",
+            "WEBPROBE_PROXY_SUB",
+        ] {
+            assert!(!restore_before_window(false, |name| name == hook), "{hook}");
+        }
     }
 
     /// #1313: the desktop app starts paused, as Burp 2026.11.3, unless
@@ -1969,6 +2100,72 @@ mod tests {
         assert_eq!(paths(&app), vec!["/ok", "/gone", "/again"]);
     }
 
+    /// #1666: a Scanner request listed in HTTP history is in the Logger
+    /// once, as the Scanner's tool exchange; its history row is not
+    /// mirrored as a second, Proxy row. A proxied exchange still is.
+    #[test]
+    fn a_scanner_request_in_history_is_in_the_logger_once() {
+        let mut app = App::new(net::Shared::in_memory());
+        {
+            let _tool = net::tool_scope("Scanner");
+            net::log_tool_exchange(
+                &app.shared,
+                &net::SendContext::capture(),
+                "example.com",
+                80,
+                false,
+                b"GET /scanned HTTP/1.1\r\nHost: example.com\r\n\r\n",
+                &net::Upstream {
+                    resp: Some(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\nhi".to_vec()),
+                    ..Default::default()
+                },
+            );
+        }
+        let scanned = app.shared.history.last().expect("listed in history");
+        assert_eq!(scanned.source, net::HistSource::Scanner);
+        app.shared.push_history(net::HistEntry {
+            id: scanned.id + 1,
+            method: "GET".into(),
+            host: "example.com".into(),
+            port: 80,
+            path: "/browsed".into(),
+            status: "200".into(),
+            req_raw: b"GET /browsed HTTP/1.1\r\nHost: example.com\r\n\r\n"
+                .to_vec()
+                .into(),
+            resp_raw: Some(b"HTTP/1.1 200 OK\r\n\r\nhi".to_vec().into()),
+            ..Default::default()
+        });
+        app.sync_logger();
+        app.sync_logger();
+        let rows: Vec<(String, String)> = app
+            .log
+            .logger
+            .entries
+            .iter()
+            .map(|e| (e.tool.to_string(), e.path.clone()))
+            .collect();
+        assert_eq!(
+            rows.iter().filter(|(_, path)| path == "/scanned").count(),
+            1,
+            "{rows:?}"
+        );
+        assert!(
+            rows.contains(&("Scanner".to_string(), "/scanned".to_string())),
+            "{rows:?}"
+        );
+        assert!(
+            rows.contains(&("Proxy".to_string(), "/browsed".to_string())),
+            "{rows:?}"
+        );
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(
+            app.log.seen,
+            scanned.id + 1,
+            "the mirror moved past both rows"
+        );
+    }
+
     #[test]
     fn mirror_respects_the_logger_cap() {
         let mut log = logger::Logger::new(2);
@@ -1990,6 +2187,7 @@ mod tests {
     #[test]
     fn response_mime_prefers_content_type_then_extension() {
         let mut entry = net::HistEntry {
+            mime_memo: Default::default(),
             id: 1,
             ts: 0,
             item_uuid: None,
@@ -2022,6 +2220,7 @@ mod tests {
             listener_port: 8080,
             ip: String::new(),
             diffs: 0,
+            source: Default::default(),
         };
         assert_eq!(response_mime(&entry), "application/json");
         entry.resp_raw = None;

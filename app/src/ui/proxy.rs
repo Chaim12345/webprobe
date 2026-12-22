@@ -2,6 +2,7 @@
 // promoted to pub(crate) where siblings across the split need access.
 
 use super::*;
+use crate::dialog::WindowExt as _;
 
 pub(crate) fn proxy(app: &mut App, ui: &mut Ui) {
     // Burp's Proxy sub-tab row: Intercept | HTTP history | WebSockets history |
@@ -309,10 +310,10 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
                 item.edited = app.icpt.text.clone();
             }
             let n = net::intercept_release_all(&app.shared, drop);
-            app.shared.log(&format!(
+            app.shared.log(&webprobe_core::util::plurals(format!(
                 "{} {n} held message(s)",
                 if drop { "dropped" } else { "forwarded" }
-            ));
+            )));
         } else {
             net::intercept_release(
                 &app.shared,
@@ -334,17 +335,15 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
 /// Same window shape as Repeater's "Configure target details": `ui.ctx()`,
 /// fields edited in the closure. The proxy connects to the Host header of
 /// the forwarded bytes (`host_of`), so Apply rewrites that header.
-fn edit_target_window(app: &mut App, ui: &mut Ui) {
+pub(crate) fn edit_target_window(app: &mut App, ui: &mut Ui) {
     if !app.icpt.target_open {
         return;
     }
     let mut open = true;
-    egui::Window::new("Edit target")
+    crate::dialog::window("Edit target")
         .default_pos(crate::theme::window_pos(ui.ctx()))
-        .collapsible(false)
         .resizable(false)
-        .open(&mut open)
-        .show(ui.ctx(), |ui| {
+        .show_dialog(ui.ctx(), &mut open, |ui| {
             ui.label(
                 RichText::new("The proxy connects to this host after you forward.")
                     .size(12.5)

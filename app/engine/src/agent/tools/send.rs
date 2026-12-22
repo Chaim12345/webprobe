@@ -334,6 +334,8 @@ fn record_exchange(
         listener_port: 0,
         ip: String::new(),
         diffs: 0,
+        source: Default::default(),
+        mime_memo: Default::default(),
     };
     // push_history, as live capture does: the front end wakes and the
     // new row shows without a refresh.

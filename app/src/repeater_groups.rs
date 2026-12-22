@@ -5,6 +5,7 @@
 //! colours, ordering, validation, the senders — is core's `send_group`;
 //! this module only wires it to widgets and to the shared tab list.
 
+use crate::dialog::WindowExt as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -246,12 +247,10 @@ pub fn dialog(app: &mut crate::App, ctx: &egui::Context) {
     let mut open = true;
     let mut done = false;
     let mut cancelled = false;
-    egui::Window::new(title)
+    crate::dialog::window(title)
         .default_pos(crate::theme::window_pos(ctx))
-        .open(&mut open)
-        .collapsible(false)
         .resizable(false)
-        .show(ctx, |ui| {
+        .show_dialog(ctx, &mut open, |ui| {
             let Some(d) = app.repeater.groups.dialog.as_mut() else {
                 return;
             };

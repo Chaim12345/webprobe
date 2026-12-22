@@ -63,6 +63,17 @@ fn allowed(p: &InsertionPoint, config: &ScanConfig) -> bool {
 /// not a point per element and a nested walk per point: the slots of
 /// `scan::oob_slots` are computed on the UI thread.
 pub fn audit_points(req: &str, config: &ScanConfig) -> Vec<InsertionPoint> {
+    audit_points_parsed(req, &util::parse_http(req.as_bytes()), config)
+}
+
+/// [`audit_points`] for a request already parsed (#1695). `parts` is
+/// `util::parse_http` of `req` or of the bytes `req` is the lossy text of:
+/// only the target and the headers are read, never `head_len`.
+pub fn audit_points_parsed(
+    req: &str,
+    parts: &util::HttpParts,
+    config: &ScanConfig,
+) -> Vec<InsertionPoint> {
     let mut sink = Sink {
         config,
         out: Vec::new(),
@@ -71,7 +82,7 @@ pub fn audit_points(req: &str, config: &ScanConfig) -> Vec<InsertionPoint> {
         url_or_cookie: 0,
         body_params: 0,
     };
-    build_points(req, &mut sink);
+    build_points(req, parts, &mut sink);
     sink.out
 }
 
@@ -98,8 +109,8 @@ pub fn burp_point_count(req: &str, config: &ScanConfig) -> usize {
         url_or_cookie: 0,
         body_params: 0,
     };
-    build_points(req, &mut sink);
     let parts = util::parse_http(req.as_bytes());
+    build_points(req, &parts, &mut sink);
     let body = req.find("\r\n\r\n").map(|i| &req[i + 4..]).unwrap_or("");
     let ct = util::get_header(&parts.headers, "Content-Type").unwrap_or_default();
     let body_takes_params = matches!(
@@ -919,8 +930,7 @@ fn path_extension(path: &str) -> &str {
 ///
 /// Not built: Zuq.ZG's moved-parameter points (every
 /// scanner.modifying_parameter_locations default is false).
-fn build_points(req: &str, sink: &mut Sink) {
-    let parts = util::parse_http(req.as_bytes());
+fn build_points(req: &str, parts: &util::HttpParts, sink: &mut Sink) {
     let body = req.find("\r\n\r\n").map(|i| &req[i + 4..]).unwrap_or("");
     let ct_raw = util::get_header(&parts.headers, "Content-Type").unwrap_or_default();
     let kind = body_kind(&ct_raw, body);
@@ -1596,6 +1606,30 @@ pub fn inject(req: &str, ip: &InsertionPoint, value: &str) -> String {
 mod tests {
     use super::*;
     use crate::scan::checks::{self as ck, check_applies};
+
+    /// #1695: the passive audit hands [`audit_points_parsed`] the parse of
+    /// the request's bytes, while the points are built over their lossy
+    /// text. The points are the ones a fresh parse of the text gives, also
+    /// when the head is not UTF-8 or ends with bare line feeds.
+    #[test]
+    fn points_from_the_parse_of_the_bytes_match_a_fresh_parse() {
+        let requests: [&[u8]; 6] = [
+            b"GET /a/b.php?x=1&y=2 HTTP/1.1\r\nHost: h\r\nCookie: s=1; t=2\r\nUser-Agent: u\r\n\r\n",
+            b"POST /f?q=1 HTTP/1.1\r\nHost: h\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\na=1&b=2",
+            b"POST /j HTTP/1.1\r\nHost: h\r\nContent-Type: application/json\r\n\r\n{\"a\":{\"b\":[1,\"c\"]}}",
+            b"GET /caf\xe9?n=\xff\xfe&m=\xe2\x82 HTTP/1.1\r\nHost: h\r\nCookie: c=\xc3\r\nX-Bad\xf0\x9f: v\xe2\r\n\r\nbody\xff",
+            b"POST /x?a=1 HTTP/1.1\nHost: h\nContent-Type: text/xml\n\n<a b=\"1\">t\xff</a>",
+            b"GET /only-a-head?z=\xe2 HTTP/1.1\r\nCookie: k=\xe2",
+        ];
+        let config = ScanConfig::default();
+        for raw in requests {
+            let text = String::from_utf8_lossy(raw);
+            let fresh = audit_points(&text, &config);
+            let shared = audit_points_parsed(&text, &util::parse_http(raw), &config);
+            assert!(!fresh.is_empty());
+            assert_eq!(format!("{fresh:?}"), format!("{shared:?}"), "{text}");
+        }
+    }
 
     fn b64(s: &str) -> String {
         base64::engine::general_purpose::STANDARD.encode(s)

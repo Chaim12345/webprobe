@@ -743,6 +743,9 @@ pub struct Operation {
     /// The operation's own auth, which wins over the workspace's; Some(None)
     /// is a Postman request's explicit `noauth`.
     pub auth: Option<ApiAuth>,
+    /// What the import left out of the request and why; reported with the
+    /// operation's other notes each time it is prepared.
+    pub notes: Vec<String>,
 }
 
 impl From<crate::api_defs::ApiRequest> for Operation {
@@ -754,6 +757,7 @@ impl From<crate::api_defs::ApiRequest> for Operation {
             raw: r.raw,
             pre_request_script: r.pre_request_script,
             post_response_script: r.post_response_script,
+            notes: r.notes,
         }
     }
 }
@@ -769,6 +773,7 @@ pub fn prepare(
     notes: &mut Vec<String>,
 ) -> Vec<u8> {
     let mut raw = op.raw.clone();
+    notes.extend(op.notes.iter().map(|n| format!("{}: {n}", op.name)));
     for script in [&ws.pre_request_script, &op.pre_request_script] {
         if script.trim().is_empty() {
             continue;

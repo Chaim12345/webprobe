@@ -44,6 +44,12 @@ pub struct PassiveCtx<'a> {
     /// The page's links, parsed once and shared by the checks that read
     /// them (see `pack::links`).
     pub links: std::cell::OnceCell<Vec<super::pack::Link>>,
+    /// #1695: the content-type statements (`mime_issues`), computed once
+    /// for the four units that report them.
+    pub mime: std::cell::OnceCell<Vec<CheckDef>>,
+    /// #1695: the request's parameters (`pack::request_params`), built
+    /// once for the checks that read them.
+    pub params: std::cell::OnceCell<Vec<super::pack::Param>>,
 }
 
 impl<'a> PassiveCtx<'a> {
@@ -86,6 +92,8 @@ impl<'a> PassiveCtx<'a> {
             static_js: std::cell::OnceCell::new(),
             password: std::cell::OnceCell::new(),
             links: std::cell::OnceCell::new(),
+            mime: std::cell::OnceCell::new(),
+            params: std::cell::OnceCell::new(),
         }
     }
 }
@@ -139,18 +147,21 @@ pub struct StaticFound {
 
 /// Analyse `response`, the page at `page_url`, with the external scripts
 /// `state` has seen. Returns the issues and the script URLs not seen yet.
+/// `parts` is `util::parse_http(response)`.
 fn static_js_page(
     state: &webprobe_scan_state::passive_state::PassiveState,
     page_url: &str,
     response: &[u8],
+    parts: &util::HttpParts,
     budget: std::time::Duration,
 ) -> (
     Vec<webprobe_js_static::js_static::report::StaticIssue>,
     Vec<String>,
 ) {
     let mut waiting: Vec<String> = Vec::new();
-    let issues = webprobe_js_static::js_static::report::analyse_page(
+    let issues = webprobe_js_static::js_static::report::analyse_page_parsed(
         response,
+        parts,
         &mut |src| {
             let url = webprobe_js_static::js_static::resolve(page_url, src)?;
             match state.script(&url) {
@@ -186,10 +197,10 @@ fn static_js_found(cx: &PassiveCtx) -> Vec<StaticFound> {
         .state
         .zip(webprobe_scan_state::passive_state::url_of(cx.e))
     else {
-        return own(report::analyse_within(cx.resp, budget));
+        return own(report::analyse_within_parsed(cx.resp, &cx.p, budget));
     };
-    if let Some(text) = webprobe_js_static::js_static::script_text(cx.resp) {
-        let mut out = own(report::analyse_within(cx.resp, budget));
+    if let Some(text) = webprobe_js_static::js_static::script_text_parsed(cx.resp, &cx.p) {
+        let mut out = own(report::analyse_within_parsed(cx.resp, &cx.p, budget));
         if !cx.ok_status {
             return out;
         }
@@ -200,7 +211,8 @@ fn static_js_found(cx: &PassiveCtx) -> Vec<StaticFound> {
             ) else {
                 continue;
             };
-            let (issues, _) = static_js_page(state, &page_url, response, budget);
+            let parts = util::parse_http(response);
+            let (issues, _) = static_js_page(state, &page_url, response, &parts, budget);
             for issue in issues {
                 if page.reported.insert((issue.family, issue.ident.clone())) {
                     out.push(StaticFound {
@@ -213,7 +225,7 @@ fn static_js_found(cx: &PassiveCtx) -> Vec<StaticFound> {
         }
         return out;
     }
-    let (issues, waiting) = static_js_page(state, &url, cx.resp, budget);
+    let (issues, waiting) = static_js_page(state, &url, cx.resp, &cx.p, budget);
     if !waiting.is_empty() {
         state.page_waits(webprobe_scan_state::passive_state::WaitingPage {
             entry: cx.e.clone(),
@@ -602,8 +614,9 @@ pub const CH_GRAPHQL_ENDPOINT_FOUND: CheckDef = CheckDef {
 };
 
 fn graphql_endpoint_found(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
-    if crate::scan::checks::graphql_query(&cx.e.req_raw).is_some()
-        && crate::scan::checks::graphql_response(cx.resp).is_some()
+    if crate::scan::checks::graphql_query_parsed(&cx.e.req_raw, &cx.req).is_some()
+        && crate::scan::checks::graphql_response_body(&cx.resp[cx.p.head_len.min(cx.resp.len())..])
+            .is_some()
     {
         v.push(mk_check(
             CH_GRAPHQL_ENDPOINT_FOUND,
@@ -961,10 +974,10 @@ fn csrf_form_token(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
 /// redirects; known charsets are Zf9p.ZY (runtime-dumped). One unit per
 /// issue, each in mime_issues' own order.
 fn mime(cx: &PassiveCtx, v: &mut Vec<ScanIssue>, which: CheckDef) {
-    for i in mime_issues(cx.resp)
-        .into_iter()
-        .filter(|i| i.id == which.id)
-    {
+    let issues = cx
+        .mime
+        .get_or_init(|| crate::scan::passive_library::mime_issues_parsed(cx.resp, &cx.p));
+    for i in issues.iter().copied().filter(|i| i.id == which.id) {
         let mut issue = mk_check(
             i,
             cx.e,
@@ -984,7 +997,9 @@ fn mime(cx: &PassiveCtx, v: &mut Vec<ScanIssue>, which: CheckDef) {
         issue.confidence = "Certain".into();
         v.push(issue);
     }
-    if let Some(detail) = crate::scan::passive_library::mime_extra(cx.resp, which.id) {
+    if let Some(detail) =
+        crate::scan::passive_library::mime_extra_parsed(cx.resp, &cx.p, issues, which.id)
+    {
         // WebProbe extra: cases Burp's rule reads as one stated type.
         let mut issue = mk_check(which, cx.e, detail);
         issue.confidence = "Certain".into();
@@ -1667,6 +1682,7 @@ mod tests {
             body.len()
         );
         HistEntry {
+            mime_memo: Default::default(),
             item_uuid: None,
             id: 1,
             ts: 0,
@@ -1695,6 +1711,7 @@ mod tests {
             listener_port: 0,
             ip: String::new(),
             diffs: 0,
+            source: Default::default(),
         }
     }
 

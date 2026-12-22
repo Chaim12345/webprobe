@@ -512,3 +512,89 @@ fn an_https_response_records_its_alt_svc_h3_alternative() {
     shared.push_history(plain);
     assert_eq!(shared.egress.alt_svc.len(), 1, "plain HTTP teaches nothing");
 }
+
+/// #1666: a Scanner request listed in history is only a row. The live
+/// passive crawl does not process it, the live audit is not handed it, no
+/// passive check runs on it and it takes no slot of the audit's location
+/// cap; the same exchange through the proxy does all of that.
+#[test]
+fn a_scanner_row_in_history_feeds_no_live_crawl_and_no_live_audit() {
+    use webprobe_support::hist::HistSource;
+    crate::scan::register_scan_hooks();
+    let shared = Shared::in_memory();
+    let (queue, queued) = std::sync::mpsc::sync_channel(8);
+    assert!(live_audit(&shared).install_queue(queue));
+    assert!(shared.crawl.capture.load(Ordering::SeqCst));
+    assert!(shared.scan_cfg.enabled.load(Ordering::SeqCst));
+    let resp: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: sid=1\r\n\r\n<a href=\"/next\">next</a>";
+    let mut ctx = SendContext::capture();
+    ctx.tool = Some("Scanner");
+    for (path, ctx) in [
+        ("/page", ctx.clone()),
+        ("/crawled", ctx.clone().listed_as(HistSource::Crawler)),
+    ] {
+        log_tool_exchange(
+            &shared,
+            &ctx,
+            "127.0.0.1",
+            18767,
+            false,
+            format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:18767\r\n\r\n").as_bytes(),
+            &Upstream {
+                resp: Some(resp.to_vec()),
+                ..Upstream::default()
+            },
+        );
+    }
+    let rows = shared.history.snapshot();
+    assert_eq!(
+        rows.iter().map(|e| e.source).collect::<Vec<_>>(),
+        [HistSource::Scanner, HistSource::Crawler]
+    );
+    assert!(rows.iter().all(|e| !e.audited));
+    assert!(queued.try_recv().is_err(), "nothing for the live audit");
+    assert!(shared.crawl.links.lock().is_empty(), "no crawled links");
+    assert!(shared.crawl.captured.lock().is_empty());
+    {
+        let p = shared.crawl.progress.lock();
+        assert_eq!((p.queued.len(), p.processed, p.added), (0, 0, 0));
+    }
+    assert!(shared.scan_cfg.locations.lock().is_empty());
+    assert!(shared.issues.lock().is_empty(), "no passive check ran");
+    assert_eq!(shared.conn.messages.load(Ordering::SeqCst), 0);
+
+    // The control: the proxy recording the same exchange feeds them.
+    let id = record(
+        &shared,
+        b"GET http://127.0.0.1:18767/page HTTP/1.1\r\nHost: 127.0.0.1:18767\r\n\r\n",
+        Some(resp.to_vec()),
+        None,
+        80,
+        false,
+        8080,
+        false,
+        &Annotations::default(),
+        Default::default(),
+    );
+    let proxied = shared.history.get(id).unwrap();
+    assert_eq!(proxied.source, HistSource::Proxy);
+    assert!(proxied.audited);
+    let (handed, _) = queued
+        .try_recv()
+        .expect("the live audit gets the proxied row");
+    assert_eq!(handed.id, id);
+    assert!(queued.try_recv().is_err());
+    assert_eq!(
+        shared
+            .crawl
+            .captured
+            .lock()
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        [id]
+    );
+    assert!(!shared.crawl.links.lock().is_empty());
+    assert_eq!(shared.scan_cfg.locations.lock().len(), 1);
+    assert_eq!((shared.history.len(), shared.history.proxied_len()), (3, 1));
+}

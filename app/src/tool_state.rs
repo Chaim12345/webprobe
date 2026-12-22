@@ -213,6 +213,9 @@ pub struct SequencerState {
     pub load_path: String,
     pub live_buf: Option<Arc<Mutex<Vec<Vec<u8>>>>>,
     pub live_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// Pause switch of the running live capture (Burp's Pause / Resume):
+    /// the capture thread waits on it between requests.
+    pub live_pause: Option<crate::sequencer_ui::PauseGate>,
     /// Live-capture counters (requests made, transport errors) shared
     /// with the capture thread; the Live capture view reads them each
     /// frame while a capture runs (#577).
@@ -256,6 +259,7 @@ impl Default for SequencerState {
             load_path: String::new(),
             live_buf: None,
             live_stop: None,
+            live_pause: None,
             live_counts: None,
             live_outcome: None,
             mode: 0,

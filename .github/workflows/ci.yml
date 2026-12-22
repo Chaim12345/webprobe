@@ -51,6 +51,9 @@ jobs:
       - name: Test the per-crate coverage reporter (roadmap F-17)
         working-directory: ${{ github.workspace }}
         run: python3 scripts/test-coverage-per-crate.py
+      - name: No agent tool folders or session dumps are tracked (#1688)
+        working-directory: ${{ github.workspace }}
+        run: python3 scripts/check-stray-paths.py --self-test && python3 scripts/check-stray-paths.py
       - name: Classify changed paths (uncertainty runs full CI)
         id: scope
         working-directory: ${{ github.workspace }}

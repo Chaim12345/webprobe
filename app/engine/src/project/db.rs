@@ -74,7 +74,7 @@ fn signature(e: &ProjectHistory) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (e.id, e.timestamp, &e.method, &e.host, e.port, e.https).hash(&mut h);
     (&e.path, &e.status, &e.note, e.highlight, &e.item_uuid).hash(&mut h);
-    (e.edited, &e.ip, e.listener_port).hash(&mut h);
+    (e.edited, &e.ip, e.listener_port, e.source).hash(&mut h);
     format!("{:?}", e.timing).hash(&mut h);
     hash_body(&mut h, &e.request);
     for body in [&e.response, &e.original_request, &e.original_response] {
@@ -300,6 +300,7 @@ mod tests {
             original_request: None,
             original_response: None,
             timing: None,
+            source: Default::default(),
         }
     }
 

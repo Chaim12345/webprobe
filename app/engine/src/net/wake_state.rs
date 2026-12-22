@@ -15,6 +15,11 @@ pub struct WakeState {
     pub last_ms: Mutex<Option<u64>>,
     /// Wake-ups skipped inside the coalescing window (tests, diagnostics).
     pub coalesced: AtomicU64,
+    /// Set by a front end whose visible view shows no proxy traffic (or
+    /// whose window is hidden): new history rows then wake nobody, and the
+    /// front end's own slow tick keeps its counters fresh (#1692). Off by
+    /// default, so a front end that never sets it is woken as before.
+    pub traffic_unseen: AtomicBool,
 }
 
 impl Default for WakeState {
@@ -23,6 +28,7 @@ impl Default for WakeState {
             waker: Mutex::new(None),
             last_ms: Mutex::new(None),
             coalesced: AtomicU64::new(0),
+            traffic_unseen: AtomicBool::new(false),
         }
     }
 }

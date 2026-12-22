@@ -2,6 +2,7 @@
 //! tools scope, URL scope, duplicate items) and the cards of the tasks it
 //! made. The tasks run in the engine (`net::live_tasks`).
 
+use crate::dialog::WindowExt as _;
 use eframe::egui::{self, RichText, Ui};
 use webprobe_core::net::{self, LiveKind, LiveTask, LiveUrlScope};
 
@@ -140,12 +141,10 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
     let mut step: usize = ctx.data(|d| d.get_temp(step_id)).unwrap_or(0);
     let mut open = true;
     let mut done = false;
-    egui::Window::new("New live task")
+    crate::dialog::window("New live task")
         .default_pos(theme::window_pos(ctx))
-        .open(&mut open)
-        .collapsible(false)
         .default_width(520.0)
-        .show(ctx, |ui| {
+        .show_dialog(ctx, &mut open, |ui| {
             ui.horizontal(|ui| {
                 for (i, name) in STEPS.iter().enumerate() {
                     let text = RichText::new(format!("{}. {name}", i + 1)).size(12.5);

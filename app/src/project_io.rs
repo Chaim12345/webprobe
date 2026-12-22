@@ -101,12 +101,51 @@ fn report_save_result(
                     format!("Project saved to {target}"),
                 );
             }
+            // #1694: a JSON project past its size limit can no longer be
+            // saved; say so while there is still room to act.
+            let path = std::path::Path::new(target);
+            if !webprobe_core::project::db::is_db_path(path)
+                && let Ok(meta) = std::fs::metadata(path)
+            {
+                static WARNED_AT: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(0);
+                let last = WARNED_AT.load(Ordering::Relaxed);
+                let (step, warning) = size_warning(meta.len(), last);
+                WARNED_AT.store(step, Ordering::Relaxed);
+                if let Some(text) = warning {
+                    crate::feedback::toast(crate::feedback::Level::Warn, text);
+                }
+            }
         }
         Err(e) => {
             app.proj.status = format!("save failed: {e}");
             crate::feedback::toast(crate::feedback::Level::Error, format!("Save failed: {e}"));
         }
     }
+}
+
+/// The warning for a JSON project file of `len` bytes, and the step now
+/// reached. Steps are twentieths of the size limit from three quarters up;
+/// the warning is given once per step (`last` is the step warned at before),
+/// so a project that stays the same size is not nagged every autosave, and a
+/// project that shrank below three quarters starts over.
+fn size_warning(len: u64, last: u64) -> (u64, Option<String>) {
+    let max = webprobe_core::project::MAX_PROJECT_FILE_BYTES;
+    let step = (len.saturating_mul(20) / max).min(20);
+    if step < 15 {
+        return (0, None);
+    }
+    if step <= last {
+        return (last, None);
+    }
+    (
+        step,
+        Some(format!(
+            "This project file is {} of the {} a JSON project can hold. Past that it cannot be saved. Save it under a name ending in .wpdb (Project > Project file): a database project has no limit.",
+            crate::feedback::byte_size(len as usize),
+            crate::feedback::byte_size(max as usize),
+        )),
+    )
 }
 
 pub fn drain_save_results(app: &mut App) {
@@ -690,6 +729,15 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
     if background && app.proj.load_failed {
         return Ok(());
     }
+    // The restore at start is still reading the file at the project path:
+    // the session is not that project yet, so nothing is written over it.
+    if app.proj.restoring_at_start() {
+        return if background {
+            Ok(())
+        } else {
+            Err(format!("{} is still being opened", app.proj.path))
+        };
+    }
     // J-02: while the crash-recovery prompt is open, autosave (and the save
     // on exit) must not overwrite the project the user may want back; the
     // new session goes to a per-process temporary file instead.
@@ -791,7 +839,7 @@ fn clear_session_tools(app: &mut App) {
     // Applied Bambda filters and columns are verdicts on the old rows.
     app.bambdas.tables.reset_all();
     // Search results point into the old history.
-    app.search.results.clear();
+    app.search.clear_results();
     // A site map comparison is of the old site map: stopped, then gone.
     app.eng.compare.stop();
     app.eng.compare = Default::default();
@@ -825,6 +873,25 @@ pub fn install_preset_rules(app: &App) {
 }
 
 pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) {
+    apply_project_with(app, data, content, None);
+}
+
+/// The history items of a project as the session holds them, with the
+/// derived columns worked out: the slow part of putting a large project
+/// in, and one that needs nothing of the running session, so the restore
+/// at start does it on the thread that read the file.
+pub(crate) fn history_entries(data: &project::ProjectData) -> Vec<net::HistEntry> {
+    data.history.iter().map(|h| h.to_entry()).collect()
+}
+
+/// [`apply_project`], with `data`'s history items already converted
+/// ([`history_entries`]) when the caller did that off the UI thread.
+pub(crate) fn apply_project_with(
+    app: &mut App,
+    data: &project::ProjectData,
+    content: bool,
+    history: Option<Vec<net::HistEntry>>,
+) {
     // Another project's messages must not stay held for this one, and what
     // it was running must not keep sending into this one.
     if content {
@@ -834,7 +901,7 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
     if content {
         app.shared
             .history
-            .replace_all(data.history.iter().map(|h| h.to_entry()));
+            .replace_all(history.unwrap_or_else(|| history_entries(data)));
         // #1329 r3, #1479: the crawl's record, queue, counters and log are
         // the replaced project's; the opened project starts its own.
         app.shared.crawl.reset_for_project();
@@ -880,9 +947,9 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
         .filter(|r| r.scope.is_empty())
         .count();
     if legacy_rules > 0 {
-        app.shared.log(&format!(
+        app.shared.log(&webprobe_core::util::plurals(format!(
             "{legacy_rules} match and replace rule(s) from an older project were restored as header rules; set their scope again"
-        ));
+        )));
     }
     *app.shared.intercept.rules.lock() = crate::intercept_rules::CompiledInterceptRules::new(
         data.intercept_rules
@@ -1196,9 +1263,23 @@ pub(crate) fn install_config_client_certs(app: &App) {
 }
 
 pub fn restore_project(app: &mut App, quiet: bool) {
-    match project::load(std::path::Path::new(&app.proj.path)) {
+    let loaded = project::load(std::path::Path::new(&app.proj.path)).map_err(|e| e.to_string());
+    finish_restore(app, loaded.as_ref().map_err(String::as_str), None, quiet);
+}
+
+/// The second half of [`restore_project`], for a caller that read the file
+/// at `app.proj.path` itself (the restore at start reads it on a worker
+/// thread, `project_start::restore_at_start`), and perhaps converted its
+/// history items there too (`history`, see [`history_entries`]).
+pub(crate) fn finish_restore(
+    app: &mut App,
+    loaded: Result<&project::ProjectData, &str>,
+    history: Option<Vec<net::HistEntry>>,
+    quiet: bool,
+) {
+    match loaded {
         Ok(data) => {
-            apply_project(app, &data, true);
+            apply_project_with(app, data, true, history);
             app.proj.load_failed = false;
             app.proj.status = format!("restored {}", app.proj.path);
             if !quiet {
@@ -1614,6 +1695,12 @@ fn history_filter_to_project(
         hide_items: f.hide_items.clone(),
         hide_without_response: f.hide_without_response,
         only_parameterized: f.only_parameterized,
+        hidden_sources: net::HistSource::ALL
+            .iter()
+            .zip(f.show_sources.iter())
+            .filter(|(_, on)| !**on)
+            .map(|(s, _)| s.key().to_string())
+            .collect(),
     }
 }
 
@@ -1641,6 +1728,12 @@ fn apply_history_filter(
     f.hide_items = p.hide_items.clone();
     f.hide_without_response = p.hide_without_response;
     f.only_parameterized = p.only_parameterized;
+    for (i, source) in net::HistSource::ALL.iter().enumerate() {
+        f.show_sources[i] = !p
+            .hidden_sources
+            .iter()
+            .any(|name| net::HistSource::parse(name) == Some(*source));
+    }
 }
 
 /// The comparison window is derived: the saved choice is which items, which
@@ -1900,4 +1993,30 @@ fn attack_of_project(
 /// A project path in `dir` that is not the default project file.
 pub fn temporary_project_path(dir: &std::path::Path, pid: u32, now: u64) -> std::path::PathBuf {
     dir.join(format!("webprobe-temporary-{pid}-{now}.json"))
+}
+
+#[cfg(test)]
+mod size_warning_tests {
+    use super::size_warning;
+    use webprobe_core::project::MAX_PROJECT_FILE_BYTES as MAX;
+
+    #[test]
+    fn a_small_project_is_not_warned_and_resets_the_step() {
+        assert_eq!(size_warning(MAX / 2, 0), (0, None));
+        assert_eq!(size_warning(MAX / 2, 17), (0, None));
+    }
+
+    #[test]
+    fn a_large_project_is_warned_once_per_step() {
+        let (step, text) = size_warning(MAX / 4 * 3, 0);
+        assert_eq!(step, 15);
+        let text = text.expect("warned at three quarters");
+        assert!(text.contains(".wpdb") && text.contains("MB"), "{text}");
+        // The same size at the next autosave: no second warning.
+        assert_eq!(size_warning(MAX / 4 * 3 + 1, step), (15, None));
+        // Grown by another twentieth: warned again.
+        let (step, text) = size_warning(MAX / 20 * 16 + MAX / 40, step);
+        assert_eq!(step, 16);
+        assert!(text.is_some());
+    }
 }

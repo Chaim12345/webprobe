@@ -76,6 +76,10 @@ agent = ["webprobe-core/agent", "webprobe-report/agent"]
 # F-26 (#1317): team-server item identity at capture and annotation
 # (docs/specs/F-26-collaboration-server-design.md). Off by default.
 f26 = ["webprobe-core/f26", "webprobe-teamclient/f26"]
+# #1709: reach servers that speak only TLS 1.0/1.1 or old cipher suites,
+# through a vendored OpenSSL, for the hosts listed under Settings > Network >
+# TLS. Off by default: it adds a C build (perl and make) to the build.
+legacy-tls = ["webprobe-core/legacy-tls"]
 
 [dev-dependencies]
 # Unit tests in this crate build webprobe-core without cfg(test); this feature
@@ -90,6 +94,16 @@ egui-mcp-client = { path = "../vendor/egui-mcp-client" }
 
 [profile.release]
 opt-level = 2
+
+# The build to ship (#1697): `cargo build --profile dist`. Slower to build
+# than release, so day-to-day and CI builds stay on release. Unwinding stays
+# on: spawn_contained catches panics.
+[profile.dist]
+inherits = "release"
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = "debuginfo"
 
 # Optimize dependencies, not this crate (measured 2026-11-15 with
 # cargo-nextest): nearly every test builds a net::Shared, which generates a

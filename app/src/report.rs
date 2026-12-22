@@ -1,6 +1,7 @@
 //! The "Report issues" options window. The report generators are engine
 //! code (`webprobe_report::report`).
 
+use crate::dialog::WindowExt as _;
 use eframe::egui;
 
 pub use webprobe_report::render;
@@ -35,16 +36,9 @@ impl ReportDialog {
     }
 }
 
-/// `<cwd>/webprobe-report.html|xml`.
+/// `webprobe-report.html|xml` in the default folder for saves (#1702).
 pub fn default_report_path(fmt: ReportFormat) -> String {
-    let ext = fmt.extension();
-    std::env::current_dir()
-        .map(|d| {
-            d.join(format!("webprobe-report.{ext}"))
-                .display()
-                .to_string()
-        })
-        .unwrap_or_else(|_| format!("webprobe-report.{ext}"))
+    crate::save_dir::default_path(&format!("webprobe-report.{}", fmt.extension()))
 }
 
 fn swap_extension(path: &str, fmt: ReportFormat) -> String {
@@ -90,18 +84,19 @@ pub fn report_window(app: &mut crate::App, ctx: &egui::Context) {
     let mut open = true;
     let mut generate = false;
     let n = app.eng.report.issue_ids.len();
-    egui::Window::new("Report issues")
-        .open(&mut open)
+    crate::dialog::window("Report issues")
         .resizable(true)
         .default_width(560.0)
         .default_pos(ctx.content_rect().center() - egui::vec2(280.0, 300.0))
-        .show(ctx, |ui| {
+        .show_dialog(ctx, &mut open, |ui| {
             let d = &mut app.eng.report;
             let o = &mut d.options;
             egui::ScrollArea::vertical()
                 .max_height(560.0)
                 .show(ui, |ui| {
-                    ui.label(format!("{n} issue(s) selected for the report."));
+                    ui.label(webprobe_core::util::plurals(format!(
+                        "{n} issue(s) selected for the report."
+                    )));
                     ui.separator();
                     ui.strong("Choose the format:");
                     let before = o.format;
@@ -247,7 +242,7 @@ pub fn report_window(app: &mut crate::App, ctx: &egui::Context) {
             .filter_map(|id| all.iter().find(|i| i.id == *id).cloned())
             .collect();
         let selected = select_issues(&chosen, &app.eng.report.options);
-        let history = app.shared.history.snapshot();
+        let history = app.shared.history.proxied_snapshot();
         if app.eng.kb.is_none() {
             app.eng.kb = Some(match KnowledgeBase::discover_checked() {
                 Ok(kb) => kb,
@@ -268,11 +263,13 @@ pub fn report_window(app: &mut crate::App, ctx: &egui::Context) {
                 } else {
                     ""
                 };
-                app.eng.report.status = format!(
-                    "Wrote {} issue(s), {} bytes, to {path}{kb_note}",
+                crate::save_dir::remember(&path);
+                app.eng.report.status = webprobe_core::util::plurals(format!(
+                    "Wrote {} issue(s), {} bytes, to {}{kb_note}",
                     ris.len(),
-                    text.len()
-                );
+                    text.len(),
+                    crate::save_dir::full_path(&path)
+                ));
                 crate::feedback::toast(
                     crate::feedback::Level::Success,
                     format!("Report saved to {path}"),

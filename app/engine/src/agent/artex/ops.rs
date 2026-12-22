@@ -360,12 +360,12 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         ToolSpec::new(
             "settings_get",
-            "Current scan speed, accuracy, extra checks, concurrency, proxy port and interception state.",
+            "Current scan speed, accuracy, extra checks, concurrency, whether scanner and crawler requests are listed in HTTP history, proxy port and interception state.",
             schema(json!({}), &[]),
         ),
         ToolSpec::new(
             "settings_set",
-            "Set scan speed (0-2), accuracy (0-2), extra checks, concurrency, whether crawls discover content and guess hidden parameters first, and extended link discovery.",
+            "Set scan speed (0-2), accuracy (0-2), extra checks, concurrency, whether crawls discover content and guess hidden parameters first, extended link discovery, and whether scanner and crawler requests are listed in HTTP history.",
             schema(
                 json!({
                     "speed": int_prop("0 fast, 1 normal, 2 thorough"),
@@ -377,6 +377,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "extended_crawl": bool_prop("static crawl also follows srcset/data-* attributes, script endpoints, source maps, JSON URLs and well-known files (WebProbe; off by default)"),
                     "parallel_timing": bool_prop("time-based probes run beside the host's other scan requests instead of alone (WebProbe; faster, off by default as in Burp)"),
                     "keep_alive": bool_prop("reuse HTTP/1 connections (Burp's http.http1.enable_keep_alive; off by default)"),
+                    "scanner_history": bool_prop("also list the Scanner's and its crawl's requests in HTTP history, each with its source (WebProbe; on by default)"),
                     "disabled_checks": {"type": "array", "items": {"type": "string"}, "description": "check ids to leave out (replaces the list; [] runs every check), e.g. active.client-side-desync"},
                 }),
                 &[],
@@ -459,6 +460,7 @@ fn api_operations(_ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
                 "url": op_url(o),
                 "enabled": !ws.disabled.contains(&o.name),
                 "has_scripts": !o.pre_request_script.trim().is_empty() || !o.post_response_script.trim().is_empty(),
+                "notes": o.notes,
             })
         })
         .collect();
@@ -1482,6 +1484,7 @@ fn settings_get(ctx: &mut ToolCtx<'_>) -> ToolOutcome {
             "discover_params": crate::scan_config::shared_config(ctx.shared).lock().crawl.discover_params,
             "extended_crawl": crate::scan_config::shared_config(ctx.shared).lock().crawl.extended_links,
             "keep_alive": crate::scan_config::keep_alive(ctx.shared),
+            "scanner_history": crate::net::incoming_request_edits(ctx.shared).tool_requests_in_history,
             "parallel_timing": crate::scan_config::shared_config(ctx.shared).lock().parallel_timing,
             "disabled_checks": crate::scan_config::shared_config(ctx.shared).lock().disabled_checks.iter().cloned().collect::<Vec<_>>(),
             "proxy_port": ctx.shared.listen.proxy_port.load(Ordering::SeqCst),
@@ -1504,6 +1507,11 @@ fn settings_set(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             .scan_cfg
             .accuracy
             .store(accuracy.min(2) as u8, Ordering::SeqCst);
+    }
+    if let Some(on) = args.get("scanner_history").and_then(Value::as_bool) {
+        let mut edits = crate::net::incoming_request_edits(ctx.shared);
+        edits.tool_requests_in_history = on;
+        crate::net::set_incoming_request_edits(ctx.shared, edits);
     }
     if let Some(on) = args.get("discover_content").and_then(Value::as_bool) {
         crate::scan_config::shared_config(ctx.shared)

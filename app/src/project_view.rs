@@ -33,9 +33,22 @@ pub struct ProjectView {
     /// F-26 team-server attach: Some while connected (design section 9).
     /// The server holds the project then, so saving and autosave are off.
     pub team: Option<team_ui::TeamState>,
-    /// A project being read on a worker thread for Open; the window stays
-    /// usable until it is ready (`project_start::poll_opening`).
+    /// A project being read on a worker thread: for Open, where the window
+    /// stays usable until it is ready, or for the restore at start, where
+    /// the window shows only that the project is being opened
+    /// (`project_start::poll_opening`).
     pub opening: Option<project_start::Opening>,
+}
+
+impl ProjectView {
+    /// The project at `path` is still being read by the restore at start
+    /// (`project_start::restore_at_start`): the session is not that project
+    /// yet, so no save may write over the file and the tools are not shown.
+    pub fn restoring_at_start(&self) -> bool {
+        self.opening
+            .as_ref()
+            .is_some_and(project_start::Opening::at_start)
+    }
 }
 
 impl Default for ProjectView {

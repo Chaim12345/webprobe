@@ -235,6 +235,7 @@ fn live_lab_scan() {
             .unwrap_or("/")
             .to_string();
         let entry = HistEntry {
+            mime_memo: Default::default(),
             item_uuid: None,
             id: 1,
             ts: 0,
@@ -265,6 +266,7 @@ fn live_lab_scan() {
             listener_port: 0,
             ip: String::new(),
             diffs: 0,
+            source: Default::default(),
             timing: None,
         };
         start_active_scan(shared.clone(), entry, &[], &[]);
@@ -381,6 +383,7 @@ fn live_juice_scan() {
         );
         let resp = net::send_raw(&shared, th, port, raw.as_bytes()).resp;
         let mut entry = HistEntry {
+            mime_memo: Default::default(),
             item_uuid: None,
             id: 1,
             ts: 0,
@@ -406,6 +409,7 @@ fn live_juice_scan() {
             listener_port: 0,
             ip: String::new(),
             diffs: 0,
+            source: Default::default(),
             timing: None,
         };
         entry.host = format!("{th}:{port}");
@@ -569,6 +573,7 @@ fn active_scan_reports_traversal_against_a_vulnerable_server() {
     let shared = net::Shared::new();
     let req = format!("GET /read?file=about.txt HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     let entry = HistEntry {
+        mime_memo: Default::default(),
         item_uuid: None,
         id: 1,
         ts: 0,
@@ -594,6 +599,7 @@ fn active_scan_reports_traversal_against_a_vulnerable_server() {
         listener_port: 0,
         ip: String::new(),
         diffs: 0,
+        source: Default::default(),
         timing: None,
     };
     start_active_scan(shared.clone(), entry, &[], &[]);
@@ -1404,6 +1410,7 @@ fn live_smtp_injection_end_to_end() {
     let path = "/contact?email=a@b.c";
     let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     let entry = HistEntry {
+        mime_memo: Default::default(),
         item_uuid: None,
         id: 1,
         ts: 0,
@@ -1429,6 +1436,7 @@ fn live_smtp_injection_end_to_end() {
         listener_port: 0,
         ip: String::new(),
         diffs: 0,
+        source: Default::default(),
         timing: None,
     };
     let a = collab.generate_payload();
@@ -1754,6 +1762,7 @@ fn entry_origin(path: &str, https: bool, origin: Option<&str>, resp: &str) -> Hi
     }
     req.push_str("\r\n");
     HistEntry {
+        mime_memo: Default::default(),
         item_uuid: None,
         id: 1,
         ts: 0,
@@ -1779,6 +1788,7 @@ fn entry_origin(path: &str, https: bool, origin: Option<&str>, resp: &str) -> Hi
         listener_port: 0,
         ip: String::new(),
         diffs: 0,
+        source: Default::default(),
         timing: None,
     }
 }
@@ -5734,6 +5744,7 @@ fn an_audit_records_its_phases_and_insertion_points() {
     let req = format!("GET /p?alpha=1&beta=2 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 28\r\n\r\n<html><body>ok</body></html>";
     let entry = HistEntry {
+        mime_memo: Default::default(),
         item_uuid: None,
         id: 31,
         ts: 0,
@@ -5759,6 +5770,7 @@ fn an_audit_records_its_phases_and_insertion_points() {
         listener_port: 0,
         ip: String::new(),
         diffs: 0,
+        source: Default::default(),
         timing: None,
     };
     audit_requests(&shared, vec![entry]);
@@ -6174,6 +6186,7 @@ fn a_scan_started_in_a_task_run_counts_on_that_run() {
     let task = shared.scan.open_task_run(99);
     let req = format!("GET /p?q=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     let entry = HistEntry {
+        mime_memo: Default::default(),
         item_uuid: None,
         id: 1,
         ts: 0,
@@ -6199,6 +6212,7 @@ fn a_scan_started_in_a_task_run_counts_on_that_run() {
         listener_port: 0,
         ip: String::new(),
         diffs: 0,
+        source: Default::default(),
         timing: None,
     };
     {
@@ -6687,6 +6701,7 @@ fn a_target_that_stops_answering_fails_the_audit_item() {
         let req =
             format!("GET /page?a=1&b=2&c=3&d=4&e=5 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
         let entry = HistEntry {
+            mime_memo: Default::default(),
             item_uuid: None,
             id: 1,
             ts: 0,
@@ -6712,6 +6727,7 @@ fn a_target_that_stops_answering_fails_the_audit_item() {
             listener_port: 0,
             ip: String::new(),
             diffs: 0,
+            source: Default::default(),
             timing: None,
         };
         hits.store(0, Ordering::SeqCst);

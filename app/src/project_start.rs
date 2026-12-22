@@ -2,6 +2,7 @@
 //! menu's New / Open / Recent items (Burp's startup wizard: temporary
 //! project, new project on disk, open existing, recent list).
 
+use crate::dialog::WindowExt as _;
 use eframe::egui::{self, RichText, Ui};
 use webprobe_core::project_files;
 
@@ -19,6 +20,9 @@ pub struct Chooser {
     /// Burp's "Name" for a new project on disk (`newProjectNameTextBox`):
     /// with no file chosen, the file is named from it.
     name: String,
+    /// A new project named here is a database (`.wpdb`) unless this is
+    /// ticked (#1694).
+    single_file: bool,
     checked: Option<(String, Result<project_files::Summary, String>)>,
     /// F-26 "Connect to team server" state: address and bearer token, the
     /// fetched project list, the pick, and the last connect error.
@@ -72,6 +76,34 @@ pub fn project_file_name(name: &str, today: time::Date) -> String {
     }
 }
 
+/// The file for a new project called `name`: a database (`.wpdb`, #1694)
+/// unless `single_file`, which gives Burp's `.burp` name.
+pub fn new_project_file(name: &str, today: time::Date, single_file: bool) -> String {
+    let burp = project_file_name(name, today);
+    if single_file {
+        return burp;
+    }
+    format!(
+        "{}.{}",
+        burp.strip_suffix(".burp").unwrap_or(&burp),
+        webprobe_core::project::db::EXTENSION
+    )
+}
+
+/// The project WebProbe keeps in `data_dir` when none is named: the JSON
+/// file an earlier version left there, or else a database, whose
+/// once-a-minute save writes only what changed (#1694).
+pub fn default_project_file(data_dir: &std::path::Path) -> std::path::PathBuf {
+    let json = data_dir.join("webprobe-project.json");
+    if json.exists() {
+        return json;
+    }
+    data_dir.join(format!(
+        "webprobe-project.{}",
+        webprobe_core::project::db::EXTENSION
+    ))
+}
+
 fn after_switch(app: &mut App, path: &str, what: &str) {
     app.hist.cache_key.clear();
     app.target.site_cache_key.clear();
@@ -111,12 +143,116 @@ fn save_current(app: &mut App) -> Result<(), String> {
         .map_err(|e| format!("the current project could not be saved ({e})"))
 }
 
+/// What was read off the UI thread: the project, or why it could not be
+/// read. The restore at start also converts the history items there
+/// (`project_io::history_entries`); Open leaves that to the switch.
+type Loaded = Result<
+    (
+        webprobe_core::project::ProjectData,
+        Option<Vec<webprobe_core::net::HistEntry>>,
+    ),
+    String,
+>;
+
 /// A project file being read off the UI thread.
 pub struct Opening {
     pub path: String,
-    result: std::sync::Arc<
-        webprobe_core::sync::Mutex<Option<Result<webprobe_core::project::ProjectData, String>>>,
-    >,
+    result: std::sync::Arc<webprobe_core::sync::Mutex<Option<Loaded>>>,
+    /// The restore at start ([`restore_at_start`]): the command line's
+    /// settings to put in force once the project is in. None for Open.
+    at_start: Option<StartupOverrides>,
+    /// Say "Project restored" when the project is in: the restore the user
+    /// asked for from the recovery prompt, not the one every start does.
+    announce: bool,
+    started: std::time::Instant,
+}
+
+impl Opening {
+    /// This is the restore at start, not Project > Open.
+    pub fn at_start(&self) -> bool {
+        self.at_start.is_some()
+    }
+}
+
+/// What the command line (`--config-file`) says about settings a project
+/// file also holds. The command line is the later, explicit source: these
+/// go over the project restored at start, in this order. Each is None when
+/// no `--config-file` named it, which leaves the project's value alone.
+#[derive(Clone, Default)]
+pub struct StartupOverrides {
+    /// Set only when a config file named `http.http2.enable_http2`.
+    pub http: Option<webprobe_core::burp_config::HttpOptions>,
+    pub scope: Option<webprobe_core::net::ScopeRules>,
+    pub out_of_scope: Option<webprobe_core::net::OutOfScopeRequests>,
+    pub timeouts: Option<webprobe_core::dns::Timeouts>,
+    pub hostnames: Option<Vec<webprobe_core::dns::HostnameOverride>>,
+    pub logging: Option<webprobe_core::traffic_log::TrafficLogging>,
+    pub redirections: Option<webprobe_core::net::Redirections>,
+    pub platform_auth: Option<webprobe_core::net::platform_auth::PlatformAuth>,
+    pub tls_negotiation: Option<webprobe_core::tls::TlsNegotiation>,
+}
+
+impl StartupOverrides {
+    /// Put the command line's settings over the project just restored at
+    /// start, then latch the autosave signature so the restore itself is
+    /// not a change to save. The one place this is done: the restore that
+    /// finishes before the window exists and the one that finishes after
+    /// both end here.
+    ///
+    /// An error is the line to print before leaving with status 1: asked to
+    /// narrow TLS and unable to, WebProbe does not run wider than asked
+    /// (the headless commands do the same). Nothing after it was applied.
+    pub fn apply(&self, app: &mut App) -> Result<(), String> {
+        use webprobe_core::net;
+        if let Some(http) = &self.http {
+            webprobe_core::scan_config::apply_http_options(&app.shared, http);
+        }
+        if let Some(scope) = self.scope.clone() {
+            *app.shared.scope.lock() = scope;
+        }
+        if let Some(oos) = self.out_of_scope.clone() {
+            net::set_out_of_scope_requests(&app.shared, oos);
+        }
+        if let Some(t) = self.timeouts {
+            webprobe_core::dns::set_project_timeouts(t);
+        }
+        if let Some(rows) = self.hostnames.clone() {
+            webprobe_core::dns::set_hostname_overrides(rows);
+        }
+        if let Some(logging) = self.logging.clone() {
+            webprobe_core::traffic_log::set(&app.shared, logging);
+        }
+        if let Some(r) = self.redirections {
+            net::set_redirections(&app.shared, r);
+        }
+        if let Some(a) = self.platform_auth.clone() {
+            net::platform_auth::set(&app.shared, a);
+        }
+        if let Some(n) = self.tls_negotiation.clone() {
+            net::set_tls_negotiation(&app.shared, n)
+                .map_err(|e| format!("--config-file: ssl.negotiation: {e}"))?;
+        }
+        crate::project_io::apply_config_file_options(app);
+        app.proj.autosave_sig = crate::autosave_signature(app);
+        Ok(())
+    }
+}
+
+/// Run `load` (the read of a project file) on a worker thread; its answer
+/// goes into the returned slot. Err when no thread could be started.
+fn read_in_background(
+    load: impl FnOnce() -> Loaded + Send + 'static,
+) -> std::io::Result<std::sync::Arc<webprobe_core::sync::Mutex<Option<Loaded>>>> {
+    let result = std::sync::Arc::new(webprobe_core::sync::Mutex::new(None));
+    let slot = result.clone();
+    let read = move || {
+        // A read that panicked still answers, so the window is not left
+        // waiting for it.
+        let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(load))
+            .unwrap_or_else(|_| Err("reading the project file failed unexpectedly".to_string()));
+        *slot.lock() = Some(loaded);
+    };
+    webprobe_core::util::try_spawn_named("project-open", read).map(|_| result)
 }
 
 /// [`open`] without holding up the window: the file is read and checked
@@ -126,28 +262,100 @@ pub fn open_in_background(app: &mut App, path: &str) -> Result<(), String> {
     if let Some(o) = &app.proj.opening {
         return Err(format!("{} is still being opened", o.path));
     }
-    let result = std::sync::Arc::new(webprobe_core::sync::Mutex::new(None));
-    let (slot, file) = (result.clone(), std::path::PathBuf::from(path));
-    let read = move || {
-        let loaded = project_files::checked_load(&file)
-            .map(|(_, data)| data)
-            .map_err(String::from);
-        *slot.lock() = Some(loaded);
-    };
-    if webprobe_core::util::try_spawn_named("project-open", read).is_err() {
+    let file = std::path::PathBuf::from(path);
+    let Ok(result) = read_in_background(move || {
+        project_files::checked_load(&file)
+            .map(|(_, data)| (data, None))
+            .map_err(String::from)
+    }) else {
         // No thread to read on: open on this one.
         return open(app, path);
-    }
+    };
     app.proj.status = format!("Opening {path}...");
     app.proj.opening = Some(Opening {
         path: path.to_string(),
         result,
+        at_start: None,
+        announce: false,
+        started: std::time::Instant::now(),
     });
     Ok(())
 }
 
-/// Finish an [`open_in_background`] once its file has been read; called
-/// every frame. Returns true while a project is still being read.
+/// The restore at start (`project_io::restore_project` followed by the
+/// command line's settings) without holding up the window: the file at
+/// `app.proj.path` is read on a worker thread and [`poll_opening`] puts it
+/// in, then `overrides` over it, when it is ready. The end state is the one
+/// the restore before the window gives.
+///
+/// Until then the session is not that project: nothing is saved over the
+/// file (`ProjectView::restoring_at_start` stops the minute autosave, the
+/// save on exit and every other save), and the window shows
+/// [`restoring_view`] instead of the tools, so nothing can be done to a
+/// session that is about to be replaced. Unlike Open, the session being
+/// left is not saved first, and a file that cannot be read keeps its bytes
+/// (`load_failed`).
+///
+/// With no thread to read on, the restore runs here and now; an error is
+/// [`StartupOverrides::apply`]'s.
+pub fn restore_at_start(app: &mut App, overrides: StartupOverrides) -> Result<(), String> {
+    restore_behind_window(app, overrides, false)
+}
+
+/// [`restore_at_start`] for "Restore the autosaved project" in the
+/// crash-recovery prompt: the same read behind the window, and a message
+/// when the project is in, since the user asked for this one.
+pub fn restore_after_recovery(app: &mut App, overrides: StartupOverrides) -> Result<(), String> {
+    restore_behind_window(app, overrides, true)
+}
+
+/// The crash-recovery prompt, and what its "Restore the autosaved
+/// project" does: the read behind the window, as a normal start (#1694),
+/// with the command line's settings over the project.
+pub fn recovery_prompt(app: &mut App, ctx: &egui::Context) {
+    if !crate::recovery::prompt_window(app, ctx) {
+        return;
+    }
+    let overrides = app.eng.recovery_overrides.take().unwrap_or_default();
+    if let Err(line) = restore_after_recovery(app, overrides) {
+        app.proj.status = line.clone();
+        feedback::toast(Level::Error, line);
+    }
+}
+
+fn restore_behind_window(
+    app: &mut App,
+    overrides: StartupOverrides,
+    announce: bool,
+) -> Result<(), String> {
+    let file = std::path::PathBuf::from(&app.proj.path);
+    let Ok(result) = read_in_background(move || read_for_restore(&file)) else {
+        crate::project_io::restore_project(app, !announce);
+        return overrides.apply(app);
+    };
+    app.proj.status = format!("Opening {}...", app.proj.path);
+    app.proj.opening = Some(Opening {
+        path: app.proj.path.clone(),
+        result,
+        at_start: Some(overrides),
+        announce,
+        started: std::time::Instant::now(),
+    });
+    Ok(())
+}
+
+/// What the worker of [`restore_at_start`] does: read the project, in the
+/// words `project_io::restore_project` reports a failure in, and convert
+/// its history items, which is most of the work of a large project.
+fn read_for_restore(file: &std::path::Path) -> Loaded {
+    let data = webprobe_core::project::load(file).map_err(|e| e.to_string())?;
+    let history = crate::project_io::history_entries(&data);
+    Ok((data, Some(history)))
+}
+
+/// Finish an [`open_in_background`] or a [`restore_at_start`] once its file
+/// has been read; called every frame. Returns true while a project is still
+/// being read.
 pub fn poll_opening(app: &mut App) -> bool {
     let Some(opening) = &app.proj.opening else {
         return false;
@@ -155,8 +363,18 @@ pub fn poll_opening(app: &mut App) -> bool {
     let Some(loaded) = opening.result.lock().take() else {
         return true;
     };
-    let path = app.proj.opening.take().map(|o| o.path).unwrap_or_default();
-    match loaded.and_then(|data| switch_to(app, &path, data)) {
+    let Some(opening) = app.proj.opening.take() else {
+        return false;
+    };
+    let path = opening.path;
+    if let Some(overrides) = opening.at_start {
+        let quiet = !opening.announce;
+        if let Err(line) = finish_restore_at_start(app, &path, loaded, &overrides, quiet) {
+            leave_after_failed_start(app, &line);
+        }
+        return false;
+    }
+    match loaded.and_then(|(data, _)| switch_to(app, &path, data)) {
         Ok(()) => {
             app.proj.chooser.open = false;
             app.proj.chooser.checked = None;
@@ -167,6 +385,83 @@ pub fn poll_opening(app: &mut App) -> bool {
         }
     }
     false
+}
+
+/// What [`restore_at_start`] started, now that the file has been read: the
+/// project goes in (or the failed load is recorded and the file left
+/// alone), then the command line's settings go over it, as they do after
+/// the restore that runs before the window exists.
+fn finish_restore_at_start(
+    app: &mut App,
+    path: &str,
+    loaded: Loaded,
+    overrides: &StartupOverrides,
+    quiet: bool,
+) -> Result<(), String> {
+    // Nothing can change the project path while the restore is shown, but
+    // a project read from one path is never put into a session at another.
+    if app.proj.path != path {
+        app.proj.status = format!("restore of {path} dropped: the project changed meanwhile");
+        return Ok(());
+    }
+    let (data, history) = match loaded {
+        Ok((data, history)) => (Ok(data), history),
+        Err(e) => (Err(e), None),
+    };
+    crate::project_io::finish_restore(app, data.as_ref().map_err(String::as_str), history, quiet);
+    overrides.apply(app)
+}
+
+/// `--config-file`'s TLS settings could not be put in force over the
+/// restored project. Before the window this prints and exits with status
+/// 1; with the window up it does the same, so WebProbe never goes on with
+/// wider TLS than asked. Nothing was saved since the project was read, so
+/// its file is as it was, and the session marker is taken away first: this
+/// is not a crash for the next start to ask about.
+fn leave_after_failed_start(app: &mut App, line: &str) {
+    eprintln!("{line}");
+    app.shared.log(line);
+    if cfg!(test) {
+        app.proj.status = line.to_string();
+        return;
+    }
+    crate::recovery::shutdown(app);
+    std::process::exit(1);
+}
+
+/// The window while [`restore_at_start`] is reading the project: its path
+/// and how long it has taken, in place of the tools.
+pub fn restoring_view(app: &App, ui: &mut Ui) {
+    let Some(o) = &app.proj.opening else {
+        return;
+    };
+    let size = std::fs::metadata(&o.path).map(|m| m.len()).unwrap_or(0);
+    let panel = egui::CentralPanel::default().frame(egui::Frame::default().fill(theme::surface()));
+    panel.show(ui, |ui| {
+        ui.vertical_centered(|ui| {
+            ui.add_space((ui.available_height() * 0.38).max(0.0));
+            ui.add(egui::Spinner::new().size(28.0));
+            ui.add_space(10.0);
+            ui.label(RichText::new("Opening project...").size(18.0).strong());
+            ui.add_space(4.0);
+            ui.monospace(&o.path);
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(restoring_progress(size, o.started.elapsed()))
+                    .size(12.0)
+                    .color(theme::ink_dim()),
+            );
+        });
+    });
+}
+
+/// The progress line of [`restoring_view`].
+fn restoring_progress(bytes: u64, elapsed: std::time::Duration) -> String {
+    format!(
+        "Reading {}: {} s. Nothing is saved over the file until it is open.",
+        feedback::byte_size(bytes as usize),
+        elapsed.as_secs()
+    )
 }
 
 /// Open an existing project after checking it. A damaged file is refused and
@@ -336,7 +631,7 @@ pub fn new_project(app: &mut App, path: Option<&str>) -> Result<(), String> {
 type StartAction = Box<dyn FnOnce(&mut App) -> Result<(), String>>;
 
 fn summary_line(s: &project_files::Summary) -> String {
-    format!(
+    webprobe_core::util::plurals(format!(
         "{} request(s), {} issue(s), {} Repeater tab(s); saved {}; {} KB",
         s.history,
         s.issues,
@@ -347,7 +642,7 @@ fn summary_line(s: &project_files::Summary) -> String {
             "unknown".into()
         },
         s.bytes / 1024
-    )
+    ))
 }
 
 pub fn window(app: &mut App, ctx: &egui::Context) {
@@ -361,12 +656,10 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
     } else {
         "Project"
     };
-    egui::Window::new(title)
-        .open(&mut shown)
-        .collapsible(false)
+    crate::dialog::window(title)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .show(ctx, |ui: &mut Ui| {
+        .show_dialog(ctx, &mut shown, |ui: &mut Ui| {
             ui.set_width(560.0);
             if app.proj.chooser.at_start {
                 ui.label(RichText::new("Current project").strong());
@@ -426,7 +719,11 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 {
                     // Burp: with no file chosen, the name gives the file.
                     let p = if path.is_empty() {
-                        project_file_name(&name, time::OffsetDateTime::now_utc().date())
+                        new_project_file(
+                            &name,
+                            time::OffsetDateTime::now_utc().date(),
+                            app.proj.chooser.single_file,
+                        )
                     } else {
                         path.clone()
                     };
@@ -445,16 +742,24 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                     ui.label(
                         RichText::new(format!(
                             "File: {}",
-                            project_file_name(name, time::OffsetDateTime::now_utc().date())
+                            new_project_file(
+                                name,
+                                time::OffsetDateTime::now_utc().date(),
+                                app.proj.chooser.single_file
+                            )
                         ))
                         .size(12.0)
                         .color(theme::ink_dim()),
                     );
                 }
             });
+            ui.checkbox(
+                &mut app.proj.chooser.single_file,
+                "Store a project named here as a single .burp file",
+            );
             ui.label(
                 RichText::new(
-                    "A file name ending in .wpdb is stored as a database: each save writes only the history items that changed, and the 1 GB project limit does not apply.",
+                    "A new project is a database (.wpdb) unless that is ticked or the file is named otherwise: each save writes only the history items that changed, and the 1 GB limit of a single-file project does not apply.",
                 )
                 .size(12.0)
                 .color(theme::ink_dim()),
@@ -695,6 +1000,37 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests {
+    /// #1694: a new project is a database unless a single file is asked
+    /// for, and the default project stays the JSON file when one exists.
+    #[test]
+    fn new_projects_default_to_the_database_form() {
+        let today = time::Date::from_calendar_date(2026, time::Month::December, 9).unwrap();
+        assert_eq!(
+            super::new_project_file("My scan", today, false),
+            "2026-12-09-My-scan.wpdb"
+        );
+        assert_eq!(
+            super::new_project_file("My scan", today, true),
+            "2026-12-09-My-scan.burp"
+        );
+        let dir = std::env::temp_dir().join(format!(
+            "webprobe-default-project-{}-{:x}",
+            std::process::id(),
+            webprobe_core::util::now_millis()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(
+            super::default_project_file(&dir),
+            dir.join("webprobe-project.wpdb")
+        );
+        std::fs::write(dir.join("webprobe-project.json"), "{}").unwrap();
+        assert_eq!(
+            super::default_project_file(&dir),
+            dir.join("webprobe-project.json")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Outputs of burp.Zb4p.Zn / Ziqt.Ze from Burp 2026.7.1 (reflection, 2026-12-09).
     #[test]
     fn new_project_files_are_named_as_burp_names_them() {
@@ -756,6 +1092,273 @@ mod tests {
             std::thread::yield_now();
         }
         assert_eq!(app.proj.path, target, "a failed open changes nothing");
+    }
+
+    /// A saved project with traffic, an issue, a Repeater tab and a scope
+    /// rule, and the folder it is in.
+    fn sample_project(name: &str) -> (String, std::path::PathBuf) {
+        let (mut app, dir) = session_with_traffic(name);
+        *app.shared.scope.lock() =
+            net::ScopeRules::new(vec![net::ScopeRule::include("saved.example", false)]);
+        let file = dir.join("sample.json");
+        app.proj.path = file.display().to_string();
+        crate::project_io::save_project(&mut app, true).unwrap();
+        (app.proj.path.clone(), dir)
+    }
+
+    /// A fresh session about to restore `path`, as `main` builds it.
+    fn starting_app(path: &str) -> App {
+        let mut app = App::new(net::Shared::in_memory());
+        app.proj.path = path.to_string();
+        app
+    }
+
+    fn command_line_scope() -> StartupOverrides {
+        StartupOverrides {
+            scope: Some(net::ScopeRules::new(vec![net::ScopeRule::include(
+                "command-line.example",
+                false,
+            )])),
+            ..Default::default()
+        }
+    }
+
+    fn scope_patterns(app: &App) -> Vec<String> {
+        let scope = app.shared.scope.lock();
+        scope.rules().iter().map(|r| r.pattern.clone()).collect()
+    }
+
+    fn finish_opening(app: &mut App) {
+        let started = std::time::Instant::now();
+        while poll_opening(app) {
+            assert!(started.elapsed() < std::time::Duration::from_secs(30));
+            std::thread::yield_now();
+        }
+    }
+
+    /// The session as a save would write it, without the time of the
+    /// snapshot and the CA of this test's own engine.
+    fn snapshot_json(app: &mut App) -> serde_json::Value {
+        let mut data = crate::project_io::project_snapshot(app);
+        data.saved_at = 0;
+        data.ca_fingerprint = None;
+        serde_json::to_value(&data).unwrap()
+    }
+
+    /// #1694: the restore that finishes behind the window ends where the
+    /// restore before the window ends: same project contents, same
+    /// settings, same status, same latched autosave signature, and the
+    /// command line's settings over the project's in both.
+    #[test]
+    fn a_restore_behind_the_window_ends_as_the_restore_before_it() {
+        let (path, dir) = sample_project("start-same");
+
+        let mut before = starting_app(&path);
+        crate::project_io::restore_project(&mut before, true);
+        command_line_scope().apply(&mut before).unwrap();
+
+        let mut behind = starting_app(&path);
+        restore_at_start(&mut behind, command_line_scope()).unwrap();
+        assert!(behind.proj.restoring_at_start());
+        finish_opening(&mut behind);
+
+        assert!(behind.proj.opening.is_none() && !behind.proj.restoring_at_start());
+        assert_eq!(
+            behind.shared.history.len(),
+            1,
+            "the project's history is in"
+        );
+        assert_eq!(behind.proj.status, format!("restored {path}"));
+        assert_eq!(behind.proj.status, before.proj.status);
+        assert_eq!(behind.proj.load_failed, before.proj.load_failed);
+        assert_eq!(behind.proj.path, before.proj.path);
+        assert_eq!(behind.proj.autosave_sig, before.proj.autosave_sig);
+        assert_eq!(
+            behind.proj.autosave_sig,
+            crate::autosave_signature(&behind),
+            "the restore itself is not a change to save"
+        );
+        assert_eq!(behind.proj.chooser.open, before.proj.chooser.open);
+        use std::sync::atomic::Ordering;
+        assert_eq!(
+            behind.shared.ids.next_id.load(Ordering::SeqCst),
+            before.shared.ids.next_id.load(Ordering::SeqCst)
+        );
+        assert_eq!(
+            behind.shared.scan.engine_paused.load(Ordering::SeqCst),
+            before.shared.scan.engine_paused.load(Ordering::SeqCst)
+        );
+        assert_eq!(snapshot_json(&mut behind), snapshot_json(&mut before));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1694: "Restore the autosaved project" in the crash-recovery prompt
+    /// reads behind the window too, and the command line's settings kept
+    /// for it go over the project.
+    #[test]
+    fn the_recovery_prompts_restore_reads_behind_the_window_with_the_command_line_over_it() {
+        let (path, dir) = sample_project("start-recovery");
+        let mut app = starting_app(&path);
+        app.eng.recovery = Some(crate::recovery::Prompt {
+            previous: crate::recovery::Marker { pid: 1, started: 0 },
+            project: path.clone(),
+        });
+        app.eng.suppress_autosave = true;
+        app.eng.recovery_overrides = Some(command_line_scope());
+        assert!(app.proj.opening.is_none(), "nothing is read until asked");
+        // What the Restore button does.
+        let overrides = app.eng.recovery_overrides.take().unwrap_or_default();
+        app.eng.recovery = None;
+        restore_after_recovery(&mut app, overrides).unwrap();
+        assert!(app.proj.restoring_at_start());
+        finish_opening(&mut app);
+        assert_eq!(app.shared.history.len(), 1, "the project is in");
+        assert_eq!(scope_patterns(&app), ["command-line.example"]);
+        assert_eq!(app.proj.status, format!("restored {path}"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1694: what the command line says wins over what the project was
+    /// saved with, also when the project arrives after the window.
+    #[test]
+    fn the_command_line_wins_over_a_project_restored_behind_the_window() {
+        let (path, dir) = sample_project("start-overrides");
+
+        // Without anything on the command line the project's scope is in.
+        let mut plain = starting_app(&path);
+        restore_at_start(&mut plain, StartupOverrides::default()).unwrap();
+        finish_opening(&mut plain);
+        assert_eq!(scope_patterns(&plain), ["saved.example"]);
+
+        let mut app = starting_app(&path);
+        // As main does before any restore: the config file's scope is in
+        // force from the start, and the restore must not take it away.
+        *app.shared.scope.lock() = command_line_scope().scope.unwrap();
+        restore_at_start(&mut app, command_line_scope()).unwrap();
+        assert_eq!(scope_patterns(&app), ["command-line.example"]);
+        finish_opening(&mut app);
+        assert_eq!(app.shared.history.len(), 1, "the project is in");
+        assert_eq!(scope_patterns(&app), ["command-line.example"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1694: a project that cannot be read leaves the session as it was
+    /// and the file's bytes alone, says why, and is not saved over
+    /// afterwards.
+    #[test]
+    fn a_failed_restore_behind_the_window_changes_nothing() {
+        let (mut app, dir) = session_with_traffic("start-broken");
+        let broken = dir.join("broken.json");
+        std::fs::write(&broken, "not a project").unwrap();
+        app.proj.path = broken.display().to_string();
+        let session = snapshot_json(&mut app);
+
+        restore_at_start(&mut app, command_line_scope()).unwrap();
+        finish_opening(&mut app);
+
+        assert!(app.proj.opening.is_none());
+        assert!(app.proj.load_failed);
+        assert!(
+            app.proj.status.starts_with("restore failed: "),
+            "{}",
+            app.proj.status
+        );
+        // The same words as the restore before the window.
+        let mut before = starting_app(&app.proj.path.clone());
+        crate::project_io::restore_project(&mut before, true);
+        assert_eq!(app.proj.status, before.proj.status);
+        // The command line's settings are in force all the same, as before.
+        assert_eq!(scope_patterns(&app), ["command-line.example"]);
+        *app.shared.scope.lock() = net::ScopeRules::default();
+        assert_eq!(snapshot_json(&mut app), session, "the session is as it was");
+        assert!(!crate::should_save_on_exit(true, &app));
+        crate::project_io::autosave_project(&mut app);
+        webprobe_core::project::wait_for_saves();
+        assert_eq!(std::fs::read_to_string(&broken).unwrap(), "not a project");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1694: while the project is being read the session is not that
+    /// project. Neither the minute autosave, a queued save, an explicit
+    /// save, the save behind a project switch nor leaving writes over the
+    /// file, and the autosave timer and signature wait for the project.
+    #[test]
+    fn nothing_is_saved_while_the_project_is_read_at_start() {
+        let (path, dir) = sample_project("start-no-save");
+        let on_disk = std::fs::read(&path).unwrap();
+        let (mut app, _) = session_with_traffic("start-no-save-session");
+        app.proj.path = path.clone();
+        // A read that has not answered yet.
+        let result = std::sync::Arc::new(webprobe_core::sync::Mutex::new(None));
+        app.proj.opening = Some(Opening {
+            path: path.clone(),
+            result: result.clone(),
+            at_start: Some(StartupOverrides::default()),
+            announce: false,
+            started: std::time::Instant::now(),
+        });
+        assert!(app.proj.restoring_at_start());
+        assert!(poll_opening(&mut app), "still being read");
+
+        assert!(!crate::should_save_on_exit(true, &app));
+        let sig0 = app.proj.autosave_sig;
+        app.proj.autosave_at = std::time::Instant::now() - std::time::Duration::from_secs(61);
+        let at0 = app.proj.autosave_at;
+        crate::tick_minute_autosave(&mut app);
+        assert_eq!(app.proj.autosave_sig, sig0);
+        assert_eq!(app.proj.autosave_at, at0);
+        crate::project_io::autosave_project(&mut app);
+        assert!(crate::project_io::save_project(&mut app, true).is_err());
+        assert!(crate::project_io::save_project(&mut app, false).is_err());
+        // A switch saves the session being left first: refused, so the
+        // session stays and the read can still finish into it.
+        let other = dir.join("other.json").display().to_string();
+        assert!(new_project(&mut app, Some(&other)).is_err());
+        assert_eq!(app.proj.path, path);
+        assert!(open_in_background(&mut app, &other).is_err());
+        webprobe_core::project::wait_for_saves();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            on_disk,
+            "the file is as it was"
+        );
+        assert!(!std::path::Path::new(&other).exists());
+
+        // The read answers: the project replaces the session and saving
+        // is back.
+        *result.lock() = Some(read_for_restore(std::path::Path::new(&path)));
+        assert!(!poll_opening(&mut app));
+        assert!(!app.proj.restoring_at_start() && !app.proj.load_failed);
+        assert_eq!(app.proj.status, format!("restored {path}"));
+        assert!(crate::should_save_on_exit(true, &app));
+        crate::project_io::save_project(&mut app, true).unwrap();
+        let mut t = crate::feedback::Toasts::new();
+        crate::feedback::drain(&mut t);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!(
+            "wp-project-start-{}-start-no-save-session",
+            std::process::id()
+        )));
+    }
+
+    /// #1694: a project read from one path never lands in a session that
+    /// is at another.
+    #[test]
+    fn a_restore_for_another_path_is_dropped() {
+        let (path, dir) = sample_project("start-moved");
+        let (mut app, other_dir) = session_with_traffic("start-moved-session");
+        let data = read_for_restore(std::path::Path::new(&path));
+        let here = app.proj.path.clone();
+        finish_restore_at_start(&mut app, &path, data, &StartupOverrides::default(), true).unwrap();
+        assert_eq!(app.proj.path, here);
+        assert!(
+            app.shared
+                .history
+                .with_rows(|h| h.iter().any(|e| e.id == 77)),
+            "the session keeps its own history"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&other_dir);
     }
 
     fn session_with_traffic(name: &str) -> (App, std::path::PathBuf) {

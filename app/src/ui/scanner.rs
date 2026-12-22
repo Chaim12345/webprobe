@@ -40,8 +40,19 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
     let orig_resp = entry.as_ref().and_then(|e| e.orig_resp.clone());
     let (has_orig_req, has_orig_resp) = (orig_req.is_some(), orig_resp.is_some());
     app.detail.follow_original_selection(app.hist.sel);
+    // #1693: a stored body is known by its place in the store, so the panes
+    // need not fingerprint the message on every frame. The request pane
+    // shows the origin form of the body picked here, and of nothing else.
+    app.detail.req_pane.stable =
+        entry
+            .as_ref()
+            .and_then(|e| match (&e.orig_req, app.detail.req_original) {
+                (Some(o), true) => o.stored_identity(),
+                _ => e.req_raw.stored_identity(),
+            });
     let req = shown_message(req, orig_req, app.detail.req_original);
     let resp = shown_message(resp, orig_resp, app.detail.resp_original);
+    app.detail.resp_pane.stable = resp.as_ref().and_then(|b| b.stored_identity());
     // The editors' "Record an issue" submenu (burp.Zgmp), for a message with
     // a request and a response.
     let has_pair = req.is_some() && resp.is_some();
@@ -323,7 +334,10 @@ pub(crate) fn scanner_of(
         let incomplete: Vec<_> = records.iter().filter(|r| !r.complete).collect();
         if !incomplete.is_empty() {
             ui.collapsing(
-                format!("DOM: {} incomplete operation(s)", incomplete.len()),
+                webprobe_core::util::plurals(format!(
+                    "DOM: {} incomplete operation(s)",
+                    incomplete.len()
+                )),
                 |ui| {
                     for r in incomplete {
                         ui.label(format!(
@@ -393,8 +407,8 @@ pub(crate) fn scanner_of(
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // A task's view shows part of the list; clearing is for the
             // whole list, in the Scanner view.
-            if only.is_none() && ui.button("Clear issues").clicked() {
-                app.shared.issues.lock().clear();
+            if only.is_none() {
+                clear_issues_button(app, ui);
             }
             if ui
                 .button("Report issues")
@@ -446,6 +460,14 @@ pub(crate) fn scanner_of(
     let filtered = table::filter_rows(&issues, &app.dash.scan_table, |i| {
         format!("{} {} {} {}", i.sev, i.name, i.host, i.path)
     });
+    // #1703: "no matching entries" only when a filter hides issues.
+    app.dash.scan_table.empty_message = Some(
+        if issues.is_empty() && filter_default && app.dash.scan_table.filter.is_empty() {
+            "No issues yet. Browse through the proxy or run a scan.".into()
+        } else {
+            "No issues match the filter.".into()
+        },
+    );
     let mut sortable: Vec<(String, String, String, scan::ScanIssue)> = filtered
         .iter()
         .map(|i| (i.sev.clone(), i.name.clone(), i.host.clone(), i.clone()))
@@ -566,6 +588,24 @@ pub(crate) fn scanner_of(
         {
             it.false_positive = !it.false_positive;
         }
+    }
+}
+
+/// The Scanner's **Clear issues** button: it asks first (#1700), and the
+/// issues go only when the user confirms.
+pub(crate) fn clear_issues_button(app: &mut App, ui: &mut Ui) {
+    let id = egui::Id::unique("confirm_clear_issues");
+    let n = app.shared.issues.lock().len();
+    if ui
+        .add_enabled(n > 0, egui::Button::new("Clear issues"))
+        .clicked()
+    {
+        crate::confirm::open(ui.ctx(), id);
+    }
+    if crate::confirm::show(ui.ctx(), id, || {
+        crate::confirm::Confirm::remove("Clear issues", n, "issue", "issues")
+    }) {
+        app.shared.issues.lock().clear();
     }
 }
 

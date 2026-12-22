@@ -6,7 +6,9 @@ use crate::net::HistEntry;
 
 /// Everything the site map shows: proxy history plus crawler items.
 pub fn site_entries(app: &crate::App) -> Vec<HistEntry> {
-    let mut v = app.shared.history.snapshot();
+    // Proxied rows only: the Scanner's and the crawl's own requests listed
+    // in history (#1666) do not add site map items; the crawl's items do.
+    let mut v = app.shared.history.proxied_snapshot();
     v.extend(app.shared.crawl.items.snapshot().iter().cloned());
     v
 }
