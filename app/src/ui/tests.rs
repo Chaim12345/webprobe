@@ -5100,7 +5100,10 @@ mod repeater_editor_file_tests {
         let dir = fresh_dir("refused");
         let large = dir.join("large.txt");
         // Two-byte characters after one byte: the limit cuts through one.
-        let text = format!("a{}", "é".repeat(crate::repeater_ops::PASTE_LIMIT as usize / 2));
+        let text = format!(
+            "a{}",
+            "é".repeat(crate::repeater_ops::PASTE_LIMIT as usize / 2)
+        );
         std::fs::write(&large, text).unwrap();
         let binary = dir.join("binary.bin");
         std::fs::write(&binary, [0xff, 0xfe, 0x00]).unwrap();
@@ -5152,7 +5155,11 @@ mod repeater_editor_file_tests {
         let mut app = repeater("GET /é?q=1 HTTP/1.1");
         // Characters, not bytes: the é before the end counts once.
         app.repeater.req_pane.sel = Some((4, 10));
-        apply_action(&mut app, &egui::Context::default(), RepAction::SaveSelection);
+        apply_action(
+            &mut app,
+            &egui::Context::default(),
+            RepAction::SaveSelection,
+        );
         let files = crate::save_as::take_asked();
         assert_eq!(
             files,
@@ -5169,14 +5176,9 @@ mod repeater_editor_file_tests {
     /// The request menu as Repeater draws it, running what is picked.
     fn menu(app: &mut App, ui: &mut egui::Ui) {
         let collaborator = !tool_settings::get(&app.shared).collaborator_off;
-        if let Some(action) = crate::repeater_ops::request_menu(
-            ui,
-            &mut app.rops,
-            false,
-            None,
-            false,
-            collaborator,
-        ) {
+        if let Some(action) =
+            crate::repeater_ops::request_menu(ui, &mut app.rops, false, None, false, collaborator)
+        {
             let ctx = ui.ctx().clone();
             crate::ui::run_repeater_action(app, &ctx, action);
         }
@@ -5280,7 +5282,13 @@ mod site_map_window_tests {
     ) -> Vec<(String, egui::Pos2)> {
         draw(app, ctx, what);
         click_text(ctx, app, what, label, egui::PointerButton::Secondary);
-        click_text(ctx, app, what, "Expand branch", egui::PointerButton::Primary);
+        click_text(
+            ctx,
+            app,
+            what,
+            "Expand branch",
+            egui::PointerButton::Primary,
+        );
         draw(app, ctx, what)
     }
 
@@ -5315,14 +5323,23 @@ mod site_map_window_tests {
         app.target.window.as_mut().unwrap().filter = " ALPHA ".into();
         let ctx = egui::Context::default();
         let texts = expand(&mut app, &ctx, window, &host("h.test"));
-        assert!(has_text(&texts, &format!("{} alpha", icon::FILE)), "{texts:?}");
+        assert!(
+            has_text(&texts, &format!("{} alpha", icon::FILE)),
+            "{texts:?}"
+        );
         assert!(!has_text(&texts, &host("api.test")), "{texts:?}");
-        assert!(!has_text(&texts, &format!("{} drop/", icon::FOLDER)), "{texts:?}");
+        assert!(
+            !has_text(&texts, &format!("{} drop/", icon::FOLDER)),
+            "{texts:?}"
+        );
 
         app.target.window.as_mut().unwrap().filter.clear();
         let texts = draw(&mut app, &ctx, window);
         assert!(has_text(&texts, &host("api.test")), "{texts:?}");
-        assert!(has_text(&texts, &format!("{} drop/", icon::FOLDER)), "{texts:?}");
+        assert!(
+            has_text(&texts, &format!("{} drop/", icon::FOLDER)),
+            "{texts:?}"
+        );
     }
 
     /// The menu of a host node with something under it.
@@ -5392,7 +5409,13 @@ mod site_map_window_tests {
         item(&app, 3, "api.test", "/elsewhere");
         let ctx = egui::Context::default();
         draw(&mut app, &ctx, host_menu);
-        click_text(&ctx, &mut app, host_menu, "Save items", egui::PointerButton::Primary);
+        click_text(
+            &ctx,
+            &mut app,
+            host_menu,
+            "Save items",
+            egui::PointerButton::Primary,
+        );
         let files = crate::save_as::take_asked();
         let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["item-1.http", "item-2.http"]);
