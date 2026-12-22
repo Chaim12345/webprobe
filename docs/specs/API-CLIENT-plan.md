@@ -18,9 +18,12 @@ leaving WebProbe or copying anything between tools.
 | Credential refresh during an audit | `api_workbench/session.rs` | Done |
 | Desktop screen | New scan > API-only scan | A set-up panel for one scan. Nothing can be sent by hand, and there are no saved requests. |
 | CLI and agent | `--api-*` options, `api_operations`, `api_scan_start` | Done for scans only |
+| Saved collections and environments (phase 1) | `engine/src/api_client/` | Done. Structured requests, raw conversion, Postman 2.1 import and export, a project section. |
+| OpenAPI import that keeps structure | `api_client/openapi.rs` | Done. Response examples are not imported. |
+| Tools for collections (CLI, REST, MCP) | `agent/artex/collections.rs` | Done: list, import, get, export, delete, environments, send one request. No cookie jar, session rules or scripts on that send. |
 
-The gap is the client itself: saved requests, a request builder, a response
-view, environments that are kept, a runner, and a real script engine.
+The gap is the rest of the client: a request builder, a response view, a
+runner, and a real script engine.
 
 ## Decisions
 

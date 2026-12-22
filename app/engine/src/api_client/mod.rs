@@ -13,11 +13,17 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use webprobe_support::util;
 
+mod live;
+mod openapi;
+#[cfg(test)]
+mod openapi_tests;
 mod postman;
 mod raw;
 #[cfg(test)]
 mod tests;
 
+pub use live::{add_collection, current, new_id, replace, revision, update};
+pub use openapi::import_openapi;
 pub use postman::{export_postman, import_postman};
 pub use raw::ReadFile;
 
@@ -28,6 +34,10 @@ pub enum ApiClientError {
     Json(String),
     #[error("not a Postman collection: {0}")]
     NotPostman(&'static str),
+    #[error("not an OpenAPI or Swagger document: {0}")]
+    NotOpenApi(&'static str),
+    #[error("the file is neither JSON nor readable YAML: {0}")]
+    Yaml(String),
     #[error("{0:?} is not an http:// or https:// URL (is a variable missing?)")]
     BadUrl(String),
     #[error("{0:?} is a file on disk, and reading it was not allowed here")]
