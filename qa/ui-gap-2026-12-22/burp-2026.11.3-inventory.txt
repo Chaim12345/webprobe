@@ -1,0 +1,2428 @@
+version = Burp Suite Professional 2026.11.3
+proxy history rows = 9
+# MENU BAR
+  menu: Burp >
+  menu: Burp > Search
+  menu: Burp > ----
+  menu: Burp > Settings
+  menu: Burp > Configuration library
+  menu: Burp > User settings >
+  menu: Burp > User settings > Restore defaults
+  menu: Burp > User settings > Load user settings
+  menu: Burp > User settings > Save user settings
+  menu: Burp > ----
+  menu: Burp > Burp Infiltrator
+  menu: Burp > Burp Clickbandit
+  menu: Burp > ----
+  menu: Burp > Restart
+  menu: Burp > Exit
+  menu: Project >
+  menu: Project > Project settings >
+  menu: Project > Project settings > Restore defaults >
+  menu: Project > Project settings > Restore defaults > All
+  menu: Project > Project settings > Restore defaults > ----
+  menu: Project > Project settings > Restore defaults > Target
+  menu: Project > Project settings > Restore defaults > Proxy
+  menu: Project > Project settings > Restore defaults > Repeater
+  menu: Project > Project settings > Restore defaults > Sequencer
+  menu: Project > Project settings > Restore defaults > Logger
+  menu: Project > Project settings > Restore defaults > Other project settings
+  menu: Project > Project settings > Load project settings
+  menu: Project > Project settings > Save project settings
+  menu: Project > Save copy
+  menu: Project > Import project file
+  menu: Intruder >
+  menu: Intruder > Start attack
+  menu: Intruder > Open saved attack
+  menu: Intruder > Scan defined insertion points
+  menu: Intruder > Do passive scan
+  menu: Intruder > Do active scan
+  menu: Intruder > ----
+  menu: Intruder > Send to Repeater
+  menu: Intruder > ----
+  menu: Intruder > Save attack config >
+  menu: Intruder > Save attack config > With payload positions
+  menu: Intruder > Save attack config > Without payload positions
+  menu: Intruder > Load attack config >
+  menu: Intruder > Load attack config > With payload positions
+  menu: Intruder > Load attack config > Without payload positions
+  menu: Intruder > Copy attack config >
+  menu: Intruder > Copy attack config > With payload positions >
+  menu: Intruder > Copy attack config > With payload positions > To tab 1
+  menu: Intruder > Copy attack config > With payload positions > To tab 2 (disabled)
+  menu: Intruder > Copy attack config > With payload positions > To new tab
+  menu: Intruder > Copy attack config > Without payload positions >
+  menu: Intruder > Copy attack config > Without payload positions > To tab 1
+  menu: Intruder > Copy attack config > Without payload positions > To tab 2 (disabled)
+  menu: Intruder > Copy attack config > Without payload positions > To new tab
+  menu: Intruder > ----
+  menu: Intruder > New tab behavior >
+  menu: Intruder > New tab behavior > Use default attack configuration (o)
+  menu: Intruder > New tab behavior > Copy configuration from first tab ( )
+  menu: Intruder > New tab behavior > Copy configuration from last tab ( )
+  menu: Intruder > Automatic payload positions >
+  menu: Intruder > Automatic payload positions > Replace base parameter value (o)
+  menu: Intruder > Automatic payload positions > Append to base parameter value ( )
+  menu: Intruder > ----
+  menu: Intruder > Configure predefined payload lists
+  menu: Intruder > ----
+  menu: Intruder > Close attack results preferences
+  menu: Repeater >
+  menu: Repeater > Update Content-Length [x]
+  menu: Repeater > Unpack compressed responses [x]
+  menu: Repeater > Follow redirections >
+  menu: Repeater > Follow redirections > Never (o)
+  menu: Repeater > Follow redirections > On-site only ( )
+  menu: Repeater > Follow redirections > In-scope only ( )
+  menu: Repeater > Follow redirections > Always ( )
+  menu: Repeater > Process cookies in redirections [ ]
+  menu: Repeater > Enforce protocol choice on cross-domain redirections [ ]
+  menu: Repeater > Normalize HTTP/1 line endings [x]
+  menu: Repeater > Enable HTTP/1 connection reuse [ ]
+  menu: Repeater > Enable HTTP/2 connection reuse [x]
+  menu: Repeater > Strip Connection header over HTTP/2 [x]
+  menu: Repeater > Allow HTTP/2 ALPN override [ ]
+  menu: Repeater > Streaming response timeout >
+  menu: Repeater > Streaming response timeout > 30 seconds ( )
+  menu: Repeater > Streaming response timeout > 1 minute ( )
+  menu: Repeater > Streaming response timeout > 5 minutes ( )
+  menu: Repeater > Streaming response timeout > 10 minutes (o)
+  menu: Repeater > Streaming response timeout > Never ( )
+  menu: Repeater > Streaming response timeout > ----
+  menu: Repeater > Streaming response timeout > Custom... ( )
+  menu: Repeater > ----
+  menu: Repeater > Action >
+  menu: Repeater > Action > Scan
+  menu: Repeater > Action > Passive scan selected message
+  menu: Repeater > Action > Active scan selected message
+  menu: Repeater > Action > ----
+  menu: Repeater > Action > Send to Intruder {ctrl I}
+  menu: Repeater > Action > Send to Repeater {ctrl R}
+  menu: Repeater > Action > Send to Sequencer
+  menu: Repeater > Action > Send to Comparer
+  menu: Repeater > Action > Send to Decoder
+  menu: Repeater > Action > Send to Organizer {ctrl O}
+  menu: Repeater > Action > Insert Collaborator payload
+  menu: Repeater > Action > Send to Burp AT {ctrl G}
+  menu: Repeater > Action > ----
+  menu: Repeater > Action > Request in browser >
+  menu: Repeater > Action > Request in browser > In original session
+  menu: Repeater > Action > Request in browser > In current session
+  menu: Repeater > Action > ----
+  menu: Repeater > Action > Engagement tools >
+  menu: Repeater > Action > Engagement tools > Find references
+  menu: Repeater > Action > Engagement tools > Discover content
+  menu: Repeater > Action > Engagement tools > Schedule task
+  menu: Repeater > Action > Engagement tools > Generate CSRF PoC
+  menu: Repeater > Action > ----
+  menu: Repeater > Action > Change request method
+  menu: Repeater > Action > Paste host / URL as request
+  menu: Repeater > Action > Copy {ctrl C}
+  menu: Repeater > Action > Copy prettified {ctrl alt C}
+  menu: Repeater > Action > Save selected text to file
+  menu: Repeater > Action > Paste text from file
+  menu: Repeater > Action > Change body encoding >
+  menu: Repeater > Action > Change body encoding > Form URL-encoded
+  menu: Repeater > Action > Change body encoding > Multipart
+  menu: Repeater > Action > Change body encoding > JSON
+  menu: Repeater > Action > ----
+  menu: Repeater > Action > Save entire history
+  menu: Repeater > Action > Copy URL
+  menu: Repeater > Action > Copy as curl command (bash)
+  menu: Repeater > Action > Save item
+  menu: Repeater > Action > ----
+  menu: Repeater > Action > Add to site map
+  menu: View >
+  menu: View > Restore default tab layout
+  menu: View > ----
+  menu: View > Academy
+  menu: View > Collaborator
+  menu: View > Comparer
+  menu: View > Dashboard
+  menu: View > Decoder
+  menu: View > Discover
+  menu: View > Extensions
+  menu: View > Intruder
+  menu: View > Logger
+  menu: View > Organizer
+  menu: View > Proxy
+  menu: View > Repeater
+  menu: View > Sequencer
+  menu: View > Target
+  menu: Help >
+  menu: Help > Burp Suite documentation
+  menu: Help > Getting started
+  menu: Help > Using Burp Suite
+  menu: Help > ----
+  menu: Help > Support Center
+  menu: Help > Release notes
+  menu: Help > Report bug
+  menu: Help > Diagnostics
+  menu: Help > Health check for Burp's browser
+  menu: Help > ----
+  menu: Help > Download other installers
+  menu: Help > Clean Burp from computer
+# TOP BAR
+  tabs: Event log | All issues |
+  button:  (tip: p.burp)
+  label: p.burp
+  button:  (tip: Open Burp's browser)
+  button:  (tip: Open command palette)
+  button:  (tip: Open search window)
+  button:  (tip: Open settings window)
+  label: Burp Suite Professional v2026.11.3 - p.burp - <licence holder>
+# TAB Dashboard
+## Dashboard
+  label: Tasks
+  button: New scan
+  button: New live task
+  button:  (tip: Pause all tasks)
+  button:  (tip: Settings)
+  button:  (tip: Help)
+  label: Filter
+  field: searchBarTextField
+  label: 2. Live audit from Proxy (all traffic) (tip: Live audit from Proxy (all traffic))
+  button:  (tip: Pause)
+  button:  (tip: Options)
+  label: Capturing
+  check:  [x]
+  label: Issues:
+  label: 0 (tip: High severity)
+  label: 0 (tip: Medium severity)
+  label: 0 (tip: Low severity)
+  label: 0 (tip: Informational)
+  label: 1. Live passive crawl from Proxy (all traffic) (tip: Live passive crawl from Proxy (all traffic))
+  label: 2. Live audit from Proxy (all traffic)
+  button:  (tip: Rename task)
+  tabs: *Summary | Audit items | Issues | Event log | Logger | Audit log |
+## Dashboard > Summary
+  label: Most serious vulnerabilities found (live)
+  label: View all (tip: View all)
+  table: Issue type | Host | Time | (rows: 0)
+  label: Task configuration
+  label: View configuration (tip: View configuration)
+  label: Task type:
+  label: Live audit
+  label: Scope:
+  label: Proxy (all traffic)
+  label: Configuration:
+  label: Capturing
+  check:  [x]
+  label: Task progress
+  label: Total audit items:
+  label: 0
+  label: Audit items pending:
+  label: Audit items in progress:
+  label: Audit items completed:
+  label: Requests:
+  label: Network errors:
+  label: Task log
+## Dashboard > Audit items
+  table: # | Host | URL | Status | Passive phases | Active phases | JavaScript phases | Issues | Requests | Errors | Insertion points | Scanned insertion points | Start time | End time | Comment | (rows: 0)
+  field: searchBarTextField
+  button:  (tip: Options)
+  label: Inspector
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  button:  (tip: Close)
+  button: Learn more
+  tabs: *Base request | Base response | Insertion points |
+## Dashboard > Audit items > Base request
+  tabs: Pretty | *Raw | Hex |
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  field: messageEditorSearchPanelTextField
+  label: 0 highlights
+## Dashboard > Audit items > Base response
+  tabs: Pretty | *Raw | Hex | Render |
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  field: messageEditorSearchPanelTextField
+  label: 0 highlights
+## Dashboard > Audit items > Insertion points
+  tree: 0 rows
+  label: Information
+## Dashboard > Issues
+  label: Filter
+  field: searchBarTextField
+  button:  (tip: Options)
+  table: Time | Source | Issue type | Host | Path | Insertion point | Severity | Confidence | Comment | (rows: 0)
+## Dashboard > Event log
+  label: Filter
+  toggle: Critical [on]
+  toggle: Error [on]
+  toggle: Info [on]
+  toggle: Debug [off]
+  field: searchBarTextField
+  button:  (tip: Options)
+## Dashboard > Logger
+  label: Capture filter:
+  label: Logger memory limit set to 20MB | Capturing requests up to 1MB; capturing responses up to 1MB
+  check: Logging on [x]
+  button:  (tip: Help)
+  label: View filter:
+  label: Showing all items
+  field: searchBarTextField
+  button:  (tip: Options)
+  table: # | Time | Tool | Method | Host | Path | Query | Param count | Status code | Length | Start response timer | Comment | (rows: 0)
+## Dashboard > Audit log
+  label: Filter
+  field: searchBarTextField
+  button:  (tip: Options)
+  table: # | Time | Source | Action | Issue type | Host | Path | Insertion point | Severity | Confidence | Comment | (rows: 0)
+## Dashboard > New scan [New scan]
+  label: Scan type
+  radio:  ( )
+  label: Crawl and audit
+  label: Crawl
+  label: API-only scan
+  button:  (tip: Help)
+  button: Cancel
+  button: Previous (disabled)
+  button: Next (disabled)
+  button: Scan (disabled)
+  label: New scan
+## Dashboard > New live task [New live task]
+  label: Scan details
+  label: Scan
+  label: configuration
+  label: Resource
+  label: pool
+  label: Task type
+  radio: Live audit (o)
+  radio: Live passive crawl ( )
+  combo: *Choose predefined task... | Passively scan all traffic through Proxy | Actively scan all in-scope traffic through Proxy | Add all items requested through Proxy to site map | Add all links observed in traffic through Proxy to site map |
+  label: Tools scope
+  check: Proxy [ ]
+  check: Repeater [ ]
+  check: Intruder [ ]
+  label: URL scope
+  radio: Everything (o)
+  radio: Suite scope ( )
+  radio: Custom scope ( )
+  label: Deduplication
+  check: Ignore duplicate items based on URL and parameter names [ ]
+  button:  (tip: Help)
+  button: Cancel
+  button: Previous (disabled)
+  button: Next
+  button: Save
+  label: New live task
+## Dashboard > New live task [New live task] > step 2
+  label: Scan details
+  label: Scan
+  label: configuration
+  label: Resource
+  label: pool
+  label: Scan configuration
+  button: Save
+  button: Load
+  combo: Zhfm[zwL=LIGHTWEIGHT, zwS=Lightweight, zw2=Gain fast feedback on a site's security. Will complete within 15 minutes., zwr=LIGHTWEIGHT] | Zhfm[zwL=FAST, zwS=Fast, zw2=Greater coverage while keeping scan times low. Generally completes within one hour., zwr=FAST] | Zhfm[zwL=BALANCED, zwS=Balanced, zw2=Provides a balance between coverage and speed. Generally completes within a few hours., zwr=BALANCED] | Zhfm[zwL=DEEP, zwS=Deep, zw2=Achieve comprehensive coverage. Scanning time depends on the...
+  tree: 5 rows
+  button:  (tip: Help)
+  tabs: *Built-in | Custom | Extension |
+  button: Cancel
+  button: Previous
+  button: Next
+  label: New live task
+## Dashboard > New live task [New live task] > step 2 > Built-in
+  label: Filter
+  field: scanConfigurationEditorIssuesReportedTableSearchBar
+  button:  (tip: Help)
+  button:  (tip: Options)
+  table: Enabled | Name | Type | JavaScript | Typical severity | Type index | Detection methods | (rows: 180)
+## Dashboard > New live task [New live task] > step 2 > Custom
+  button: Learn more
+  button: Go to custom scan checks
+## Dashboard > New live task [New live task] > step 2 > Extension
+  check: Enabled [x]
+  table: Check | Extension | Type | Check runs | (rows: 0)
+## Dashboard > New live task [New live task] > step 3
+  label: Scan details
+  label: Scan
+  label: configuration
+  label: Resource
+  label: pool
+  label: Resource pool
+  table: Selected | Resource pool | Concurrent requests | Request delay | Random delay | Delay increment | Auto throttle | (rows: 1)
+  radio: Use existing resource pool (o)
+  radio: Create new resource pool ( )
+  label: Name:
+  field:
+  check: Maximum concurrent requests: [ ]
+  field: resourcePoolPanelMaxConcurrentRequestsTxtField
+  check: Delay between requests: [ ]
+  label: milliseconds
+  radio: Fixed (o)
+  radio: With random variations ( )
+  radio: Increase delay in increments of ( )
+  check: Automatic throttling [ ]
+  check: 429 [x]
+  check: 503 [ ]
+  check:  [ ]
+  label: Other
+  label: CSV format (e.g. 504,505)
+  button:  (tip: Help)
+  button: Cancel
+  button: Previous
+  button: Next (disabled)
+  button: Save
+  label: New live task
+# TAB Target
+## Target
+  tabs: *Site map | Scope | Issues |
+## Target > Site map
+  label: Site map filter:
+  label: Hiding not found items; hiding CSS, image and general binary content; hiding 4xx responses; hiding empty folders
+  button:  (tip: Help)
+  label: URL view
+  label: Crawl paths view
+  tree: 1 rows
+  tabs: *Contents | Issues |
+  context menu on tree:
+    menu: http://127.0.0.1:8008/ (disabled)
+    menu: ----
+    menu: Remove from scope
+    menu: ----
+    menu: Expand branch
+    menu: Expand requested items
+    menu: ----
+    menu: Scan
+    menu: Passively scan this host
+    menu: Actively scan this host
+    menu: ----
+    menu: Engagement tools >
+    menu: Engagement tools > Search
+    menu: Engagement tools > Find comments
+    menu: Engagement tools > Find scripts
+    menu: Engagement tools > Find references
+    menu: Engagement tools > Analyze target
+    menu: Engagement tools > Discover content
+    menu: Engagement tools > Schedule task
+    menu: Engagement tools > Simulate manual testing
+    menu: ----
+    menu: Delete item
+    menu: ----
+    menu: Copy URLs in this host
+    menu: Copy links in this host
+    menu: Save items
+    menu: ----
+    menu: Compare site maps
+    menu: ----
+    menu: View >
+    menu: View > Split view ( )
+    menu: View > Tab view (o)
+    menu: Show new site map window
+    menu: ----
+    menu: Site map documentation
+    menu: Engagement tools > Search
+    menu: Engagement tools > Find comments
+    menu: Engagement tools > Find scripts
+    menu: Engagement tools > Find references
+    menu: Engagement tools > Analyze target
+    menu: Engagement tools > Discover content
+    menu: Engagement tools > Schedule task
+    menu: Engagement tools > Simulate manual testing
+    menu: View > Split view ( )
+    menu: View > Tab view (o)
+## Target > Site map > Contents
+  table: Host | Method | URL | Params | Status code | Length | MIME type | Title | Notes | Time requested | (rows: 7)
+  label: Inspector
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  button:  (tip: Close)
+  label: Request attributes
+  label: 2
+  button:  (tip: Expand)
+  label: Request headers
+  label: 4
+  label: Response headers
+  label: Request
+  tabs: *Pretty | Raw | Hex |
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  field: messageEditorSearchPanelTextField
+  label: 0 highlights
+  label: Response
+  tabs: *Pretty | Raw | Hex | Render |
+  tabs: *Inspector | Notes |
+  context menu on table [Host, Method, URL, Params...]:
+    menu: http://127.0.0.1:8008/ (disabled)
+    menu: ----
+    menu: Remove from scope
+    menu: ----
+    menu: Scan
+    menu: Passive scan selected message
+    menu: Active scan selected message
+    menu: ----
+    menu: Send to Intruder {ctrl I}
+    menu: Send to Repeater {ctrl R}
+    menu: Send to Sequencer
+    menu: Send to Comparer (request)
+    menu: Send to Comparer (response)
+    menu: Send to Decoder
+    menu: Send to Organizer {ctrl O}
+    menu: Send to Burp AT {ctrl G}
+    menu: ----
+    menu: Record an issue >
+    menu: Record an issue > Create a new issue
+    menu: Record an issue > Add to existing issue
+    menu: ----
+    menu: Open response in browser
+    menu: Request in browser >
+    menu: Request in browser > In original session
+    menu: Request in browser > In current session
+    menu: ----
+    menu: Engagement tools >
+    menu: Engagement tools > Search
+    menu: Engagement tools > Find comments
+    menu: Engagement tools > Find scripts
+    menu: Engagement tools > Find references
+    menu: Engagement tools > Analyze target
+    menu: Engagement tools > Discover content
+    menu: Engagement tools > Schedule task
+    menu: Engagement tools > Generate CSRF PoC
+    menu: Engagement tools > Simulate manual testing
+    menu: ----
+    menu: Add notes
+    menu: Highlight >
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: ----
+    menu: Delete item
+    menu: ----
+    menu: Copy URL
+    menu: Copy as curl command (bash)
+    menu: Copy links in response
+    menu: Save item
+    menu: ----
+    menu: Compare site maps
+    menu: ----
+    menu: View >
+    menu: View > Split view ( )
+    menu: View > Tab view (o)
+    menu: Show new site map window
+    menu: ----
+    menu: Site map documentation
+    menu: Record an issue > Create a new issue
+    menu: Record an issue > Add to existing issue
+    menu: Request in browser > In original session
+    menu: Request in browser > In current session
+    menu: Engagement tools > Search
+    menu: Engagement tools > Find comments
+    menu: Engagement tools > Find scripts
+    menu: Engagement tools > Find references
+    menu: Engagement tools > Analyze target
+    menu: Engagement tools > Discover content
+    menu: Engagement tools > Schedule task
+    menu: Engagement tools > Generate CSRF PoC
+    menu: Engagement tools > Simulate manual testing
+    menu: Highlight > 127.0.0.1
+    menu: View > Split view ( )
+    menu: View > Tab view (o)
+## Target > Site map > Issues
+  tree: 0 rows
+  tabs: *Advisory |
+## Target > Site map > Issues > Advisory
+## Target > Scope
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: Target scope
+  check: Use advanced scope control [ ]
+  label: Include in scope
+  label: Exclude from scope
+  button: Add (tip: Add a new item)
+  button: Edit (tip: Edit the selected item)
+  button: Remove (tip: Remove the selected item)
+  button: Paste URL (tip: Add a new item by pasting a URL)
+  table: Enabled | Prefix | Include subdomains | (rows: 1)
+  button: Load ...
+  table: Enabled | Prefix | Include subdomains | (rows: 0)
+  (no context menu on table [Enabled, Prefix, Include subdomains, ...] at 286,307)
+## Target > Issues
+  label: Issue definitions
+  table: Name | Typical severity | Type index | (rows: 185)
+  label: OS command injection
+  button: Open in browser
+  (no context menu on table [Name, Typical severity, Type index, ...] at 42,219)
+# TAB Proxy
+## Proxy
+  tabs: *Intercept | HTTP history | WebSockets history | Match and replace |
+## Proxy > Intercept
+  toggle: Intercept off [off] (tip: Toggle message interception)
+  button: Forward (disabled)
+  button: Drop (disabled)
+  button: Open browser (tip: Open pre-configured browser)
+  button:  (tip: Help)
+  button:  (tip: Options)
+  button: Learn more
+  button: Open browser
+## Proxy > HTTP history
+  label: Filter settings:
+  label: Hiding CSS and image content; hiding specific extensions
+  field: searchBarTextField
+  check: Filter on [x]
+  button:  (tip: Help)
+  button:  (tip: Options)
+  table: # | Host | Method | URL | Params | Edited | Status code | Length | MIME type | Extension | Title | Notes | TLS | IP | Cookies | Time | Listener port | Start response timer | (rows: 6)
+  context menu on table [#, Host, Method, URL...]:
+    menu: http://127.0.0.1:8008/ (disabled)
+    menu: ----
+    menu: Remove from scope
+    menu: ----
+    menu: Scan
+    menu: Passive scan selected message
+    menu: Active scan selected message
+    menu: ----
+    menu: Send to Intruder {ctrl I}
+    menu: Send to Repeater {ctrl R}
+    menu: Send to Sequencer
+    menu: Send to Comparer (request)
+    menu: Send to Comparer (response)
+    menu: Send to Decoder
+    menu: Send to Organizer {ctrl O}
+    menu: Send to Burp AT {ctrl G}
+    menu: ----
+    menu: Record an issue >
+    menu: Record an issue > Create a new issue
+    menu: Record an issue > Add to existing issue
+    menu: ----
+    menu: Open response in browser
+    menu: Request in browser >
+    menu: Request in browser > In original session
+    menu: Request in browser > In current session
+    menu: ----
+    menu: Engagement tools >
+    menu: Engagement tools > Find references
+    menu: Engagement tools > Discover content
+    menu: Engagement tools > Schedule task
+    menu: Engagement tools > Generate CSRF PoC
+    menu: ----
+    menu: Add notes
+    menu: Highlight >
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: ----
+    menu: Delete item
+    menu: ----
+    menu: Clear history
+    menu: ----
+    menu: Show new history window
+    menu: ----
+    menu: Copy URL
+    menu: Copy as curl command (bash)
+    menu: Copy links in response
+    menu: Save item
+    menu: ----
+    menu: Add to site map
+    menu: ----
+    menu: Proxy history documentation
+    menu: Record an issue > Create a new issue
+    menu: Record an issue > Add to existing issue
+    menu: Request in browser > In original session
+    menu: Request in browser > In current session
+    menu: Engagement tools > Find references
+    menu: Engagement tools > Discover content
+    menu: Engagement tools > Schedule task
+    menu: Engagement tools > Generate CSRF PoC
+    menu: Highlight > 127.0.0.1
+## Proxy > WebSockets history
+  button: Learn more
+  button: Open browser
+## Proxy > Match and replace
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: HTTP match and replace rules
+  check: Only apply to in-scope items [ ]
+  button: Add (tip: Add a new match/replace rule)
+  button: Edit (tip: Edit the selected rule)
+  button: Remove (tip: Remove the selected rule)
+  button: Up (tip: Move the selected rule up)
+  button: Down (tip: Move the selected rule down)
+  table: Enabled | Item | Name | Match | Replace | Type | Comment | (rows: 12)
+  label: WebSocket match and replace rules
+  table: Enabled | Direction | Match | Replace | Type | Comment | (rows: 0)
+  (no context menu on table [Enabled, Item, Name, Match...] at 259,253)
+# TAB Intruder
+## Intruder
+  tabs: 1 | *2 |
+  context menu on tab header '1' (Intruder):
+    menu: Rename tab
+    menu: Close tab
+    menu: ----
+    menu: Close other tabs
+    menu: Close tabs to the left (disabled)
+    menu: Close tabs to the right
+    menu: ----
+    menu: Reopen closed tab (disabled)
+    menu: ----
+    menu: Tab view settings >
+    menu: Tab view settings > Scrolling view ( )
+    menu: Tab view settings > Wrapped view (o)
+## Intruder > 1
+  button:  (tip: Help)
+  combo: *Sniper attack | Battering ram attack | Pitchfork attack | Cluster bomb attack |
+  button: Start attack
+  label: Target
+  field: intruderTargetField = http://localhost:80
+  check: Update Host header to match target [x]
+  label: Positions (tip: )
+  button: Add §
+  button: Clear §
+  button: Auto § (tip: Automatically detects and marks likely payload positions)
+  button:  (tip: Settings)
+  field: messageEditorSearchPanelTextField
+  label: 5 highlights
+  label: 5 payload positions
+  label: Length: 107
+  editor: syntaxTextArea
+  label: Payloads
+  button:  (tip: Close)
+  label: Payload position:
+  label: Payload type:
+  combo: *Simple list | Runtime file | Custom iterator | Character substitution | Case modification | Recursive grep | Illegal Unicode | Character blocks | Numbers | Dates | Brute forcer | Null payloads | Character frobber | Bit flipper | Username generator | ECB block shuffler | Extension-generated | Copy other payload | Collaborator payloads |
+  label: Payload count:
+  label: 0
+  label: Request count:
+  combo: *All payload positions |
+  label: Payload configuration
+  button: Paste (tip: Paste one or more items from the clipboard)
+  button: Load... (tip: Load items from file)
+  button: Remove (tip: Remove the selected item)
+  button: Clear (tip: Remove all items from the list)
+  button: Deduplicate (tip: Remove duplicates from the list)
+  table:  | (rows: 0)
+  button: Add (tip: Add the specified item)
+  field: payloadListAddItemField
+  combo: *Add from list... | Fuzzing - quick | Fuzzing - full | Usernames | Passwords | Short words | a-z | A-Z | 0-9 | Directories - short | Directories - long | Filenames - short | Filenames - long | Extensions - short | Extensions - long | Format strings | Form field names - short | Form field names - long | Form field values | Server-side variable names | SSRF targets | Fuzzing - JSON_XML injection | Fuzzing - out-of-band | Fuzzing - SQL injection | Fuzzing - XSS | Fuzzing - email splitting at...
+  label: Payload processing
+  button: Add (tip: Add a new payload processing rule)
+  button: Edit (tip: Edit the selected rule)
+  button: Remove (tip: Remove the selected rule)
+  button: Up (tip: Move the selected rule up)
+  button: Down (tip: Move the selected rule down)
+  table: Enabled | Rule | (rows: 0)
+  label: Payload encoding
+  field: intruderPayloadEncodingUrlEncodeTxt = ./\=<>?+&*;:"{}|^`#
+  check: URL-encode these characters: [x]
+  tabs: *Payloads | Resource pool | Settings |
+  context menu on editor syntaxTextArea:
+    menu: Add payload position
+    menu: Clear payload positions
+    menu: ----
+    menu: Scan
+    menu: Passive scan selected message
+    menu: Active scan selected message
+    menu: ----
+    menu: Send to Intruder {ctrl I}
+    menu: Send to Repeater {ctrl R}
+    menu: Send to Sequencer
+    menu: Send to Comparer
+    menu: Send to Decoder
+    menu: Send to Organizer {ctrl O}
+    menu: Send to Burp AT {ctrl G}
+    menu: ----
+    menu: Record an issue >
+    menu: Record an issue > Create a new issue
+    menu: Record an issue > Add to existing issue
+    menu: ----
+    menu: Request in browser >
+    menu: Request in browser > In original session
+    menu: Request in browser > In current session
+    menu: ----
+    menu: Engagement tools >
+    menu: Engagement tools > Find references
+    menu: Engagement tools > Discover content
+    menu: Engagement tools > Schedule task
+    menu: Engagement tools > Generate CSRF PoC
+    menu: ----
+    menu: Cut {ctrl X} (disabled)
+    menu: Copy {ctrl C} (disabled)
+    menu: Paste {ctrl V}
+    menu: URL-encode as you type [ ]
+    menu: Convert selection > (disabled)
+    menu: Convert selection > URL > (disabled)
+    menu: Convert selection > URL > URL-decode {shift ctrl U} (disabled)
+    menu: Convert selection > URL > URL-encode key characters {ctrl U} (disabled)
+    menu: Convert selection > URL > URL-encode key characters (Unicode) (disabled)
+    menu: Convert selection > URL > URL-encode all characters (disabled)
+    menu: Convert selection > URL > URL-encode all characters (Unicode) (disabled)
+    menu: Convert selection > HTML > (disabled)
+    menu: Convert selection > HTML > HTML-decode {shift ctrl H} (disabled)
+    menu: Convert selection > HTML > HTML-encode key characters {ctrl H} (disabled)
+    menu: Convert selection > HTML > HTML-encode all characters (disabled)
+    menu: Convert selection > HTML > HTML-encode all characters (numeric entities) (disabled)
+    menu: Convert selection > HTML > HTML-encode all characters (hex entities) (disabled)
+    menu: Convert selection > Base64 > (disabled)
+    menu: Convert selection > Base64 > Base64-decode {shift ctrl B} (disabled)
+    menu: Convert selection > Base64 > Base64-encode {ctrl B} (disabled)
+    menu: Convert selection > Base64 URL > (disabled)
+    menu: Convert selection > Base64 URL > Base64 URL-decode (disabled)
+    menu: Convert selection > Base64 URL > Base64 URL-encode (disabled)
+    menu: Convert selection > Construct string > (disabled)
+    menu: Convert selection > Construct string > Create string in JavaScript (disabled)
+    menu: Convert selection > Construct string > Create string in Microsoft SQL Server (disabled)
+    menu: Convert selection > Construct string > Create string in Oracle (disabled)
+    menu: Convert selection > Construct string > Create string in MySQL (disabled)
+    menu: ----
+    menu: Copy URL
+    menu: Copy as curl command (bash)
+    menu: Save item
+    menu: ----
+    menu: Add to site map
+    menu: Record an issue > Create a new issue
+    menu: Record an issue > Add to existing issue
+    menu: Request in browser > In original session
+    menu: Request in browser > In current session
+    menu: Engagement tools > Find references
+    menu: Engagement tools > Discover content
+    menu: Engagement tools > Schedule task
+    menu: Engagement tools > Generate CSRF PoC
+# TAB Repeater
+## Repeater
+  tabs: *inv |
+## Repeater > inv
+  label: Ready
+  button: Cancel (disabled)
+  label: Send
+  button: Explore request in Burp AT (tip: Explore this tab with Burp AT)
+  label: Target: http://127.0.0.1:8008 (tip: Click to modify)
+  button:  (tip: Edit target)
+  label: HTTP/1 (tip: The request will be sent using the HTTP/1 protocol. This can be changed using the inspector.)
+  button:  (tip: Help)
+  label: Inspector
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  button:  (tip: Close)
+  label: Request attributes
+  label: 2
+  button:  (tip: Expand)
+  label: Request query parameters
+  label: 0
+  label: Request body parameters
+  label: Request cookies
+  label: Request headers
+  label: 4
+  label: Request
+  tabs: *Pretty | Raw | Hex |
+  button:  (tip: Settings)
+  field: messageEditorSearchPanelTextField
+  label: 0 highlights
+  editor: syntaxTextArea
+  label: Response
+  tabs: *Inspector | Notes | Custom actions |
+# TAB Collaborator
+## Collaborator
+  button:  (tip: Close)
+  button: Learn more
+  button: Get started
+  label: Don't show this again
+# TAB Sequencer
+## Sequencer
+  tabs: *Live capture | Manual load |
+## Sequencer > Live capture
+  button: Remove (tip: Remove the selected item)
+  button: Clear (tip: Remove all items from the list)
+  button: Start live capture (disabled)
+  radio: Cookie: ( )
+  radio: Form field: ( )
+  radio: Custom location: (o)
+  combo:
+  button: Configure (disabled)
+  field:
+  table: # | Host | Request | (rows: 0)
+  button:  (tip: Help)
+  label: Token location within response
+  label: Select live capture request
+## Sequencer > Manual load
+  label: Tokens loaded:
+  label: 0
+  label: Shortest:
+  label: Longest:
+  button: Load ... (tip: Load items from file)
+  button: Paste (tip: Paste one or more items from the clipboard)
+  button: Clear (tip: Remove all items from the list)
+  button: Analyze now
+  table:  | (rows: 0)
+  label: Manual load
+  button:  (tip: Help)
+# TAB Decoder
+## Decoder
+  combo: *Decode as ... | Plain | URL | HTML | Base64 | ASCII hex | Hex | Octal | Binary | Gzip |
+  combo: *Encode as ... | Plain | URL | HTML | Base64 | ASCII hex | Hex | Octal | Binary | Gzip |
+  button: Smart decode (tip: Try to decode automatically)
+  combo: *Hash ... | BLAKE2B-160 | BLAKE2B-256 | BLAKE2B-384 | BLAKE2B-512 | BLAKE2S-128 | BLAKE2S-160 | BLAKE2S-224 | BLAKE2S-256 | BLAKE3-256 | DSTU7564-256 | DSTU7564-384 | DSTU7564-512 | GOST3411 | GOST3411-2012-256 | GOST3411-2012-512 | HARAKA-256 | HARAKA-512 | KECCAK-224 | KECCAK-256 | KECCAK-288 | KECCAK-384 | KECCAK-512 | MD2 | MD4 | MD5 | OID.1.0.10118.3.0.55 | OID.1.2.804.2.1.1.1.1.2.2.1 | OID.1.2.804.2.1.1.1.1.2.2.2 | OID.1.2.804.2.1.1.1.1.2.2.3 | OID.2.16.840.1.101.3.4.2.10 | OID.2.16...
+  radio: Text (o)
+  radio: Hex ( )
+  button:  (tip: Help)
+  editor: decoderTextArea1
+  context menu on editor decoderTextArea1:
+    menu: Cut (disabled)
+    menu: Copy (disabled)
+    menu: Paste
+# TAB Comparer
+## Comparer
+  table: # | Length | Data | (rows: 2)
+  button: Paste (tip: Paste data from the clipboard)
+  button: Load (tip: Load data from file)
+  button: Remove (tip: Remove the selected item)
+  button: Clear (tip: Remove all items from the list)
+  label: Compare ...
+  button: Words (tip: Perform a word-level comparison of the two selected items)
+  button: Bytes (tip: Perform a byte-level comparison of the two selected items)
+  button:  (tip: Help)
+  label: Comparer
+  label: Select item 1:
+  label: Select item 2:
+  (no context menu on table [#, Length, Data, ...] at 42,205)
+  (no context menu on table [#, Length, Data, ...] at 42,633)
+# TAB Logger
+## Logger
+  label: Capture filter:
+  label: Logger memory limit set to 100MB | Capturing requests up to 1MB; capturing responses up to 1MB
+  check: Logging on [x]
+  button:  (tip: Help)
+  label: View filter:
+  label: Showing all items
+  field: searchBarTextField
+  button:  (tip: Options)
+  table: # | Time | Tool | Method | Host | Path | Query | Param count | Status code | Length | Start response timer | Comment | (rows: 9)
+  context menu on table [#, Time, Tool, Method...]:
+    menu: http://127.0.0.1:8008/ (disabled)
+    menu: ----
+    menu: Remove from scope
+    menu: ----
+    menu: Scan
+    menu: Passive scan selected message
+    menu: Active scan selected message
+    menu: ----
+    menu: Send to Intruder {ctrl I}
+    menu: Send to Repeater {ctrl R}
+    menu: Send to Sequencer
+    menu: Send to Comparer (request)
+    menu: Send to Comparer (response)
+    menu: Send to Decoder
+    menu: Send to Organizer {ctrl O}
+    menu: Send to Burp AT {ctrl G}
+    menu: ----
+    menu: Record an issue >
+    menu: Record an issue > Create a new issue
+    menu: Record an issue > Add to existing issue
+    menu: ----
+    menu: Open response in browser
+    menu: Request in browser >
+    menu: Request in browser > In original session
+    menu: Request in browser > In current session
+    menu: ----
+    menu: Engagement tools >
+    menu: Engagement tools > Find references
+    menu: Engagement tools > Discover content
+    menu: Engagement tools > Schedule task
+    menu: Engagement tools > Generate CSRF PoC
+    menu: ----
+    menu: Add notes
+    menu: Highlight >
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: ----
+    menu: Clear log
+    menu: ----
+    menu: Export as CSV
+    menu: Copy URL
+    menu: Copy as curl command (bash)
+    menu: Copy links in response
+    menu: Save item
+    menu: ----
+    menu: Add to site map
+    menu: Record an issue > Create a new issue
+    menu: Record an issue > Add to existing issue
+    menu: Request in browser > In original session
+    menu: Request in browser > In current session
+    menu: Engagement tools > Find references
+    menu: Engagement tools > Discover content
+    menu: Engagement tools > Schedule task
+    menu: Engagement tools > Generate CSRF PoC
+    menu: Highlight > 127.0.0.1
+# TAB Organizer
+## Organizer
+  label: Collections
+  button: New
+  field: organiserCollectionsSearchTextField
+  list: burp.Zzh2@fa4e |
+  list:
+  label: Inbox
+  tabs: *Contents |
+## Organizer > Contents
+  label: Filter settings:
+  label: Showing all items
+  field: searchBarTextField
+  button:  (tip: Help)
+  button:  (tip: Options)
+  table: # | Time | Status | Tool | Method | Host | Path | Query | Param count | Status code | Length | Notes | (rows: 1)
+  context menu on table [#, Time, Status, Tool...]:
+    menu: http://127.0.0.1:8008/ (disabled)
+    menu: ----
+    menu: Move to... >
+    menu: Move to... > New collection
+    menu: Move to... > ----
+    menu: Move to... > Inbox
+    menu: Copy to... >
+    menu: Copy to... > New collection
+    menu: Copy to... > ----
+    menu: Copy to... > Inbox
+    menu: ----
+    menu: Remove from scope
+    menu: ----
+    menu: Scan
+    menu: Passive scan selected message
+    menu: Active scan selected message
+    menu: ----
+    menu: Send to Intruder {ctrl I}
+    menu: Send to Repeater {ctrl R}
+    menu: Send to Sequencer
+    menu: Send to Comparer
+    menu: Send to Decoder
+    menu: Send to Organizer {ctrl O}
+    menu: Send to Burp AT {ctrl G}
+    menu: ----
+    menu: Record an issue >
+    menu: Record an issue > Create a new issue
+    menu: Record an issue > Add to existing issue
+    menu: ----
+    menu: Request in browser >
+    menu: Request in browser > In original session
+    menu: Request in browser > In current session
+    menu: ----
+    menu: Engagement tools >
+    menu: Engagement tools > Find references
+    menu: Engagement tools > Discover content
+    menu: Engagement tools > Schedule task
+    menu: Engagement tools > Generate CSRF PoC
+    menu: ----
+    menu: Add notes
+    menu: Highlight >
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Highlight > 127.0.0.1
+    menu: Status >
+    menu: Status > New
+    menu: Status > In progress
+    menu: Status > Postponed
+    menu: Status > Done
+    menu: Status > Ignored
+    menu: ----
+    menu: Delete item
+    menu: ----
+    menu: Export as CSV
+    menu: Copy URL
+    menu: Copy as curl command (bash)
+    menu: Save item
+    menu: ----
+    menu: Add to site map
+    menu: Move to... > New collection
+    menu: Move to... > ----
+    menu: Move to... > Inbox
+    menu: Copy to... > New collection
+    menu: Copy to... > ----
+    menu: Copy to... > Inbox
+    menu: Record an issue > Create a new issue
+    menu: Record an issue > Add to existing issue
+    menu: Request in browser > In original session
+    menu: Request in browser > In current session
+    menu: Engagement tools > Find references
+    menu: Engagement tools > Discover content
+    menu: Engagement tools > Schedule task
+    menu: Engagement tools > Generate CSRF PoC
+    menu: Highlight > 127.0.0.1
+    menu: Status > New
+    menu: Status > In progress
+    menu: Status > Postponed
+    menu: Status > Done
+    menu: Status > Ignored
+# TAB Extensions
+## Extensions
+  tabs: *Installed | BApp Store | APIs | Custom scan checks | Bambda library |
+## Extensions > Installed
+  label: Total estimated system impact:
+  label: Low
+  label: Burp extensions
+  button:  (tip: Help)
+  field: installedExtensionsSearchBar
+  button: Add
+  button: Up
+  button: Down
+  button: Remove
+  table: Loaded | Type | Name | AI enabled | AI credits used | System impact | Auto-reload | (rows: 1)
+  tabs: *Details | Output | Errors |
+  context menu on table [Loaded, Type, Name, AI enabled...]:
+    menu: Unload
+    menu: Reload
+    menu: ----
+    menu: Auto-reload when file changes [ ]
+    menu: ----
+    menu: Remove
+## Extensions > Installed > Details
+  check: Extension loaded [x]
+  table: Item | Detail | (rows: 3)
+  button:  (tip: Help)
+  (no context menu on table [Item, Detail, ...] at 47,525)
+## Extensions > Installed > Output
+  radio: Output to system console (o)
+  radio: Save to file: ( )
+  radio: Show in UI: ( )
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  field: messageEditorSearchPanelTextField
+  label: 0 highlights
+  button: Clear (tip: Clear the contents of the viewer)
+  button: Select file ...
+  field:
+## Extensions > Installed > Errors
+  radio: Output to system console (o)
+  radio: Save to file: ( )
+  radio: Show in UI: ( )
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  field: messageEditorSearchPanelTextField
+  label: 0 highlights
+  button: Clear (tip: Clear the contents of the viewer)
+  button: Select file ...
+  field:
+## Extensions > BApp Store
+  label: Filter
+  toggle: Featured [off]
+  toggle: Recently updated [off]
+  toggle: PortSwigger [off]
+  field: searchBarTextField
+  button:  (tip: Help)
+  button:  (tip: Options)
+  table: Name | Author | Rating | Popularity | Installed | Last updated | Detail | (rows: 442)
+  label: MCP Server
+  label: Daniel S, PortSwigger & Daniel Allen, PortSwigger
+  label: Submit rating (tip: Submit rating)
+  button: Install
+  label: Rating:
+  label: Popularity:
+  label: Version:
+  label: 1.4.1
+  label: Updated:
+  label: 17 Dec 2026
+  label: Source:
+  label: Estimated system impact
+  label: Overall:
+  label: Low
+  label: Memory:
+  label: CPU:
+  label: Time:
+  label: Scanner:
+  (no context menu on table [Name, Author, Rating, Popularity...] at 47,202)
+## Extensions > APIs
+  label: Burp Extender APIs
+  button: Download starter project
+  button:  (tip: Help)
+  tree: 27 rows
+  button:  (tip: Download interface files)
+  button:  (tip: Download Javadoc files)
+  field: searchBarTextField
+  button:  (tip: Settings)
+  field: messageEditorSearchPanelTextField
+  label: 0 highlights
+  (no context menu on tree at 52,249)
+## Extensions > Custom scan checks
+  label: Custom scan checks
+  button:  (tip: Help)
+  button: New
+  button: Import
+  field: searchBarTextField
+  table: Name | Author | Tags | (rows: 0)
+  button: Learn more
+## Extensions > Bambda library
+  label: Bambda library
+  button:  (tip: Help)
+  button:  (tip: Browse scripts on GitHub)
+  button: New
+  button: Import
+  label: Filter settings:
+  label: Showing all items
+  field: bambdaLibrarySearchBar
+  button:  (tip: Options)
+  table: Name | Function | Location | Date last modified | (rows: 0)
+  button: Learn more
+  button: New script
+  label: View GitHub repository
+# TAB Academy
+## Academy
+  button: Sign in
+  label: About the Web Security Academy
+# TAB Discover
+## Discover
+  label: Burp,
+  label: redefined.
+  button: Launch Burp AT
+  button: Learn more
+  label: Web Security Academy
+  label: 274 interactive labs
+  label: Documentation
+  label: 250+ pages
+  label: Discord
+  label: 18,000+ members
+  label: LinkedIn
+  label: 160,000+ followers
+  label: YouTube
+  label: 40,000+ subscribers
+  label: Discover more
+  button: Take me there
+  label: Learn more (tip: Learn more)
+# SETTINGS
+## Settings [Settings] > Settings > Tools
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: Tools
+  label: Proxy
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: Proxy listeners
+  label: Project setting
+  button: Add (tip: Add a new listener)
+  button: Edit (tip: Edit the selected listener)
+  button: Remove (tip: Remove the selected listener)
+  table: Running | Interface | Invisible | Redirect | Certificate | TLS Protocols | Support HTTP/2 | (rows: 1)
+  button: Import / export CA certificate
+  button: Regenerate CA certificate
+  label: Request interception rules
+  button: Add (tip: Add a new interception rule)
+  button: Edit (tip: Edit the selected rule)
+  button: Remove (tip: Remove the selected rule)
+  button: Up (tip: Move the selected rule up)
+  button: Down (tip: Move the selected rule down)
+  check: Intercept requests based on the following rules: [x]
+  check: Automatically update Content-Length header when the request is edited [x]
+  label: Master interception is turned off
+  table: Enabled | Operator | Match type | Relationship | Condition | (rows: 4)
+  check: Automatically fix missing or superfluous new lines at end of request [ ]
+  label: Response interception rules
+  check: Intercept responses based on the following rules: [ ]
+  check: Automatically update Content-Length header when the response is edited [x]
+  table: Enabled | Operator | Match type | Relationship | Condition | (rows: 5)
+  label: WebSocket interception rules
+  check: Intercept client-to-server messages [x]
+  check: Intercept server-to-client messages [x]
+  check: Only intercept in-scope messages [ ]
+  label: Response modification rules
+  check: Unhide hidden form fields [ ]
+  check: Enable disabled form fields [ ]
+  check: Remove input field length limits [ ]
+  check: Remove JavaScript form validation [ ]
+  check: Remove all JavaScript [ ]
+  check: Remove tags [ ]
+  check: Convert HTTPS links to HTTP [ ]
+  check: Remove secure flag from cookies [ ]
+  check: Prominently highlight unhidden fields [ ]
+  label: HTTP match and replace rules
+  check: Only apply to in-scope items [ ]
+  button: Add (tip: Add a new match/replace rule)
+  table: Enabled | Item | Name | Match | Replace | Type | Comment | (rows: 12)
+  label: WebSocket match and replace rules
+  table: Enabled | Direction | Match | Replace | Type | Comment | (rows: 0)
+  label: TLS pass through
+  check: Automatically add entries on client TLS negotiation failure [ ]
+  check: Apply to out-of-scope items [x] (tip: Requires "Don't send items to Proxy history or live tasks, if out of scope" to be enabled.)
+  button: Add (tip: Add a new item)
+  button: Edit (tip: Edit the selected item)
+  button: Remove (tip: Remove the selected item)
+  button: Paste URL (tip: Add a new item by pasting a URL)
+  table: Enabled | Host / IP range | Port | (rows: 0)
+  button: Load ...
+  label: Default Proxy history message display
+  label: User setting
+  label: HTTP requests
+  label: HTTP responses
+  label: WebSocket messages
+  radio: Original (o)
+  radio: Edited ( )
+  radio: Auto-modified ( )
+  label: Proxy history logging
+  radio: Stop logging out-of-scope items ( )
+  radio: Ask me what to do each time (o)
+  radio: Do nothing ( )
+  label: Default Proxy interception state
+  radio: Restore the settings that was selected in the Proxy &gt; Intercept tab when Burp closed ( )
+  radio: Enable interception ( )
+  radio: Disable interception (o)
+  label: Miscellaneous
+  check: Use HTTP/1.0 in requests to server [ ]
+  check: Unpack compressed responses [x]
+  check: Disable web interface at http://burpsuite [ ]
+  check: Suppress Burp error messages in browser [ ]
+  check: Use HTTP/1.0 in responses to client [ ]
+  check: Set response header "Connection: close" [ ]
+  check: Don't send items to Proxy history or live tasks [ ]
+  check: Unpack compressed requests [ ]
+  check: Strip Proxy-* headers in incoming requests [x]
+  check: Set "Connection" header on incoming requests when using HTTP/1 [x]
+  check: Remove unsupported encodings from Accept-Encoding headers in incoming requests [x]
+  check: Strip Sec-WebSocket-Extensions headers in incoming requests [x]
+  check: Don't send items to Proxy history or live tasks, if out of scope [ ]
+  check: Use keep-alive for HTTP/1 if the server supports it [x]
+  check: Include agent browser traffic in Proxy history [x] (tip: Record future agent browser requests and responses. Does not enable interception or live tasks.)
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > Tools > Proxy
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: Tools
+  label: Proxy
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: Proxy listeners
+  label: Project setting
+  button: Add (tip: Add a new listener)
+  button: Edit (tip: Edit the selected listener)
+  button: Remove (tip: Remove the selected listener)
+  table: Running | Interface | Invisible | Redirect | Certificate | TLS Protocols | Support HTTP/2 | (rows: 1)
+  button: Import / export CA certificate
+  button: Regenerate CA certificate
+  label: Request interception rules
+  button: Add (tip: Add a new interception rule)
+  button: Edit (tip: Edit the selected rule)
+  button: Remove (tip: Remove the selected rule)
+  button: Up (tip: Move the selected rule up)
+  button: Down (tip: Move the selected rule down)
+  check: Intercept requests based on the following rules: [x]
+  check: Automatically update Content-Length header when the request is edited [x]
+  label: Master interception is turned off
+  table: Enabled | Operator | Match type | Relationship | Condition | (rows: 4)
+  check: Automatically fix missing or superfluous new lines at end of request [ ]
+  label: Response interception rules
+  check: Intercept responses based on the following rules: [ ]
+  check: Automatically update Content-Length header when the response is edited [x]
+  table: Enabled | Operator | Match type | Relationship | Condition | (rows: 5)
+  label: WebSocket interception rules
+  check: Intercept client-to-server messages [x]
+  check: Intercept server-to-client messages [x]
+  check: Only intercept in-scope messages [ ]
+  label: Response modification rules
+  check: Unhide hidden form fields [ ]
+  check: Enable disabled form fields [ ]
+  check: Remove input field length limits [ ]
+  check: Remove JavaScript form validation [ ]
+  check: Remove all JavaScript [ ]
+  check: Remove tags [ ]
+  check: Convert HTTPS links to HTTP [ ]
+  check: Remove secure flag from cookies [ ]
+  check: Prominently highlight unhidden fields [ ]
+  label: HTTP match and replace rules
+  check: Only apply to in-scope items [ ]
+  button: Add (tip: Add a new match/replace rule)
+  table: Enabled | Item | Name | Match | Replace | Type | Comment | (rows: 12)
+  label: WebSocket match and replace rules
+  table: Enabled | Direction | Match | Replace | Type | Comment | (rows: 0)
+  label: TLS pass through
+  check: Automatically add entries on client TLS negotiation failure [ ]
+  check: Apply to out-of-scope items [x] (tip: Requires "Don't send items to Proxy history or live tasks, if out of scope" to be enabled.)
+  button: Add (tip: Add a new item)
+  button: Edit (tip: Edit the selected item)
+  button: Remove (tip: Remove the selected item)
+  button: Paste URL (tip: Add a new item by pasting a URL)
+  table: Enabled | Host / IP range | Port | (rows: 0)
+  button: Load ...
+  label: Default Proxy history message display
+  label: User setting
+  label: HTTP requests
+  label: HTTP responses
+  label: WebSocket messages
+  radio: Original (o)
+  radio: Edited ( )
+  radio: Auto-modified ( )
+  label: Proxy history logging
+  radio: Stop logging out-of-scope items ( )
+  radio: Ask me what to do each time (o)
+  radio: Do nothing ( )
+  label: Default Proxy interception state
+  radio: Restore the settings that was selected in the Proxy &gt; Intercept tab when Burp closed ( )
+  radio: Enable interception ( )
+  radio: Disable interception (o)
+  label: Miscellaneous
+  check: Use HTTP/1.0 in requests to server [ ]
+  check: Unpack compressed responses [x]
+  check: Disable web interface at http://burpsuite [ ]
+  check: Suppress Burp error messages in browser [ ]
+  check: Use HTTP/1.0 in responses to client [ ]
+  check: Set response header "Connection: close" [ ]
+  check: Don't send items to Proxy history or live tasks [ ]
+  check: Unpack compressed requests [ ]
+  check: Strip Proxy-* headers in incoming requests [x]
+  check: Set "Connection" header on incoming requests when using HTTP/1 [x]
+  check: Remove unsupported encodings from Accept-Encoding headers in incoming requests [x]
+  check: Strip Sec-WebSocket-Extensions headers in incoming requests [x]
+  check: Don't send items to Proxy history or live tasks, if out of scope [ ]
+  check: Use keep-alive for HTTP/1 if the server supports it [x]
+  check: Include agent browser traffic in Proxy history [x] (tip: Record future agent browser requests and responses. Does not enable interception or live tasks.)
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > Tools > Intruder
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: Tools
+  label: Intruder
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: Default Intruder side panel layout
+  label: User setting
+  label: Position
+  radio: Left ( )
+  radio: Right (o)
+  label: Display mode
+  radio: Auto-expanded when there is enough space (o)
+  radio: Always collapsed ( )
+  button:  (tip: Restore defaults)
+  label: Automatic payload placement
+  radio: Replace base parameter value (o)
+  radio: Append to base parameter value ( )
+  label: New tab configuration
+  radio: Use default attack configuration (o)
+  radio: Copy configuration from first tab ( )
+  radio: Copy configuration from last tab ( )
+  label: Behavior when closing result windows
+  label: When closing attacks that are in progress:
+  radio: Continue my attack in the background ( )
+  radio: Delete my attack ( )
+  radio: Ask me what to do each time (o)
+  label: When closing finished attacks:
+  radio: Save my attack to the project file ( )
+  radio: Keep in memory ( )
+  label: Payload list location
+  radio: Use built-in lists (o)
+  radio: Load custom lists from directory: ( )
+  button: Select directory ... (tip: Select a directory containing custom payload lists)
+  field:
+  table:  | (rows: 48)
+  button: Copy ... (disabled)
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > Tools > Repeater
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: Tools
+  label: Repeater
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: Connections
+  label: Project setting
+  check: HTTP/1 connection reuse [ ]
+  check: HTTP/2 connection reuse [x]
+  check: Allow HTTP/2 ALPN override [ ]
+  label: Message modification
+  check: Update content length [x]
+  check: Unpack compressed responses [x]
+  check: Normalize HTTP/1 line endings [x]
+  check: Strip Connection header over HTTP/2 [x]
+  label: Redirects
+  label: Follow redirects
+  radio: Never (o)
+  radio: On-site only ( )
+  radio: In-scope only ( )
+  radio: Always ( )
+  check: Process cookies in redirects [ ]
+  check: Use selected protocol for cross-domain redirects [ ]
+  label: Streaming responses
+  label: Streaming response timeout (seconds):
+  field: configPanelRepeaterStreamingResponsesTimeoutTextBox = 600
+  label: Default tab group
+  combo: *Ungrouped |
+  label: Tab view
+  label: User setting
+  radio: Scrolling view ( )
+  radio: Wrapped view (o)
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > Tools > Sequencer
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: Tools
+  label: Sequencer
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: Live capture
+  label: Project setting
+  label: Number of threads:
+  field:  = 5
+  label: Throttle between requests (milliseconds):
+  field:  = 0
+  check: Ignore tokens whose length deviates by [x]
+  label: characters
+  label: Token handling
+  label: Pad short tokens at:
+  radio: Start (o)
+  radio: End ( )
+  label: Pad with (single character or 2-digit ASCII hex code):
+  check: Base64-decode before analyzing [ ]
+  label: Token analysis
+  check: Count [x]
+  check: Transitions [x]
+  check: FIPS long run [x]
+  check: FIPS poker [x]
+  check: FIPS runs [x]
+  check: FIPS monobit [x]
+  check: Spectral [x]
+  check: Correlation [x]
+  check: Compression [x]
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > Tools > Comparer
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: Tools
+  label: Comparer
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: Sync Comparer results view
+  label: User setting
+  check: Sync views in new Comparer results windows [ ]
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > Tools > Burp's browser
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: Tools
+  label: Burp's browser
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: Browser data
+  label: User setting
+  check: Store browser data [x]
+  label: Browser data folder (we recommend using a dedicated folder) (tip: )
+  field:  = <home>/.BurpSuite/pre-wired-browser
+  button: Select folder ...
+  label: Remove all files from the specified folder, including files that weren’t created by Burp.
+  button: Clear all
+  label: Browser running
+  label: Project setting
+  check: Allow Burp's browser to run without a sandbox [ ]
+  check: Use the GPU [x]
+  label: Browser logging
+  check: Log browser communication [ ]
+  label: Log folder (tip: )
+  field:  = <home>/.BurpSuite/logs/browser
+  button: Select folder ... (disabled)
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > Project
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: Tools
+  label: Burp's browser
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: Browser data
+  label: User setting
+  check: Store browser data [x]
+  label: Browser data folder (we recommend using a dedicated folder) (tip: )
+  field:  = <home>/.BurpSuite/pre-wired-browser
+  button: Select folder ...
+  label: Remove all files from the specified folder, including files that weren’t created by Burp.
+  button: Clear all
+  label: Browser running
+  label: Project setting
+  check: Allow Burp's browser to run without a sandbox [ ]
+  check: Use the GPU [x]
+  label: Browser logging
+  check: Log browser communication [ ]
+  label: Log folder (tip: )
+  field:  = <home>/.BurpSuite/logs/browser
+  button: Select folder ... (disabled)
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > Project > Scope
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: Project
+  label: Scope
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: Target scope
+  label: Project setting
+  check: Use advanced scope control [ ]
+  label: Include in scope
+  label: Exclude from scope
+  button: Add (tip: Add a new item)
+  button: Edit (tip: Edit the selected item)
+  button: Remove (tip: Remove the selected item)
+  button: Paste URL (tip: Add a new item by pasting a URL)
+  table: Enabled | Prefix | Include subdomains | (rows: 1)
+  button: Load ...
+  table: Enabled | Prefix | Include subdomains | (rows: 0)
+  label: Out-of-scope request handling
+  check: Drop all out-of-scope requests [ ]
+  radio: Use suite scope [defined above] (o)
+  radio: Use custom scope ( )
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > Project > Collaborator
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: Project
+  label: Collaborator
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: Burp Collaborator server
+  label: User setting
+  label: Project setting
+  check: Override options for this project only [ ]
+  radio: Use the default Collaborator server (o)
+  radio: Don't use Burp Collaborator ( )
+  radio: Use a private Collaborator server: ( )
+  label: Server location:
+  label: Polling location (optional):
+  field:
+  button: Run health check ...
+  check: Poll over unencrypted HTTP [ ]
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > Project > Tasks
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: Project
+  label: Tasks
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: Resource pools
+  label: Project setting
+  button: New...
+  button: Edit (disabled)
+  button: Delete (disabled)
+  table: Resource pool | Running tasks | Concurrent requests | Request delay | Random delay | Delay increment | Auto throttle | (rows: 1)
+  label: New task auto-start
+  radio: Pause tasks ( )
+  radio: Start tasks (o)
+  label: Schedule tasks
+  table: Time | Repeat | Task | (rows: 0)
+  button: Add (tip: Add a new task)
+  button: Edit (tip: Edit the selected task)
+  button: Remove (tip: Remove the selected task)
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > Project > Automatic backup
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: Project
+  label: Automatic backup
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: User setting
+  check: Automatically back up the project every [x]
+  field:  = 30
+  label: minutes
+  check: Include in-scope items only [ ]
+  check: Show progress dialog during backups [x]
+  check: Delete backup file on clean shutdown of Burp [x]
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > Project > Logging
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: Project
+  label: Logging
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: Project setting
+  check: Requests [ ]
+  check: Responses [ ]
+  label: All tools:
+  label: Proxy:
+  label: Scanner:
+  label: Intruder:
+  label: Burp AI:
+  label: Extensions:
+  label: Sequencer:
+  label: Repeater:
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > Sessions
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: Sessions
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: Session handling rules
+  label: Project setting
+  button: Add (tip: Create a new rule)
+  button: Edit (tip: Edit the selected rule)
+  button: Remove (tip: Remove the selected rule)
+  button: Up (tip: Move the selected rule up)
+  button: Down (tip: Move the selected rule down)
+  button: Duplicate (tip: Duplicate the selected rule)
+  table: Enabled | Description | Tools | (rows: 1)
+  button: Open sessions tracer (tip: Open the sessions tracer)
+  label: Cookie jar
+  check: Proxy [x]
+  check: Scanner [ ]
+  check: Intruder [ ]
+  check: Burp AI [ ]
+  check: Extensions [ ]
+  check: Sequencer [ ]
+  check: Repeater [ ]
+  button: Open cookie jar (tip: Open the cookie jar)
+  label: Use these settings to control which tools can update the cookie jar.
+  label: Macros
+  button: Add (tip: Record a new macro)
+  button: Edit (tip: Edit the selected macro)
+  button: Remove (tip: Remove the selected macro)
+  button: Up (tip: Move the selected macro up)
+  button: Down (tip: Move the selected macro down)
+  button: Duplicate (tip: Duplicate the selected macro)
+  table:  | (rows: 0)
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > Network
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: Sessions
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: Session handling rules
+  label: Project setting
+  button: Add (tip: Create a new rule)
+  button: Edit (tip: Edit the selected rule)
+  button: Remove (tip: Remove the selected rule)
+  button: Up (tip: Move the selected rule up)
+  button: Down (tip: Move the selected rule down)
+  button: Duplicate (tip: Duplicate the selected rule)
+  table: Enabled | Description | Tools | (rows: 1)
+  button: Open sessions tracer (tip: Open the sessions tracer)
+  label: Cookie jar
+  check: Proxy [x]
+  check: Scanner [ ]
+  check: Intruder [ ]
+  check: Burp AI [ ]
+  check: Extensions [ ]
+  check: Sequencer [ ]
+  check: Repeater [ ]
+  button: Open cookie jar (tip: Open the cookie jar)
+  label: Use these settings to control which tools can update the cookie jar.
+  label: Macros
+  button: Add (tip: Record a new macro)
+  button: Edit (tip: Edit the selected macro)
+  button: Remove (tip: Remove the selected macro)
+  button: Up (tip: Move the selected macro up)
+  button: Down (tip: Move the selected macro down)
+  button: Duplicate (tip: Duplicate the selected macro)
+  table:  | (rows: 0)
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > Network > Connections
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: Network
+  label: Connections
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: Platform authentication
+  label: User setting
+  label: Project setting
+  check: Override options for this project only [ ]
+  check: Do platform authentication [x]
+  button: Add
+  button: Edit
+  button: Remove
+  check: Prompt for credentials on platform authentication failure [ ]
+  table: Enabled | Destination host | Type | Username | Domain | Domain hostname | (rows: 0)
+  label: Timeouts
+  label: Normal:
+  label: Open-ended responses:
+  label: Connect:
+  field:  = 120 (tip: This applies to waiting for a socket to connect)
+  field:  = 120 (tip: This applies to most network transfers)
+  field:  = 10 (tip: This applies to responses that do not contain a Content-Length or Transfer-Encoding header)
+  label: Domain name resolution:
+  label: Failed domain name resolution:
+  field:  = 60 (tip: This is the timeout after which failed DNS lookups are repeated)
+  field:  = 300 (tip: This is the timeout after which successful DNS lookups expire)
+  label: Upstream proxy servers
+  button: Add (tip: Add a new upstream proxy rule)
+  button: Edit (tip: Edit the selected rule)
+  button: Remove (tip: Remove the selected rule)
+  button: Up (tip: Move the selected rule up)
+  button: Down (tip: Move the selected rule down)
+  table: Enabled | Destination host | Proxy host | Proxy port | Auth type | Username | Description | (rows: 0)
+  label: SOCKS proxy
+  check: Use SOCKS proxy [ ]
+  label: No proxy configured.
+  button: Configure
+  button: Paste (tip: Paste one or more items from the clipboard)
+  button: Load... (tip: Load items from file)
+  button: Remove (tip: Remove the selected item)
+  button: Clear (tip: Remove all items from the list)
+  table:  | (rows: 0)
+  button: Add (tip: Add the specified item)
+  field:
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > Network > DNS
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: Network
+  label: DNS
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: DNS resolution
+  label: Project setting
+  radio: Use system's default behavior (o)
+  radio: Prefer IPv4 ( )
+  radio: Prefer IPv6 ( )
+  button: Clear DNS cache
+  label: Hostname resolution overrides
+  button: Add (tip: Add a new item)
+  button: Edit (tip: Edit the selected item)
+  button: Remove (tip: Remove the selected item)
+  table: Enabled | Hostname | IP address | (rows: 0)
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > Network > TLS
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: Network
+  label: TLS
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: TLS negotiation
+  label: Project setting
+  radio: Use the default protocols and ciphers of your Java installation ( )
+  radio: Use custom protocols and ciphers ( )
+  radio: Use all supported protocols and ciphers of your Java installation (o)
+  check: Allow unsafe renegotiation (required for some client certificates) [ ]
+  label: TLS negotiation workarounds
+  check: Disable TLS session resume [ ]
+  label: TLS trust (tip: )
+  check: Verify upstream TLS [ ]
+  label: Client TLS certificates
+  label: User setting
+  check: Override options for this project only [ ]
+  button: Add (tip: Add a new client certificate)
+  button: Remove (tip: Remove the selected certificate)
+  button: Up (tip: Move the selected certificate up)
+  button: Down (tip: Move the selected certificate down)
+  table: Enabled | Host | Type | Alias | Subject | Issuer | Intermediate CA | Key | (rows: 0)
+  button:  (tip: Restore defaults)
+  label: Server TLS certificates
+  table: Host | Name | Issuer | (rows: 0)
+  label: Custom CA certificates
+  button: Add (tip: Add a new CA certificate)
+  button: Remove (disabled)
+  table: Name | (rows: 0)
+  label: Java TLS settings
+  check: Enable algorithms blocked by Java security policy (requires restart) [x]
+  check: Disable Java SNI extension (requires restart) [ ]
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > Network > HTTP
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: Network
+  label: HTTP
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: Allowed redirect types
+  label: Project setting
+  label: When following redirections, understand the following types:
+  check: 3xx status code with Location header [x]
+  check: Refresh header [x]
+  check: Meta refresh tag [x]
+  check: JavaScript-driven [ ]
+  check: Any status code with Location header [ ]
+  label: Streaming responses
+  check: Store streaming responses (may result in large temp files) [x]
+  check: Strip chunked encoding metadata in streaming responses [x]
+  check: Treat responses with the text/event-stream MIME type as streaming [x]
+  check: Use advanced scope control [ ]
+  button: Add (tip: Add a new item)
+  button: Edit (tip: Edit the selected item)
+  button: Remove (tip: Remove the selected item)
+  button: Paste URL (tip: Add a new item by pasting a URL)
+  table: Enabled | Prefix | Include subdomains | (rows: 0)
+  button: Load ...
+  label: Status 100 response handling
+  check: Understand 100 Continue responses [x]
+  check: Remove 100 Continue headers [ ]
+  label: HTTP/1
+  check: Use keep-alive for HTTP/1 if the server supports it [ ]
+  label: HTTP/2
+  check: Default to HTTP/2 if the server supports it [x]
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > User interface
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: Network
+  label: HTTP
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: Allowed redirect types
+  label: Project setting
+  label: When following redirections, understand the following types:
+  check: 3xx status code with Location header [x]
+  check: Refresh header [x]
+  check: Meta refresh tag [x]
+  check: JavaScript-driven [ ]
+  check: Any status code with Location header [ ]
+  label: Streaming responses
+  check: Store streaming responses (may result in large temp files) [x]
+  check: Strip chunked encoding metadata in streaming responses [x]
+  check: Treat responses with the text/event-stream MIME type as streaming [x]
+  check: Use advanced scope control [ ]
+  button: Add (tip: Add a new item)
+  button: Edit (tip: Edit the selected item)
+  button: Remove (tip: Remove the selected item)
+  button: Paste URL (tip: Add a new item by pasting a URL)
+  table: Enabled | Prefix | Include subdomains | (rows: 0)
+  button: Load ...
+  label: Status 100 response handling
+  check: Understand 100 Continue responses [x]
+  check: Remove 100 Continue headers [ ]
+  label: HTTP/1
+  check: Use keep-alive for HTTP/1 if the server supports it [ ]
+  label: HTTP/2
+  check: Default to HTTP/2 if the server supports it [x]
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > User interface > Side panel
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: User interface
+  label: Side panel
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: Default side panel layout
+  label: User setting
+  label: Position
+  radio: Left ( )
+  radio: Right (o)
+  label: Display mode
+  radio: Auto-expanded when there is enough space (o)
+  radio: Always collapsed ( )
+  label: Inspector widgets
+  button: Up
+  button: Down
+  table:  | Widget | Show | Open by default | Wrap text | (rows: 7)
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > User interface > Message editor
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: User interface
+  label: Message editor
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: Message editor request views
+  label: User setting
+  button: Up
+  button: Down
+  table: Type | Show | Wrap text | (rows: 8)
+  label: Message editor response views
+  table: Type | Show | Wrap text | (rows: 5)
+  label: HTTP message display
+  label: Font:
+  field:
+  button: Change font ... (tip: Change the font used to display HTTP messages)
+  check: Highlight request syntax [x]
+  check: Highlight response syntax [x]
+  check: Pretty print by default [x]
+  check: Hide decoded text on hover [ ]
+  label: Character sets
+  radio: Use the platform default (UTF-8) ( )
+  radio: Recognize automatically based on message headers (o)
+  radio: Display as raw bytes ( )
+  combo: *Big5 | Big5-HKSCS | CESU-8 | EUC-JP | EUC-KR | GB18030 | GB2312 | GBK | IBM-Thai | IBM00858 | IBM01140 | IBM01141 | IBM01142 | IBM01143 | IBM01144 | IBM01145 | IBM01146 | IBM01147 | IBM01148 | IBM01149 | IBM037 | IBM1026 | IBM1047 | IBM273 | IBM277 | IBM278 | IBM280 | IBM284 | IBM285 | IBM290 | IBM297 | IBM420 | IBM424 | IBM437 | IBM500 | IBM775 | IBM850 | IBM852 | IBM855 | IBM857 | IBM860 | IBM861 | IBM862 | IBM863 | IBM864 | IBM865 | IBM866 | IBM868 | IBM869 | IBM870 | IBM871 | IBM918 ...
+  radio: Use a specific character set: ( )
+  label: HTML rendering
+  check: Make additional HTTP requests if required to render the page [x]
+  label: HTTP message search
+  check: Case sensitive [ ]
+  check: Regex [ ]
+  check: Auto-scroll to match when text changes [ ]
+  label: Hide request headers
+  check: Hide the following headers by default: [ ]
+  button: Remove
+  button: Clear
+  button: Add
+  table: Header | (rows: 22)
+  field: configPanelUninterestingRequestHeadersTextField
+  label: Hide response headers
+  table: Header | (rows: 27)
+  field: configPanelUninterestingResponseHeadersTextField
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > User interface > Hotkeys
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: User interface
+  label: Hotkeys
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: User setting
+  field: hotkeysSearchTextField
+  table: Action | Category | Hotkey | (rows: 283)
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > User interface > Display
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: User interface
+  label: Display
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: Appearance
+  label: User setting
+  label: Theme:
+  label: Font size:
+  combo: 8 | 9 | 10 | 11 | 12 | *13 | 14 | 15 | 16 | 17 | 18 | 20 | 24 | 28 | 32 | 36 | 40 | 48 |
+  radio: Light (o)
+  radio: Dark ( )
+  button:  (tip: Restore defaults)
+  label: Scaling
+  check: Configure scaling settings [ ]
+  check: Use system DPI settings [ ]
+  label: Scale factor:
+  combo: 0.5 | 0.75 | *1.0 | 1.25 | 1.5 | 1.75 | 2.0 | 2.25 | 2.5 | 2.75 | 3.0 |
+  label: Title bar appearance
+  check: Merge top-level menu with system title bar [x]
+  label: Table appearance
+  radio: Zebra stripe (o)
+  radio: No zebra stripe ( )
+  label: Issues
+  radio: Grouped evidence (o)
+  radio: Ungrouped evidence ( )
+  label: Evidence groups:
+  radio: Collapsed ( ) (tip: Start groups collapsed)
+  radio: Auto (o) (tip: Expand groups when an issue has 2 or fewer)
+  radio: Expanded ( ) (tip: Start groups expanded)
+  label: Title bar actions
+  label: Drag to reorder. Click the X to remove.
+  button:  (tip: Add action or separator)
+  list: Zplg[ZP8=open_embedded_browser] | Zplg[ZP8=open_command_palette] | Zplg[ZP8=open_burp_suite_search] |
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > Suite
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: User interface
+  label: Display
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: Appearance
+  label: User setting
+  label: Theme:
+  label: Font size:
+  combo: 8 | 9 | 10 | 11 | 12 | *13 | 14 | 15 | 16 | 17 | 18 | 20 | 24 | 28 | 32 | 36 | 40 | 48 |
+  radio: Light (o)
+  radio: Dark ( )
+  button:  (tip: Restore defaults)
+  label: Scaling
+  check: Configure scaling settings [ ]
+  check: Use system DPI settings [ ]
+  label: Scale factor:
+  combo: 0.5 | 0.75 | *1.0 | 1.25 | 1.5 | 1.75 | 2.0 | 2.25 | 2.5 | 2.75 | 3.0 |
+  label: Title bar appearance
+  check: Merge top-level menu with system title bar [x]
+  label: Table appearance
+  radio: Zebra stripe (o)
+  radio: No zebra stripe ( )
+  label: Issues
+  radio: Grouped evidence (o)
+  radio: Ungrouped evidence ( )
+  label: Evidence groups:
+  radio: Collapsed ( ) (tip: Start groups collapsed)
+  radio: Auto (o) (tip: Expand groups when an issue has 2 or fewer)
+  radio: Expanded ( ) (tip: Start groups expanded)
+  label: Title bar actions
+  label: Drag to reorder. Click the X to remove.
+  button:  (tip: Add action or separator)
+  list: Zplg[ZP8=open_embedded_browser] | Zplg[ZP8=open_command_palette] | Zplg[ZP8=open_burp_suite_search] |
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > Suite > REST API
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: Suite
+  label: REST API
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: User setting
+  label: Service URL:
+  button: Change...
+  check: Service running [ ]
+  check: Allow access without API key (using this option is not secure) [ ]
+  label: API Keys
+  button: New
+  button: Edit
+  button: Delete
+  table: Enabled | Name | Created | (rows: 0)
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > Suite > Updates
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: Suite
+  label: Updates
+  button:  (tip: Help)
+  label: Updates [installer version only]
+  label: User setting
+  check: Enable auto-updates (requires restart) [ ]
+  label: Channel:
+  combo: *No Channel Selected |
+  button: Check for updates
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > Suite > Performance
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: Suite
+  label: Performance
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: Performance feedback
+  label: User setting
+  check: Automatically submit feedback about Burp's performance [x]
+  button: Email support to report a bug
+  label: Debug ID:
+  field:  = xh2bc19veegiqt6sxvo2:lxku
+  button: Copy
+  check: Log performance data to a local directory: [ ]
+  field:  = <home>/.BurpSuite/ExceptionLogs
+  button: Choose folder ...
+  button:  (tip: Restore defaults)
+  label: Maximum memory usage
+  field:  = 3072
+  label: MB
+  radio: Set to half of system memory (o)
+  radio: Set custom value: ( )
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > Suite > Temporary files location
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: Suite
+  label: Temporary files location
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: User setting
+  field:
+  button: Choose folder ... (tip: Choose the folder where temporary files will be saved)
+  radio: Use custom location: ( )
+  radio: Use default system temp directory (o)
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > Suite > Startup behavior
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: Suite
+  label: Startup behavior
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: Automated tasks on startup
+  label: User setting
+  check: Select Pause automated tasks by default [x]
+  button:  (tip: Restore defaults)
+  label: Unrecognized project files
+  check: Always trust project files [x]
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > Suite > Shutdown behavior
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: Suite
+  label: Shutdown behavior
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: Burp's closing behavior
+  label: User setting
+  check: Don't confirm before closing Burp [ ]
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > AI
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: AI
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: AI features
+  label: User setting
+  label: Project setting
+  check: Override options for this project only [ ]
+  check: Disable AI features [ ]
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > Extensions
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: AI
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: AI features
+  label: User setting
+  label: Project setting
+  check: Override options for this project only [ ]
+  check: Disable AI features [ ]
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+## Settings [Settings] > Settings > Extensions > Core extension settings
+  field: searchTextField
+  toggle: All [on]
+  toggle: User [off]
+  toggle: Project [off]
+  button:  (tip: Expand all)
+  button:  (tip: Collapse all)
+  tree: 34 rows
+  list: Configuration library |
+  label: Extensions
+  label: Core extension settings
+  button:  (tip: Help)
+  button:  (tip: Settings)
+  label: Startup behavior
+  label: User setting
+  check: Automatically reload extensions on startup [x]
+  check: Automatically update installed BApps on startup [x]
+  label: Load behavior
+  check: Hide dialog on reload [x]
+  label: Java environment
+  label: Folder for loading library JAR files (optional):
+  field:
+  button: Select folder ...
+  label: Python environment
+  button: Select file ...
+  label: Location of Jython standalone JAR file:
+  label: Folder for loading modules (optional):
+  label: Ruby environment
+  label: Location of JRuby JAR file:
+  button: Manage global settings (tip: Manage global settings)
+  label: Settings
+inv.done = ok
