@@ -79,10 +79,13 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
     // P-06/B-09: the table lists HTTP requests and WebSocket messages; the
     // Options button (Burp's Zube) picks its columns.
     let on = app.shared.intercept.on.load(Ordering::SeqCst);
-    let rows = crate::repeater_ops::held_rows(&app.shared);
+    let rows: Vec<u64> = {
+        let queue = app.shared.intercept.queue.lock();
+        queue.iter().map(|i| i.id).collect()
+    };
     // Keep the selected row while it is held; otherwise the oldest.
-    if !rows.iter().any(|r| Some(r.id) == app.rops.intercept_sel) {
-        app.rops.intercept_sel = rows.first().map(|r| r.id);
+    if !rows.iter().any(|id| Some(*id) == app.rops.intercept_sel) {
+        app.rops.intercept_sel = rows.first().copied();
     }
     let head = {
         let q = app.shared.intercept.queue.lock();
@@ -94,7 +97,8 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
                     i.id,
                     i.host.clone(),
                     i.port,
-                    i.edited.clone(),
+                    // Copied only when the row was just selected.
+                    (app.icpt.cur != Some(i.id)).then(|| i.edited.clone()),
                     i.kind,
                     q.len(),
                 )
@@ -233,7 +237,7 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
         });
         return;
     };
-    if app.icpt.cur != Some(id) {
+    if let Some(edited) = edited {
         // Switching rows keeps the edit made to the previous message.
         if let Some(prev) = app.icpt.cur
             && let Some(item) = app
@@ -250,7 +254,7 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
         app.icpt.text = edited;
     }
     let table_h = (rows.len() as f32 * 20.0 + 4.0).clamp(24.0, 140.0);
-    crate::repeater_ops::intercept_table(ui, &mut app.rops, &rows, table_h);
+    crate::repeater_ops::intercept_table(ui, &app.shared, &mut app.rops, &rows, table_h);
     ui.add_space(6.0);
     let (heading, title) = match kind {
         net::InterceptKind::Request { https } => {

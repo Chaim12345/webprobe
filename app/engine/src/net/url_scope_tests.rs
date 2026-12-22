@@ -241,6 +241,29 @@ fn latest_cookie_returns_the_newest_matching_set_cookie() {
     );
     assert_eq!(latest_cookie(&shared, "other").as_deref(), Some("x"));
     assert_eq!(latest_cookie(&shared, "missing"), None);
+
+    // A row added after the first answers, setting the cookie twice.
+    shared.history.push(HistEntry {
+        id: 4,
+        resp_raw: resp("Set-Cookie: sid=first\r\nSet-Cookie: sid=second"),
+        ..Default::default()
+    });
+    assert_eq!(latest_cookie(&shared, "sid").as_deref(), Some("first"));
+    // A tool's row does not count.
+    shared.history.push(HistEntry {
+        id: 5,
+        source: webprobe_support::hist::HistSource::Scanner,
+        resp_raw: resp("Set-Cookie: sid=scanner"),
+        ..Default::default()
+    });
+    assert_eq!(latest_cookie(&shared, "sid").as_deref(), Some("first"));
+    // Without the newest row the older value answers again.
+    let gone = shared.history.remove_where(|e| e.id == 4);
+    assert_eq!(latest_cookie(&shared, "sid").as_deref(), Some("new"));
+    shared.history.restore(gone);
+    assert_eq!(latest_cookie(&shared, "sid").as_deref(), Some("first"));
+    shared.history.clear();
+    assert_eq!(latest_cookie(&shared, "sid"), None);
 }
 
 // ---- http_io: reading requests off a stream ----

@@ -20,6 +20,10 @@ pub struct ProxyHistory {
     /// so a cache keyed on the history also sees edits that keep its
     /// length and newest id (#952 review).
     edits: AtomicU64,
+    /// Bumped when a stored response may have gone, come back or changed
+    /// (not by a note, a highlight or a late IP address), for an index over
+    /// the responses that otherwise only follows new rows.
+    responses: AtomicU64,
     /// How many rows are not proxy traffic (a tool's send listed in
     /// history, #1666), so [`Self::proxied_len`] is O(1). A row's source
     /// never changes once it is stored.
@@ -92,12 +96,18 @@ impl ProxyHistory {
         self.max_id.store(max, Ordering::SeqCst);
         self.tool_rows
             .store(tool_rows_in(&entries), Ordering::SeqCst);
-        *self.rows.lock() = entries;
+        let mut rows = self.rows.lock();
+        *rows = entries;
+        self.responses.fetch_add(1, Ordering::SeqCst);
+        drop(rows);
         self.edits.fetch_add(1, Ordering::SeqCst);
     }
 
     pub fn clear(&self) {
-        self.rows.lock().clear();
+        let mut rows = self.rows.lock();
+        rows.clear();
+        self.responses.fetch_add(1, Ordering::SeqCst);
+        drop(rows);
         self.tool_rows.store(0, Ordering::SeqCst);
         self.max_id.store(0, Ordering::SeqCst);
         self.edits.fetch_add(1, Ordering::SeqCst);
@@ -157,6 +167,13 @@ impl ProxyHistory {
         (rows.len(), rows.last().map(|e| e.id).unwrap_or(0))
     }
 
+    /// Changes whenever a stored response was removed, restored or
+    /// replaced; new rows and other edits leave it alone. Read it inside
+    /// [`Self::with_rows`] to pair it with the rows.
+    pub fn responses_rev(&self) -> u64 {
+        self.responses.load(Ordering::SeqCst)
+    }
+
     /// The entry with `id`.
     pub fn get(&self, id: u64) -> Option<HistEntry> {
         let rows = self.rows.lock();
@@ -201,6 +218,7 @@ impl ProxyHistory {
             let max = rows.iter().map(|e| e.id).max().unwrap_or(0);
             self.max_id.store(max, Ordering::SeqCst);
             self.tool_rows.store(tool_rows_in(&rows), Ordering::SeqCst);
+            self.responses.fetch_add(1, Ordering::SeqCst);
         }
         removed
     }
@@ -226,6 +244,7 @@ impl ProxyHistory {
             let max = rows.iter().map(|e| e.id).max().unwrap_or(0);
             self.max_id.store(max, Ordering::SeqCst);
             self.tool_rows.store(tool_rows_in(&rows), Ordering::SeqCst);
+            self.responses.fetch_add(1, Ordering::SeqCst);
             self.edits.fetch_add(1, Ordering::SeqCst);
         }
         removed
@@ -260,9 +279,22 @@ impl ProxyHistory {
         *rows = out;
         if restored > 0 {
             self.tool_rows.store(tool_rows_in(&rows), Ordering::SeqCst);
+            self.responses.fetch_add(1, Ordering::SeqCst);
             self.edits.fetch_add(1, Ordering::SeqCst);
         }
         restored
+    }
+
+    fn edit(&self, e: &mut HistEntry, f: impl FnOnce(&mut HistEntry)) {
+        // The same bytes at the same place: the response was not touched.
+        let at = |e: &HistEntry| e.resp_raw.as_ref().map(|b| (b.as_ptr() as usize, b.len()));
+        let (before, held) = (at(e), e.resp_raw.clone());
+        f(e);
+        if at(e) != before {
+            self.responses.fetch_add(1, Ordering::SeqCst);
+        }
+        drop(held);
+        *e = std::mem::take(e).spilled();
     }
 
     /// Change the entry with `id` in place (notes, highlight); false when
@@ -272,9 +304,7 @@ impl ProxyHistory {
         let Some(i) = index_of(&rows, id) else {
             return false;
         };
-        let e = &mut rows[i];
-        f(e);
-        *e = std::mem::take(e).spilled();
+        self.edit(&mut rows[i], f);
         self.edits.fetch_add(1, Ordering::SeqCst);
         true
     }
@@ -288,8 +318,7 @@ impl ProxyHistory {
         let mut rows = self.rows.lock();
         let mut n = 0;
         for e in rows.iter_mut().filter(|e| pick(e)) {
-            f(e);
-            *e = std::mem::take(e).spilled();
+            self.edit(e, &mut f);
             n += 1;
         }
         if n > 0 {
@@ -302,6 +331,38 @@ impl ProxyHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_responses_revision_ignores_new_rows_and_notes() {
+        let row = |id: u64| HistEntry {
+            id,
+            resp_raw: Some(format!("HTTP/1.1 200 OK\r\n\r\n{id}").into_bytes().into()),
+            ..Default::default()
+        };
+        let h = ProxyHistory::default();
+        h.extend([row(1), row(2)]);
+        h.push(row(3));
+        h.update(2, |e| e.note = Some("n".into()));
+        h.update_where(|_| true, |e| e.ip = "127.0.0.1".into());
+        assert_eq!(h.responses_rev(), 0);
+        let mut last = 0;
+        let mut changed = |what: &str| {
+            assert!(h.responses_rev() > last, "{what}");
+            last = h.responses_rev();
+        };
+        h.update(2, |e| e.resp_raw = row(9).resp_raw);
+        changed("a new response");
+        let gone = h.remove_where(|e| e.id == 2);
+        changed("a removal");
+        h.restore(gone);
+        changed("a restore");
+        h.retain(|e| e.id != 1);
+        changed("a retain");
+        h.replace_all([row(1)]);
+        changed("a load");
+        h.clear();
+        changed("a clear");
+    }
 
     /// #1666: rows a tool's send added are counted apart, through every
     /// write, so readers of proxy traffic can leave them out cheaply.

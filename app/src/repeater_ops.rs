@@ -31,7 +31,7 @@ use crate::reqfmt::{encode_typed, live_url_encode, paste_line_breaks, with_proto
 use eframe::egui::{self, RichText, Ui};
 
 use crate::net;
-use crate::theme::{self, c};
+use crate::theme;
 use crate::util;
 
 // ====================== E-02 Follow redirections ======================
@@ -1417,24 +1417,22 @@ pub struct State {
     pub paste_url_pending: Option<std::time::Instant>,
     /// Selected row of the intercepted-messages table.
     pub intercept_sel: Option<u64>,
-    pub intercept_cols: [bool; INTERCEPT_COLUMNS.len()],
+    /// The intercept table: which columns show, their widths.
+    pub intercept_cols: crate::table::TableState,
     pub ws_filter: WsFilter,
     pub ws_filter_open: bool,
     pub ws_sel: Option<u64>,
     pub ws_hex: bool,
     /// WebSockets history rows passing the filter: (history stamp, filter
-    /// hash, positions). Redone only when either changes.
-    pub ws_rows: (u64, u64, Vec<usize>),
+    /// hash, (row number, position)). Redone only when either changes.
+    pub ws_rows: (u64, u64, Vec<(usize, usize)>),
     /// The URL of each connection in the history, from its upgrade request
     /// (rebuilt with `ws_rows`).
     pub ws_urls: std::collections::HashMap<u64, String>,
-    /// WebSockets history sort (#269): (column, ascending). `None` keeps
-    /// arrival order.
-    pub ws_sort: Option<(usize, bool)>,
     /// Show the selected message's upgrade request and response (#269).
     pub ws_handshake: bool,
-    /// WebSockets history column chooser (#269): which built-in columns
-    /// are shown.
+    /// The WebSockets history table (#269): which columns show, their
+    /// widths, and the sort; no sorted column is arrival order.
     pub ws_cols: crate::table::TableState,
     /// "New WebSocket tab" (#973): the URL being typed, while its dialog is open.
     pub new_ws_url: Option<String>,
@@ -1606,16 +1604,15 @@ impl Default for State {
             drag_from: None,
             paste_url_pending: None,
             intercept_sel: None,
-            intercept_cols: INTERCEPT_COLUMNS.map(|(_, on)| on),
+            intercept_cols: intercept_layout(),
             ws_filter: WsFilter::default(),
             ws_filter_open: false,
             ws_sel: None,
             ws_hex: false,
             ws_rows: (u64::MAX, 0, Vec::new()),
             ws_urls: std::collections::HashMap::new(),
-            ws_sort: None,
             ws_handshake: false,
-            ws_cols: crate::table::TableState::default(),
+            ws_cols: crate::table::TableState::sorted(),
             actions: Default::default(),
         }
     }
@@ -2693,130 +2690,120 @@ pub fn poll_paste_url(app: &mut crate::App, ui: &mut Ui) {
 
 // ====================== P-06 Intercept table and overflow menu ======================
 
-/// One held message as the intercept table shows it.
-pub struct HeldRow {
-    pub id: u64,
-    pub cells: Vec<String>,
+/// A held message as the intercept table shows it, one cell per
+/// INTERCEPT_COLUMNS entry. Parses the message, so only the rows in view
+/// ask for it.
+fn held_cells(i: &net::InterceptItem, listener: u16) -> Vec<String> {
+    // The message as a history row, for the columns history derives
+    // the same way (Params, MIME type, Extension, Title, Cookies).
+    let mut row = net::HistEntry {
+        host: i.host.clone(),
+        port: i.port,
+        ..Default::default()
+    };
+    let (kind, dir, method, url, status, tls) = match i.kind {
+        net::InterceptKind::Request { https } => {
+            let parts = util::parse_http(i.edited.as_bytes());
+            let svc = Service::new(&i.host, i.port, https);
+            row.req_raw = i.edited.as_bytes().to_vec().into();
+            row.path = request_path(&parts.path).to_string();
+            (
+                "HTTP",
+                "\u{2192} Request",
+                parts.method.clone(),
+                format!("{}{}", svc.origin(), request_path(&parts.path)),
+                String::new(),
+                https,
+            )
+        }
+        net::InterceptKind::Response { https } => {
+            let parts = util::parse_http(i.edited.as_bytes());
+            let svc = Service::new(&i.host, i.port, https);
+            row.resp_raw = Some(i.edited.as_bytes().to_vec().into());
+            row.req_raw = format!("{} {} HTTP/1.1\r\n\r\n", i.method, i.url)
+                .into_bytes()
+                .into();
+            (
+                "HTTP",
+                "\u{2190} Response",
+                i.method.clone(),
+                if i.url.is_empty() {
+                    svc.origin()
+                } else {
+                    i.url.clone()
+                },
+                parts
+                    .status
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .to_string(),
+                https,
+            )
+        }
+        net::InterceptKind::WebSocket { to_server } => (
+            "WS",
+            if to_server {
+                "\u{2192} To server"
+            } else {
+                "\u{2190} To client"
+            },
+            String::new(),
+            i.host.clone(),
+            String::new(),
+            false,
+        ),
+    };
+    let http = !matches!(i.kind, net::InterceptKind::WebSocket { .. });
+    let (params, extension, title, cookies) = if http {
+        net::derive_history_fields(&row)
+    } else {
+        (false, String::new(), String::new(), String::new())
+    };
+    let mime = if row.resp_raw.is_some() {
+        crate::history_filter::HistoryFilter::burp_mime_of(&row).to_string()
+    } else {
+        String::new()
+    };
+    let tick = |on: bool| {
+        if on {
+            "\u{2713}".to_string()
+        } else {
+            String::new()
+        }
+    };
+    vec![
+        crate::timefmt::time_of_day(i.ts),
+        kind.to_string(),
+        dir.to_string(),
+        i.host.clone(),
+        method,
+        url,
+        status,
+        i.edited.len().to_string(),
+        // IP, the response timers, WebSocket ID and Notes: not known
+        // for a held message yet.
+        String::new(),
+        tick(tls),
+        listener.to_string(),
+        tick(http && params),
+        mime,
+        extension,
+        title,
+        cookies,
+        String::new(),
+        String::new(),
+        String::new(),
+        String::new(),
+    ]
 }
 
-/// Rows of the intercepted-messages table, one cell per INTERCEPT_COLUMNS
-/// entry.
-pub fn held_rows(shared: &net::Shared) -> Vec<HeldRow> {
-    let listener = shared
-        .listen
-        .proxy_port
-        .load(std::sync::atomic::Ordering::SeqCst);
-    shared
-        .intercept
-        .queue
-        .lock()
-        .iter()
-        .map(|i| {
-            // The message as a history row, for the columns history derives
-            // the same way (Params, MIME type, Extension, Title, Cookies).
-            let mut row = net::HistEntry {
-                host: i.host.clone(),
-                port: i.port,
-                ..Default::default()
-            };
-            let (kind, dir, method, url, status, tls) = match i.kind {
-                net::InterceptKind::Request { https } => {
-                    let parts = util::parse_http(i.edited.as_bytes());
-                    let svc = Service::new(&i.host, i.port, https);
-                    row.req_raw = i.edited.as_bytes().to_vec().into();
-                    row.path = request_path(&parts.path).to_string();
-                    (
-                        "HTTP",
-                        "\u{2192} Request",
-                        parts.method.clone(),
-                        format!("{}{}", svc.origin(), request_path(&parts.path)),
-                        String::new(),
-                        https,
-                    )
-                }
-                net::InterceptKind::Response { https } => {
-                    let parts = util::parse_http(i.edited.as_bytes());
-                    let svc = Service::new(&i.host, i.port, https);
-                    row.resp_raw = Some(i.edited.as_bytes().to_vec().into());
-                    row.req_raw = format!("{} {} HTTP/1.1\r\n\r\n", i.method, i.url)
-                        .into_bytes()
-                        .into();
-                    (
-                        "HTTP",
-                        "\u{2190} Response",
-                        i.method.clone(),
-                        if i.url.is_empty() {
-                            svc.origin()
-                        } else {
-                            i.url.clone()
-                        },
-                        parts
-                            .status
-                            .split_whitespace()
-                            .next()
-                            .unwrap_or("")
-                            .to_string(),
-                        https,
-                    )
-                }
-                net::InterceptKind::WebSocket { to_server } => (
-                    "WS",
-                    if to_server {
-                        "\u{2192} To server"
-                    } else {
-                        "\u{2190} To client"
-                    },
-                    String::new(),
-                    i.host.clone(),
-                    String::new(),
-                    false,
-                ),
-            };
-            let http = !matches!(i.kind, net::InterceptKind::WebSocket { .. });
-            let (params, extension, title, cookies) = if http {
-                net::derive_history_fields(&row)
-            } else {
-                (false, String::new(), String::new(), String::new())
-            };
-            let mime = if row.resp_raw.is_some() {
-                crate::history_filter::HistoryFilter::burp_mime_of(&row).to_string()
-            } else {
-                String::new()
-            };
-            let tick = |on: bool| {
-                if on {
-                    "\u{2713}".to_string()
-                } else {
-                    String::new()
-                }
-            };
-            let cells = vec![
-                crate::timefmt::time_of_day(i.ts),
-                kind.to_string(),
-                dir.to_string(),
-                i.host.clone(),
-                method,
-                url,
-                status,
-                i.edited.len().to_string(),
-                // IP, the response timers, WebSocket ID and Notes: not known
-                // for a held message yet.
-                String::new(),
-                tick(tls),
-                listener.to_string(),
-                tick(http && params),
-                mime,
-                extension,
-                title,
-                cookies,
-                String::new(),
-                String::new(),
-                String::new(),
-                String::new(),
-            ];
-            HeldRow { id: i.id, cells }
-        })
-        .collect()
+/// The layout Burp's intercept table starts with.
+fn intercept_layout() -> crate::table::TableState {
+    crate::table::TableState {
+        hidden: INTERCEPT_COLUMNS.iter().map(|(_, on)| *on).collect(),
+        ..Default::default()
+    }
 }
 
 /// The intercept bar's overflow (Burp's "Options" button, Zube): the
@@ -2824,129 +2811,136 @@ pub fn held_rows(shared: &net::Shared) -> Vec<HeldRow> {
 pub fn intercept_options_menu(ui: &mut Ui, st: &mut State) {
     ui.set_min_width(200.0);
     for (k, (name, _)) in INTERCEPT_COLUMNS.iter().enumerate() {
-        let mut on = st.intercept_cols[k];
+        let mut on = st.intercept_cols.is_visible(k);
         if ui.checkbox(&mut on, *name).changed() {
             // Keep at least one column.
-            if on || st.intercept_cols.iter().filter(|c| **c).count() > 1 {
-                st.intercept_cols[k] = on;
+            let shown = &mut st.intercept_cols.hidden;
+            if on || shown.iter().filter(|c| **c).count() > 1 {
+                shown[k] = on;
             }
         }
     }
     ui.separator();
     if ui.button("Restore default layout").clicked() {
-        st.intercept_cols = INTERCEPT_COLUMNS.map(|(_, on)| on);
+        st.intercept_cols = intercept_layout();
         ui.close();
     }
 }
 
-/// The intercepted-messages table; clicking a row selects it.
-pub fn intercept_table(ui: &mut Ui, st: &mut State, rows: &[HeldRow], height: f32) {
-    let cols: Vec<usize> = (0..INTERCEPT_COLUMNS.len())
-        .filter(|k| st.intercept_cols[*k])
-        .collect();
-    let width = |k: usize| match INTERCEPT_COLUMNS[k].0 {
-        "URL" => 360.0,
-        "Time" => 80.0,
-        "Direction" => 100.0,
-        "Host" => 160.0,
-        "Listener port" => 90.0,
-        "Status code" => 80.0,
-        "Title" | "Cookies" => 140.0,
-        "MIME type" | "Extension" => 74.0,
-        "Start response timer" | "End response timer" => 130.0,
-        "WebSocket ID" => 96.0,
-        _ => 64.0,
-    };
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        ui.add_space(14.0);
-        for &k in &cols {
-            let (r, _) = ui.allocate_exact_size(egui::vec2(width(k), 22.0), egui::Sense::hover());
-            ui.painter().rect_filled(r, 0.0, theme::header_bg());
-            ui.painter().text(
-                egui::pos2(r.left() + 6.0, r.center().y),
-                egui::Align2::LEFT_CENTER,
-                INTERCEPT_COLUMNS[k].0,
-                egui::FontId::proportional(12.5),
-                theme::ink(),
-            );
-        }
-    });
-    egui::ScrollArea::vertical()
-        .id_salt("intercept_rows")
-        .max_height(height)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for (n, row) in rows.iter().enumerate() {
-                let sel = st.intercept_sel == Some(row.id);
-                let resp = ui
-                    .horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        ui.add_space(14.0);
-                        for &k in &cols {
-                            let (r, _) = ui.allocate_exact_size(
-                                egui::vec2(width(k), 20.0),
-                                egui::Sense::hover(),
-                            );
-                            crate::table::note_cell(ui, r, "", &row.cells[k]);
-                            if sel {
-                                ui.painter().rect_filled(
-                                    r,
-                                    0.0,
-                                    c(0xCADAF0).linear_multiply(
-                                        if theme::appearance().0 == theme::Palette::Light {
-                                            1.0
-                                        } else {
-                                            0.3
-                                        },
-                                    ),
-                                );
-                            } else if n % 2 == 1 {
-                                ui.painter().rect_filled(r, 0.0, theme::zebra());
-                            }
-                            let clip = ui.painter().with_clip_rect(r.shrink2(egui::vec2(3.0, 0.0)));
-                            clip.text(
-                                egui::pos2(r.left() + 6.0, r.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                &row.cells[k],
-                                egui::FontId::proportional(12.5),
-                                theme::ink(),
-                            );
-                        }
-                    })
-                    .response
-                    .interact(egui::Sense::click());
-                painted_row_a11y(&resp, sel, cols.iter().map(|&k| row.cells[k].as_str()));
-                // The cells are painted, so their text is copied from the
-                // row's menu.
-                crate::table::note_row_in(ui, resp.rect, || {
-                    cols.iter()
-                        .map(|&k| row.cells[k].as_str())
-                        .collect::<Vec<_>>()
-                        .join("\t")
-                });
-                resp.context_menu(crate::table::copy_menu);
-                if resp.clicked() {
-                    st.intercept_sel = Some(row.id);
-                }
-            }
-        });
+const ROW_H: f32 = 20.0;
+
+/// The selected row's fill, or the zebra stripe of row `n`.
+fn row_fill(ui: &Ui, n: usize, selected: bool) {
+    let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), ROW_H));
+    if selected {
+        ui.painter().rect_filled(rect, 0.0, theme::selection_bg());
+    } else if n % 2 == 1 {
+        ui.painter().rect_filled(rect, 0.0, theme::zebra());
+    }
 }
 
-/// A row whose cells are painted, not widgets, has no accessibility node of
-/// its own: screen readers and AT-SPI clients (egui-mcp) see an empty table
-/// (#626). The row's response carries one, labelled with its visible cells.
-fn painted_row_a11y<'a>(
+/// The intercepted-messages table over `ids`, the held messages in queue
+/// order; clicking a row selects it.
+pub fn intercept_table(
+    ui: &mut Ui,
+    shared: &net::Shared,
+    st: &mut State,
+    ids: &[u64],
+    height: f32,
+) {
+    use crate::table;
+    let cols: Vec<table::Column> = INTERCEPT_COLUMNS
+        .iter()
+        .map(|(name, _)| {
+            let width = match *name {
+                "URL" => 360.0,
+                "Time" => 80.0,
+                "Direction" => 100.0,
+                "Host" => 160.0,
+                "Listener port" => 90.0,
+                "Status code" => 80.0,
+                "Title" | "Cookies" => 140.0,
+                "MIME type" | "Extension" => 74.0,
+                "Start response timer" | "End response timer" => 130.0,
+                "WebSocket ID" => 96.0,
+                _ => 64.0,
+            };
+            table::Column::new(*name, width)
+        })
+        .collect();
+    let listener = shared
+        .listen
+        .proxy_port
+        .load(std::sync::atomic::Ordering::SeqCst);
+    let rows: Vec<(usize, u64)> = ids.iter().copied().enumerate().collect();
+    let State {
+        intercept_cols: state,
+        intercept_sel: selected,
+        ..
+    } = st;
+    table::keyboard_select(ui.ctx(), &rows, selected, state, 10, |r| r.1);
+    let view = state.view();
+    let left = egui::Margin {
+        left: 14,
+        ..Default::default()
+    };
+    egui::Frame::NONE.inner_margin(left).show(ui, |ui| {
+        table::table_body(
+            ui,
+            "intercept_rows",
+            &cols,
+            &rows,
+            state,
+            ROW_H,
+            height,
+            &mut |&(n, id), ui| {
+                // Forwarded since the frame began: an empty row for a frame.
+                let texts = {
+                    let queue = shared.intercept.queue.lock();
+                    queue
+                        .get(n)
+                        .filter(|i| i.id == id)
+                        .or_else(|| queue.iter().find(|i| i.id == id))
+                        .map(|i| held_cells(i, listener))
+                        .unwrap_or_default()
+                };
+                let sel = *selected == Some(id);
+                row_fill(ui, n, sel);
+                let cells: Vec<_> = texts
+                    .into_iter()
+                    .enumerate()
+                    .map(|(k, t)| (k, t, Some(theme::ink())))
+                    .collect();
+                let resp = ui
+                    .horizontal(|ui| table::cells(ui, &cols, &view, ROW_H, &cells))
+                    .response
+                    .interact(egui::Sense::click());
+                row_a11y(&resp, sel, &view, &cells);
+                resp.context_menu(table::copy_menu);
+                if resp.clicked() {
+                    *selected = Some(id);
+                }
+            },
+        );
+    });
+}
+
+/// One accessibility node for the whole row, labelled with its visible
+/// cells, so a screen reader or an AT-SPI client (egui-mcp) can name and
+/// target a row and not only its cells (#626).
+fn row_a11y(
     resp: &egui::Response,
     selected: bool,
-    cells: impl Iterator<Item = &'a str>,
+    view: &crate::table::TableState,
+    cells: &[Cell],
 ) {
-    let label = cells
-        .filter(|t| !t.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
     resp.widget_info(|| {
+        let label = cells
+            .iter()
+            .filter(|(k, t, _)| view.is_visible(*k) && !t.is_empty())
+            .map(|(_, t, _)| t.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
         egui::WidgetInfo::selected(egui::accesskit::Role::Row, true, selected, &label)
     });
 }
@@ -3019,6 +3013,123 @@ fn ws_sort_key(e: &net::WsEntry, col: usize, edited: bool) -> WsSortKey {
         4 => WsSortKey::Number(e.payload.len() as u64),
         5 => WsSortKey::Text(e.opcode.clone()),
         _ => WsSortKey::Number(e.ts),
+    }
+}
+
+/// The built-in WebSockets history columns, with their first widths.
+const WS_COLUMNS: [(&str, f32); 7] = [
+    ("#", 56.0),
+    ("URL", 260.0),
+    ("Direction", 110.0),
+    ("Edited", 60.0),
+    ("Length", 70.0),
+    ("Opcode", 70.0),
+    ("Time", 80.0),
+];
+
+/// A cell of `table::cells`: column, text, colour.
+type Cell = (usize, String, Option<egui::Color32>);
+
+/// The table of `st.ws_rows`. `extra` is the Bambda column's cell for a
+/// message, when there is one.
+fn ws_table(
+    ui: &mut Ui,
+    shared: &std::sync::Arc<net::Shared>,
+    st: &mut State,
+    cols: &[crate::table::Column],
+    height: f32,
+    extra: &dyn Fn(u64) -> Option<Cell>,
+) {
+    use crate::table;
+    let history = &shared.ws.history;
+    let State {
+        ws_cols: state,
+        ws_sel: selected,
+        ws_rows: (_, _, rows),
+        ws_urls: urls,
+        ..
+    } = st;
+    let id_at = |r: &(usize, usize)| history.with_rows(|all| all.get(r.1).map_or(0, |e| e.id));
+    table::keyboard_select(ui.ctx(), rows, selected, state, 10, id_at);
+    state.empty_message = Some(
+        if history.is_empty() {
+            "No WebSocket messages yet."
+        } else {
+            "No messages match the filter."
+        }
+        .into(),
+    );
+    let view = state.view();
+    let sorted = (state.sort_col, state.sort_asc);
+    table::table_body(
+        ui,
+        "ws_hist_rows",
+        cols,
+        rows,
+        state,
+        ROW_H,
+        height,
+        &mut |&(n, at), ui| {
+            // Only the rows in view are fetched.
+            let Some(e) = history.rows_at(&[at]).pop() else {
+                return;
+            };
+            let sel = *selected == Some(e.id);
+            row_fill(ui, n, sel);
+            let ink = Some(theme::ink());
+            let direction = if e.direction == "client -> server" {
+                Some(theme::accent())
+            } else {
+                ink
+            };
+            let edited = if shared.ws.edited.lock().contains(&e.id) {
+                "\u{2713}"
+            } else {
+                ""
+            };
+            let mut cells: Vec<Cell> = vec![
+                (0, e.id.to_string(), ink),
+                (1, urls.get(&e.socket).unwrap_or(&e.host).clone(), ink),
+                (2, ws_direction_label(&e.direction).to_string(), direction),
+                (3, edited.to_string(), ink),
+                (4, e.payload.len().to_string(), ink),
+                (5, e.opcode.clone(), ink),
+                (6, crate::timefmt::time_of_day(e.ts), ink),
+            ];
+            cells.extend(extra(e.id));
+            let resp = ui
+                .horizontal(|ui| table::cells(ui, cols, &view, ROW_H, &cells))
+                .response
+                .interact(egui::Sense::click());
+            row_a11y(&resp, sel, &view, &cells);
+            if resp.clicked() {
+                *selected = Some(e.id);
+            }
+            // Right-click: Send to Repeater, and the items Montoya
+            // extensions add for a WebSocket message.
+            resp.context_menu(|ui| {
+                if ui.button("Send to Repeater").clicked() {
+                    send_ws_to_repeater(shared, &e);
+                    ui.close();
+                }
+                let ctx = crate::ext_menu::ws_menu_context(shared, &e);
+                crate::ext_menu::ws_editor_item(ui, shared, &ctx);
+                crate::ext_menu::submenu(ui, shared, &ctx, None);
+                ui.separator();
+                table::copy_menu(ui);
+            });
+        },
+    );
+    let now = (state.sort_col, state.sort_asc);
+    if now != sorted {
+        if now.0 >= WS_COLUMNS.len() {
+            // A Bambda column does not sort.
+            (state.sort_col, state.sort_asc) = sorted;
+        } else if now == (sorted.0, true) {
+            // Ascending, then descending, then back to arrival order.
+            state.sort_col = usize::MAX;
+        }
+        ui.ctx().request_repaint();
     }
 }
 
@@ -3117,18 +3228,19 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
     ui.add_space(2.0);
     // The rows passing the filter, redone only when history or filter changed.
     // A new Bambda verdict is a filter change (R-16).
+    let sort = (st.ws_cols.sort_col < WS_COLUMNS.len())
+        .then_some((st.ws_cols.sort_col, st.ws_cols.sort_asc));
     let filter_key = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         st.ws_filter.hash(&mut h);
         app.bambdas.tables.websocket.filter_version().hash(&mut h);
-        st.ws_sort.hash(&mut h);
+        sort.hash(&mut h);
         h.finish()
     };
     let stamp = history.stamp();
     if st.ws_rows.0 != stamp || st.ws_rows.1 != filter_key {
         let f = st.ws_filter.clone();
-        let sort = st.ws_sort;
         // The sort key of each kept row, taken in the same pass that
         // filters, so sorting never copies a payload.
         let mut keys: Vec<WsSortKey> = Vec::new();
@@ -3166,202 +3278,35 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
             }
             positions = order.into_iter().map(|i| positions[i]).collect();
         }
-        st.ws_rows = (stamp, filter_key, positions);
+        st.ws_rows = (
+            stamp,
+            filter_key,
+            positions.into_iter().enumerate().collect(),
+        );
         st.ws_urls = urls;
     }
-    let total = st.ws_rows.2.len();
     let table_h = (ui.available_height() * 0.5).max(120.0);
-    let mut header = vec![
-        "#",
-        "URL",
-        "Direction",
-        "Edited",
-        "Length",
-        "Opcode",
-        "Time",
-    ];
-    let mut widths = vec![56.0, 260.0, 110.0, 60.0, 70.0, 70.0, 80.0];
-    let bambda_column = app.bambdas.tables.websocket.column_label().map(|label| {
-        header.push(label);
-        widths.push(160.0);
-        header.len() - 1
-    });
-    let bambda_cells = &app.bambdas.tables.websocket;
-    // #269: the shared column chooser over the seven built-in columns. A
-    // Bambda custom column is switched off in its own bar, not here.
-    {
-        let built_in: Vec<crate::table::Column> = header
-            .iter()
-            .zip(widths.iter())
-            .take(7)
-            .map(|(h, w)| crate::table::Column::new(h.to_string(), *w))
-            .collect();
-        crate::table::column_chooser(ui, &built_in, &mut st.ws_cols);
-    }
-    let shown: Vec<bool> = (0..header.len())
-        .map(|i| i >= 7 || st.ws_cols.is_visible(i))
+    let mut cols: Vec<crate::table::Column> = WS_COLUMNS
+        .iter()
+        .map(|(name, width)| crate::table::Column::new(*name, *width))
         .collect();
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        for (i, (h, w)) in header.iter().zip(widths.iter().copied()).enumerate() {
-            if !shown[i] {
-                continue;
-            }
-            // The seven built-in columns sort; a Bambda column does not.
-            let sortable = i < 7;
-            let (r, head) = ui.allocate_exact_size(
-                egui::vec2(w, 22.0),
-                if sortable {
-                    egui::Sense::click()
-                } else {
-                    egui::Sense::hover()
-                },
-            );
-            if head.clicked() {
-                // Ascending, then descending, then back to arrival order.
-                st.ws_sort = match st.ws_sort {
-                    Some((col, true)) if col == i => Some((i, false)),
-                    Some((col, false)) if col == i => None,
-                    _ => Some((i, true)),
-                };
-            }
-            let arrow = match st.ws_sort {
-                Some((col, ascending)) if col == i => {
-                    if ascending {
-                        " \u{25B2}"
-                    } else {
-                        " \u{25BC}"
-                    }
-                }
-                _ => "",
-            };
-            ui.painter().rect_filled(r, 0.0, theme::header_bg());
-            ui.painter().text(
-                egui::pos2(r.left() + 6.0, r.center().y),
-                egui::Align2::LEFT_CENTER,
-                format!("{h}{arrow}"),
-                egui::FontId::proportional(12.5),
-                theme::ink(),
-            );
-        }
+    // #269: the shared column chooser over the built-in columns. A Bambda
+    // custom column is switched off in its own bar, not here.
+    crate::table::column_chooser(ui, &cols, &mut st.ws_cols);
+    let bambda_cells = &app.bambdas.tables.websocket;
+    let bambda_column = bambda_cells.column_label().map(|label| {
+        cols.push(crate::table::Column::new(label, 160.0));
+        cols.len() - 1
     });
-    if total == 0 {
-        ui.label(
-            RichText::new(if history.is_empty() {
-                "No WebSocket messages yet."
-            } else {
-                "No messages match the filter."
-            })
-            .size(12.5)
-            .color(theme::ink_hint()),
-        );
-    }
-    // Only the visible rows are fetched and drawn.
-    egui::ScrollArea::vertical()
-        .id_salt("ws_hist_rows")
-        .max_height(table_h)
-        .auto_shrink([false, false])
-        .show_rows(ui, 20.0, total, |ui, range| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let window = history.rows_at(&st.ws_rows.2[range.clone()]);
-            let edited = shared.ws.edited.lock();
-            for (k, e) in range.zip(window.iter()) {
-                let sel = st.ws_sel == Some(e.id);
-                let mut cells = vec![
-                    e.id.to_string(),
-                    st.ws_urls.get(&e.socket).unwrap_or(&e.host).clone(),
-                    ws_direction_label(&e.direction).to_string(),
-                    if edited.contains(&e.id) {
-                        "\u{2713}".to_string()
-                    } else {
-                        String::new()
-                    },
-                    e.payload.len().to_string(),
-                    e.opcode.clone(),
-                    crate::timefmt::time_of_day(e.ts),
-                ];
-                if let Some(index) = bambda_column {
-                    debug_assert_eq!(index, cells.len());
-                    cells.push(crate::bambda_tables::cell_text(bambda_cells.cell(e.id)));
-                }
-                let resp = ui
-                    .horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        for (i, (t, w)) in cells.iter().zip(widths.iter().copied()).enumerate() {
-                            if !shown[i] {
-                                continue;
-                            }
-                            let (r, _) =
-                                ui.allocate_exact_size(egui::vec2(w, 20.0), egui::Sense::hover());
-                            crate::table::note_cell(ui, r, "", t);
-                            if sel {
-                                ui.painter().rect_filled(
-                                    r,
-                                    0.0,
-                                    c(0xCADAF0).linear_multiply(
-                                        if theme::appearance().0 == theme::Palette::Light {
-                                            1.0
-                                        } else {
-                                            0.3
-                                        },
-                                    ),
-                                );
-                            } else if k % 2 == 1 {
-                                ui.painter().rect_filled(r, 0.0, theme::zebra());
-                            }
-                            let clip = ui.painter().with_clip_rect(r.shrink2(egui::vec2(4.0, 0.0)));
-                            let colour = if i == 2 && e.direction == "client -> server" {
-                                theme::accent()
-                            } else {
-                                theme::ink()
-                            };
-                            clip.text(
-                                egui::pos2(r.left() + 6.0, r.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                t,
-                                egui::FontId::proportional(12.5),
-                                colour,
-                            );
-                        }
-                    })
-                    .response
-                    .interact(egui::Sense::click());
-                painted_row_a11y(
-                    &resp,
-                    sel,
-                    cells
-                        .iter()
-                        .enumerate()
-                        .filter(|(i, _)| shown[*i])
-                        .map(|(_, t)| t.as_str()),
-                );
-                if resp.clicked() {
-                    st.ws_sel = Some(e.id);
-                }
-                crate::table::note_row_in(ui, resp.rect, || {
-                    cells
-                        .iter()
-                        .enumerate()
-                        .filter(|(i, _)| shown[*i])
-                        .map(|(_, t)| t.as_str())
-                        .collect::<Vec<_>>()
-                        .join("\t")
-                });
-                // Right-click: Send to Repeater, and the items Montoya
-                // extensions add for a WebSocket message.
-                resp.context_menu(|ui| {
-                    if ui.button("Send to Repeater").clicked() {
-                        send_ws_to_repeater(&shared, e);
-                        ui.close();
-                    }
-                    let ctx = crate::ext_menu::ws_menu_context(&shared, e);
-                    crate::ext_menu::ws_editor_item(ui, &shared, &ctx);
-                    crate::ext_menu::submenu(ui, &shared, &ctx, None);
-                    ui.separator();
-                    crate::table::copy_menu(ui);
-                });
-            }
-        });
+    ws_table(ui, &shared, st, &cols, table_h, &|id| {
+        bambda_column.map(|k| {
+            (
+                k,
+                crate::bambda_tables::cell_text(bambda_cells.cell(id)),
+                None,
+            )
+        })
+    });
     ui.add_space(4.0);
     if let Some(e) = st.ws_sel.and_then(|id| history.get(id)) {
         ui.horizontal(|ui| {
@@ -3821,13 +3766,13 @@ mod tests {
             )
             .for_request("POST", "https://a.test/page.php?x=1"),
         );
-        let rows = super::held_rows(&shared);
+        let cells = super::held_cells(&shared.intercept.queue.lock()[0], 8080);
         let cell = |name: &str| {
             let k = super::INTERCEPT_COLUMNS
                 .iter()
                 .position(|c| c.0 == name)
                 .unwrap();
-            rows[0].cells[k].clone()
+            cells[k].clone()
         };
         assert_eq!(cell("Method"), "POST");
         assert_eq!(cell("URL"), "https://a.test/page.php?x=1");
@@ -3839,7 +3784,7 @@ mod tests {
         assert_eq!(cell("Extension"), "php");
         assert_eq!(cell("Title"), "Hi");
         assert_eq!(cell("Cookies"), "s=1");
-        assert_eq!(rows[0].cells.len(), super::INTERCEPT_COLUMNS.len());
+        assert_eq!(cells.len(), super::INTERCEPT_COLUMNS.len());
     }
 
     use super::*;
@@ -4986,7 +4931,152 @@ mod tests {
         assert!(ws_handshake_text(&[]).contains("no longer in the history"));
     }
 
-    /// #626: WebSockets history rows are painted, so without their own node
+    /// One frame of `draw`: every text painted, with where it is.
+    fn frame(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        mut draw: impl FnMut(&mut Ui),
+    ) -> Vec<(String, egui::Pos2)> {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| draw(ui));
+            },
+        );
+        let texts = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some((
+                    t.galley.job.text.clone(),
+                    t.pos + t.galley.rect.center().to_vec2(),
+                )),
+                _ => None,
+            })
+            .collect();
+        out.drop_without_applying_deltas();
+        texts
+    }
+
+    fn click(ctx: &egui::Context, at: egui::Pos2, mut draw: impl FnMut(&mut Ui)) {
+        frame(ctx, vec![egui::Event::PointerMoved(at)], &mut draw);
+        for pressed in [true, false] {
+            let event = egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame(ctx, vec![event], &mut draw);
+        }
+    }
+
+    fn find(texts: &[(String, egui::Pos2)], text: &str) -> egui::Pos2 {
+        let hit = texts.iter().find(|(t, _)| t == text);
+        hit.unwrap_or_else(|| panic!("{text} is not drawn")).1
+    }
+
+    #[test]
+    fn a_long_intercept_queue_draws_and_parses_only_the_rows_in_view() {
+        let shared = net::Shared::in_memory();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        for id in 1..=2000 {
+            shared.intercept.queue.lock().push(net::InterceptItem::new(
+                id,
+                "a.test",
+                80,
+                format!("GET /p{id} HTTP/1.1\r\nHost: a.test\r\n\r\n"),
+                tx.clone(),
+                net::InterceptKind::Request { https: false },
+            ));
+        }
+        let ids: Vec<u64> = (1..=2000).collect();
+        let ctx = egui::Context::default();
+        let mut st = State::default();
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            texts = frame(&ctx, vec![], |ui| {
+                intercept_table(ui, &shared, &mut st, &ids, 140.0)
+            });
+        }
+        let urls = texts
+            .iter()
+            .filter(|(t, _)| t.starts_with("http://a.test/p"));
+        assert!((7..=9).contains(&urls.count()), "{texts:?}");
+        // Hidden columns stay hidden, in the header and in the rows.
+        assert!(!texts.iter().any(|(t, _)| t == "Host" || t == "a.test"));
+        // The cells sit under their header.
+        let row = find(&texts, "http://a.test/p3");
+        click(&ctx, row, |ui| {
+            intercept_table(ui, &shared, &mut st, &ids, 140.0)
+        });
+        assert_eq!(st.intercept_sel, Some(3));
+        // The options menu's columns are the table's.
+        st.intercept_cols.hidden[3] = true;
+        let texts = frame(&ctx, vec![], |ui| {
+            intercept_table(ui, &shared, &mut st, &ids, 140.0)
+        });
+        find(&texts, "Host");
+        find(&texts, "a.test");
+    }
+
+    #[test]
+    fn the_websockets_table_draws_the_rows_in_view_with_the_bambda_cell_and_sorts() {
+        let shared = net::Shared::in_memory();
+        for id in 1..=2000u64 {
+            shared.ws.history.push(net::WsEntry {
+                id,
+                ts: 0,
+                host: format!("h{id}.test"),
+                direction: "client -> server".into(),
+                opcode: "text".into(),
+                payload: b"hello".as_slice().into(),
+                socket: 0,
+            });
+        }
+        let mut cols: Vec<_> = WS_COLUMNS
+            .iter()
+            .map(|(n, w)| crate::table::Column::new(*n, *w))
+            .collect();
+        cols.push(crate::table::Column::new("Mine", 160.0));
+        let mut st = State::default();
+        st.ws_rows.2 = (0..2000).map(|k| (k, k)).collect();
+        let ctx = egui::Context::default();
+        let draw = |ui: &mut Ui, st: &mut State| {
+            ws_table(ui, &shared, st, &cols, 200.0, &|id| {
+                Some((7, format!("bambda {id}"), None))
+            });
+        };
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            texts = frame(&ctx, vec![], |ui| draw(ui, &mut st));
+        }
+        let drawn = texts
+            .iter()
+            .filter(|(t, _)| t.starts_with("bambda "))
+            .count();
+        assert!((10..=12).contains(&drawn), "{drawn} rows drawn");
+        click(&ctx, find(&texts, "h4.test"), |ui| draw(ui, &mut st));
+        assert_eq!(st.ws_sel, Some(4));
+        // Ascending, descending, arrival order; the Bambda column does not
+        // sort.
+        let head = find(&texts, "Length");
+        for want in [(4, true), (4, false)] {
+            click(&ctx, head, |ui| draw(ui, &mut st));
+            assert_eq!((st.ws_cols.sort_col, st.ws_cols.sort_asc), want);
+        }
+        click(&ctx, find(&texts, "Mine"), |ui| draw(ui, &mut st));
+        assert_eq!((st.ws_cols.sort_col, st.ws_cols.sort_asc), (4, false));
+        click(&ctx, head, |ui| draw(ui, &mut st));
+        assert_eq!(st.ws_cols.sort_col, usize::MAX);
+    }
+
+    /// #626: without a node for the row itself
     /// an AT-SPI client (egui-mcp, a screen reader) sees an empty table and
     /// cannot target a row for its context menu.
     #[test]
