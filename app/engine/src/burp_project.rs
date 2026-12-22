@@ -1,12 +1,12 @@
-//! Burp Suite project files (\`.burp\`): read one and convert it to a WebProbe
+//! Burp Suite project files (`.burp`): read one and convert it to a WebProbe
 //! project. The layout this follows, with what is confirmed and what is
-//! inferred, is in \`docs/specs/BURP-PROJECT-FORMAT.md\`.
+//! inferred, is in `docs/specs/BURP-PROJECT-FORMAT.md`.
 //!
 //! A project can be many gigabytes and may be damaged or hostile. The file is
 //! mapped, not read; only records reachable from the project root are walked;
 //! every address and length is checked against the file; and each message is
 //! copied once, into the body store, so memory does not grow with the file.
-//! What cannot be read is counted in [\`Report::skipped\`], never guessed.
+//! What cannot be read is counted in [`Report::skipped`], never guessed.
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -29,7 +29,7 @@ const KNOWN_SCHEMAS: [u16; 2] = [226, 231];
 const MAX_FORWARDS: usize = 64;
 /// Longest name, comment or other text read from one record.
 const MAX_TEXT: usize = 1 << 20;
-/// Split projects continue in \`<file>.1.cont\`, \`<file>.2.cont\`, ...
+/// Split projects continue in `<file>.1.cont`, `<file>.2.cont`, ...
 const MAX_SEGMENTS: u64 = 4096;
 
 #[derive(Debug, thiserror::Error)]
@@ -202,7 +202,7 @@ pub struct BurpProject {
 }
 
 /// True when the file starts as a Burp project does. WebProbe's own
-/// single-file projects may also be named \`.burp\`, so the name says nothing.
+/// single-file projects may also be named `.burp`, so the name says nothing.
 pub fn is_burp_file(path: &Path) -> bool {
     use std::io::Read;
     let mut head = [0u8; 4];
@@ -247,7 +247,7 @@ fn map_file(path: &Path) -> Result<memmap2::Mmap, BurpProjectError> {
     unsafe { memmap2::Mmap::map(&file) }.map_err(fail)
 }
 
-/// [\`read\`] over bytes already in memory (the file, or its segments).
+/// [`read`] over bytes already in memory (the file, or its segments).
 fn read_segments(parts: &[&[u8]], path: &Path) -> Result<BurpProject, BurpProjectError> {
     let head = parts.first().copied().unwrap_or(&[]);
     if head.len() < HEADER_LEN || !head.starts_with(&MAGIC) {
@@ -351,7 +351,7 @@ impl<'a> Reader<'a> {
         self.fixed(at).map(u64::from_be_bytes)
     }
 
-    /// The record at \`at\`, following forward pointers.
+    /// The record at `at`, following forward pointers.
     fn record(&mut self, mut at: u64) -> Option<Record> {
         if at == 0 {
             return None;
@@ -411,7 +411,7 @@ impl<'a> Reader<'a> {
         found
     }
 
-    /// The data address and element count of the array at \`at\`.
+    /// The data address and element count of the array at `at`.
     fn array(&self, at: u64, width: u64) -> Option<(u64, u64)> {
         let total = u64::try_from(self.i32(at)?).ok()?;
         let count = u64::try_from(self.i32(at.checked_add(4)?)?).ok()?;
@@ -424,7 +424,7 @@ impl<'a> Reader<'a> {
         Some((data, count))
     }
 
-    /// The byte array field \`id\`, as a slice of the file.
+    /// The byte array field `id`, as a slice of the file.
     fn raw(&mut self, r: &Record, id: u8) -> Option<&'a [u8]> {
         let at = self.pointer(r, id)?;
         let found = self.array(at, 1).and_then(|(data, n)| self.bytes(data, n));
@@ -434,7 +434,7 @@ impl<'a> Reader<'a> {
         found
     }
 
-    /// The message field \`id\`, copied once into the body store.
+    /// The message field `id`, copied once into the body store.
     fn body(&mut self, r: &Record, id: u8) -> Option<Body> {
         let at = self.pointer(r, id)?;
         if let Some(body) = self.bodies.get(&at).cloned() {
@@ -488,7 +488,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// The UTF-16BE characters of the array at \`at\`.
+    /// The UTF-16BE characters of the array at `at`.
     fn chars(&self, at: u64) -> Option<Vec<u16>> {
         let (data, count) = self.array(at, 2)?;
         if count > MAX_TEXT as u64 || !Self::spend(&self.text_budget, count) {
@@ -547,10 +547,13 @@ impl<'a> Reader<'a> {
         (!units.is_empty()).then(|| String::from_utf16_lossy(&units))
     }
 
-    /// The first \`size\` slots of a pointer array, without the empty ones.
-    fn slots(&self, at: u64, size: u64) -> Option<Vec<u64>> {
+    /// Up to `size` slots of a pointer array from slot `from`, without the
+    /// empty ones.
+    fn slots(&self, at: u64, from: u64, size: u64) -> Option<Vec<u64>> {
         let (data, count) = self.array(at, 8)?;
-        let take = size.min(count);
+        let from = from.min(count);
+        let take = size.min(count - from);
+        let data = data.checked_add(from * 8)?;
         if !Self::spend(&self.slot_budget, take) {
             return None;
         }
@@ -572,7 +575,7 @@ impl<'a> Reader<'a> {
         (size <= self.total / 8).then_some(size)
     }
 
-    /// The items of the plain list at \`at\`.
+    /// The items of the plain list at `at`.
     fn list(&mut self, at: u64) -> Vec<u64> {
         let items = self.record(at).and_then(|r| {
             let size = self.size(&r, 0)?;
@@ -580,7 +583,7 @@ impl<'a> Reader<'a> {
                 return Some(Vec::new());
             }
             let array = self.pointer(&r, 1)?;
-            self.slots(array, size)
+            self.slots(array, 0, size)
         });
         items.unwrap_or_else(|| {
             self.out.report.skip("damaged list");
@@ -588,11 +591,14 @@ impl<'a> Reader<'a> {
         })
     }
 
-    /// The items of the paged list at \`at\`.
+    /// The items of the paged list at `at`.
     fn paged(&mut self, at: u64) -> Vec<u64> {
-        let Some((size, pages)) = self.record(at).and_then(|r| {
+        // Field 3 is the slot the list starts at: items removed from the
+        // front leave their slots behind.
+        let Some((size, pages, mut skip)) = self.record(at).and_then(|r| {
             let size = self.size(&r, 0)?;
-            Some((size, self.pointer(&r, 2)))
+            let start = self.int(&r, 3).and_then(|s| u64::try_from(s).ok());
+            Some((size, self.pointer(&r, 2), start.unwrap_or(0)))
         }) else {
             self.out.report.skip("damaged list");
             return Vec::new();
@@ -606,8 +612,13 @@ impl<'a> Reader<'a> {
                     self.out.report.skip("damaged list");
                     break;
                 };
-                let take = left.min(count);
-                out.extend(self.slots(page, take).unwrap_or_default());
+                if skip >= count {
+                    skip -= count;
+                    continue;
+                }
+                let take = left.min(count - skip);
+                out.extend(self.slots(page, skip, take).unwrap_or_default());
+                skip = 0;
                 left -= take;
                 if left == 0 {
                     break;
@@ -631,7 +642,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// The \`(key, value)\` entries of the hash map or set field \`id\`.
+    /// The `(key, value)` entries of the hash map or set field `id`.
     fn entries(&mut self, r: &Record, id: u8) -> Vec<(u64, u64)> {
         let Some(mut set) = self.child(r, id) else {
             return Vec::new();
@@ -985,7 +996,7 @@ impl<'a> Reader<'a> {
         self.out.issues.push(issue);
     }
 
-    /// Messages reached from evidence field \`id\`: a message record, or a
+    /// Messages reached from evidence field `id`: a message record, or a
     /// list of them. A field of another kind yields nothing.
     fn evidence(&mut self, entry: &Record, id: u8, out: &mut Vec<BurpExchange>) {
         let Some(at) = self.pointer(entry, id) else {
@@ -1004,14 +1015,14 @@ impl<'a> Reader<'a> {
         let Some(array) = self.pointer(&target, 1) else {
             return;
         };
-        for at in self.slots(array, size).unwrap_or_default() {
+        for at in self.slots(array, 0, size).unwrap_or_default() {
             if let Some(found) = self.record(at).and_then(|r| self.exchange(&r)) {
                 out.push(found);
             }
         }
     }
 
-    /// \`r\` as a message record, if field 2 holds a request.
+    /// `r` as a message record, if field 2 holds a request.
     fn exchange(&mut self, r: &Record) -> Option<BurpExchange> {
         let at = self.pointer(r, 2)?;
         let (data, len) = self.array(at, 1)?;
@@ -1178,7 +1189,7 @@ impl ImportSummary {
     }
 }
 
-/// Read \`path\` and convert it. The Burp file is not changed.
+/// Read `path` and convert it. The Burp file is not changed.
 pub fn import_burp_project(path: &Path) -> Result<(ProjectData, ImportSummary), BurpProjectError> {
     read(path).map(into_project)
 }

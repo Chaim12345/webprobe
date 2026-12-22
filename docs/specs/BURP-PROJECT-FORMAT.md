@@ -80,10 +80,11 @@ holds `count` u64 addresses (C).
 ### Lists
 
 * **Plain list**: record `{0: int size, 1: pointer array}`; the first `size`
-  slots are the items (C).
+  slots are the items (C). The array may be longer than the size.
 * **Paged list**: record `{0: int size, 1: int page size, 2: plain list of
-  pointer arrays, 3: int}`; the items are the first `size` slots of the pages
-  in order (C).
+  pointer arrays, 3: int start}`; item `i` is slot `(start + i) % page size`
+  of page `(start + i) / page size` (C for start 0; the start offset is from
+  Burp's list code).
 
 ### Hash map and hash set
 
@@ -92,6 +93,20 @@ The set is `{0: f32 load factor, 1: int threshold, 2: int size, 3: paged list of
 buckets, 4: short}`. A bucket is `{0: int count, 1: array}` whose data is
 `count` entries of 24 bytes: `{i64 hash, u64 key, u64 value}` (C). In a set the
 key is the element and the third word is a flag.
+
+### Confirmed by Burp
+
+2026-12-22, Burp Suite Professional 2026.11.3, `scripts/burp-format-check.py`
+on a project it had written: a copy got a new request byte array appended at
+next-free, the first history item repointed at it, its highlight set to red and
+next-free advanced. Burp opened it with no error or repair prompt; history row 1
+was red and showed the added header.
+
+This proves the header's next-free address, following the root through record
+field tables to a history item, byte arrays, the highlight byte, and that Burp
+checks no checksum over the content. It does **not** prove writing new records,
+strings or list entries, file growth, or anything else marked C or I, which
+rest on reading only.
 
 ## 3. Record types read by the importer
 
@@ -118,8 +133,10 @@ and others, 11, 12 crawl data, 16 AI.
 | id | kind | meaning | |
 |---|---|---|---|
 | 0 | paged list | HTTP history items | C |
-| 1 | paged list | a second view of HTTP items (read too; duplicates removed) | C |
-| 2, 3 | paged list | WebSocket history and its second view | I |
+| 1 | paged list | the filtered view the history table shows: items passing the display filter (read too; duplicates removed) | C |
+| 2, 3 | paged list | WebSocket history and its filtered view | I |
+| 4 | int | number of the last HTTP item; 0 means "take the last item's" | C |
+| 5 | int | number of the last WebSocket message | I |
 
 ### HTTP history item: Zdr / ProxyHistoryItemRecordSchema
 
@@ -137,7 +154,7 @@ and others, 11, 12 crawl data, 16 AI.
 | 9 | string | page title | C |
 | 10 | string | cookies set | C |
 | 11 | long | time, epoch ms | C |
-| 12 | editable string | comment (older form) | I |
+| 12 | editable string | comment, plain form: read when field 27 is null; usually absent from the record | I |
 | 13 | byte | highlight: 0 none, 1 red, 2 orange, 3 yellow, 4 green, 5 cyan, 6 blue, 7 pink, 8 magenta, 9 gray | I |
 | 14 | int | proxy listener port | C |
 | 15 | byte array | request as received | C |
@@ -148,8 +165,10 @@ and others, 11, 12 crawl data, 16 AI.
 | 20 | byte array | response as edited by the user | I |
 | 21, 22, 23 | plain list | HTTP/2 header pairs of the three requests | I |
 | 24, 25, 26 | byte | protocol of the three requests: -1 unknown, 0 auto, 1 HTTP/1, 2 HTTP/2 | C for 1 and -1 |
-| 27 | notes | comment (newer form) | I |
+| 27 | notes | comment (newer form); Burp writes an empty notes record for no comment | I |
 | 28, 29 | long | ms to response start, ms to response end | I |
+| 30 | long | time the response ended, epoch ms | I |
+| 127 | int | class constant, 2048079167 | C |
 
 For an HTTP/2 message the byte-array field holds only the **body** and the head
 is the header-pair list (I). A header pair is Zky `{1: name, 2: value}`, both
@@ -162,6 +181,10 @@ pairs and reports how many messages it rebuilt.
 |---|---|---|---|
 | 0 | record | service (Zy9) | C |
 | 1 | byte array | path and query | C |
+| 2 | int | offset of `?` in field 1, or -1 | C |
+| 3 | int | length of field 1 if it has a query, or -1 | C |
+| 4 | byte array | cache Burp fills when it is null | I |
+| 5 | int | cached hash, 0 until computed | C |
 
 ### Service: Zy9 / HttpServiceRecordSchema
 
@@ -286,6 +309,46 @@ Collections (Zyy field 1, Zyg) are not imported; items land in the Inbox.
 | 8 | bool | client to server |
 | 9, 10, 11 | byte array | payload as received, auto-modified, edited |
 | 14 | int | connection id |
+
+## Writing
+
+Stage 1 is `scripts/burp-append-check.py`, which appends two history items.
+**Burp has not yet accepted its output.** All of this section is inferred until
+it has.
+
+**Allocation.** Take next-free (header 56), round up to an even address, write
+there, set next-free to the end. Never overwrite a live structure except the
+fixed-width slots named below. If the end passes the file length, extend the
+file first by doubling its length until it fits; Burp maps whatever length it
+finds.
+
+**A history item** is one record, variant 1, with the fields of the table above
+in the order 127, 0 to 11, (12), 13 to 30. Null pointers are 0. A plain HTTP/1
+item sets 24 to 1, and 25 and 26 to -1; 16, 17, 19 to 23 are null. Field 14 is
+the listener port. Field 7 is 0x0100 HTML, 0x0103 script, 0x0102 CSS, 0x0203
+PNG, 0x0104 JSON (seen values; the rest are unknown). The URL record (variant
+0) points at a service record, which existing items share.
+
+**Strings** have 0 as field 1. An **editable string** holds the Java
+`String.hashCode` in field 1, 32 in field 2, and a plain list of 32-character
+arrays (array count 32, padded with zeros), the list's pointer array having at
+least 10 slots.
+
+**Adding to the history.** Append the record's address to proxy field 0 and, if
+it passes the display filter, to field 1; set proxy field 4 to its number (the
+previous value plus one).
+
+**Appending to a paged list.** With `n = start + size`: while the page list has
+`n / page size` pages or fewer, append a new pointer array of page-size slots to
+it. Put the address in slot `n % page size` of page `n / page size`, then set
+size to `size + 1`.
+
+**Appending to a plain list.** Put the address in slot `size` of the pointer
+array, first replacing the array by a longer copy when it is full; then set the
+size.
+
+Not needed for history rows: the site map (the new items will not appear in it),
+any index by item number, or any checksum.
 
 ## 4. Not imported
 

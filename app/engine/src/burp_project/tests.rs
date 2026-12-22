@@ -1,7 +1,7 @@
 use super::*;
 
 /// Writes the smallest images the layout in
-/// \`docs/specs/BURP-PROJECT-FORMAT.md\` allows.
+/// `docs/specs/BURP-PROJECT-FORMAT.md` allows.
 struct Image(Vec<u8>);
 
 impl Image {
@@ -274,6 +274,27 @@ fn an_absurd_count_is_refused() {
     assert_eq!(burp.report.skipped, [("damaged list".to_string(), 2)]);
 }
 
+/// A list whose front was removed starts part way into its pages.
+#[test]
+fn a_paged_list_starts_at_its_offset() {
+    let mut w = Image::new();
+    let items: Vec<u64> = ["/gone", "/gone", "/gone", "/kept"]
+        .iter()
+        .map(|path| {
+            let request = w.bytes(format!("GET {path} HTTP/1.1\r\n\r\n").as_bytes());
+            w.record(&[(15, ptr(request))])
+        })
+        .collect();
+    let pages: Vec<u64> = items.chunks(2).map(|c| w.pointers(c)).collect();
+    let pages = w.list(&pages);
+    let history = w.record(&[(0, int(1)), (1, int(2)), (2, ptr(pages)), (3, int(3))]);
+    let proxy = w.record(&[(0, ptr(history))]);
+    let burp = parse(&w.finish(&[(1, ptr(proxy))])).unwrap();
+    assert_eq!(burp.history.len(), 1, "{:?}", burp.report);
+    let request = burp.history[0].request.received.as_deref();
+    assert_eq!(request, Some(&b"GET /kept HTTP/1.1\r\n\r\n"[..]));
+}
+
 #[test]
 fn an_unknown_schema_is_reported() {
     let mut image = sample();
@@ -285,8 +306,8 @@ fn an_unknown_schema_is_reported() {
 }
 
 /// Run by hand against a real project:
-/// \`WEBPROBE_BURP_PROJECT_FIXTURE=x.burp cargo test -p webprobe-engine
-/// burp_project -- --ignored --nocapture\`.
+/// `WEBPROBE_BURP_PROJECT_FIXTURE=x.burp cargo test -p webprobe-engine
+/// burp_project -- --ignored --nocapture`.
 #[test]
 #[ignore = "needs a real Burp project"]
 fn a_real_project_is_read() {
