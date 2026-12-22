@@ -15,6 +15,9 @@
 // The extension SDK vocabulary lives in webprobe_support::ext (L8, #38);
 // re-exported so crate::ext_host paths keep working.
 pub use webprobe_support::ext::*;
+
+use crate::ext_bridge_io::{BridgeLink, CallPool};
+
 pub struct LoadedExtension {
     pub enabled: bool,
     pub hooks: Arc<dyn ProxyHooks>,
@@ -210,7 +213,7 @@ impl ProxyHooks for ExampleHeaderExtension {
 
 // ---------- Path B: sidecar JVM for real Montoya .jar extensions ----------
 
-use std::io::{BufReader, Write};
+use std::io::BufReader;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -375,9 +378,9 @@ pub struct HostLink {
 pub struct JavaSidecar {
     name: String,
     child: Mutex<Option<Child>>,
-    /// Lines to the bridge, written by a writer thread: a bridge that stops
-    /// reading must not block a proxy thread on a full pipe.
-    to_bridge: Mutex<Option<std::sync::mpsc::Sender<String>>>,
+    /// Lines to the bridge: a bridge that stops reading must not block a
+    /// proxy thread on a full pipe (see [`BridgeLink`]).
+    to_bridge: Mutex<Option<BridgeLink>>,
     /// Callers waiting for replies, filled by the reader thread (which
     /// itself serves sendRequest, engine calls and events).
     router: Arc<Mutex<Router>>,
@@ -651,13 +654,18 @@ impl JavaSidecar {
         if std::env::var("WEBPROBE_EXT_SANDBOX").as_deref() != Ok("0") {
             webprobe_support::sandbox::confine_writes(&mut cmd, &writable);
         }
+        let (stdin, our_end) = crate::ext_bridge_io::bridge_stdin()
+            .map_err(|e| SidecarError::Launch(e.to_string()))?;
         let mut child = cmd
             .arg(ext_jar)
-            .stdin(Stdio::piped())
+            .stdin(stdin)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| SidecarError::Launch(e.to_string()))?;
+        // The command holds the JVM's end of its stdin: close our copy, so
+        // writing to a JVM that died fails instead of filling a buffer.
+        drop(cmd);
         let errors = Arc::new(Mutex::new(std::collections::VecDeque::new()));
         if let Some(stderr) = child.stderr.take() {
             let errors = Arc::clone(&errors);
@@ -676,19 +684,10 @@ impl JavaSidecar {
                 }
             });
         }
-        let mut stdin = child.stdin.take().ok_or(SidecarError::StdinUnavailable)?;
+        let to_bridge = our_end(&mut child)
+            .and_then(BridgeLink::new)
+            .ok_or(SidecarError::StdinUnavailable)?;
         let stdout = BufReader::new(child.stdout.take().ok_or(SidecarError::StdoutUnavailable)?);
-        let (to_bridge, writer_rx) = std::sync::mpsc::channel::<String>();
-        webprobe_support::util::spawn_contained("ext_host", move || {
-            for line in writer_rx {
-                if writeln!(stdin, "{line}")
-                    .and_then(|_| stdin.flush())
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
         let router = Arc::new(Mutex::new(Router::default()));
         let ui = Arc::new(Mutex::new(ExtUi {
             headless: opts.headless,
@@ -722,6 +721,8 @@ impl JavaSidecar {
                         },
                     )
                 };
+                // Engine calls run here, off this thread (MX-5).
+                let calls = CallPool::default();
                 for line in webprobe_support::util::capped_lines(stdout, MAX_BRIDGE_LINE) {
                     let msg: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
                     match msg.get("type").and_then(|t| t.as_str()) {
@@ -736,7 +737,7 @@ impl JavaSidecar {
                         // Calls a scan check makes are answered on the scan's
                         // thread (`exchange_with`); the rest here.
                         Some("call") if !msg["op"].as_str().unwrap_or("").starts_with("scan-") => {
-                            serve_call(&msg, link.clone(), back.clone(), label.clone())
+                            serve_call(&calls, msg, link.clone(), back.clone(), label.clone())
                         }
                         Some("call") => route_scan_call(&router, msg, &back),
                         Some("ui") => {
@@ -811,6 +812,7 @@ impl JavaSidecar {
                 // EOF: the JVM is gone, so sends still waiting for a slot
                 // have nobody to answer.
                 sends.close();
+                calls.close();
                 // EOF: waiting callers see the channel close at once.
                 let mut r = router.lock();
                 r.closed = true;
@@ -882,7 +884,7 @@ impl JavaSidecar {
     /// exits (killed after 5 s).
     pub fn unload(&self) {
         if let Some(tx) = self.to_bridge.lock().take() {
-            let _ = tx.send(r#"{"type":"shutdown"}"#.into());
+            tx.send(&serde_json::json!({"type": "shutdown"}));
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while std::time::Instant::now() < deadline {
@@ -949,7 +951,7 @@ impl JavaSidecar {
             .to_bridge
             .lock()
             .as_ref()
-            .is_some_and(|tx| tx.send(msg.to_string()).is_ok());
+            .is_some_and(|tx| tx.send(&msg));
         if !sent {
             self.router.lock().pending.remove(&id);
             self.mark_dead("stdin closed");
@@ -961,11 +963,8 @@ impl JavaSidecar {
             match rx.recv_timeout(left) {
                 Ok(reply) if reply.get("type").and_then(|t| t.as_str()) == Some("call") => {
                     let sid = reply["sid"].as_u64().unwrap_or(0);
-                    let answer = match on_call(reply["op"].as_str().unwrap_or(""), &reply["args"]) {
-                        Ok(v) => serde_json::json!({"type": "sent", "sid": sid, "result": v}),
-                        Err(e) => serde_json::json!({"type": "sent", "sid": sid, "error": e}),
-                    };
-                    self.tell(answer.to_string());
+                    let answer = on_call(reply["op"].as_str().unwrap_or(""), &reply["args"]);
+                    self.tell(&sent_reply(sid, answer));
                     deadline = std::time::Instant::now() + wait;
                 }
                 other => break other,
@@ -1054,7 +1053,6 @@ impl JavaSidecar {
         let mut line = serde_json::json!({
             "type": kind,
             "id": id,
-            "raw": webprobe_support::util::b64_encode(msg),
             "host": svc.host,
             "port": svc.port,
             "secure": svc.secure,
@@ -1066,6 +1064,8 @@ impl JavaSidecar {
             "highlight": ann.colour_name(),
             "message": ann.message_id,
         });
+        // Moved in, not named inside `json!`, which would copy each body.
+        line["raw"] = serde_json::Value::String(webprobe_support::util::b64_encode(msg));
         if let Some(stage) = stage {
             line["stage"] = serde_json::Value::String(stage.to_string());
         }
@@ -1107,9 +1107,9 @@ impl JavaSidecar {
 
 impl JavaSidecar {
     /// A line the bridge does not answer.
-    fn tell(&self, line: String) {
+    fn tell(&self, msg: &serde_json::Value) {
         if let Some(tx) = self.to_bridge.lock().as_ref() {
-            let _ = tx.send(line);
+            tx.send(msg);
         }
     }
 
@@ -1127,7 +1127,7 @@ impl JavaSidecar {
     /// `id` reached WebProbe. It runs on the scan's own lane, so it comes
     /// after that scan's handler.
     fn tell_scan_received(&self, kind: &str, id: u64, ok: bool) {
-        self.tell(serde_json::json!({"type": kind, "id": id, "ok": ok}).to_string());
+        self.tell(&serde_json::json!({"type": kind, "id": id, "ok": ok}));
     }
 }
 
@@ -1321,49 +1321,61 @@ fn route_reply(
 /// A "scan-" call to the scan-active message it belongs to (`scan`, that
 /// message's id), answered on that scan's thread; refused at once when that
 /// scan no longer waits, so the check does not wait for nothing.
-fn route_scan_call(
-    router: &Mutex<Router>,
-    msg: serde_json::Value,
-    back: &std::sync::mpsc::Sender<String>,
-) {
+fn route_scan_call(router: &Mutex<Router>, msg: serde_json::Value, back: &BridgeLink) {
     let sid = msg.get("sid").and_then(|v| v.as_u64()).unwrap_or(0);
     let waiter = msg
         .get("scan")
         .and_then(|v| v.as_u64())
         .and_then(|s| router.lock().pending.get(&s).cloned());
     if waiter.is_none_or(|tx| tx.send(msg).is_err()) {
-        let _ = back.send(
-            serde_json::json!({"type": "sent", "sid": sid, "error": "no scan is running"})
-                .to_string(),
-        );
+        back.send(&serde_json::json!({"type": "sent", "sid": sid, "error": "no scan is running"}));
     }
 }
 
-/// Answer one engine call from the bridge on its own thread.
+/// The `sent` frame answering the bridge's request `sid`. The result is
+/// moved in: `json!` would copy the whole value first.
+fn sent_reply<E: Into<serde_json::Value>>(
+    sid: u64,
+    result: Result<serde_json::Value, E>,
+) -> serde_json::Value {
+    let mut reply = serde_json::json!({"type": "sent", "sid": sid});
+    match result {
+        Ok(v) => reply["result"] = v,
+        Err(e) => reply["error"] = e.into(),
+    }
+    reply
+}
+
+/// Answer one engine call from the bridge off the reader thread, on a thread
+/// that waits for nothing of this exchange (see [`CallPool`]).
 fn serve_call(
-    msg: &serde_json::Value,
+    calls: &CallPool,
+    mut msg: serde_json::Value,
     link: Option<Arc<HostLink>>,
-    back: std::sync::mpsc::Sender<String>,
+    back: BridgeLink,
     ext: String,
 ) {
     let sid = msg.get("sid").and_then(|v| v.as_u64()).unwrap_or(0);
-    let (op, args) = (
-        msg["op"].as_str().unwrap_or("").to_string(),
-        msg["args"].clone(),
-    );
-    webprobe_support::util::spawn_contained("ext_host", move || {
+    let op = msg["op"].as_str().unwrap_or("").to_string();
+    // Taken, not cloned: arguments can carry whole bodies.
+    let args = msg["args"].take();
+    let refused = back.clone();
+    let started = calls.run(move || {
         let result = match &link {
             Some(l) => (l.call)(&ext, &op, &args),
             None => Err(format!(
                 "{op}: this extension host is not linked to WebProbe's engine"
             )),
         };
-        let reply = match result {
-            Ok(v) => serde_json::json!({"type": "sent", "sid": sid, "result": v}),
-            Err(e) => serde_json::json!({"type": "sent", "sid": sid, "error": e}),
-        };
-        let _ = back.send(reply.to_string());
+        back.send(&sent_reply(sid, result));
     });
+    if !started {
+        // The bridge would otherwise wait out its 120 s.
+        refused.send(&sent_reply(
+            sid,
+            Err("WebProbe could not start a thread for this call"),
+        ));
+    }
 }
 
 /// Answer one `Http.sendRequest` from the bridge off the reader thread (the
@@ -1373,7 +1385,7 @@ fn serve_send(
     sends: &crate::ext_send_pool::SendPool,
     msg: &serde_json::Value,
     link: Option<Arc<HostLink>>,
-    back: std::sync::mpsc::Sender<String>,
+    back: BridgeLink,
 ) {
     let sid = msg.get("sid").and_then(|v| v.as_u64()).unwrap_or(0);
     let svc = HttpService::new(
@@ -1406,7 +1418,9 @@ fn serve_send(
         };
         let reply = match result {
             Ok(sent) => {
-                let mut v = serde_json::json!({"type": "sent", "sid": sid, "raw": webprobe_support::util::b64_encode(&sent.response)});
+                let mut v = serde_json::json!({"type": "sent", "sid": sid});
+                v["raw"] =
+                    serde_json::Value::String(webprobe_support::util::b64_encode(&sent.response));
                 if let Some(t) = sent.timing {
                     v["timing"] = serde_json::json!({ "sent": t.sent_ms, "start": t.start_nanos, "end": t.end_nanos });
                 }
@@ -1419,15 +1433,14 @@ fn serve_send(
             }
             Err(e) => serde_json::json!({"type": "sent", "sid": sid, "error": e}),
         };
-        let _ = back.send(reply.to_string());
+        back.send(&reply);
         if let Some(payload) = panicked {
             std::panic::resume_unwind(payload);
         }
     });
     if !accepted {
-        let _ = refused.send(
-            serde_json::json!({"type": "sent", "sid": sid, "error": "the send was not started: too many sends are waiting, or the extension is unloading"})
-                .to_string(),
+        refused.send(
+            &serde_json::json!({"type": "sent", "sid": sid, "error": "the send was not started: too many sends are waiting, or the extension is unloading"}),
         );
     }
 }
@@ -1481,7 +1494,7 @@ impl ProxyHooks for JavaSidecar {
     }
 
     fn show_window(&self) {
-        self.tell(r#"{"type":"show"}"#.into());
+        self.tell(&serde_json::json!({"type": "show"}));
     }
 
     fn menu_items(&self, ctx: &MenuContext) -> Vec<MenuItem> {
@@ -1528,7 +1541,7 @@ impl ProxyHooks for JavaSidecar {
     /// Fire-and-forget: the UI thread must not wait for extension code.
     fn scope_changed(&self) {
         if !self.dead.load(Ordering::Relaxed) {
-            self.tell(serde_json::json!({"type": "scope-change", "id": 0}).to_string());
+            self.tell(&serde_json::json!({"type": "scope-change", "id": 0}));
         }
     }
 
@@ -1790,12 +1803,12 @@ impl ProxyHooks for JavaSidecar {
     }
 
     fn ws_close(&self, socket: u64) {
-        self.tell(serde_json::json!({"type": "ws-close", "socket": socket}).to_string());
+        self.tell(&serde_json::json!({"type": "ws-close", "socket": socket}));
     }
 
     fn restore_data(&self, data: &serde_json::Value) {
         *self.data.lock() = Some(data.clone());
-        self.tell(serde_json::json!({"type": "restore", "data": data}).to_string());
+        self.tell(&serde_json::json!({"type": "restore", "data": data}));
     }
 
     fn handle_http_request(
@@ -1882,6 +1895,7 @@ fn locale_is_unset() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     #[test]
     fn http_service_origin_omits_default_ports() {
@@ -4789,7 +4803,8 @@ mod tests {
     /// to an HTTP handler, timed from the host, at 4 KB, 10 KB and 100 KB
     /// bodies and with one re-entrant host call from inside the handler,
     /// plus the Java-only dispatch baseline the extension times itself. A
-    /// measurement, not a pass/fail check; run it on a quiet machine:
+    /// measurement, not a pass/fail check; it is also MX-5's harness (the same
+    /// code runs before and after that change). Run it on a quiet machine:
     /// `cargo test -p webprobe-engine --release -- --ignored m0_dispatch --nocapture`
     #[test]
     #[ignore = "measurement run for #629; see the doc comment"]
@@ -4922,9 +4937,9 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         };
         // One thread-to-thread hop on this machine: a channel ping-pong
-        // between two threads, half its round trip. The bridge path makes six
-        // such hops per message (host caller, host writer, bridge reader,
-        // bridge main loop, bridge lane, host reader, host caller).
+        // between two threads, half its round trip. The bridge path makes four
+        // such hops per message (host caller, bridge reader, bridge lane, host
+        // reader, host caller); it made six before MX-5.
         let (to_peer, peer_rx) = std::sync::mpsc::channel::<u64>();
         let (to_host, host_rx) = std::sync::mpsc::channel::<u64>();
         let peer = std::thread::spawn(move || {
@@ -4954,6 +4969,118 @@ mod tests {
             sc.unload();
         }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The bridge loaded with `BridgeLaneExtension`, linked to an engine; None
+    /// without a JDK and the Montoya API jar.
+    fn lane_sidecar() -> Option<(JavaSidecar, TempDir, Arc<crate::net::Shared>)> {
+        let dir = TempDir(stage_extension("BridgeLaneExtension")?);
+        let shared = crate::net::Shared::in_memory();
+        let sc = JavaSidecar::spawn_with(
+            dir.0.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("lane extension loads");
+        Some((sc, dir, shared))
+    }
+
+    /// A request frame for the HTTP handler with one extra header line.
+    fn lane_request(id: u64, header: &str) -> serde_json::Value {
+        let raw = format!("GET /{id} HTTP/1.1\r\nHost: h.test\r\n{header}\r\n\r\n");
+        serde_json::json!({
+            "type": "request", "id": id,
+            "raw": webprobe_support::util::b64_encode(raw.as_bytes()),
+            "host": "h.test", "port": 80, "secure": false, "tool": "Repeater",
+        })
+    }
+
+    /// The notes the handler left on one request.
+    fn lane_notes(sc: &JavaSidecar, header: &str, wait: std::time::Duration) -> Option<String> {
+        let id = sc.next_id.fetch_add(1, Ordering::Relaxed);
+        let reply = sc.exchange(lane_request(id, header), wait).ok()?;
+        reply["notes"].as_str().map(str::to_string)
+    }
+
+    #[test]
+    fn an_extension_calls_back_into_the_host_from_inside_its_handler() {
+        let Some((sc, _dir, _shared)) = lane_sidecar() else {
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        // Repeated, so later calls land on a reused call thread.
+        for _ in 0..50 {
+            let notes = lane_notes(&sc, "X-Reenter: 1", HOOK_TIMEOUT).expect("answered");
+            assert!(notes.starts_with("answered "), "{notes}");
+        }
+    }
+
+    #[test]
+    fn messages_of_one_lane_run_in_arrival_order() {
+        let Some((sc, _dir, _shared)) = lane_sidecar() else {
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        const COUNT: u64 = 200;
+        // All sent before any reply is read: the first makes the lane through
+        // the bridge's main loop, later ones go to it from the stdin reader,
+        // and the change over must not reorder them.
+        for n in 0..COUNT {
+            let id = sc.next_id.fetch_add(1, Ordering::Relaxed);
+            sc.router.lock().pending.insert(id, tx.clone());
+            let header = if n == 0 { "X-Sleep: 500" } else { "X-Plain: 1" };
+            // Lets the main loop catch up while the lane is still busy.
+            if n == COUNT / 2 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            sc.tell(&lane_request(id, header));
+        }
+        for n in 0..COUNT {
+            let reply: serde_json::Value = rx.recv_timeout(HOOK_TIMEOUT).expect("a reply");
+            assert_eq!(reply["notes"], format!("seen {n}"));
+        }
+    }
+
+    #[test]
+    fn a_busy_lane_does_not_hold_up_another_lane() {
+        let Some((sc, _dir, _shared)) = lane_sidecar() else {
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        // Makes the http lane, so the waiting request takes the direct way.
+        assert!(lane_notes(&sc, "X-Plain: 1", HOOK_TIMEOUT).is_some());
+        let sc = Arc::new(sc);
+        let caller = Arc::clone(&sc);
+        let held = webprobe_support::util::spawn_named("mx5-lane-test", move || {
+            lane_notes(&caller, "X-Wait-Scope: 1", HOOK_TIMEOUT)
+        });
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("bridge lanes: waiting"))
+                .then_some(())
+        });
+        sc.scope_changed();
+        assert_eq!(held.join().unwrap().as_deref(), Some("released"));
+    }
+
+    #[test]
+    fn a_handler_that_times_out_passes_through_and_three_in_a_row_stop_the_bridge() {
+        let Some((sc, _dir, _shared)) = lane_sidecar() else {
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let short = std::time::Duration::from_millis(300);
+        assert_eq!(lane_notes(&sc, "X-Sleep: 1000", short), None);
+        assert!(sc.healthy(), "one timeout does not stop the bridge");
+        // A reply in time, after the sleeper finishes, clears the count.
+        assert!(lane_notes(&sc, "X-Plain: 1", HOOK_TIMEOUT).is_some());
+        // The first holds the lane, so the two behind it time out too.
+        assert_eq!(lane_notes(&sc, "X-Sleep: 5000", short), None);
+        assert_eq!(lane_notes(&sc, "X-Plain: 1", short), None);
+        assert!(sc.healthy(), "two in a row do not stop it");
+        assert_eq!(lane_notes(&sc, "X-Plain: 1", short), None);
+        assert!(!sc.healthy(), "the third does");
     }
 
     #[test]
@@ -8799,14 +8926,14 @@ mod send_panic_reply_tests {
             event: Box::new(|_, _| {}),
             call: Box::new(|_, _, _| Err("unused".into())),
         });
-        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let (tx, rx) = BridgeLink::capture();
         let msg =
             serde_json::json!({"sid": 7, "host": "h", "port": 80, "secure": false, "raw": ""});
         serve_send(&pool, &msg, Some(link), tx);
         let reply = rx
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("the bridge gets a reply");
-        let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        let reply: serde_json::Value = serde_json::from_slice(&reply.0).unwrap();
         assert_eq!(reply["sid"], 7);
         assert_eq!(reply["type"], "sent");
         assert!(

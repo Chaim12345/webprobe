@@ -27,6 +27,11 @@ pub fn b64_encode(data: &[u8]) -> String {
 /// the alphabet is an error.
 pub fn b64_decode(s: &str) -> Result<Vec<u8>, String> {
     use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+    // Well-formed text (every body from an extension's JVM) decodes at once,
+    // with the same result, instead of being copied and walked twice first.
+    if let Ok(bytes) = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, s) {
+        return Ok(bytes);
+    }
     const LENIENT: GeneralPurpose = GeneralPurpose::new(
         &base64::alphabet::STANDARD,
         GeneralPurposeConfig::new()
@@ -999,7 +1004,7 @@ impl<R: std::io::BufRead> Iterator for CappedLines<R> {
             let (used, end) = match self.r.fill_buf() {
                 Ok([]) => {
                     self.done = true;
-                    return (!line.is_empty()).then(|| String::from_utf8_lossy(&line).into_owned());
+                    return (!line.is_empty()).then(|| owned_lossy(line));
                 }
                 Ok(buf) => {
                     let (take, end) = match buf.iter().position(|&b| b == b'\n') {
@@ -1013,7 +1018,7 @@ impl<R: std::io::BufRead> Iterator for CappedLines<R> {
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => {
                     self.done = true;
-                    return (!line.is_empty()).then(|| String::from_utf8_lossy(&line).into_owned());
+                    return (!line.is_empty()).then(|| owned_lossy(line));
                 }
             };
             self.r.consume(used);
@@ -1021,10 +1026,18 @@ impl<R: std::io::BufRead> Iterator for CappedLines<R> {
                 if line.last() == Some(&b'\r') {
                     line.pop();
                 }
-                return Some(String::from_utf8_lossy(&line).into_owned());
+                return Some(owned_lossy(line));
             }
         }
     }
+}
+
+/// A kept line as text. A valid one (the usual case) keeps its buffer: the
+/// lossy conversion alone would scan it and then copy it again, which for an
+/// extension's large message is the whole body.
+fn owned_lossy(line: Vec<u8>) -> String {
+    String::from_utf8(line)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 /// The worker threads now running: every thread started through

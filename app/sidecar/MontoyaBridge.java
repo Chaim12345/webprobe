@@ -192,7 +192,14 @@ public class MontoyaBridge {
         }
         Logs.output("[bridge] ready: " + Bridge.HTTP_HANDLERS.size() + " HTTP handler(s), " + Bridge.PROXY_REQUEST.size()
                 + " proxy request handler(s), " + Bridge.PROXY_RESPONSE.size() + " proxy response handler(s)");
-        while (true) {
+        Wire.direct = m -> { // saves the hop through this loop once a lane exists (the loop makes them)
+            String type = Wire.str(m, "type", ""), lane = lane(type);
+            if (lane == null || lane.equals("scope") || !LANES.containsKey(lane)) return false; // "scope" is coalesced below
+            LANES.get(lane).execute(() -> handle(type, m));
+            return true;
+        };
+        for (int done = 0; ; done = 1) {
+            Wire.QUEUED.addAndGet(-done); // the last message is on its lane: the reader may dispatch again
             Map<String, Object> msg = Wire.INBOX.take();
             String type = Wire.str(msg, "type", "");
             if (type.equals("shutdown")) break;
@@ -236,8 +243,8 @@ public class MontoyaBridge {
     /** A "scope-change" message is queued and not yet running. */
     static final java.util.concurrent.atomic.AtomicBoolean SCOPE_PENDING = new java.util.concurrent.atomic.AtomicBoolean();
 
-    /** One thread per lane; only the main loop touches this map. */
-    static final Map<String, ExecutorService> LANES = new java.util.HashMap<>();
+    /** One thread per lane; the main loop adds them, the stdin reader only looks them up. */
+    static final Map<String, ExecutorService> LANES = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** The lane a message runs on (WebProbe's ext_host Lane mirrors it for the messages that WebProbe waits on; "scope-change" is a fire-and-forget message with no Lane there), or
      *  null for a message the bridge does not handle. */
@@ -516,8 +523,8 @@ public class MontoyaBridge {
         }
         String verdict = spoof != null ? "spoof" : drop ? "drop" : "continue";
         StringBuilder reply = new StringBuilder("{\"id\":" + id + ",\"action\":\"" + verdict + "\"");
-        if (spoof != null) reply.append(",\"response\":").append(Wire.Json.esc(Wire.b64(spoof)));
-        else if (!drop && !Arrays.equals(raw, original)) reply.append(",\"raw\":").append(Wire.Json.esc(Wire.b64(raw)));
+        if (spoof != null) reply.append(",\"response\":\"").append(Wire.b64(spoof)).append('"'); // base64 needs no escaping:
+        else if (!drop && !Arrays.equals(raw, original)) reply.append(",\"raw\":\"").append(Wire.b64(raw)).append('"'); // two copies less
         reply.append(",\"notes\":").append(Wire.Json.esc(ann[0].notes() == null ? "" : ann[0].notes()));
         HighlightColor c = ann[0].highlightColor();
         reply.append(",\"highlight\":").append(c == null || c == HighlightColor.NONE ? "null" : Wire.Json.esc(c.name()));

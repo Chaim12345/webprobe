@@ -18,6 +18,7 @@ pub mod crawl_live;
 pub mod crawl_login;
 pub mod discovery;
 pub mod ext_ai;
+mod ext_bridge_io;
 pub mod ext_calls;
 pub mod ext_host;
 mod ext_send_pool;

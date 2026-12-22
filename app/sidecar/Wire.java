@@ -28,6 +28,8 @@ final class Wire {
     private static final AtomicInteger NEXT_SID = new AtomicInteger(1);
     /** Marker queued when stdin closes. */
     static final Map<String, Object> EOF = Map.of("type", "shutdown");
+    static volatile java.util.function.Predicate<Map<String, Object>> direct; // MontoyaBridge's way from the reader to a lane (true: taken)
+    static final AtomicInteger QUEUED = new AtomicInteger(); // INBOX messages the main loop has not finished with
 
     static void start() {
         out = new PrintStream(new java.io.FileOutputStream(java.io.FileDescriptor.out), true, StandardCharsets.UTF_8);
@@ -36,7 +38,7 @@ final class Wire {
         Logs.captureSink();
         System.setOut(Logs.OUT);
         Thread t = new Thread(() -> {
-            try (BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
+            try (BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8), 1 << 16)) { // a line that fits the buffer is copied once, not built up in pieces
                 String line;
                 while ((line = in.readLine()) != null) {
                     if (line.isBlank()) continue;
@@ -45,7 +47,8 @@ final class Wire {
                     if ("sent".equals(msg.get("type"))) {
                         CompletableFuture<Map<String, Object>> f = PENDING.remove((int) num(msg.get("sid")));
                         if (f != null) f.complete(msg);
-                    } else {
+                    } else if (QUEUED.get() != 0 || direct == null || !direct.test(msg)) { // direct saves a thread hop; never past a queued message
+                        QUEUED.incrementAndGet();
                         INBOX.add(msg);
                     }
                 }
@@ -59,7 +62,8 @@ final class Wire {
     }
 
     static synchronized void send(String line) {
-        out.println(line);
+        byte[] frame = (line + "\n").getBytes(StandardCharsets.UTF_8); // one write call: println wrote in 8 KB pieces, then the newline
+        out.write(frame, 0, frame.length);
     }
 
     /** Ask WebProbe to send `raw` to the service; the response bytes, or
@@ -86,7 +90,8 @@ final class Wire {
         if (sni != null) extra += ",\"sni\":" + Json.esc(sni);
         if (timeoutMs != null) extra += ",\"responseTimeoutMs\":" + timeoutMs;
         if (redirectMode != null) extra += ",\"redirectMode\":" + Json.esc(redirectMode);
-        send("{\"type\":\"send\",\"sid\":" + sid + ",\"raw\":" + Json.esc(b64(raw)) + ",\"host\":" + Json.esc(host)
+        // Base64 needs no escaping, so it goes in as it is: two copies less.
+        send("{\"type\":\"send\",\"sid\":" + sid + ",\"raw\":\"" + b64(raw) + "\",\"host\":" + Json.esc(host)
                 + ",\"port\":" + port + ",\"secure\":" + secure + extra + "}");
         try {
             Map<String, Object> r = f.get(120, TimeUnit.SECONDS);
@@ -202,6 +207,9 @@ final class Wire {
         }
         String str() {
             expect('"');
+            int plain = i; // a string with no escape (every base64 body) is one substring, not a char-by-char build
+            while (plain < s.length() && s.charAt(plain) != '"' && s.charAt(plain) != '\\') plain++;
+            if (plain < s.length() && s.charAt(plain) == '"') { String v = s.substring(i, plain); i = plain + 1; return v; }
             StringBuilder b = new StringBuilder();
             while (true) {
                 char c = s.charAt(i++);
