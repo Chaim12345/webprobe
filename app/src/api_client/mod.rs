@@ -1,0 +1,217 @@
+//! The API tab (docs/specs/API-CLIENT-plan.md, phase 2): the collection
+//! tree, request tabs, the builder, Send and the response view. One module
+//! per pane.
+//!
+//! The collections are the engine's live copy, the one the agent tools
+//! change. The tab keeps what it derives from it (tree rows, variables in
+//! force) until the copy's revision moves, and builds and sends requests
+//! with the functions the tools use.
+//!
+//! What needs another tool (Repeater, Intruder, the scanner) is handed back
+//! to the caller as a [`Command`]: this module does not depend on `ui`.
+
+use std::collections::BTreeSet;
+
+use eframe::egui::{self, RichText, Ui};
+use webprobe_core::api_client::{self as engine, Prepared, SavedRequest};
+use webprobe_core::net;
+
+use crate::{feedback, theme};
+
+mod body;
+mod builder;
+mod response;
+mod rows;
+mod tabs;
+pub mod tree;
+
+pub use tabs::RequestTab;
+pub use tree::poll_undo;
+
+/// What the API tab asks another tool to do with a request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Repeater,
+    Intruder,
+    ActiveScan,
+    CopyCurl,
+}
+
+pub struct Command {
+    pub target: Target,
+    /// The request as it would be sent.
+    pub request: Prepared,
+}
+
+/// The API tab's state.
+#[derive(Default)]
+pub struct ApiView {
+    /// The revision of the engine's copy this state was derived from.
+    seen: Option<u64>,
+    pub tree: tree::TreeState,
+    /// The open requests, in the order they were opened.
+    pub tabs: Vec<RequestTab>,
+    pub current: usize,
+    /// Files the user named or allowed here. A collection from someone else
+    /// may name any path, so no other file is read.
+    pub allowed_files: BTreeSet<String>,
+    /// (id, name) of every environment, and the active one's id.
+    environments: Vec<(String, String)>,
+    active_environment: Option<String>,
+    /// A tab with unsaved changes that asked to be closed.
+    closing: Option<(String, String)>,
+    commands: Vec<Command>,
+}
+
+impl ApiView {
+    /// Catch up with the engine's copy. Does nothing while it is unchanged.
+    fn sync(&mut self, shared: &net::Shared) {
+        let revision = engine::revision(shared);
+        if self.seen == Some(revision) {
+            return;
+        }
+        self.seen = Some(revision);
+        let section = engine::current(shared);
+        self.environments = section
+            .environments
+            .iter()
+            .map(|e| (e.id.clone(), e.name.clone()))
+            .collect();
+        self.active_environment = section.active_environment_id.clone();
+        self.tabs.retain_mut(|t| t.refresh(&section));
+        self.current = self.current.min(self.tabs.len().saturating_sub(1));
+        self.tree.stale = true;
+    }
+
+    /// Show the saved request `id` in its tab, opening one if it has none.
+    pub fn open(&mut self, shared: &net::Shared, collection: &str, id: &str) {
+        if let Some(i) = self.tab_of(collection, id) {
+            self.current = i;
+            return;
+        }
+        if let Some(tab) = RequestTab::new(&engine::current(shared), collection, id) {
+            self.tabs.push(tab);
+            self.current = self.tabs.len() - 1;
+        }
+    }
+
+    pub fn tab_of(&self, collection: &str, id: &str) -> Option<usize> {
+        self.tabs
+            .iter()
+            .position(|t| t.collection == collection && t.id == id)
+    }
+
+    /// The saved request as it would be sent, unsaved changes of its tab
+    /// included, handed to the tool `target`.
+    fn hand_over(&mut self, shared: &net::Shared, collection: &str, id: &str, target: Target) {
+        let opened;
+        let tab = match self.tab_of(collection, id) {
+            Some(i) => &self.tabs[i],
+            None => match RequestTab::new(&engine::current(shared), collection, id) {
+                Some(t) => {
+                    opened = t;
+                    &opened
+                }
+                None => return,
+            },
+        };
+        match tab.prepare(&self.allowed_files) {
+            Ok(request) => self.commands.push(Command { target, request }),
+            Err(e) => feedback::toast(feedback::Level::Error, e.to_string()),
+        }
+    }
+}
+
+/// Draw the tab. Returns what the other tools are asked to do.
+pub fn show(
+    view: &mut ApiView,
+    shared: &std::sync::Arc<net::Shared>,
+    toasts: &mut feedback::Toasts,
+    ui: &mut Ui,
+) -> Vec<Command> {
+    view.sync(shared);
+    for tab in &mut view.tabs {
+        tab.send.poll(ui.ctx());
+    }
+    egui::Panel::left("api_tree")
+        .resizable(true)
+        .default_size(280.0)
+        .size_range(200.0..=560.0)
+        .show(ui, |ui| tree::show(view, shared, toasts, ui));
+    egui::CentralPanel::default()
+        .frame(egui::Frame::default().fill(theme::surface()))
+        .show(ui, |ui| {
+            tabs::bar(view, ui);
+            if view.current >= view.tabs.len() {
+                ui.add_space(24.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        RichText::new("Open a request from the tree, or import a collection.")
+                            .color(theme::ink_dim()),
+                    );
+                });
+                return;
+            }
+            let height = ui.available_height();
+            egui::Panel::top("api_builder")
+                .resizable(true)
+                .default_size(height * 0.5)
+                .size_range(130.0..=(height - 120.0).max(130.0))
+                .show(ui, |ui| {
+                    builder::show(view, shared, ui);
+                    ui.allocate_space(ui.available_size());
+                });
+            if let Some(tab) = view.tabs.get_mut(view.current) {
+                response::show(tab, ui);
+            }
+        });
+    std::mem::take(&mut view.commands)
+}
+
+/// Keep a captured exchange's request in a collection (`None`: a new one).
+pub fn save_history(shared: &net::Shared, collection: Option<&str>, e: &net::HistEntry) {
+    let mut request = SavedRequest::from_raw(&e.req_raw, e.https, &e.host, e.port);
+    request.id = engine::new_id();
+    if request.name.is_empty() {
+        request.name = format!("{} {}", e.method, e.path);
+    }
+    let name = engine::update(shared, |section| {
+        let id = match collection {
+            Some(id) => id.to_string(),
+            None => engine::add_collection(
+                section,
+                engine::Collection {
+                    name: "New collection".into(),
+                    ..Default::default()
+                },
+            ),
+        };
+        let c = section.collections.iter_mut().find(|c| c.id == id).ok_or(())?;
+        c.items.push(engine::Item::Request(Box::new(request)));
+        Ok::<_, ()>(c.name.clone())
+    });
+    match name {
+        Ok(name) => feedback::toast(feedback::Level::Success, format!("Saved to {name}")),
+        Err(()) => feedback::toast(feedback::Level::Error, "That collection is gone"),
+    }
+}
+
+/// Proxy history's "Save to collection" submenu.
+pub fn save_menu(ui: &mut Ui, shared: &net::Shared, e: &net::HistEntry) {
+    ui.menu_button(RichText::new("Save to collection").size(13.0), |ui| {
+        let section = engine::current(shared);
+        for c in &section.collections {
+            if ui.button(c.name.as_str()).clicked() {
+                save_history(shared, Some(&c.id), e);
+                ui.close();
+            }
+        }
+        if !section.collections.is_empty() {
+            ui.separator();
+        }
+        if ui.button("To a new collection").clicked() {
+            save_history(shared, None, e);
+            ui.close();
+        }
+    });
+}

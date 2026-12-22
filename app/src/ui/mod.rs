@@ -63,8 +63,9 @@ mod frame_cost;
 #[cfg(test)]
 mod tests;
 
-/// Burp's 13 top-level tools, in Burp's order (live 52685 window).
-const TABS: [(&str, Tab); 13] = [
+/// Burp's 13 top-level tools, in Burp's order (live 52685 window), and
+/// WebProbe's API client after them.
+const TABS: [(&str, Tab); 14] = [
     ("Dashboard", Tab::Dashboard),
     ("Target", Tab::Target),
     ("Proxy", Tab::Proxy),
@@ -78,6 +79,7 @@ const TABS: [(&str, Tab); 13] = [
     ("Organizer", Tab::Organizer),
     ("Extensions", Tab::Extensions),
     ("Discover", Tab::Discover),
+    ("API", Tab::Api),
 ];
 
 /// The tool tabs' names in Burp's order: what a saved tab order names.
@@ -865,5 +867,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             Tab::Extensions => crate::extensions_ui::extensions(app, ui),
             Tab::BurpAi => burp_ai(app, ui),
             Tab::Discover => discover(app, ui),
+            Tab::Api => api_tab(app, ui),
         });
 }

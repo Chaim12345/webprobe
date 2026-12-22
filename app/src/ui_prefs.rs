@@ -475,7 +475,7 @@ pub const TOOLBAR_ITEMS: [&str; 5] = [
 /// Status bar items a user may hide.
 /// The tool tabs' names in the tab row's order. `ui::TABS` must list the
 /// same names (a test in ui/tests.rs checks).
-pub const TAB_NAMES: [&str; 13] = [
+pub const TAB_NAMES: [&str; 14] = [
     "Dashboard",
     "Target",
     "Proxy",
@@ -489,6 +489,7 @@ pub const TAB_NAMES: [&str; 13] = [
     "Organizer",
     "Extensions",
     "Discover",
+    "API",
 ];
 
 pub const STATUS_ITEMS: [&str; 5] = ["Event log", "All issues", "Proxy", "Scan", "Memory"];

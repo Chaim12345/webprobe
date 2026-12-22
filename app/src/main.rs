@@ -7,6 +7,7 @@ use webprobe_core::analysis;
 use webprobe_core::burp_config;
 use webprobe_core::codec;
 mod analysis_ui;
+mod api_client;
 mod background_view;
 mod diag_state;
 mod file_chooser;
@@ -406,6 +407,7 @@ impl eframe::App for App {
         self.shell.toasts.show(ctx);
         // A toast's Undo, whichever tab is shown.
         ui::poll_history_undo(self);
+        api_client::poll_undo(&self.shared, &mut self.shell.toasts);
         // After the UI: frame-time stats cover the whole build, highlights
         // draw on top.
         self.diag.mcp.frame(ctx);
@@ -1349,6 +1351,7 @@ fn main() {
         "logger" => ui::Tab::Logger,
         "organizer" => ui::Tab::Organizer,
         "discover" => ui::Tab::Discover,
+        "api" => ui::Tab::Api,
         _ => startup,
     };
     // The default project lives in WebProbe's data directory, not in the

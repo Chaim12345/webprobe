@@ -1626,6 +1626,9 @@ pub struct State {
     pub send_mode: SendMode,
     /// #1205: the Custom actions panel's run state and last output.
     pub actions: crate::custom_actions::Panel,
+    /// The API tab (`crate::api_client`): the other place requests are
+    /// written and sent by hand.
+    pub api: crate::api_client::ApiView,
 }
 
 /// What the Repeater Send button sends (#971, Burp's caret menu).
@@ -1800,6 +1803,7 @@ impl Default for State {
             ws_handshake: false,
             ws_cols: crate::table::TableState::sorted(),
             actions: Default::default(),
+            api: Default::default(),
         }
     }
 }
