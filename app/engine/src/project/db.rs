@@ -5,8 +5,12 @@
 //! file over [`super::MAX_PROJECT_FILE_BYTES`]. Here proxy history is one
 //! row per item, so a save writes only the items that are new or changed
 //! since this process last saved the file, and the file has no size cap.
-//! Everything else (settings, issues, tool state) is the same JSON
-//! document as the file form, without its history, stored as one value.
+//! The other lists that grow with a session (issues, the Audit log,
+//! WebSocket messages, Logger rows, Organizer items, crawl items, site map
+//! items and links, Intruder attacks, Repeater tabs: [`for_each_section`])
+//! are stored one row per element too (ADR 0005, step 2.1), each under the
+//! hash of its saved form, so a save writes only the elements the file does
+//! not hold yet. Settings and small tool state stay one JSON document.
 //!
 //! A path ending in `.wpdb` is saved in this form; a file is loaded in
 //! this form when it starts with SQLite's header, whatever its name.
@@ -22,7 +26,39 @@ use webprobe_support::sync::Mutex;
 
 /// The extension that selects the database form on save.
 pub const EXTENSION: &str = "wpdb";
-const FORMAT: &str = "webprobe-project-db 1";
+/// Format 1: history in rows, everything else in `document`. Format 2 adds
+/// the section tables; a build that knows only format 1 refuses a format 2
+/// file instead of opening it with those lists empty.
+const FORMAT_1: &str = "webprobe-project-db 1";
+const FORMAT: &str = "webprobe-project-db 2";
+
+/// The lists of [`ProjectData`] stored one row per element. `$m` is called
+/// with every field name.
+macro_rules! for_each_section {
+    ($m:ident) => {
+        $m!(issues);
+        $m!(audit_log);
+        $m!(websockets);
+        $m!(logger);
+        $m!(organizer);
+        $m!(crawl_items);
+        $m!(target);
+        $m!(site_links);
+        $m!(intruder_attacks);
+        $m!(repeaters);
+    };
+}
+
+/// The first 16 bytes of the SHA-256 of a row's saved form: its key.
+type RowHash = [u8; 16];
+
+fn row_hash(bytes: &[u8]) -> RowHash {
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(bytes);
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&digest[..16]);
+    out
+}
 const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 
 /// Whether a save to `path` writes the database form.
@@ -45,7 +81,122 @@ pub fn is_db_file(path: &Path) -> bool {
 /// the file and each history row's signature by key.
 struct Written {
     generation: String,
-    rows: HashMap<i64, u64>,
+    /// None when the history was keyed by position (duplicate ids): such a
+    /// history is rewritten whole.
+    rows: Option<HashMap<i64, u64>>,
+    /// Each section's row hashes, in order.
+    sections: HashMap<&'static str, Vec<RowHash>>,
+}
+
+/// Write one section: the rows the file does not hold yet, the order when
+/// it changed, and nothing else. `known` is what this process last left in
+/// the file for the section, when nobody has written the file since.
+fn save_section<T: serde::Serialize>(
+    tx: &rusqlite::Transaction<'_>,
+    path: &Path,
+    name: &'static str,
+    items: &[T],
+    known: Option<&Vec<RowHash>>,
+) -> Result<Vec<RowHash>, ProjectError> {
+    let err = db_error(path);
+    let mut held: std::collections::HashSet<RowHash> = match known {
+        Some(order) => order.iter().copied().collect(),
+        None => {
+            let mut q = tx
+                .prepare("SELECT hash FROM section_rows WHERE section = ?1")
+                .map_err(&err)?;
+            let mut held = std::collections::HashSet::new();
+            let mut found = q.query([name]).map_err(&err)?;
+            while let Some(row) = found.next().map_err(&err)? {
+                held.insert(row.get::<_, RowHash>(0).map_err(&err)?);
+            }
+            held
+        }
+    };
+    let before = held.len();
+    let mut order: Vec<RowHash> = Vec::with_capacity(items.len());
+    {
+        let mut put = tx
+            .prepare("INSERT OR IGNORE INTO section_rows(section, hash, row) VALUES (?1, ?2, ?3)")
+            .map_err(&err)?;
+        for item in items {
+            let row =
+                serde_json::to_vec(item).map_err(|source| ProjectError::Serialize { source })?;
+            let hash = row_hash(&row);
+            if held.insert(hash) {
+                put.execute(rusqlite::params![name, hash, row])
+                    .map_err(&err)?;
+            }
+            order.push(hash);
+        }
+    }
+    let added = held.len() - before;
+    // The order: appended to when the old one is a prefix of the new one
+    // (the usual case: rows are added at the end), else rewritten.
+    let from = match known {
+        Some(old) if order.len() >= old.len() && order[..old.len()] == old[..] => old.len(),
+        _ => {
+            tx.execute("DELETE FROM section_order WHERE section = ?1", [name])
+                .map_err(&err)?;
+            0
+        }
+    };
+    if from < order.len() {
+        let mut put = tx
+            .prepare("INSERT INTO section_order(section, seq, hash) VALUES (?1, ?2, ?3)")
+            .map_err(&err)?;
+        for (seq, hash) in order.iter().enumerate().skip(from) {
+            put.execute(rusqlite::params![name, seq as i64, hash])
+                .map_err(&err)?;
+        }
+    }
+    // Rows no element names any more. Nothing can have gone when every row
+    // held before is still in the order and only new ones were added.
+    let live: std::collections::HashSet<&RowHash> = order.iter().collect();
+    if live.len() < before + added {
+        tx.execute(
+            "DELETE FROM section_rows WHERE section = ?1 AND hash NOT IN
+             (SELECT hash FROM section_order WHERE section = ?1)",
+            [name],
+        )
+        .map_err(&err)?;
+    }
+    Ok(order)
+}
+
+/// Read one section, in order.
+fn load_section<T: serde::de::DeserializeOwned>(
+    conn: &rusqlite::Connection,
+    path: &Path,
+    label: &str,
+    name: &str,
+) -> Result<Vec<T>, ProjectError> {
+    let err = db_error(path);
+    let mut q = conn
+        .prepare(
+            "SELECT r.row FROM section_order o
+             JOIN section_rows r ON r.section = o.section AND r.hash = o.hash
+             WHERE o.section = ?1 ORDER BY o.seq",
+        )
+        .map_err(&err)?;
+    let mut found = q.query([name]).map_err(&err)?;
+    let mut out = Vec::new();
+    while let Some(row) = found.next().map_err(&err)? {
+        let bytes = row.get_ref(0).map_err(&err)?.as_blob().map_err(|e| {
+            err(rusqlite::Error::FromSqlConversionFailure(
+                0,
+                rusqlite::types::Type::Blob,
+                Box::new(e),
+            ))
+        })?;
+        out.push(
+            serde_json::from_slice(bytes).map_err(|source| ProjectError::Parse {
+                label: label.to_string(),
+                source,
+            })?,
+        );
+    }
+    Ok(out)
 }
 
 fn written() -> &'static Mutex<HashMap<PathBuf, Written>> {
@@ -127,9 +278,19 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
     // so this copy is cheap next to the write.
     let mut shell = normalized.clone();
     let history = std::mem::take(&mut shell.history);
+    // The lists kept in their own rows leave the document too (moved, not
+    // copied: `shell` is already this function's own copy).
+    let mut sections = ProjectData::default();
+    macro_rules! leave_document {
+        ($f:ident) => {
+            sections.$f = std::mem::take(&mut shell.$f);
+        };
+    }
+    for_each_section!(leave_document);
     let mut document = super::header_line(shell.version).into_bytes();
     serde_json::to_writer(&mut document, &shell)
         .map_err(|source| ProjectError::Serialize { source })?;
+    drop(shell);
 
     let err = db_error(path);
     let mut conn = rusqlite::Connection::open(path).map_err(&err)?;
@@ -148,7 +309,11 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value BLOB NOT NULL);
          CREATE TABLE IF NOT EXISTS history(key INTEGER PRIMARY KEY, row BLOB NOT NULL);
-         CREATE TABLE IF NOT EXISTS history_order(seq INTEGER PRIMARY KEY, key INTEGER NOT NULL);",
+         CREATE TABLE IF NOT EXISTS history_order(seq INTEGER PRIMARY KEY, key INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS section_rows(section TEXT NOT NULL, hash BLOB NOT NULL,
+             row BLOB NOT NULL, PRIMARY KEY(section, hash)) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS section_order(section TEXT NOT NULL, seq INTEGER NOT NULL,
+             hash BLOB NOT NULL, PRIMARY KEY(section, seq)) WITHOUT ROWID;",
     )
     .map_err(&err)?;
     let on_disk: Option<String> = tx
@@ -165,10 +330,13 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
     let previous = written()
         .lock()
         .remove(path)
-        .filter(|w| by_id && on_disk.as_deref() == Some(w.generation.as_str()));
+        .filter(|w| on_disk.as_deref() == Some(w.generation.as_str()));
     let mut rows: HashMap<i64, u64> = HashMap::with_capacity(history.len());
     {
-        let known = previous.as_ref().map(|w| &w.rows);
+        let known = previous
+            .as_ref()
+            .and_then(|w| w.rows.as_ref())
+            .filter(|_| by_id);
         if known.is_none() {
             tx.execute("DELETE FROM history", []).map_err(&err)?;
         }
@@ -202,6 +370,17 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
                 .map_err(&err)?;
         }
     }
+    let mut section_hashes: HashMap<&'static str, Vec<RowHash>> = HashMap::new();
+    macro_rules! write_section {
+        ($f:ident) => {
+            let name = stringify!($f);
+            let known = previous.as_ref().and_then(|w| w.sections.get(name));
+            let order = save_section(&tx, path, name, &sections.$f, known)?;
+            section_hashes.insert(name, order);
+        };
+    }
+    for_each_section!(write_section);
+    drop(sections);
     let generation = format!(
         "{:016x}{:016x}",
         rand::random::<u64>(),
@@ -219,11 +398,14 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
             .map_err(&err)?;
     }
     tx.commit().map_err(&err)?;
-    if by_id {
-        written()
-            .lock()
-            .insert(path.to_path_buf(), Written { generation, rows });
-    }
+    written().lock().insert(
+        path.to_path_buf(),
+        Written {
+            generation,
+            rows: by_id.then_some(rows),
+            sections: section_hashes,
+        },
+    );
     Ok(())
 }
 
@@ -242,7 +424,9 @@ pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
         conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
             .ok()
     };
-    if meta("format").as_deref() != Some(FORMAT.as_bytes()) {
+    let format = meta("format");
+    let with_sections = format.as_deref() == Some(FORMAT.as_bytes());
+    if !with_sections && format.as_deref() != Some(FORMAT_1.as_bytes()) {
         return Err(ProjectError::NotADatabase {
             path: path.to_path_buf(),
         });
@@ -269,6 +453,14 @@ pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
                 source,
             })?;
         data.history.push(entry);
+    }
+    if with_sections {
+        macro_rules! read_section {
+            ($f:ident) => {
+                data.$f = load_section(&conn, path, &label, stringify!($f))?;
+            };
+        }
+        for_each_section!(read_section);
     }
     Ok(data)
 }
@@ -354,7 +546,10 @@ mod tests {
         data.history[4] = entry(5, "seen");
         data.history.remove(9);
         data.history.push(entry(51, ""));
-        let before = written().lock().get(&path).map(|w| w.rows.len());
+        let before = written()
+            .lock()
+            .get(&path)
+            .and_then(|w| w.rows.as_ref().map(HashMap::len));
         assert_eq!(before, Some(50));
         super::super::save(&path, &data).unwrap();
         assert_eq!(row_count(&path), 50);
@@ -422,5 +617,161 @@ mod tests {
             .map(|e| e.note.clone().unwrap())
             .collect();
         assert_eq!(notes, ["a", "b", "c"]);
+    }
+
+    fn issue(n: u64) -> super::super::ProjectIssue {
+        serde_json::from_value(serde_json::json!({
+            "id": n,
+            "severity": "High",
+            "name": format!("Issue {n}"),
+            "host": "a.example",
+            "path": "/",
+            "detail": "",
+        }))
+        .expect("an issue with the required fields")
+    }
+
+    fn section_rows(path: &Path, section: &str) -> i64 {
+        rusqlite::Connection::open(path)
+            .unwrap()
+            .query_row(
+                "SELECT count(*) FROM section_rows WHERE section = ?1",
+                [section],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    /// SQLite's count of rows changed by this connection's statements, from a
+    /// save: the measure of "writes only what changed".
+    fn changes_of(path: &Path, data: &ProjectData) -> i64 {
+        let before: i64 = rusqlite::Connection::open(path)
+            .unwrap()
+            .query_row("SELECT count(*) FROM section_rows", [], |r| r.get(0))
+            .unwrap();
+        save(path, data, false).unwrap();
+        let after: i64 = rusqlite::Connection::open(path)
+            .unwrap()
+            .query_row("SELECT count(*) FROM section_rows", [], |r| r.get(0))
+            .unwrap();
+        after - before
+    }
+
+    #[test]
+    fn sections_round_trip_and_leave_the_document() {
+        let dir = TestDir::new();
+        let path = dir.0.join("p.wpdb");
+        let data = ProjectData {
+            issues: (1..=40).map(issue).collect(),
+            crawl_items: vec![entry(5, "crawl")],
+            site_links: vec![
+                ("a".into(), "b".into()),
+                ("a".into(), "b".into()),
+                ("c".into(), "d".into()),
+            ],
+            ..Default::default()
+        };
+        save(&path, &data, false).unwrap();
+        assert_eq!(section_rows(&path, "issues"), 40);
+        // Two equal elements are one row, named twice by the order.
+        assert_eq!(section_rows(&path, "site_links"), 2);
+        let document: Vec<u8> = rusqlite::Connection::open(&path)
+            .unwrap()
+            .query_row("SELECT value FROM meta WHERE key = 'document'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert!(
+            !String::from_utf8_lossy(&document).contains("Issue 7"),
+            "issues are not in the document as well"
+        );
+        let back = load(&path).unwrap();
+        assert_eq!(back.issues.len(), 40);
+        assert_eq!(back.issues[6].name, "Issue 7");
+        assert_eq!(back.site_links, data.site_links);
+        assert_eq!(back.crawl_items.len(), 1);
+        assert_eq!(back.crawl_items[0].note.as_deref(), Some("crawl"));
+    }
+
+    #[test]
+    fn a_save_writes_only_the_section_rows_that_are_new() {
+        let dir = TestDir::new();
+        let path = dir.0.join("p.wpdb");
+        let mut data = ProjectData {
+            issues: (1..=100).map(issue).collect(),
+            ..Default::default()
+        };
+        save(&path, &data, false).unwrap();
+        // Nothing changed: nothing written.
+        assert_eq!(changes_of(&path, &data), 0);
+        // One appended: one row.
+        data.issues.push(issue(101));
+        assert_eq!(changes_of(&path, &data), 1);
+        // One edited: its new form is added and its old form goes.
+        data.issues[10].name = "Renamed".into();
+        assert_eq!(changes_of(&path, &data), 0);
+        assert_eq!(section_rows(&path, "issues"), 101);
+        // The oldest dropped (a capped list): one row goes, the rest stay.
+        data.issues.remove(0);
+        assert_eq!(changes_of(&path, &data), -1);
+        let back = load(&path).unwrap();
+        assert_eq!(back.issues.len(), 100);
+        assert_eq!(back.issues[0].id, 2);
+        assert_eq!(back.issues[9].name, "Renamed");
+        // Another process (no memory of the file) saves the same data: the
+        // rows are found in the file, not written again.
+        written().lock().remove(&path);
+        assert_eq!(changes_of(&path, &data), 0);
+        assert_eq!(load(&path).unwrap().issues.len(), 100);
+    }
+
+    #[test]
+    fn a_format_1_database_still_opens_and_is_upgraded_on_save() {
+        let dir = TestDir::new();
+        let path = dir.0.join("old.wpdb");
+        let data = ProjectData {
+            issues: vec![issue(1), issue(2)],
+            history: vec![entry(1, "")],
+            ..Default::default()
+        };
+        // Format 1 by hand: everything but the history in the document.
+        let mut shell = data.clone();
+        let history = std::mem::take(&mut shell.history);
+        let mut document = super::super::header_line(shell.version).into_bytes();
+        serde_json::to_writer(&mut document, &shell).unwrap();
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE meta(key TEXT PRIMARY KEY, value BLOB NOT NULL);
+             CREATE TABLE history(key INTEGER PRIMARY KEY, row BLOB NOT NULL);
+             CREATE TABLE history_order(seq INTEGER PRIMARY KEY, key INTEGER NOT NULL);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO meta VALUES ('format', ?1)",
+            [FORMAT_1.as_bytes()],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO meta VALUES ('document', ?1)", [&document])
+            .unwrap();
+        conn.execute("INSERT INTO meta VALUES ('generation', x'00')", [])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO history VALUES (1, ?1)",
+            [serde_json::to_vec(&history[0]).unwrap()],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO history_order VALUES (0, 1)", [])
+            .unwrap();
+        drop(conn);
+        let back = load(&path).unwrap();
+        assert_eq!(
+            back.issues.len(),
+            2,
+            "format 1 keeps its lists in the document"
+        );
+        assert_eq!(back.history.len(), 1);
+        save(&path, &back, false).unwrap();
+        assert_eq!(section_rows(&path, "issues"), 2);
+        assert_eq!(load(&path).unwrap().issues.len(), 2);
     }
 }
