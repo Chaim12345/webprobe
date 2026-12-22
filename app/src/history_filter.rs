@@ -788,6 +788,7 @@ mod tests {
             );
         }
         HistEntry {
+            mime_memo: Default::default(),
             id: 1,
             ts: 0,
             item_uuid: None,

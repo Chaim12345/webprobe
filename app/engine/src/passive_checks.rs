@@ -1682,6 +1682,7 @@ mod tests {
             body.len()
         );
         HistEntry {
+            mime_memo: Default::default(),
             item_uuid: None,
             id: 1,
             ts: 0,

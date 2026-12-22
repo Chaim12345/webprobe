@@ -89,8 +89,17 @@ pub fn burp_mime_all<'a>(
     content_types: impl IntoIterator<Item = &'a str>,
     body: &[u8],
 ) -> &'static str {
+    label(burp_mime_code_all(content_types, body))
+}
+
+/// [`burp_mime_all`] as the code [`label`] names, for a caller that keeps
+/// the answer.
+pub fn burp_mime_code_all<'a>(
+    content_types: impl IntoIterator<Item = &'a str>,
+    body: &[u8],
+) -> u16 {
     let stated = stated_code_all(content_types);
-    label(history_code(stated, inferred_code(stated, body)))
+    history_code(stated, inferred_code(stated, body))
 }
 
 fn texty(code: u16) -> bool {
