@@ -236,7 +236,8 @@ pub fn build(java: &Path, api: &Path, source: &str, out: &Path) -> Result<(), Sc
 /// Compile `source` without loading it: the rule dialog's check, which
 /// runs no code.
 pub fn compile_check(source: &str) -> Result<(), ScriptError> {
-    let java = webprobe_support::paths::java().map_err(|e| ScriptError::Tools(e.to_string()))?;
+    let java = webprobe_support::jdk::java_fetching()
+        .map_err(|e| ScriptError::Tools(e.to_string()))?;
     let api = webprobe_support::maven::montoya_jar_fetching()
         .map_err(|e| ScriptError::Tools(e.to_string()))?;
     let dir = std::env::temp_dir().join(format!(
@@ -269,7 +270,8 @@ fn extension_for(source: &str) -> Result<Arc<LoadedExtension>, ScriptError> {
     if let Some(ext) = loaded().lock().unwrap_or_else(|p| p.into_inner()).get(&fp) {
         return Ok(ext.clone());
     }
-    let java = webprobe_support::paths::java().map_err(|e| ScriptError::Tools(e.to_string()))?;
+    let java = webprobe_support::jdk::java_fetching()
+        .map_err(|e| ScriptError::Tools(e.to_string()))?;
     let api = webprobe_support::maven::montoya_jar_fetching()
         .map_err(|e| ScriptError::Tools(e.to_string()))?;
     let dir = build_dir(source);

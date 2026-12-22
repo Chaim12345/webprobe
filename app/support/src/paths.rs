@@ -88,6 +88,58 @@ fn jar_has_entry(path: &Path, entry: &str) -> bool {
     }
 }
 
+/// Which candidate the Java lookup took.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JavaSource {
+    /// `WEBPROBE_JAVA`.
+    Configured,
+    /// `$JAVA_HOME/bin`.
+    JavaHome,
+    /// `java` on `$PATH`.
+    Path,
+    /// The pinned JDK WebProbe downloaded (the jdk module).
+    Downloaded,
+}
+
+impl JavaSource {
+    /// How the settings row names it.
+    pub fn label(self) -> &'static str {
+        match self {
+            JavaSource::Configured => "configured",
+            JavaSource::JavaHome => "JAVA_HOME",
+            JavaSource::Path => "PATH",
+            JavaSource::Downloaded => "downloaded by WebProbe",
+        }
+    }
+}
+
+/// The launcher's file names in a `bin` directory.
+const JAVA_NAMES: &[&str] = if cfg!(windows) {
+    &["java", "java.exe"]
+} else {
+    &["java"]
+};
+
+/// The java of a JDK unpacked in `dir`: `<top>/bin/java`, or on macOS
+/// `<top>/Contents/Home/bin/java`, whatever the archive named `<top>`.
+pub(crate) fn java_in(dir: &Path) -> Option<PathBuf> {
+    let name = format!("java{}", std::env::consts::EXE_SUFFIX);
+    let mut tops: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    tops.sort();
+    tops.iter()
+        .flat_map(|top| {
+            [
+                top.join("Contents/Home/bin").join(&name),
+                top.join("bin").join(&name),
+            ]
+        })
+        .find(|p| p.is_file())
+}
+
 /// Where a set of Burp resource files is read from: an extracted
 /// directory (for scan configurations, the `BuiltInConfigs` directory; its
 /// sibling `Preferences` holds Burp's defaults) or the burpsuite.jar itself.
@@ -463,18 +515,56 @@ impl Lookup {
         })
     }
 
+    /// Where the downloaded JDK is kept (the jdk module).
+    pub fn jdk_dir(&self) -> PathBuf {
+        self.data_dir().join("jdk")
+    }
+
+    /// The java of the pinned JDK, when it has been downloaded and unpacked.
+    pub fn downloaded_java(&self) -> Option<PathBuf> {
+        let pin = crate::jdk_pins::pin()?;
+        java_in(&self.jdk_dir().join(pin.version))
+    }
+
     /// A `java` launcher (11+, it runs the bridge as a source file):
-    /// `$WEBPROBE_JAVA`, then `$JAVA_HOME/bin/java`, then `java` on `$PATH`.
+    /// `$WEBPROBE_JAVA`, then `$JAVA_HOME/bin/java`, then `java` on `$PATH`,
+    /// then the pinned JDK when WebProbe has downloaded it. Never downloads.
     pub fn java(&self) -> Result<PathBuf, Missing> {
-        let mut looked: Vec<PathBuf> = self.var("WEBPROBE_JAVA").into_iter().collect();
-        looked.extend(self.var("JAVA_HOME").map(|h| h.join("bin/java")));
-        if let Some(path) = self.var("PATH") {
-            looked.extend(std::env::split_paths(&path).map(|d| d.join("java")));
+        self.java_with_source().map(|(java, _)| java)
+    }
+
+    /// [`Lookup::java`], saying which candidate it took.
+    pub fn java_with_source(&self) -> Result<(PathBuf, JavaSource), Missing> {
+        let mut candidates: Vec<(PathBuf, JavaSource)> = self
+            .var("WEBPROBE_JAVA")
+            .map(|p| (p, JavaSource::Configured))
+            .into_iter()
+            .collect();
+        if let Some(home) = self.var("JAVA_HOME") {
+            let bin = home.join("bin");
+            candidates.extend(
+                JAVA_NAMES
+                    .iter()
+                    .map(|n| (bin.join(n), JavaSource::JavaHome)),
+            );
         }
-        looked.iter().find(|p| p.is_file()).cloned().ok_or(Missing {
+        if let Some(path) = self.var("PATH") {
+            for dir in std::env::split_paths(&path) {
+                candidates.extend(JAVA_NAMES.iter().map(|n| (dir.join(n), JavaSource::Path)));
+            }
+        }
+        if let Some(found) = candidates.iter().find(|(p, _)| p.is_file()) {
+            return Ok(found.clone());
+        }
+        if let Some(java) = self.downloaded_java() {
+            return Ok((java, JavaSource::Downloaded));
+        }
+        let mut looked: Vec<PathBuf> = candidates.into_iter().map(|(p, _)| p).collect();
+        looked.push(self.jdk_dir());
+        Err(Missing {
             what: "a JDK, Java 17 or later (the Montoya API jar targets Java 17; the bridge is compiled with the JDK's compiler on first use)",
             looked,
-            how: "Java (Montoya) extensions cannot load. Install a JDK, or set WEBPROBE_JAVA (or JAVA_HOME) to it.",
+            how: "Java (Montoya) extensions cannot load. Install a JDK, set WEBPROBE_JAVA (or JAVA_HOME) to it, or let WebProbe download one (Extensions > Extensions settings, or WEBPROBE_FETCH_JAVA=1).",
         })
     }
 

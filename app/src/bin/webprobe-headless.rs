@@ -1077,12 +1077,15 @@ impl BambdaPrint {
                 return None;
             }
         };
-        let (java, api) = match (
-            webprobe_core::paths::java(),
-            webprobe_core::paths::montoya_jar(),
-        ) {
-            (Ok(java), Ok(api)) => (java, api),
-            (Err(e), _) | (_, Err(e)) => {
+        let tools = webprobe_core::jdk::java_fetching()
+            .map_err(|e| e.to_string())
+            .and_then(|java| {
+                let api = webprobe_core::paths::montoya_jar().map_err(|e| e.to_string())?;
+                Ok((java, api))
+            });
+        let (java, api) = match tools {
+            Ok(tools) => tools,
+            Err(e) => {
                 eprintln!("bambda: {path} needs a JDK 17+ and the Montoya API jar: {e}");
                 return None;
             }

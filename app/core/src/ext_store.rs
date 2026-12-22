@@ -1121,6 +1121,16 @@ pub fn program_available(program: &str) -> bool {
         .is_some_and(|path| std::env::split_paths(&path).any(|d| d.join(program).is_file()))
 }
 
+/// [`program_available`] for what a Java extension or a catalogue entry
+/// requires: "java" is whatever the sidecar would start (configured,
+/// JAVA_HOME, PATH or downloaded), not only what is on PATH.
+pub fn requirement_available(requirement: &str) -> bool {
+    if requirement == "java" {
+        return crate::paths::java().is_ok();
+    }
+    program_available(requirement)
+}
+
 /// The runtime an installed extension depends on: the process command's
 /// program, or java for a Montoya jar. A Wasm extension's runtime is the
 /// wasmtime embedded in WebProbe, so there is nothing to find on PATH.
