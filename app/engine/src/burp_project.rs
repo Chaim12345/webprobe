@@ -16,6 +16,7 @@ use serde::Serialize;
 use webprobe_support::body::{Body, store_slice};
 use webprobe_support::hist::{HistEntry, Timing};
 
+use crate::net::Shared;
 use crate::project::{
     ProjectData, ProjectEvidence, ProjectHistory, ProjectIssue, ProjectOrganizerItem,
     ProjectRepeater, ProjectRepeaterHistory, ProjectWebsocket, encode_message,
@@ -187,8 +188,17 @@ pub struct BurpWebsocket {
     pub payload: BurpVersions,
 }
 
+/// The file a [`BurpProject`] was read from, as it was then.
+#[derive(Clone, Debug, Default)]
+pub struct BurpSource {
+    pub path: PathBuf,
+    pub length: u64,
+    pub next_free: u64,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct BurpProject {
+    pub source: BurpSource,
     pub history: Vec<BurpHistoryItem>,
     pub site_map: Vec<BurpSiteEntry>,
     /// Site-map paths with no message.
@@ -232,7 +242,11 @@ pub fn read(path: &Path) -> Result<BurpProject, BurpProjectError> {
         }
     }
     let parts: Vec<&[u8]> = maps.iter().map(|m| &m[..]).collect();
-    read_segments(&parts, path)
+    let mut burp = read_segments(&parts, path)?;
+    if let Ok(canonical) = std::fs::canonicalize(path) {
+        burp.source.path = canonical;
+    }
+    Ok(burp)
 }
 
 fn map_file(path: &Path) -> Result<memmap2::Mmap, BurpProjectError> {
@@ -291,6 +305,11 @@ fn read_segments(parts: &[&[u8]], path: &Path) -> Result<BurpProject, BurpProjec
             .report
             .skip("unknown schema version: only known field ids were read");
     }
+    reader.out.source = BurpSource {
+        path: path.to_path_buf(),
+        length: parts[0].len() as u64,
+        next_free: reader.u64(56).unwrap_or(0),
+    };
     reader.project(&root);
     if reader.slot_budget.get() == 0 || reader.text_budget.get() == 0 {
         reader
@@ -1552,6 +1571,16 @@ pub fn into_project(burp: BurpProject) -> (ProjectData, ImportSummary) {
             "{middle} automatically modified message(s) that were also edited have history rows of their own"
         ));
     }
+    // Every row made here came from the file: an export leaves them out.
+    let count = rows.0.len() as u64;
+    data.burp_origin = Some(ProjectBurpOrigin {
+        path: burp.source.path.display().to_string(),
+        length: burp.source.length,
+        next_free: burp.source.next_free,
+        last_number: burp.history.iter().map(|h| h.number).max().unwrap_or(0),
+        newest_time: rows.0.iter().map(|h| h.timestamp).max().unwrap_or(0),
+        imported: (count > 0).then_some((1, count)).into_iter().collect(),
+    });
     data.history = rows.0;
     (data, summary)
 }
@@ -1696,6 +1725,25 @@ pub fn merge(
     summary: &mut ImportSummary,
 ) -> ProjectData {
     let base = top(current.history.iter().map(|h| h.id));
+    if let Some(mut added) = imported.burp_origin {
+        for range in &mut added.imported {
+            *range = (range.0 + base, range.1 + base);
+        }
+        match &mut current.burp_origin {
+            None => current.burp_origin = Some(added),
+            // The same file again: its rows are the file's too.
+            Some(held) if held.path == added.path => {
+                added.imported.extend(held.imported.iter().copied());
+                added.newest_time = added.newest_time.max(held.newest_time);
+                current.burp_origin = Some(added);
+            }
+            // Another file's rows are new to the project's own base.
+            Some(held) => summary.notes.push(format!(
+                "An export still appends to {}; the rows from this file count as new for it",
+                held.path
+            )),
+        }
+    }
     current
         .history
         .extend(imported.history.into_iter().map(|mut h| {
@@ -1754,6 +1802,31 @@ pub fn merge(
         }
     }
     current
+}
+
+mod write;
+pub use write::{BurpExportError, ExportReport, WRITABLE_SCHEMAS, export, is_imported, pending};
+
+pub use crate::burp_origin::{ProjectBurpOrigin, origin, set_origin};
+
+/// The history items an export would append to `base` now.
+pub fn pending_count(shared: &Shared, base: Option<&Path>) -> usize {
+    let history = shared.history.snapshot();
+    pending(&history, origin(shared).as_ref(), base).len()
+}
+
+/// Export the session's history: see [`export`].
+pub fn export_session(
+    shared: &Shared,
+    base: Option<&Path>,
+    out: &Path,
+) -> Result<ExportReport, BurpExportError> {
+    export(
+        &shared.history.snapshot(),
+        origin(shared).as_ref(),
+        base,
+        out,
+    )
 }
 
 #[cfg(test)]

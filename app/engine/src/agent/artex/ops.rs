@@ -313,6 +313,17 @@ pub fn specs() -> Vec<ToolSpec> {
             ),
         ),
         ToolSpec::new(
+            "burp_project_export",
+            "Write this session's new Proxy history into a copy of a Burp project: out must not exist; base defaults to the .burp the project was imported from, and only items it does not hold are appended. Without an import, base is required and every item is appended. Repeater tabs, issues and the site map are not written.",
+            schema(
+                json!({
+                    "out": str_prop("new .burp file to write"),
+                    "base": str_prop("Burp project to copy, default the imported one"),
+                }),
+                &["out"],
+            ),
+        ),
+        ToolSpec::new(
             "decode",
             "Run Decoder operations (comma-separated, e.g. base64-decode,url-decode) over input.",
             schema(
@@ -572,6 +583,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
         "project_save" => project_save(ctx, args),
         "project_open" => project_open(ctx, args),
         "burp_project_import" => burp_project_import(ctx, args),
+        "burp_project_export" => burp_project_export(ctx, args),
         "decode" | "encode" => decode(ctx, args),
         "repeater_create" => repeater_create(ctx, args),
         "repeater_send" => repeater_send(ctx, call),
@@ -1425,6 +1437,20 @@ fn burp_project_import(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     ToolOutcome::ok(
         json!({"imported": path, "summary": summary, "lines": summary.lines()}).to_string(),
     )
+}
+
+fn burp_project_export(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    let Some(out) = as_str(args.get("out")) else {
+        return ToolOutcome::err("burp_project_export needs out".into());
+    };
+    let base = as_str(args.get("base")).map(std::path::Path::new);
+    match crate::burp_project::export_session(ctx.shared.as_ref(), base, std::path::Path::new(out))
+    {
+        Ok(report) => {
+            ToolOutcome::ok(json!({"report": report, "lines": report.lines()}).to_string())
+        }
+        Err(e) => ToolOutcome::err(format!("burp_project_export: {e}")),
+    }
 }
 
 fn decode(_ct: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
