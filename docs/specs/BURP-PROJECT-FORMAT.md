@@ -74,8 +74,11 @@ holds `count` u64 addresses (C).
   chars, 1: int hash, 2: int chunk size, 3: plain list of char arrays}`; the
   text is the concatenation cut to the length (C).
 * **Notes** (the newer comment form): record `{1: {1: paged list of chunk}, 2:
-  chunk}`, chunk `{1: char array, 2: int length, 3: next chunk}` (I: only empty
-  notes were seen).
+  chunk}`, chunk `{1: char array, 2: int length, 3: next chunk}`. A comment is
+  the chunk at field 2, in a character array longer than the text (100 for 19
+  characters); field 1 points at one empty text that all records share, with or
+  without a comment (C, on a project with three commented items). That longer
+  comments continue at field 3, and that text can lie in field 1, is I.
 
 ### Lists
 
@@ -84,7 +87,7 @@ holds `count` u64 addresses (C).
 * **Paged list**: record `{0: int size, 1: int page size, 2: plain list of
   pointer arrays, 3: int start}`; item `i` is slot `(start + i) % page size`
   of page `(start + i) / page size` (C for start 0; the start offset is from
-  Burp's list code).
+  Burp's list code). An empty page slot still holds its place.
 
 ### Hash map and hash set
 
@@ -167,7 +170,7 @@ and others, 11, 12 crawl data, 16 AI.
 | 10 | string | cookies set | C |
 | 11 | long | time, epoch ms | C |
 | 12 | editable string | comment, plain form: read when field 27 is null; usually absent from the record | I |
-| 13 | byte | highlight: 0 none, 1 red, 2 orange, 3 yellow, 4 green, 5 cyan, 6 blue, 7 pink, 8 magenta, 9 gray | I |
+| 13 | byte | highlight: 0 none, 1 red, 2 orange, 3 yellow, 4 green, 5 cyan, 6 blue, 7 pink, 8 magenta, 9 gray | C for 1 and 6 |
 | 14 | int | proxy listener port | C |
 | 15 | byte array | request as received | C |
 | 16 | byte array | request after automatic modification | I |
@@ -177,8 +180,8 @@ and others, 11, 12 crawl data, 16 AI.
 | 20 | byte array | response as edited by the user | I |
 | 21, 22, 23 | plain list | HTTP/2 header pairs of the three requests | I |
 | 24, 25, 26 | byte | protocol of the three requests: -1 unknown, 0 auto, 1 HTTP/1, 2 HTTP/2 | C for 1 and -1 |
-| 27 | notes | comment (newer form); Burp writes an empty notes record for no comment | I |
-| 28, 29 | long | ms to response start, ms to response end | I |
+| 27 | notes | comment (newer form); Burp writes an empty notes record for no comment | C |
+| 28, 29 | long | ms to response start, ms to response end; 0 is a measured time (a local server) | C |
 | 30 | long | time the response ended, epoch ms | I |
 | 127 | int | class constant, 2048079167 | C |
 
@@ -270,22 +273,29 @@ pairs (all I: the tab was never sent). The tab has no response field of its own;
 the importer shows the newest history response when that entry's request equals
 the tab's.
 
-### Scanner issue: Zti / ScanIssueRecordSchema (all I: no issues in the file)
+### Scanner issue: Zti / ScanIssueRecordSchema
+
+Checked on two issues an extension raised, so C means "for those"; no issue of
+Burp's own scanner was seen.
 
 | id | kind | meaning |
 |---|---|---|
 | 1 | record | service |
 | 2 | byte array | path |
-| 6 | byte | severity, used when 8 is 0 |
-| 7 | byte | confidence, used when 9 is 0 |
+| 6 | byte | severity, used when 8 is 0 (C) |
+| 7 | byte | confidence, used when 9 is 0 (C) |
 | 8 | byte | severity override: -1 false positive, 1 info, 2 low, 3 medium, 4 high |
 | 9 | byte | confidence override: 1 tentative, 2 firm, 3 certain |
-| 10 | int | issue type index; names come from WebProbe's table |
+| 10 | int | read as the type when 15 is 0; 0 in the issues seen |
+| 15 | int | issue type index, 0x08000000 for an extension's issue (C); names come from WebProbe's table |
+| 16 | map | the issue's own texts: the field is the set itself, the key a code, the value a string (C) |
 | 12 | plain list | evidence (polymorphic; its fields 32 to 35 point at message records) |
 
-Burp generates detail and remediation text from the issue type, and keeps custom
-text in an enum-keyed map at field 16 whose layout is not confirmed: **detail
-text is not imported**.
+The keys of field 16 are 0x0f name, 0x10 background, 0x11 remediation
+background, 0x26 detail and 0x27 remediation (C). Name, detail and remediation
+are imported, the last two as untrusted HTML. For its own issue types Burp
+generates the text from the type: that text is not in the file and **not
+imported**.
 
 Evidence message: Ztm `{0: service, 1: URL, 2: request, 3: response, ...}` (I).
 The importer treats a record reached from evidence fields 32 to 36 as a message
@@ -336,8 +346,9 @@ failure leaves nothing behind.
 **Allocation.** Take next-free (header 56), round up to an even address, write
 there, set next-free to the end. Never overwrite a live structure except the
 fixed-width slots named below. If the end passes the file length, extend the
-file first by doubling its length until it fits; Burp maps whatever length it
-finds.
+file first by doubling its length until it fits, adding at most 128 MiB at a
+time; Burp maps whatever length it finds. (Burp has opened files grown by
+doubling below 128 MiB; the larger steps are not checked.)
 
 **A history item** is one record, variant 1, with the fields of the table above
 in the order 127, 0 to 11, (12), 13 to 30. Null pointers are 0. A plain HTTP/1
@@ -362,6 +373,10 @@ for the request. Field 8 and the status describe the sent response.
 **MIME codes** (field 7): 0 none, 1 unrecognised, 256 HTML, 257 text, 258 CSS,
 259 script, 260 JSON, 262 XML, 515 PNG.
 
+**No comment.** Field 27 points at `{1: the shared empty text, 2: null}`, with
+the text taken from the first item's notes record. Check that it is empty: a
+text with a comment in it would show on every new item. Leave 27 null then.
+
 **Unknown values.** 28, 29 and 30 are -1 when not measured. A record without a
 response has status, length and MIME 0 and field 18 null. An HTTP/2 message
 kept as text is written as it is with protocol -1: Burp's own header-list form
@@ -381,8 +396,8 @@ previous value plus one).
 
 **Appending to a paged list.** With `n = start + size`: while the page list has
 `n / page size` pages or fewer, append a new pointer array of page-size slots to
-it. Put the address in slot `n % page size` of page `n / page size`, then set
-size to `size + 1`.
+it (one page at most: a larger gap is damage). Put the address in slot
+`n % page size` of page `n / page size`, then set size to `size + 1`.
 
 **Appending to a plain list.** Put the address in slot `size` of the pointer
 array, first replacing the array by a longer copy when it is full; then set the
@@ -396,6 +411,7 @@ any index by item number, or any checksum.
 * Repeater tabs, issues, site-map nodes, Organizer items, WebSocket history.
 * Changes to imported items (a note added in WebProbe to an imported row).
 * A project written from nothing: a base file is required.
+* Rows of the Scanner and crawler are written as Proxy history, and counted.
 * Appending twice to an earlier export: the imported ranges are those of the
   base, so exporting onto a previous output repeats the items it already got.
 * Burp's display filter is not evaluated: every new item joins the filtered
@@ -407,7 +423,7 @@ Logger, Intruder attacks and results, Sequencer, Comparer, Decoder, Collaborator
 interactions, scan tasks and audit items, crawl data, content discovery, shared
 collections, settings and configuration (other than target scope), Organizer
 collections, WebSocket Repeater tabs, match-and-replace rules, extension data, AI
-records, issue detail text and highlight marks.
+records, the text Burp generates for its own issue types and highlight marks.
 
 ## 5. Schema versions
 
@@ -419,6 +435,11 @@ field id it does not know.
 ## 6. Reading a file safely
 
 Check every address and length against the file; follow at most 64 forwards;
-visit each record once; bound list sizes by their arrays; copy each byte array
-once, and stop copying once the copied total passes twice the file size. Close
-Burp before importing: the file is mapped.
+visit each site-map node once; bound list sizes by their arrays; copy each byte
+array once, and stop copying once the copied total passes twice the file size.
+Records may overlap or be shared, so every total is bounded by the file size
+too: list slots, characters of text, bytes searched for a request line, and
+items (one for each 64 bytes). Check a message rebuilt from HTTP/2 headers
+against the limit before building it. An include rule whose text cannot be read
+is left out, because an empty expression matches every host. Close Burp before
+importing: the file is mapped.
