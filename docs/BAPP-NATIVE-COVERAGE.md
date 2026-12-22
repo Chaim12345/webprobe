@@ -97,8 +97,12 @@ as issues.
   `engine/src/js_recon.rs` `Collector`. Tests `endpoints_and_secrets_from_a_script` there and
   `js_recon_reads_captured_scripts` (`engine/src/agent/artex/tests.rs`). The extended crawl
   setting follows `sourceMappingURL` (`engine/src/crawl_extended.rs`).
-- **Missing:** running by itself as traffic arrives, results as issues, reading source maps back
-  into their original files, npm dependency names, cloud storage URLs and subdomains as findings.
+- **Added (NX-11):** passive checks `passive.js-*` (`engine/src/scan/js_mining.rs`) report
+  secrets (masked), source map files, npm package names, cloud storage and API addresses,
+  subdomains and endpoints as issues while traffic arrives; endpoints also become unrequested
+  site map items. Like other WebProbe-only checks they need "WebProbe extra checks".
+- **Missing:** writing a source map's original files out; a source map is read only when it is in
+  the traffic audited.
 
 ### 4. JSON Web Tokens: partly
 
@@ -150,8 +154,10 @@ well-known vulnerabilities such as Shellshock, Log4Shell and Struts.
   `suspicious_input_transformation_against_a_live_lab`), React2Shell
   (`request_checks.rs`). Log4Shell can be run as an imported BCheck
   (`engine/src/scan/bcheck_checks.rs`, test `burp_log4shell_example_reports_only_with_a_first_payload_interaction`).
-- **Missing:** built-in checks for Shellshock, Log4Shell, the Struts remote code execution bugs
-  and the other named CVE probes.
+- **Added (NX-12):** `active.shellshock`, `active.log4shell` (needs a Collaborator server) and
+  `active.struts-content-type` (`engine/src/scan_checks/named_vuln_checks.rs`), run with
+  "WebProbe extra checks" on.
+- **Missing:** the other named CVE probes; Log4Shell payloads in body parameters.
 
 ### 8. Retire.js: yes
 

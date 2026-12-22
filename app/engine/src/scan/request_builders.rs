@@ -93,11 +93,20 @@ pub fn unrendered_media_type(resp: &[u8]) -> Option<String> {
 /// one Collaborator payload per slot and passes them back as `oob`.
 pub fn oob_slots(shared: &Shared, req_raw: &[u8]) -> Vec<String> {
     let config = crate::scan_config::run_config(shared).lock().clone();
-    slots_for(
+    let mut slots = slots_for(
         req_raw,
         ScanSpeed::from_u8(crate::scan_config::run_speed(shared)),
         &config,
-    )
+    );
+    // Log4Shell, a WebProbe extra: ids only when it is going to run, and
+    // last, so a short pool starves it before any other check.
+    if crate::scan_config::run_extra_checks(shared)
+        && config.check_enabled(checks::LOG4SHELL_ID)
+        && config.issue_allowed(checks::LOG4SHELL_ISSUE, true)
+    {
+        slots.extend(checks::log4shell_slots(req_raw));
+    }
+    slots
 }
 
 /// The slots at audit speed `speed`: at Fast, OS command injection runs only
