@@ -326,6 +326,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                             sel.is_some(),
                             sel.as_deref(),
                             has_resp,
+                            !webprobe_core::tool_settings::get(&ext_shared).collaborator_off,
                         ) {
                             rep_action = Some(a);
                         }
@@ -831,6 +832,7 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
     h2.reuse = net::ConnReuse {
         h1: Some(app.rops.reuse_h1),
         h2: Some(app.rops.reuse_h2),
+        client_header: false,
     };
     webprobe_core::util::spawn_contained("ui", move || {
         let _tool = net::tool_scope("Repeater");

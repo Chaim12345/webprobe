@@ -108,6 +108,29 @@ returns the decoded result; a tool error raises `WebProbeError`. The file
 is one module with no dependencies, and `python3 webprobe.py TOOL [JSON]`
 is a small command line over it.
 
+## Burp projects
+
+Start the proxy from a project Burp wrote, record traffic, and write a new
+`.burp` that Burp opens and continues from:
+
+```
+webprobe-headless proxy --burp-project base.burp --export-burp continued.burp --seconds 600
+```
+
+* `--burp-project FILE` imports the file at start: Proxy history, site map,
+  Repeater tabs, issues, Organizer items and target scope. The file is only
+  read. With `--project NEW.wpdb` the session is also saved as a WebProbe
+  project; an existing `--project` file is refused.
+* `--export-burp OUT` writes, when the run ends, a copy of the base with the
+  new Proxy history appended. `OUT` must not exist. `--burp-base BASE` names
+  the base for a session that was not imported from a `.burp`.
+* `scan --burp-project FILE` instead audits the file's history items.
+* The same two steps are the tools `burp_project_import` (`path`, `into`:
+  `new` or `current`) and `burp_project_export` (`out`, `base`).
+
+Only Proxy history is written back. Layout and limits:
+`docs/specs/BURP-PROJECT-FORMAT.md`.
+
 ## Who may call what
 
 The catalog is for a client that holds the API key or owns the process.

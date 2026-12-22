@@ -50,6 +50,8 @@ pub struct State {
     pub log_export_path: String,
     /// "Create an issue" / "Add to an issue" (Record an issue submenu).
     pub manual_issue: crate::manual_issue_ui::State,
+    /// Engagement tools > Analyze target.
+    pub analyze: crate::target_analysis_ui::State,
 }
 
 /// (URL, text) rows of the Find results window.
@@ -707,11 +709,21 @@ pub fn folder_id(origin: &str, path: &str) -> egui::Id {
     egui::Id::unique(("site", origin, path))
 }
 
+/// Which tree's open state is meant: [`folder_id`] for the main site map,
+/// [`window_folder_id`] for the second window.
+pub(crate) type FolderIds = fn(&str, &str) -> egui::Id;
+
+/// The second window's tree opens and closes on its own.
+pub(crate) fn window_folder_id(origin: &str, path: &str) -> egui::Id {
+    folder_id(origin, path).with("site_window")
+}
+
 fn pending_open_id() -> egui::Id {
     egui::Id::unique("site_map_folders_to_open")
 }
 
 fn folders_below(
+    ids: FolderIds,
     origin: &str,
     path: &str,
     node: &MapNode,
@@ -721,9 +733,16 @@ fn folders_below(
     if node.children.is_empty() || requested_only && !node.children.values().any(|c| c.requested) {
         return;
     }
-    out.push(folder_id(origin, path));
+    out.push(ids(origin, path));
     for (name, child) in &node.children {
-        folders_below(origin, &format!("{path}{name}"), child, requested_only, out);
+        folders_below(
+            ids,
+            origin,
+            &format!("{path}{name}"),
+            child,
+            requested_only,
+            out,
+        );
     }
 }
 
@@ -737,15 +756,16 @@ fn folders_below(
 /// when it has finished drawing, after anything the menu stored.
 pub fn expand_folders(
     ctx: &egui::Context,
+    ids: FolderIds,
     origin: &str,
     path: &str,
     node: &MapNode,
     requested_only: bool,
 ) {
-    let mut ids = Vec::new();
-    folders_below(origin, path, node, requested_only, &mut ids);
-    if !ids.is_empty() {
-        ctx.data_mut(|d| d.insert_temp(pending_open_id(), ids));
+    let mut open = Vec::new();
+    folders_below(ids, origin, path, node, requested_only, &mut open);
+    if !open.is_empty() {
+        ctx.data_mut(|d| d.insert_temp(pending_open_id(), open));
         ctx.request_repaint();
     }
 }
@@ -762,15 +782,267 @@ pub fn open_expanded_folders(ctx: &egui::Context) {
     }
 }
 
-/// Site map node menu. Item names follow Burp: scan items from burp.Zeem
-/// ("Passively scan this host", "Actively scan this branch", Issues > Report
-/// issues / Delete issues, Engagement tools, Site map documentation).
+/// The Burp label of the second-window entry, in both site map menus.
+pub(crate) const NEW_SITE_WINDOW: &str = "Show new site map window";
+
+/// Site map View: the label and whether it is the tab view.
+pub(crate) const SITE_VIEWS: [(&str, bool); 2] = [("Split view", false), ("Tab view", true)];
+
+/// Both site map menus' "View" submenu: the Contents table and the messages
+/// together, or in tabs.
+pub(crate) fn view_menu(ui: &mut egui::Ui, tabs: &mut bool) {
+    ui.menu_button("View", |ui| {
+        for (label, value) in SITE_VIEWS {
+            if ui.radio_value(tabs, value, label).clicked() {
+                ui.close();
+            }
+        }
+    });
+}
+
+/// One entry of an "Engagement tools" submenu.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tool {
+    Search,
+    Comments,
+    Scripts,
+    References,
+    Analyze,
+    Discover,
+    Schedule,
+    /// A Contents row only; the caller has the row's messages and makes it.
+    CsrfPoc,
+    GuessParameters,
+    ScanPorts,
+    Recon,
+    Subdomains,
+    Bypass,
+    VirtualHosts,
+    Secrets,
+    Technologies,
+}
+
+impl Tool {
+    /// Whether it runs as the one site map tool job, so it waits while
+    /// another does.
+    fn is_job(self) -> bool {
+        matches!(
+            self,
+            Tool::GuessParameters
+                | Tool::ScanPorts
+                | Tool::Recon
+                | Tool::Subdomains
+                | Tool::Bypass
+                | Tool::VirtualHosts
+        )
+    }
+}
+
+/// The submenu's entries: label, tool and hover text (none when empty).
+/// Burp's come first, in Burp's order; WebProbe's own follow.
+pub(crate) const ENGAGEMENT_TOOLS: &[(&str, Tool, &str)] = &[
+    ("Search", Tool::Search, ""),
+    ("Find comments", Tool::Comments, ""),
+    ("Find scripts", Tool::Scripts, ""),
+    ("Find references", Tool::References, ""),
+    ("Analyze target", Tool::Analyze, ""),
+    ("Discover content", Tool::Discover, ""),
+    (
+        "Schedule task",
+        Tool::Schedule,
+        "Scan this URL, pause or resume tasks, or save the project at a set time",
+    ),
+    ("Generate CSRF PoC", Tool::CsrfPoc, ""),
+    (
+        "Guess parameters",
+        Tool::GuessParameters,
+        "Find hidden query parameters (x8 / Param Miner style)",
+    ),
+    (
+        "Scan ports",
+        Tool::ScanPorts,
+        "TCP port scan of this host with service identification (RustScan style)",
+    ),
+    (
+        "Recon this site",
+        Tool::Recon,
+        "Technologies, endpoints and secrets in this site's page and scripts, and a quick content discovery pass, in one run",
+    ),
+    (
+        "Find subdomains",
+        Tool::Subdomains,
+        "Names under this host's domain from certificate-transparency logs, resolved and probed (subfinder / httpx style). Sends the domain to Cert Spotter and crt.sh.",
+    ),
+    (
+        "Try 403 bypasses",
+        Tool::Bypass,
+        "Ask for this item again with path tricks, override headers and other methods (403 Bypasser style)",
+    ),
+    (
+        "Discover virtual hosts",
+        Tool::VirtualHosts,
+        "Try common names in the Host header against this server (gobuster vhost style)",
+    ),
+    (
+        "Find endpoints and secrets",
+        Tool::Secrets,
+        "Endpoints and leaked keys in this host's captured scripts and pages (LinkFinder / gitleaks style)",
+    ),
+    (
+        "Identify technologies",
+        Tool::Technologies,
+        "Servers, frameworks, CMSs and libraries seen in this host's captured responses",
+    ),
+];
+
+/// Draw the "Engagement tools" entries and return the one clicked. With
+/// `row` (a Contents row) "Generate CSRF PoC" is among them.
+pub(crate) fn engagement_menu(ui: &mut egui::Ui, job_free: bool, row: bool) -> Option<Tool> {
+    let mut picked = None;
+    for &(label, tool, hover) in ENGAGEMENT_TOOLS {
+        if tool == Tool::CsrfPoc && !row {
+            continue;
+        }
+        let mut entry = ui.add_enabled(job_free || !tool.is_job(), egui::Button::new(label));
+        if !hover.is_empty() {
+            entry = entry.on_hover_text(hover);
+        }
+        if entry.clicked() {
+            picked = Some(tool);
+            ui.close();
+        }
+    }
+    picked
+}
+
+/// Run an "Engagement tools" entry on the branch `branch` of `origin`.
+pub(crate) fn run_engagement_tool(app: &mut crate::App, tool: Tool, origin: &str, branch: &str) {
+    let branch = if branch.is_empty() { "/" } else { branch };
+    let url = format!("{origin}{branch}");
+    let find = |title: String, column: &'static str, rows: Rows| FindResults {
+        title,
+        column,
+        rows,
+        sel: None,
+    };
+    match tool {
+        // Burp's first entry: the Search window.
+        Tool::Search => app.search.open = true,
+        Tool::Comments => {
+            let rows = find_in_branch(&site_entries(app), origin, branch, false);
+            app.eng.find = Some(find(format!("Comments search | {url}"), "Comment", rows));
+        }
+        Tool::Scripts => {
+            let rows = find_in_branch(&site_entries(app), origin, branch, true);
+            app.eng.find = Some(find(format!("Scripts search | {url}"), "Script", rows));
+        }
+        Tool::References => {
+            let rows = find_references(&site_entries(app), origin, branch);
+            app.eng.find = Some(find(format!("References to {url}"), "Reference", rows));
+        }
+        Tool::Analyze => {
+            // Handles to the rows; the worker picks the branch's.
+            let mut rows = app.shared.history.proxied_rows();
+            rows.extend(app.shared.crawl.items.rows());
+            app.eng.analyze.open_for(origin, branch, rows);
+        }
+        Tool::Discover => app.eng.discovery.open_for(origin, branch),
+        Tool::Schedule => app.eng.schedule.open_for(&url),
+        Tool::CsrfPoc => {}
+        Tool::GuessParameters => app.eng.job = ToolJob::guess_params(app.shared.clone(), url),
+        Tool::ScanPorts => app.eng.job = Some(ToolJob::scan_ports(app.shared.clone(), origin)),
+        Tool::Recon => app.eng.job = Some(ToolJob::recon_site(app.shared.clone(), origin)),
+        Tool::Subdomains => {
+            app.eng.job = Some(ToolJob::find_subdomains(app.shared.clone(), origin))
+        }
+        Tool::Bypass => app.eng.job = Some(ToolJob::bypass_forbidden(app.shared.clone(), url)),
+        Tool::VirtualHosts => {
+            app.eng.job = Some(ToolJob::discover_vhosts(app.shared.clone(), origin))
+        }
+        Tool::Secrets => {
+            let entries = site_entries(app);
+            let r = webprobe_core::js_recon::from_history(&entries, origin);
+            let mut rows: Rows = r
+                .secrets
+                .iter()
+                .map(|s| {
+                    (
+                        s.source.clone(),
+                        format!("Secret: {}  {}", s.kind, s.masked),
+                    )
+                })
+                .collect();
+            rows.extend(r.endpoints.iter().map(|e| {
+                (
+                    e.sources
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| origin.to_string()),
+                    format!(
+                        "Endpoint: {}\n\nSeen in:\n{}",
+                        e.value,
+                        e.sources.join("\n")
+                    ),
+                )
+            }));
+            if rows.is_empty() {
+                rows.push((
+                    origin.to_string(),
+                    "No endpoints or secrets found in this host's captured responses.".into(),
+                ));
+            }
+            app.eng.find = Some(find(
+                format!("Endpoints and secrets | {origin}"),
+                "Finding",
+                rows,
+            ));
+        }
+        Tool::Technologies => {
+            let entries = site_entries(app);
+            let found = webprobe_core::tech_detect::from_history(&entries, origin);
+            let mut rows: Rows = found
+                .iter()
+                .map(|t| {
+                    (
+                        t.urls
+                            .first()
+                            .cloned()
+                            .unwrap_or_else(|| origin.to_string()),
+                        format!(
+                            "{}{} ({})\n\n{}\n\nSeen on:\n{}",
+                            t.name,
+                            t.version
+                                .as_ref()
+                                .map(|v| format!(" {v}"))
+                                .unwrap_or_default(),
+                            t.category,
+                            t.evidence,
+                            t.urls.join("\n")
+                        ),
+                    )
+                })
+                .collect();
+            if rows.is_empty() {
+                rows.push((
+                    origin.to_string(),
+                    "No technologies recognised in this host's captured responses.".into(),
+                ));
+            }
+            app.eng.find = Some(find(format!("Technologies | {origin}"), "Technology", rows));
+        }
+    }
+}
+
+/// Site map node menu: Burp 2026.11.3's entries in Burp's order, with
+/// WebProbe's own (branch scans, Issues, Copy URL) beside their kin. `ids` is
+/// the tree the menu was opened in: "Expand branch" opens folders there only.
 pub fn site_map_menu(
     ui: &mut egui::Ui,
     app: &mut crate::App,
     origin: &str,
     branch: &str,
     folder: Option<&MapNode>,
+    ids: FolderIds,
 ) {
     // The tree's own path of the node ("" for the host): what its open
     // state is kept under (`folder_id`).
@@ -804,7 +1076,7 @@ pub fn site_map_menu(
         for (label, requested_only) in [("Expand branch", false), ("Expand requested items", true)]
         {
             if ui.button(label).clicked() {
-                expand_folders(ui.ctx(), origin, tree_path, node, requested_only);
+                expand_folders(ui.ctx(), ids, origin, tree_path, node, requested_only);
                 ui.close();
             }
         }
@@ -858,6 +1130,10 @@ pub fn site_map_menu(
         }
         ui.close();
     };
+    // Burp's "Scan": an audit of what the node holds.
+    if ui.button("Scan").clicked() {
+        scan(ui, app, branch, true);
+    }
     if ui.button("Passively scan this host").clicked() {
         scan(ui, app, "/", false);
     }
@@ -873,6 +1149,14 @@ pub fn site_map_menu(
         }
     }
     ui.separator();
+    let job_free = app.eng.job.is_none();
+    let mut tool = None;
+    ui.menu_button("Engagement tools", |ui| {
+        tool = engagement_menu(ui, job_free, false);
+    });
+    if let Some(tool) = tool {
+        run_engagement_tool(app, tool, origin, branch);
+    }
     ui.menu_button("Issues", |ui| {
         if ui.button("Report issues").clicked() {
             let ids = issues_in_branch(&app.shared.issues.lock(), origin, branch);
@@ -905,14 +1189,8 @@ pub fn site_map_menu(
             ui.close();
         }
     });
-    if ui
-        .button(if whole_host {
-            "Delete host"
-        } else {
-            "Delete branch"
-        })
-        .clicked()
-    {
+    ui.separator();
+    if ui.button("Delete item").clicked() {
         let removed = app
             .shared
             .history
@@ -927,8 +1205,8 @@ pub fn site_map_menu(
             .links
             .lock()
             .retain(|(o, p)| !(o == origin && p.starts_with(branch)));
-        app.hist.cache_key.clear();
-        app.target.site_cache_key.clear();
+        app.hist.cache.invalidate();
+        app.target.site_cache.invalidate();
         crate::feedback::toast(
             crate::feedback::Level::Success,
             webprobe_core::util::plurals(format!("Deleted {removed} item(s)")),
@@ -993,196 +1271,38 @@ pub fn site_map_menu(
         copy_links(ui, app, branch);
         ui.close();
     }
-    ui.separator();
-    ui.menu_button("Engagement tools", |ui| {
-        // Burp's first entry: the Search window.
-        if ui.button("Search").clicked() {
-            app.search.open = true;
-            ui.close();
-        }
-        if ui.button("Find comments").clicked() {
-            let rows = find_in_branch(&site_entries(app), origin, branch, false);
-            app.eng.find = Some(FindResults {
-                title: format!("Comments search | {origin}{branch}"),
-                column: "Comment",
-                rows,
-                sel: None,
-            });
-            ui.close();
-        }
-        if ui.button("Find scripts").clicked() {
-            let rows = find_in_branch(&site_entries(app), origin, branch, true);
-            app.eng.find = Some(FindResults {
-                title: format!("Scripts search | {origin}{branch}"),
-                column: "Script",
-                rows,
-                sel: None,
-            });
-            ui.close();
-        }
-        if ui.button("Find references").clicked() {
-            let rows = find_references(&site_entries(app), origin, branch);
-            app.eng.find = Some(FindResults {
-                title: format!("References to {origin}{branch}"),
-                column: "Reference",
-                rows,
-                sel: None,
-            });
-            ui.close();
-        }
-        if ui.button("Discover content").clicked() {
-            app.eng.discovery.open_for(origin, branch);
-            ui.close();
-        }
-        if ui
-            .button("Schedule task")
-            .on_hover_text("Scan this URL, pause or resume tasks, or save the project at a set time")
-            .clicked()
-        {
-            let path = if branch.is_empty() { "/" } else { branch };
-            app.eng.schedule.open_for(&format!("{origin}{path}"));
-            ui.close();
-        }
-        if ui
-            .add_enabled(app.eng.job.is_none(), egui::Button::new("Guess parameters"))
-            .on_hover_text("Find hidden query parameters (x8 / Param Miner style)")
-            .clicked()
-        {
-            let path = if branch.is_empty() { "/" } else { branch };
-            app.eng.job = ToolJob::guess_params(app.shared.clone(), format!("{origin}{path}"));
-            ui.close();
-        }
-        if ui
-            .add_enabled(app.eng.job.is_none(), egui::Button::new("Scan ports"))
-            .on_hover_text(
-                "TCP port scan of this host with service identification (RustScan style)",
-            )
-            .clicked()
-        {
-            app.eng.job = Some(ToolJob::scan_ports(app.shared.clone(), origin));
-            ui.close();
-        }
-        if ui
-            .add_enabled(app.eng.job.is_none(), egui::Button::new("Recon this site"))
-            .on_hover_text("Technologies, endpoints and secrets in this site's page and scripts, and a quick content discovery pass, in one run")
-            .clicked()
-        {
-            app.eng.job = Some(ToolJob::recon_site(app.shared.clone(), origin));
-            ui.close();
-        }
-        if ui
-            .add_enabled(app.eng.job.is_none(), egui::Button::new("Find subdomains"))
-            .on_hover_text("Names under this host's domain from certificate-transparency logs, resolved and probed (subfinder / httpx style). Sends the domain to Cert Spotter and crt.sh.")
-            .clicked()
-        {
-            app.eng.job = Some(ToolJob::find_subdomains(app.shared.clone(), origin));
-            ui.close();
-        }
-        if ui
-            .add_enabled(app.eng.job.is_none(), egui::Button::new("Try 403 bypasses"))
-            .on_hover_text("Ask for this item again with path tricks, override headers and other methods (403 Bypasser style)")
-            .clicked()
-        {
-            let path = if branch.is_empty() { "/" } else { branch };
-            app.eng.job = Some(ToolJob::bypass_forbidden(
-                app.shared.clone(),
-                format!("{origin}{path}"),
-            ));
-            ui.close();
-        }
-        if ui
-            .add_enabled(
-                app.eng.job.is_none(),
-                egui::Button::new("Discover virtual hosts"),
-            )
-            .on_hover_text(
-                "Try common names in the Host header against this server (gobuster vhost style)",
-            )
-            .clicked()
-        {
-            app.eng.job = Some(ToolJob::discover_vhosts(app.shared.clone(), origin));
-            ui.close();
-        }
-        if ui
-            .button("Find endpoints and secrets")
-            .on_hover_text("Endpoints and leaked keys in this host's captured scripts and pages (LinkFinder / gitleaks style)")
-            .clicked()
-        {
-            let entries = site_entries(app);
-            let r = webprobe_core::js_recon::from_history(&entries, origin);
-            let mut rows: Rows = r
-                .secrets
-                .iter()
-                .map(|s| (s.source.clone(), format!("Secret: {}  {}", s.kind, s.masked)))
-                .collect();
-            rows.extend(r.endpoints.iter().map(|e| {
+    if ui.button("Save items").clicked() {
+        // Numbered in order: the history and the crawl number their items
+        // independently, so their ids would name two files alike.
+        let files: Vec<_> = in_branch(&site_entries(app), origin, branch)
+            .into_iter()
+            .enumerate()
+            .map(|(n, e)| {
                 (
-                    e.sources.first().cloned().unwrap_or_else(|| origin.to_string()),
-                    format!("Endpoint: {}\n\nSeen in:\n{}", e.value, e.sources.join("\n")),
+                    format!("item-{}.http", n + 1),
+                    crate::save_as::item_bytes(e),
                 )
-            }));
-            if rows.is_empty() {
-                rows.push((
-                    origin.to_string(),
-                    "No endpoints or secrets found in this host's captured responses.".into(),
-                ));
-            }
-            app.eng.find = Some(FindResults {
-                title: format!("Endpoints and secrets | {origin}"),
-                column: "Finding",
-                rows,
-                sel: None,
-            });
-            ui.close();
+            })
+            .collect();
+        if files.is_empty() {
+            crate::feedback::toast(
+                crate::feedback::Level::Info,
+                "No items in this part of the site map",
+            );
+        } else {
+            crate::save_as::ask(files);
         }
-        if ui
-            .button("Identify technologies")
-            .on_hover_text(
-                "Servers, frameworks, CMSs and libraries seen in this host's captured responses",
-            )
-            .clicked()
-        {
-            let entries = site_entries(app);
-            let found = webprobe_core::tech_detect::from_history(&entries, origin);
-            let mut rows: Rows = found
-                .iter()
-                .map(|t| {
-                    (
-                        t.urls
-                            .first()
-                            .cloned()
-                            .unwrap_or_else(|| origin.to_string()),
-                        format!(
-                            "{}{} ({})\n\n{}\n\nSeen on:\n{}",
-                            t.name,
-                            t.version
-                                .as_ref()
-                                .map(|v| format!(" {v}"))
-                                .unwrap_or_default(),
-                            t.category,
-                            t.evidence,
-                            t.urls.join("\n")
-                        ),
-                    )
-                })
-                .collect();
-            if rows.is_empty() {
-                rows.push((
-                    origin.to_string(),
-                    "No technologies recognised in this host's captured responses.".into(),
-                ));
-            }
-            app.eng.find = Some(FindResults {
-                title: format!("Technologies | {origin}"),
-                column: "Technology",
-                rows,
-                sel: None,
-            });
-            ui.close();
-        }
-    });
+        ui.close();
+    }
+    ui.separator();
     if ui.button("Compare site maps").clicked() {
         app.eng.compare.open_for(origin, branch);
+        ui.close();
+    }
+    ui.separator();
+    view_menu(ui, &mut app.target.site_tabs);
+    if ui.button(NEW_SITE_WINDOW).clicked() {
+        app.target.open_window();
         ui.close();
     }
     ui.separator();
@@ -1272,6 +1392,7 @@ pub fn windows(app: &mut crate::App, ctx: &egui::Context) {
     crate::report::report_window(app, ctx);
     find_window(app, ctx);
     tool_job_window(app, ctx);
+    crate::target_analysis_ui::window(&mut app.eng.analyze, ctx);
     crate::discovery::discovery_window(app, ctx);
     crate::schedule::poll(app);
     crate::schedule::window(app, ctx);

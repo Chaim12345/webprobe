@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::dialog::WindowExt as _;
+use crate::hist_view::HistoryKey;
 
 /// The history view cache key: the filter, sort and Bambda versions, plus the
 /// scope only while "in scope only" is on (#914). The scope snapshot is the
@@ -15,19 +16,18 @@ pub(crate) fn history_cache_key(
     filter_version: u64,
     column_version: u64,
     scope: Option<&net::ScopeRules>,
-) -> String {
-    format!(
-        "{}|{}|{}|{}|{}|{}",
-        filter.key(),
+) -> HistoryKey {
+    HistoryKey {
+        filter: filter.key(),
         sort_col,
         sort_asc,
         filter_version,
         column_version,
-        scope
+        scope: scope
             .filter(|_| filter.in_scope_only)
             .map(net::ScopeRules::cache_key)
-            .unwrap_or_default()
-    )
+            .unwrap_or_default(),
+    }
 }
 
 /// Change one row of the cached history view in place (a note, a
@@ -41,7 +41,7 @@ pub(crate) fn history_patch_row(app: &mut App, id: u64, f: impl FnOnce(&mut net:
     if app.hist.build.is_running() {
         app.hist.patched.push(id);
     }
-    let rows = std::sync::Arc::make_mut(&mut app.hist.cache);
+    let rows = app.hist.cache.rows_mut();
     if let Some(row) = rows.iter_mut().find(|e| e.id == id) {
         f(std::sync::Arc::make_mut(row));
     }
@@ -229,55 +229,85 @@ pub(crate) fn history_menu_windows(app: &mut App, ctx: &egui::Context) {
         let mut open = true;
         // The history in its own window, kept open beside the work: a
         // floating panel.
-        crate::dialog::panel("HTTP history").default_pos(crate::theme::window_pos(ctx)).default_size(egui::vec2(900.0, 420.0)).show_panel(ctx, &mut open, |ui| {
-            ui.add(egui::TextEdit::singleline(&mut app.hist.window_filter).hint_text("Search").desired_width(260.0));
-            let q = app.hist.window_filter.to_ascii_lowercase();
-            // Rebuilt only when the history or the filter changes: filtering
-            // and copying every entry under the history lock on every frame
-            // held up the proxy threads that record traffic.
-            // (row count, newest id, filter key) -> shared rows.
-            type RowsCache = ((usize, u64, String), std::rc::Rc<Vec<net::HistRow>>);
-            thread_local! {
-                static ROWS: std::cell::RefCell<RowsCache> = std::cell::RefCell::new(((usize::MAX, 0, String::new()), Default::default()));
-            }
-            let stamp = {
-                let (len, last) = app.shared.history.stamp();
-                (len, last, q.clone())
-            };
-            let rows = ROWS.with(|c| {
-                let mut c = c.borrow_mut();
-                if c.0 != stamp {
-                    let rows: Vec<net::HistRow> = app.shared.history.rows().into_iter().rev().filter(|e| q.is_empty() || history_url(e).to_ascii_lowercase().contains(&q)).collect();
-                    *c = (stamp, std::rc::Rc::new(rows));
+        crate::dialog::panel("HTTP history")
+            .default_pos(crate::theme::window_pos(ctx))
+            .default_size(egui::vec2(900.0, 420.0))
+            .show_panel(ctx, &mut open, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut app.hist.window_filter)
+                        .hint_text("Search")
+                        .desired_width(260.0),
+                );
+                let q = app.hist.window_filter.to_ascii_lowercase();
+                // Rebuilt only when the history or the filter changes: filtering
+                // and copying every entry under the history lock on every frame
+                // held up the proxy threads that record traffic.
+                let stamp = {
+                    let (len, last) = app.shared.history.stamp();
+                    (len, last, q.clone())
+                };
+                let history = &app.shared.history;
+                let rows = app.hist.window_rows.rows_for(stamp, || {
+                    history
+                        .rows()
+                        .into_iter()
+                        .rev()
+                        .filter(|e| {
+                            q.is_empty() || history_url(e).to_ascii_lowercase().contains(&q)
+                        })
+                        .collect()
+                });
+                let cols = [
+                    table::Column::new("#", 50.0),
+                    table::Column::new("Host", 180.0),
+                    table::Column::new("Method", 60.0),
+                    table::Column::new("URL", 300.0),
+                    table::Column::new("Status code", 80.0),
+                    table::Column::new("Length", 70.0),
+                ];
+                let mut st = app.hist.window_table.clone();
+                let mut pick = None;
+                let h = ui.available_height();
+                let view = st.view();
+                table::table_body(
+                    ui,
+                    "hist_window",
+                    &cols,
+                    &rows[..],
+                    &mut st,
+                    19.0,
+                    h,
+                    &mut |e, ui| {
+                        let row = ui
+                            .horizontal(|ui| {
+                                table::cells(
+                                    ui,
+                                    &cols,
+                                    &view,
+                                    19.0,
+                                    &[
+                                        (0, e.id.to_string(), None),
+                                        (1, history_host(e), None),
+                                        (2, e.method.clone(), None),
+                                        (3, e.path.clone(), None),
+                                        (4, e.status.clone(), None),
+                                        (5, e.resp_len.to_string(), None),
+                                    ],
+                                );
+                            })
+                            .response
+                            .interact(egui::Sense::click());
+                        if row.clicked() {
+                            pick = Some(e.id);
+                        }
+                        row.context_menu(table::copy_menu);
+                    },
+                );
+                app.hist.window_table = st;
+                if pick.is_some() {
+                    app.hist.sel = pick;
                 }
-                c.1.clone()
             });
-            let cols = [table::Column::new("#", 50.0), table::Column::new("Host", 180.0), table::Column::new("Method", 60.0), table::Column::new("URL", 300.0), table::Column::new("Status code", 80.0), table::Column::new("Length", 70.0)];
-            let mut st = app.hist.window_table.clone();
-            let mut pick = None;
-            let h = ui.available_height();
-let view = st.view();
-            table::table_body(ui, "hist_window", &cols, &rows[..], &mut st, 19.0, h, &mut |e, ui| {
-                let row = ui.horizontal(|ui| {
-                    table::cells(ui, &cols, &view, 19.0, &[
-                        (0, e.id.to_string(), None),
-                        (1, history_host(e), None),
-                        (2, e.method.clone(), None),
-                        (3, e.path.clone(), None),
-                        (4, e.status.clone(), None),
-                        (5, e.resp_len.to_string(), None),
-                    ]);
-                }).response.interact(egui::Sense::click());
-                if row.clicked() {
-                    pick = Some(e.id);
-                }
-                row.context_menu(table::copy_menu);
-            });
-            app.hist.window_table = st;
-            if pick.is_some() {
-                app.hist.sel = pick;
-            }
-        });
         if !open {
             app.hist.window_open = false;
         }
@@ -442,7 +472,7 @@ pub(crate) fn delete_site_rows(app: &mut App, ids: &[u64], crawl_ids: &[u64]) ->
     if n == 0 {
         return 0;
     }
-    app.hist.cache_key.clear();
+    app.hist.cache.invalidate();
     app.shell.toasts.push_action(
         feedback::Level::Success,
         webprobe_core::util::plurals(format!("Deleted {n} item(s)")),
@@ -464,7 +494,7 @@ pub(crate) fn poll_history_undo(app: &mut App) {
         if !crawl.is_empty() {
             restored += app.shared.crawl.items.restore(crawl);
         }
-        app.hist.cache_key.clear();
+        app.hist.cache.invalidate();
         if restored == n {
             feedback::toast(
                 feedback::Level::Success,
@@ -498,7 +528,7 @@ pub(crate) fn confirm_clear_history(app: &mut App, ctx: &egui::Context) -> bool 
         // #1329 r3: the crawl's record holds history ids; a cleared
         // history reuses them.
         app.shared.crawl.clear_captured();
-        app.hist.cache_key.clear();
+        app.hist.cache.invalidate();
     }
     confirmed
 }
@@ -507,12 +537,7 @@ pub(crate) fn confirm_clear_history(app: &mut App, ctx: &egui::Context) -> bool 
 /// "Save item": the default file name and the bytes (request, blank line,
 /// response).
 pub(crate) fn saved_item(e: &net::HistEntry) -> (String, Vec<u8>) {
-    let mut bytes = e.req_raw.to_vec();
-    bytes.extend_from_slice(b"\r\n\r\n");
-    if let Some(r) = &e.resp_raw {
-        bytes.extend_from_slice(r);
-    }
-    (format!("item-{}.http", e.id), bytes)
+    (format!("item-{}.http", e.id), crate::save_as::item_bytes(e))
 }
 
 pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cmd: &str) {
@@ -634,7 +659,7 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
                 for id in &ids {
                     history_patch_row(app, *id, |h| h.highlight = k);
                 }
-                app.hist.cache_key.clear();
+                app.hist.cache.invalidate();
             }
         }
         _ => {}
@@ -697,7 +722,7 @@ fn proxy_history_with_browser_launcher(
     // A long history is gone through on a worker thread, and the view on
     // screen stays until the new one is there.
     let behind = total.saturating_sub(app.hist.cache_len) > crate::background_view::FRAME_ROWS;
-    let loading = if key != app.hist.cache_key || total < app.hist.cache_len || behind {
+    let loading = if !app.hist.cache.is_current(&key) || total < app.hist.cache_len || behind {
         let tables = &app.bambdas.tables.history;
         let (bambda_filter, bambda_column) =
             (tables.filter.applied().cloned(), tables.column_run());
@@ -732,7 +757,7 @@ fn proxy_history_with_browser_launcher(
             }
         };
         // Rows removed since a build began make it start again.
-        let build_key = format!("{key}|{}", app.shared.history.responses_rev());
+        let build_key = format!("{key:?}|{}", app.shared.history.responses_rev());
         let hist = &mut app.hist;
         if !hist.build.is_running() {
             hist.patched.clear();
@@ -750,13 +775,12 @@ fn proxy_history_with_browser_launcher(
                     }
                 }
             }
-            let old = std::mem::replace(&mut hist.cache, std::sync::Arc::new(built.rows));
+            let old = hist.cache.put(&key, built.rows);
             let n = old.len();
             crate::background_view::free(old, n);
             hist.cache_order = std::sync::Arc::new(built.order);
             hist.cache_ids = built.ids;
             hist.cache_truncated = built.truncated;
-            hist.cache_key = key;
             hist.cache_len = built.scanned;
             hist.multi.retain_visible(&hist.cache_order);
         }
@@ -772,7 +796,7 @@ fn proxy_history_with_browser_launcher(
                 (fresh, scanned)
             })
         };
-        let old = std::mem::take(std::sync::Arc::make_mut(&mut app.hist.cache));
+        let old = std::mem::take(app.hist.cache.rows_mut());
         // A row the cached view already holds is never added again, whatever
         // the two lengths say (#913).
         let fresh = history_drop_cached(&app.hist.cache_ids, fresh);
@@ -787,13 +811,13 @@ fn proxy_history_with_browser_launcher(
             history_sort_key(e, col, Some(&custom_column))
         });
         app.hist.cache_order = std::sync::Arc::new(rows.iter().map(|e| e.id).collect());
-        app.hist.cache = std::sync::Arc::new(rows);
+        *app.hist.cache.rows_mut() = rows;
         app.hist.cache_len = scanned;
         false
     } else {
         false
     };
-    let (rows, truncated) = (app.hist.cache.clone(), app.hist.cache_truncated);
+    let (rows, truncated) = (app.hist.cache.rows().clone(), app.hist.cache_truncated);
 
     // B-01 filter bar, between the sub-tabs and the table. An edit is picked up
     // by the cache key on the next frame (the app repaints continuously). The
@@ -1148,6 +1172,7 @@ fn proxy_history_with_browser_launcher(
                 if menu_action(ui, "Send to Organizer\tCtrl+O") {
                     pending_menu = Some((e.clone(), "organizer"));
                 }
+                crate::api_client::save_menu(ui, &ext_shared, e);
                 if menu_action(ui, "Send to Comparer (request)") {
                     pending_menu = Some((e.clone(), "cmp_req"));
                 }
@@ -1303,7 +1328,7 @@ fn proxy_history_with_browser_launcher(
         // The empty state's way out (#700): restore visible history. The
         // cache key derives from the filter, so the view rebuilds next frame.
         app.hist.filter.show_all();
-        app.hist.cache_key.clear();
+        app.hist.cache.invalidate();
         app.bambdas.tables.history.filter.reset();
     }
     if open_proxy_browser {
@@ -1480,7 +1505,7 @@ fn proxy_history_with_browser_launcher(
                 if !handled {
                     app.shared.history.update(e.id, |h| h.highlight = k);
                     history_patch_row(app, e.id, |h| h.highlight = k);
-                    app.hist.cache_key.clear();
+                    app.hist.cache.invalidate();
                 }
             }
             "delete" => {

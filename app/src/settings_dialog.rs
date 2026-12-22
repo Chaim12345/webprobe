@@ -36,35 +36,42 @@ pub const PAGES: &[PageDef] = &[
         label: "Proxy",
         pane: SettingsPane::Proxy,
         kind: Kind::Project,
-        keywords: "listeners interception intercept websockets match replace tls pass through certificate ca http/2 http/1 keep-alive streaming responses",
+        keywords: "listeners interception intercept websockets match replace tls pass through certificate ca http/1 keep-alive history logging startup connection header",
     },
     PageDef {
         group: "Tools",
         label: "Intruder",
         pane: SettingsPane::Intruder,
         kind: Kind::User,
-        keywords: "resource pool concurrent requests delay retries grep match extract payloads attack closing result windows history",
+        keywords: "resource pool concurrent requests delay retries grep match extract payloads attack closing result windows history side panel placement new tab",
     },
     PageDef {
         group: "Tools",
         label: "Repeater",
         pane: SettingsPane::Repeater,
         kind: Kind::User,
-        keywords: "content-length follow redirections cookies",
+        keywords: "content-length follow redirections cookies connection reuse tab group view protocol",
     },
     PageDef {
         group: "Tools",
         label: "Sequencer",
         pane: SettingsPane::Sequencer,
         kind: Kind::Project,
-        keywords: "token handling live capture abnormal length",
+        keywords: "token handling live capture abnormal length threads throttle",
     },
     PageDef {
         group: "Tools",
         label: "Comparer",
         pane: SettingsPane::Comparer,
         kind: Kind::User,
-        keywords: "compare words bytes diff",
+        keywords: "compare words bytes diff sync views",
+    },
+    PageDef {
+        group: "Tools",
+        label: "Embedded browser",
+        pane: SettingsPane::Browser,
+        kind: Kind::User,
+        keywords: "chromium sandbox gpu profile data folder logging",
     },
     PageDef {
         group: "Project",
@@ -78,14 +85,14 @@ pub const PAGES: &[PageDef] = &[
         label: "Collaborator",
         pane: SettingsPane::Collaborator,
         kind: Kind::Project,
-        keywords: "collaborator server polling dns http smtp interactsh out-of-band",
+        keywords: "collaborator server polling dns http smtp interactsh out-of-band health check",
     },
     PageDef {
         group: "Project",
         label: "Tasks",
         pane: SettingsPane::Tasks,
         kind: Kind::Project,
-        keywords: "scan speed accuracy live passive audit crawl scanner concurrency resource pool delay throttle back-off backoff 429 503",
+        keywords: "scan speed accuracy live passive audit crawl scanner concurrency resource pool delay throttle back-off backoff 429 503 auto-start pause",
     },
     PageDef {
         group: "Project",
@@ -93,6 +100,13 @@ pub const PAGES: &[PageDef] = &[
         pane: SettingsPane::Logging,
         kind: Kind::Project,
         keywords: "logging log requests responses file traffic",
+    },
+    PageDef {
+        group: "Project",
+        label: "Automatic backup",
+        pane: SettingsPane::Backup,
+        kind: Kind::User,
+        keywords: "backup copy every minutes in-scope delete shutdown",
     },
     PageDef {
         group: "Sessions",
@@ -106,7 +120,28 @@ pub const PAGES: &[PageDef] = &[
         label: "Connections",
         pane: SettingsPane::Network,
         kind: Kind::Project,
-        keywords: "upstream proxy socks platform authentication timeouts hostname resolution tls client certificate certificates mtls mutual pem",
+        keywords: "upstream proxy socks platform authentication timeouts",
+    },
+    PageDef {
+        group: "Network",
+        label: "DNS",
+        pane: SettingsPane::Dns,
+        kind: Kind::Project,
+        keywords: "hostname resolution overrides ipv4 ipv6 prefer clear cache",
+    },
+    PageDef {
+        group: "Network",
+        label: "TLS",
+        pane: SettingsPane::Tls,
+        kind: Kind::Project,
+        keywords: "negotiation protocols ciphers verify trust custom ca server client certificate certificates mtls mutual pem",
+    },
+    PageDef {
+        group: "Network",
+        label: "HTTP",
+        pane: SettingsPane::Http,
+        kind: Kind::Project,
+        keywords: "redirections redirect refresh streaming responses http/2 http/3",
     },
     PageDef {
         group: "User interface",
@@ -114,6 +149,20 @@ pub const PAGES: &[PageDef] = &[
         pane: SettingsPane::Appearance,
         kind: Kind::User,
         keywords: "display theme dark light font size density",
+    },
+    PageDef {
+        group: "User interface",
+        label: "Message editor",
+        pane: SettingsPane::MessageEditor,
+        kind: Kind::User,
+        keywords: "highlight syntax pretty print character set charset search scroll hide headers font",
+    },
+    PageDef {
+        group: "User interface",
+        label: "Side panel",
+        pane: SettingsPane::SidePanel,
+        kind: Kind::User,
+        keywords: "inspector widgets collapsed layout",
     },
     PageDef {
         group: "User interface",
@@ -127,7 +176,35 @@ pub const PAGES: &[PageDef] = &[
         label: "Project file",
         pane: SettingsPane::Suite,
         kind: Kind::User,
-        keywords: "save restore load automatic backup autosave temporary files startup shutdown",
+        keywords: "save restore load autosave",
+    },
+    PageDef {
+        group: "Suite",
+        label: "Startup behavior",
+        pane: SettingsPane::Startup,
+        kind: Kind::User,
+        keywords: "startup pause automated tasks",
+    },
+    PageDef {
+        group: "Suite",
+        label: "Shutdown behavior",
+        pane: SettingsPane::Shutdown,
+        kind: Kind::User,
+        keywords: "shutdown closing confirm exit",
+    },
+    PageDef {
+        group: "Suite",
+        label: "Temporary files location",
+        pane: SettingsPane::TempFiles,
+        kind: Kind::User,
+        keywords: "temporary files directory folder",
+    },
+    PageDef {
+        group: "Suite",
+        label: "REST API",
+        pane: SettingsPane::RestApi,
+        kind: Kind::User,
+        keywords: "api service url port api keys running",
     },
     PageDef {
         group: "Extensions",
@@ -180,7 +257,9 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
         SettingsPane::Scope => Some(crate::project::SettingsSection::Scope),
         SettingsPane::Collaborator => Some(crate::project::SettingsSection::Collaborator),
         SettingsPane::Tasks => Some(crate::project::SettingsSection::Tasks),
-        SettingsPane::Network => Some(crate::project::SettingsSection::Network),
+        SettingsPane::Network | SettingsPane::Dns | SettingsPane::Tls => {
+            Some(crate::project::SettingsSection::Network)
+        }
         _ => None,
     };
     if let Some(section) = section {
@@ -240,6 +319,7 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
         SettingsPane::Sessions => crate::sessions_ui::sessions(app, ui),
         SettingsPane::Intruder => {
             title(ui, "Intruder");
+            crate::tool_pages::intruder_settings(ui);
             note(
                 ui,
                 "Defaults for new attacks. They apply to the next attack you start.",
@@ -256,35 +336,24 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
         SettingsPane::Repeater => {
             title(ui, "Repeater");
             ui.checkbox(&mut app.repeater.update_cl, "Update Content-Length");
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Follow redirections:")
-                        .size(12.5)
-                        .color(theme::ink_dim()),
-                );
-                for m in crate::repeater_ops::FollowMode::ALL {
-                    ui.radio_value(&mut app.rops.follow, m, m.label());
-                }
-            });
-            ui.checkbox(
-                &mut app.rops.process_cookies,
-                "Process cookies in redirections",
-            );
+            crate::tool_pages::repeater_settings(app, ui);
         }
         SettingsPane::Sequencer => {
             title(ui, "Sequencer");
             note(ui, "Token handling for live capture and manual load.");
-            ui.checkbox(
-                &mut app.sequencer.ignore_abnormal,
-                "Ignore tokens whose length deviates by more than 5 characters",
-            );
+            crate::tool_pages::sequencer_live_capture(app, ui);
         }
         SettingsPane::Comparer => {
             title(ui, "Comparer");
             note(
                 ui,
-                "Comparer has no settings: choose Words, Bytes or Characters when you compare two items.",
+                "Choose Words, Bytes or Characters when you compare two items.",
             );
+            crate::tool_pages::comparer_settings(ui);
+        }
+        SettingsPane::Browser => {
+            title(ui, "Embedded browser");
+            crate::tool_pages::browser_settings(app, ui);
         }
         SettingsPane::Scope => {
             title(ui, "Target scope");
@@ -337,7 +406,9 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
                     }
                 });
             }
+            crate::tool_pages::new_task_auto_start(app, ui);
             ui.add_space(10.0);
+            resource_pool_table(app, ui);
             resource_pool(app, ui);
             ui.add_space(10.0);
             scan_configuration(app, ui);
@@ -352,15 +423,18 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
             ui.add_space(14.0);
             crate::tools::connection_timeouts(ui);
             ui.add_space(10.0);
-            crate::tools::hostname_resolution(ui);
-            ui.add_space(10.0);
             crate::tools::platform_authentication(app, ui);
-            ui.add_space(12.0);
-            crate::tools::tls_negotiation(app, ui);
-            ui.add_space(14.0);
-            title(ui, "TLS");
-            crate::tools::client_certificates(app, ui);
         }
+        SettingsPane::Dns => crate::settings_pages::dns_page(ui),
+        SettingsPane::Tls => crate::settings_pages::tls_page(app, ui),
+        SettingsPane::Http => crate::settings_pages::http_page(app, ui),
+        SettingsPane::MessageEditor => crate::settings_pages::message_editor_page(ui),
+        SettingsPane::SidePanel => crate::settings_pages::side_panel_page(app, ui),
+        SettingsPane::Startup => crate::settings_pages::startup_page(app, ui),
+        SettingsPane::Shutdown => crate::settings_pages::shutdown_page(app, ui),
+        SettingsPane::TempFiles => crate::settings_pages::temp_files_page(app, ui),
+        SettingsPane::Backup => crate::settings_pages::backup_page(app, ui),
+        SettingsPane::RestApi => crate::settings_pages::rest_api_page(app, ui),
         SettingsPane::Suite => {
             title(ui, "Project file");
             note(
@@ -407,17 +481,30 @@ fn predefined_lists_panel(ui: &mut Ui, dir: &mut String) {
             .size(12.5)
             .color(theme::ink_dim()),
     );
-    let resp = crate::file_chooser::path_field(
-        ui,
-        "intruder_custom_lists",
-        dir,
-        "directory of .pay lists",
-        420.0,
-        crate::file_chooser::Mode::Open,
-    );
-    if resp.changed() {
-        *dir = lists_dir_of(dir);
+    // Burp's "Payload list location": no directory means the built-in
+    // lists alone. The choice of a custom directory is held until one is
+    // entered.
+    let id = egui::Id::unique("intruder_custom_lists_chosen");
+    let mut custom = !dir.trim().is_empty() || ui.data(|d| d.get_temp(id)).unwrap_or(false);
+    ui.radio_value(&mut custom, false, "Use built-in lists");
+    ui.radio_value(&mut custom, true, "Load custom lists from directory:");
+    ui.data_mut(|d| d.insert_temp(id, custom));
+    if !custom {
+        dir.clear();
     }
+    ui.add_enabled_ui(custom, |ui| {
+        let resp = crate::file_chooser::path_field(
+            ui,
+            "intruder_custom_lists",
+            dir,
+            "directory of .pay lists",
+            420.0,
+            crate::file_chooser::Mode::Open,
+        );
+        if resp.changed() {
+            *dir = lists_dir_of(dir);
+        }
+    });
     let found = webprobe_core::paths::payload_list_names(std::path::Path::new(dir.trim()));
     if !dir.trim().is_empty() {
         ui.label(
@@ -537,6 +624,10 @@ fn restore_all_confirmation(app: &mut App, ctx: &egui::Context) {
                             "Restore defaults kept {n} client certificate private key(s): they have no file to come back from."
                         )),
                     );
+                }
+                // The tools' user settings are not in the project.
+                if crate::ui_prefs::with(|p| p.tools != Default::default()) {
+                    crate::ui_prefs::update(|p| p.tools = Default::default());
                 }
                 toast(Level::Success, "Settings restored to their defaults")
             }
@@ -847,6 +938,8 @@ pub(crate) fn proxy_options(app: &mut App, ui: &mut Ui) {
     ui.add_space(10.0);
     crate::proxy_settings::ca_buttons(app, ui);
     ui.add_space(10.0);
+    crate::tool_pages::proxy_user_settings(ui);
+    ui.add_space(10.0);
     crate::proxy_settings::intercept_rules_table(app, ui);
     ui.add_space(8.0);
     crate::proxy_settings::response_rules_and_pass_through(app, ui);
@@ -854,7 +947,7 @@ pub(crate) fn proxy_options(app: &mut App, ui: &mut Ui) {
     // Proxy settings > WebSockets: which directions are held while Intercept
     // is on (Burp default: both, ProjectDefaults intercept_web_sockets_messages).
     ui.label(
-        RichText::new("WebSockets")
+        RichText::new("WebSocket interception rules")
             .color(theme::ink())
             .size(14.0)
             .strong(),
@@ -916,9 +1009,6 @@ pub(crate) fn proxy_options(app: &mut App, ui: &mut Ui) {
         }
     });
     ui.add_space(10.0);
-    crate::proxy_settings::http2_setting(app, ui);
-    crate::proxy_settings::streaming_responses(app, ui);
-    ui.add_space(10.0);
     crate::tools::facts(
         ui,
         &[
@@ -944,6 +1034,69 @@ pub(crate) fn proxy_options(app: &mut App, ui: &mut Ui) {
         ui,
         "New rules are enabled with an empty pattern, like the original.",
     );
+}
+
+/// The pool table's columns, Burp's order. "Delay increment" is left out:
+/// the automatic throttling step is fixed (one second).
+const POOL_TABLE_COLUMNS: [&str; 6] = [
+    "Resource pool",
+    "Running tasks",
+    "Concurrent requests",
+    "Request delay",
+    "Random delay",
+    "Auto throttle",
+];
+
+/// The default pool as one row of values, in [`POOL_TABLE_COLUMNS`] order.
+fn pool_row(
+    p: &webprobe_core::resource_pool::PoolOptions,
+    running: usize,
+    limit: usize,
+) -> [String; 6] {
+    let yes_no = |on: bool| if on { "Yes" } else { "No" }.to_string();
+    [
+        "Default resource pool".to_string(),
+        running.to_string(),
+        if p.concurrent_request_limit_enabled {
+            limit.to_string()
+        } else {
+            "Unlimited".to_string()
+        },
+        if p.throttle_interval_enabled {
+            format!("{} ms", p.throttle_interval_millis)
+        } else {
+            "None".to_string()
+        },
+        yes_no(p.throttle_interval_enabled && p.throttle_random_enabled),
+        yes_no(p.auto_backoff),
+    ]
+}
+
+fn resource_pool_table(app: &App, ui: &mut Ui) {
+    let running = app
+        .shared
+        .tasks
+        .lock()
+        .iter()
+        .filter(|t| t.state == webprobe_core::tasks::TaskState::Running)
+        .count();
+    let options = webprobe_core::resource_pool::pool_state(&app.shared).options();
+    let row = pool_row(&options, running, app.shared.scan_cfg.concurrency());
+    egui::Grid::new("settings_pool_table")
+        .striped(crate::ui_prefs::striped())
+        .num_columns(POOL_TABLE_COLUMNS.len())
+        .spacing([14.0, 3.0])
+        .show(ui, |ui| {
+            for head in POOL_TABLE_COLUMNS {
+                ui.label(RichText::new(head).size(12.0).color(theme::ink_faint()));
+            }
+            ui.end_row();
+            for value in row {
+                ui.label(RichText::new(value).size(12.5).color(theme::ink()));
+            }
+            ui.end_row();
+        });
+    ui.add_space(8.0);
 }
 
 /// Burp's default resource pool, shared by every scan and crawl task: the
@@ -1083,6 +1236,31 @@ mod tests {
         assert_eq!(labels("", 0).len(), PAGES.len());
     }
 
+    /// The pool table says what the default pool does.
+    #[test]
+    fn the_pool_table_shows_the_default_pools_values() {
+        let mut p = webprobe_core::resource_pool::PoolOptions::default();
+        assert_eq!(
+            pool_row(&p, 2, 10),
+            ["Default resource pool", "2", "10", "None", "No", "Yes"]
+        );
+        p.concurrent_request_limit_enabled = false;
+        p.throttle_interval_enabled = true;
+        p.throttle_random_enabled = true;
+        p.auto_backoff = false;
+        assert_eq!(
+            pool_row(&p, 0, 10),
+            [
+                "Default resource pool",
+                "0",
+                "Unlimited",
+                "500 ms",
+                "Yes",
+                "No"
+            ]
+        );
+    }
+
     #[test]
     fn pills_and_search_narrow_the_tree() {
         assert_eq!(
@@ -1091,9 +1269,17 @@ mod tests {
                 "Intruder",
                 "Repeater",
                 "Comparer",
+                "Embedded browser",
+                "Automatic backup",
                 "Appearance",
+                "Message editor",
+                "Side panel",
                 "Hotkeys",
                 "Project file",
+                "Startup behavior",
+                "Shutdown behavior",
+                "Temporary files location",
+                "REST API",
                 "Extensions",
                 "Configuration library"
             ]
@@ -1108,7 +1294,10 @@ mod tests {
                 "Tasks",
                 "Logging",
                 "Sessions",
-                "Connections"
+                "Connections",
+                "DNS",
+                "TLS",
+                "HTTP"
             ]
         );
         // Search matches labels, groups and keywords, case-insensitively.
@@ -1116,7 +1305,14 @@ mod tests {
         assert_eq!(labels("listeners", 0), ["Proxy"]);
         assert_eq!(
             labels("tools", 0),
-            ["Proxy", "Intruder", "Repeater", "Sequencer", "Comparer"]
+            [
+                "Proxy",
+                "Intruder",
+                "Repeater",
+                "Sequencer",
+                "Comparer",
+                "Embedded browser"
+            ]
         );
         assert_eq!(labels("cookie", 1), ["Repeater"]);
         assert!(labels("no-such-setting", 0).is_empty());

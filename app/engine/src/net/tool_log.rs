@@ -89,6 +89,10 @@ pub struct Http2Choice {
 pub struct ConnReuse {
     pub h1: Option<bool>,
     pub h2: Option<bool>,
+    /// An HTTP/1 send keeps the `Connection` header the request carries
+    /// instead of setting one from `h1` (the Proxy with
+    /// `set_connection_header_on_requests` off).
+    pub client_header: bool,
 }
 
 /// [`last_protocol`] after a send with [`Http2Choice::force_h2`] that

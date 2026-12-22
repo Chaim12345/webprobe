@@ -23,6 +23,8 @@ pub enum Tab {
     Extensions,
     BurpAi,
     Discover,
+    /// The API client (docs/specs/API-CLIENT-plan.md).
+    Api,
 }
 
 /// Which page of the Settings window is showing (Burp: Settings is its own
@@ -37,12 +39,23 @@ pub enum SettingsPane {
     Repeater,
     Sequencer,
     Comparer,
+    Browser,
     Scope,
     Collaborator,
     Tasks,
     Logging,
     Network,
+    Dns,
+    Tls,
+    Http,
+    MessageEditor,
+    SidePanel,
     Suite,
+    Startup,
+    Shutdown,
+    TempFiles,
+    Backup,
+    RestApi,
     Extensions,
     ConfigurationLibrary,
 }

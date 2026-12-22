@@ -1,0 +1,424 @@
+# Burp Suite project file (.burp) format
+
+What WebProbe's importer (`app/engine/src/burp_project.rs`) relies on. It was
+worked out from a decompile of Burp Suite Professional 2026.7.1 and checked
+against one 512 KiB project written by 2026.11.3 (schema 231) holding nine
+proxied exchanges, one Repeater tab, one Organizer item, one scope entry and
+a site map. **C** marks a fact confirmed on that file; **I** marks one inferred
+from code alone. Recovered class names are themselves inferred names.
+
+## 1. Container
+
+A memory-mapped object store. All integers are big-endian. Space is only ever
+appended: there is no free list, so deleted or moved data stays in the file.
+
+### Header (72 bytes)
+
+| Offset | Type | Meaning | |
+|---|---|---|---|
+| 0 | u32 | magic `66 85 82 80` | C |
+| 4 | i32 | container format, 1 | C |
+| 8 | i32 | constant `80 52 79 74` | C |
+| 12 | u16 | schema version (second copy) | C |
+| 14 | u16 | schema version | C |
+| 16 | i32 | random project id | C |
+| 40 | u64 | address of a container root object (not used by the importer) | C |
+| 48 | u64 | segment size; `i64::MAX` means one file | C |
+| 56 | u64 | next free address | C |
+| 64 | u64 | address of the project root record | C |
+
+Addresses are absolute byte offsets. 0 means "no value".
+
+### Segments and growth
+
+With a finite segment size the address space continues in `<file>.1.cont`,
+`<file>.2.cont`, ...: address `a` is byte `a % size` of segment `a / size` (I).
+Records do not cross segments. Files grow from 32 KiB by doubling, in steps of
+at most 128 MiB (C for the first steps).
+
+## 2. Encodings
+
+### Record
+
+`[flags u8][variant u8][type u8][count u8][count x (field id u8, offset u16)][values]`
+where `offset` is from the start of the record (C).
+
+* `flags & 1`: the record moved; a u64 at offset 1 gives the new address (I).
+* `variant` selects the subclass of a polymorphic type (C for site-map nodes
+  and Repeater tabs).
+* `type` is not unique across classes. A record's class comes from the field
+  that points at it, so readers walk from the root by schema.
+* A record may hold fields of its base class and fields its writer added after
+  the reader's version. Look fields up by id; ignore the rest.
+
+### Field kinds
+
+| Kind | Stored value |
+|---|---|
+| bool, byte | 1 byte |
+| short | 2 bytes |
+| int | i32 |
+| long | i64 |
+| string, byte array, record, list, map | u64 address |
+
+### Array
+
+`[i32 total][i32 count][data]`, `total >= 8 + data length`. A byte array holds
+`count` bytes; a character array holds `count` UTF-16BE units; a pointer array
+holds `count` u64 addresses (C).
+
+### String, editable string, notes
+
+* **String**: record `{0: char array, 1: int}` (C).
+* **Editable string** (names, methods, comments): record `{0: int length in
+  chars, 1: int hash, 2: int chunk size, 3: plain list of char arrays}`; the
+  text is the concatenation cut to the length (C).
+* **Notes** (the newer comment form): record `{1: {1: paged list of chunk}, 2:
+  chunk}`, chunk `{1: char array, 2: int length, 3: next chunk}` (I: only empty
+  notes were seen).
+
+### Lists
+
+* **Plain list**: record `{0: int size, 1: pointer array}`; the first `size`
+  slots are the items (C). The array may be longer than the size.
+* **Paged list**: record `{0: int size, 1: int page size, 2: plain list of
+  pointer arrays, 3: int start}`; item `i` is slot `(start + i) % page size`
+  of page `(start + i) / page size` (C for start 0; the start offset is from
+  Burp's list code).
+
+### Hash map and hash set
+
+A map field points at record `{0: set}`; a set field points at the set itself.
+The set is `{0: f32 load factor, 1: int threshold, 2: int size, 3: paged list of
+buckets, 4: short}`. A bucket is `{0: int count, 1: array}` whose data is
+`count` entries of 24 bytes: `{i64 hash, u64 key, u64 value}` (C). In a set the
+key is the element and the third word is a flag.
+
+### Confirmed by Burp
+
+All on 2026-12-22 with Burp Suite Professional 2026.11.3, schema 231.
+
+1. **Layout check** (`scripts/burp-format-check.py`): a new request byte array
+   appended, the first history item repointed and highlighted. Opened with no
+   error or repair prompt; row 1 red with the added header.
+2. **Appended records** (`scripts/burp-append-check.py`): two items appended to
+   a copy. Opened with no error; rows 10 and 11 as written (method, URL,
+   status, length, MIME, the comment from field 12, the parameters mark, exact
+   request and response bytes). A request then sent through Burp's proxy
+   became row 12, and rows 10 to 12 were there after closing and reopening. A
+   copy with 110 pairs appended opened and listed items up to 229, so the new
+   list page and the doubled file were accepted.
+3. **The writer** (`burp_project/write.rs`): on a project of 31 items with
+   every tool filled, one item for a service the file had never seen (TLS)
+   appeared as row 32 with its comment. Then import into a new session, four
+   requests recorded by WebProbe's proxy (GET with a query, form POST, JSON
+   POST, a 404) and export: rows 32 to 35 with requests and responses, a
+   further request recorded by Burp as row 36, and the base file's SHA-256
+   unchanged.
+
+Not covered by these: edited request and response pairs, HTTP/2 messages,
+items without a response, the origin-form rewrite, and every record type that
+is only read.
+
+## 3. Record types read by the importer
+
+"Burp class" is obfuscated name / recovered name of the schema class in
+2026.7.1. Field ids are those of that build; the 2026.11.3 file used the same
+ids, sometimes with extra ones, which are ignored.
+
+### Project root: Zys / ProjectRecordSchema
+
+| id | kind | meaning | |
+|---|---|---|---|
+| 1 | record | Proxy history (Zdn) | C |
+| 2 | record | Repeater (Zdq) | C |
+| 3 | record | site map (Zk6) | C |
+| 4 | record | tool settings (Zdk) | C |
+| 6 | string | project file name | C |
+| 13 | record | Organizer (Zyy) | C |
+
+Not imported: 7 tasks and audit items, 8 blob, 9 shared message list, 10 Intruder
+and others, 11, 12 crawl data, 16 AI.
+
+### Proxy history: Zdn / ProxyHistoryItemsRecordSchema
+
+| id | kind | meaning | |
+|---|---|---|---|
+| 0 | paged list | HTTP history items | C |
+| 1 | paged list | the filtered view the history table shows: items passing the display filter (read too; duplicates removed) | C |
+| 2, 3 | paged list | WebSocket history and its filtered view | I |
+| 4 | int | number of the last HTTP item; 0 means "take the last item's" | C |
+| 5 | int | number of the last WebSocket message | I |
+
+### HTTP history item: Zdr / ProxyHistoryItemRecordSchema
+
+| id | kind | meaning | |
+|---|---|---|---|
+| 0 | int | item number | C |
+| 1 | string | method | C |
+| 2 | record | URL (Zy4) | C |
+| 3 | string | file extension | C |
+| 4 | string | resolved IP address | C |
+| 5 | bool | request has parameters | C |
+| 6 | short | response status | C |
+| 7 | short | MIME type code | I |
+| 8 | int | response length | C |
+| 9 | string | page title | C |
+| 10 | string | cookies set | C |
+| 11 | long | time, epoch ms | C |
+| 12 | editable string | comment, plain form: read when field 27 is null; usually absent from the record | I |
+| 13 | byte | highlight: 0 none, 1 red, 2 orange, 3 yellow, 4 green, 5 cyan, 6 blue, 7 pink, 8 magenta, 9 gray | I |
+| 14 | int | proxy listener port | C |
+| 15 | byte array | request as received | C |
+| 16 | byte array | request after automatic modification | I |
+| 17 | byte array | request as edited by the user | I |
+| 18 | byte array | response as received | C |
+| 19 | byte array | response after automatic modification | I |
+| 20 | byte array | response as edited by the user | I |
+| 21, 22, 23 | plain list | HTTP/2 header pairs of the three requests | I |
+| 24, 25, 26 | byte | protocol of the three requests: -1 unknown, 0 auto, 1 HTTP/1, 2 HTTP/2 | C for 1 and -1 |
+| 27 | notes | comment (newer form); Burp writes an empty notes record for no comment | I |
+| 28, 29 | long | ms to response start, ms to response end | I |
+| 30 | long | time the response ended, epoch ms | I |
+| 127 | int | class constant, 2048079167 | C |
+
+For an HTTP/2 message the byte-array field holds only the **body** and the head
+is the header-pair list (I). A header pair is Zky `{1: name, 2: value}`, both
+byte arrays. No wire form exists, so the importer writes an HTTP/2 head from the
+pairs and reports how many messages it rebuilt.
+
+### URL: Zy4 / HttpMessageRecordSchema
+
+| id | kind | meaning | |
+|---|---|---|---|
+| 0 | record | service (Zy9) | C |
+| 1 | byte array | path and query | C |
+| 2 | int | offset of `?` in field 1, or -1 | C |
+| 3 | int | length of field 1 if it has a query, or -1 | C |
+| 4 | byte array | cache Burp fills when it is null | I |
+| 5 | int | cached hash, 0 until computed | C |
+
+### Service: Zy9 / HttpServiceRecordSchema
+
+| id | kind | meaning | |
+|---|---|---|---|
+| 0 | string | host | C |
+| 1 | int | port | C |
+| 2 | bool | TLS | C (false) |
+| 5 | byte array | IP address, 4 or 16 bytes | C |
+
+### Stored message: Zkp / StoredHttpMessageRecordSchema (site map)
+
+| id | kind | meaning | |
+|---|---|---|---|
+| 0 | byte array | request | C |
+| 1 | byte array | response | C |
+| 2 | int | response length | C |
+| 3 | long | time, epoch ms | C |
+| 4 | editable string | method | C |
+| 5 | short | status | C |
+| 7 | editable string | comment | I |
+| 8 | int | highlight | I |
+
+### Site map: Zk6
+
+| id | kind | meaning | |
+|---|---|---|---|
+| 0 | map | service to host node | C |
+| 1 | map | URL to content-discovery node (not imported) | I |
+| 2 | map | URL to path node | C |
+| 3 | set | all nodes | C |
+
+Every node has the base fields (Zkb / SiteMapNodeRecordSchema2): 0 URL, 1 name
+string, 2 parent node, 3 plain list of child nodes (C). The variant byte is 1
+host, 2 content discovery, 3 path (Zkk), 4 query or body variant of a path
+(Zk2) (C for 1, 3, 4). Variants 3 and 4 hold their stored message at field 33
+(C). Variant 3 holds at field 35 a record `{0: plain list of issues}` (C for the
+empty list). The importer walks both maps and every child list, visiting each
+node once.
+
+### Target scope
+
+Root 4 (Zdk) field 7 (Zko / SiteMapDisplayFilterDataSchema) holds 27 include
+scope (C) and 28 exclude scope (I). Each is Zk9: 1 plain list of advanced rules,
+2 plain list of simple rules.
+
+| Rule | id | kind | meaning | |
+|---|---|---|---|---|
+| Zk5 (simple) | 0 | bool | enabled | C |
+| | 1 | string | URL prefix | C |
+| | 2 | bool | include subdomains | I |
+| Zk4 (advanced) | 0 | bool | enabled | I |
+| | 1 | int | protocol: 0 any, 1 HTTP, 2 HTTPS | I |
+| | 2, 3, 4 | string | host, port, file regular expressions | I |
+
+### Repeater: Zdq; tabs Zdu / RepeaterRequesterRecordSchema
+
+Zdq field 1 is a plain list of tabs (C). Variant 0 is an HTTP tab; variant 1 a
+WebSocket tab, which is not imported.
+
+| id | kind | meaning | |
+|---|---|---|---|
+| 0 | editable string | tab name | C |
+| 2 | plain list | sent history (Zdg) | I |
+| 3 | record | service | C |
+| 4 | byte array | current request | C |
+| 5 | plain list | current request's HTTP/2 header pairs | I |
+
+History entry Zdg: 0 service, 2 request, 3 response, 4 time, 10 HTTP/2 header
+pairs (all I: the tab was never sent). The tab has no response field of its own;
+the importer shows the newest history response when that entry's request equals
+the tab's.
+
+### Scanner issue: Zti / ScanIssueRecordSchema (all I: no issues in the file)
+
+| id | kind | meaning |
+|---|---|---|
+| 1 | record | service |
+| 2 | byte array | path |
+| 6 | byte | severity, used when 8 is 0 |
+| 7 | byte | confidence, used when 9 is 0 |
+| 8 | byte | severity override: -1 false positive, 1 info, 2 low, 3 medium, 4 high |
+| 9 | byte | confidence override: 1 tentative, 2 firm, 3 certain |
+| 10 | int | issue type index; names come from WebProbe's table |
+| 12 | plain list | evidence (polymorphic; its fields 32 to 35 point at message records) |
+
+Burp generates detail and remediation text from the issue type, and keeps custom
+text in an enum-keyed map at field 16 whose layout is not confirmed: **detail
+text is not imported**.
+
+Evidence message: Ztm `{0: service, 1: URL, 2: request, 3: response, ...}` (I).
+The importer treats a record reached from evidence fields 32 to 36 as a message
+when field 2 is a byte array that starts like a request line.
+
+### Organizer: Zyy; items Zyq / OrganizerItemRecordSchema2
+
+Zyy field 2 is a paged list of items (C).
+
+| id | kind | meaning | |
+|---|---|---|---|
+| 1 | byte array | request | C |
+| 2 | plain list | request HTTP/2 header pairs | I |
+| 4 | byte array | response | I |
+| 6 | editable string | source tool | C |
+| 7 | notes | comment | I |
+| 8 | byte | highlight, as for history | I |
+| 10 | record | URL | C |
+| 13 | long | time, epoch ms | I |
+| 14 | byte | status: 1 new, 2 in progress, 3 postponed, 4 done, 5 ignored | C for 1 |
+| 16 | editable string | collection key | C |
+
+Collections (Zyy field 1, Zyg) are not imported; items land in the Inbox.
+
+### WebSocket history: Zdj / ProxyInterceptedMessageRecordSchema (all I)
+
+| id | kind | meaning |
+|---|---|---|
+| 0 | int | number |
+| 1 | record | upgrade URL |
+| 3 | int | opcode |
+| 4 | long | time, epoch ms |
+| 8 | bool | client to server |
+| 9, 10, 11 | byte array | payload as received, auto-modified, edited |
+| 14 | int | connection id |
+
+## Writing
+
+`scripts/burp-append-check.py` and `app/engine/src/burp_project/write.rs`
+write this layout; change all three together. Burp has accepted the output of both for plain HTTP/1 items (see "Confirmed
+by Burp"); the rest of this section is inferred.
+
+**What may be written.** A copy of a project Burp wrote, never the original,
+with a schema version on the writer's checked list (231), one segment, and a
+new file name. Build it under a temporary name and link it into place, so a
+failure leaves nothing behind.
+
+**Allocation.** Take next-free (header 56), round up to an even address, write
+there, set next-free to the end. Never overwrite a live structure except the
+fixed-width slots named below. If the end passes the file length, extend the
+file first by doubling its length until it fits; Burp maps whatever length it
+finds.
+
+**A history item** is one record, variant 1, with the fields of the table above
+in the order 127, 0 to 11, (12), 13 to 30. Null pointers are 0. A plain HTTP/1
+item sets 24 to 1, and 25 and 26 to -1; 16, 17, 19 to 23 are null. Field 14 is
+the listener port. Field 7 is 0x0100 HTML, 0x0103 script, 0x0102 CSS, 0x0203
+PNG, 0x0104 JSON (seen values; the rest are unknown). The URL record (variant
+0) points at a service record, which existing items share.
+
+**Services.** Root field 5 is a plain list of every service record. Use the one
+with the same host, port and TLS flag; otherwise write `{0: host, 1: port, 2:
+TLS, 3: 0, 4: 0, 5: null, 6: 0}` (the form of a service Burp has not resolved;
+field 6 is a hash it computes when 0) and append it to the list.
+
+**Request line.** Burp stores requests in origin form. A request a client sent
+to WebProbe as an HTTP proxy is in absolute form: when its scheme and authority
+name the item's service, those bytes alone are removed.
+
+**Changed messages.** Where the message was changed before sending, the
+received form goes in field 15 (18) and the sent one in 17 (20), with 26 set
+for the request. Field 8 and the status describe the sent response.
+
+**MIME codes** (field 7): 0 none, 1 unrecognised, 256 HTML, 257 text, 258 CSS,
+259 script, 260 JSON, 262 XML, 515 PNG.
+
+**Unknown values.** 28, 29 and 30 are -1 when not measured. A record without a
+response has status, length and MIME 0 and field 18 null. An HTTP/2 message
+kept as text is written as it is with protocol -1: Burp's own header-list form
+is not written.
+
+**Numbers.** New items are numbered from the larger of proxy field 4 and the
+last item's number.
+
+**Strings** have 0 as field 1. An **editable string** holds the Java
+`String.hashCode` in field 1, 32 in field 2, and a plain list of 32-character
+arrays (array count 32, padded with zeros), the list's pointer array having at
+least 10 slots.
+
+**Adding to the history.** Append the record's address to proxy field 0 and, if
+it passes the display filter, to field 1; set proxy field 4 to its number (the
+previous value plus one).
+
+**Appending to a paged list.** With `n = start + size`: while the page list has
+`n / page size` pages or fewer, append a new pointer array of page-size slots to
+it. Put the address in slot `n % page size` of page `n / page size`, then set
+size to `size + 1`.
+
+**Appending to a plain list.** Put the address in slot `size` of the pointer
+array, first replacing the array by a longer copy when it is full; then set the
+size.
+
+Not needed for history rows: the site map (the new items will not appear in it),
+any index by item number, or any checksum.
+
+### Not written (open)
+
+* Repeater tabs, issues, site-map nodes, Organizer items, WebSocket history.
+* Changes to imported items (a note added in WebProbe to an imported row).
+* A project written from nothing: a base file is required.
+* Appending twice to an earlier export: the imported ranges are those of the
+  base, so exporting onto a previous output repeats the items it already got.
+* Burp's display filter is not evaluated: every new item joins the filtered
+  view.
+
+## 4. Not imported
+
+Logger, Intruder attacks and results, Sequencer, Comparer, Decoder, Collaborator
+interactions, scan tasks and audit items, crawl data, content discovery, shared
+collections, settings and configuration (other than target scope), Organizer
+collections, WebSocket Repeater tabs, match-and-replace rules, extension data, AI
+records, issue detail text and highlight marks.
+
+## 5. Schema versions
+
+The file seen declares 231; the 2026.7.1 build the ids come from writes 226.
+For any other version the importer reads what it can by field id, says so in its
+report, and counts whatever it could not read. It never assigns a meaning to a
+field id it does not know.
+
+## 6. Reading a file safely
+
+Check every address and length against the file; follow at most 64 forwards;
+visit each record once; bound list sizes by their arrays; copy each byte array
+once, and stop copying once the copied total passes twice the file size. Close
+Burp before importing: the file is mapped.

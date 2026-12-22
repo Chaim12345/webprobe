@@ -63,8 +63,9 @@ mod frame_cost;
 #[cfg(test)]
 mod tests;
 
-/// Burp's 13 top-level tools, in Burp's order (live 52685 window).
-const TABS: [(&str, Tab); 13] = [
+/// Burp's 13 top-level tools, in Burp's order (live 52685 window), and
+/// WebProbe's API client after them.
+const TABS: [(&str, Tab); 14] = [
     ("Dashboard", Tab::Dashboard),
     ("Target", Tab::Target),
     ("Proxy", Tab::Proxy),
@@ -78,6 +79,7 @@ const TABS: [(&str, Tab); 13] = [
     ("Organizer", Tab::Organizer),
     ("Extensions", Tab::Extensions),
     ("Discover", Tab::Discover),
+    ("API", Tab::Api),
 ];
 
 /// The tool tabs' names in Burp's order: what a saved tab order names.
@@ -178,11 +180,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     {
         run_shortcut(app, idx);
     }
+    // What the Settings pages' choices watch for, once a frame.
+    crate::tool_pages::frame(app, ctx);
     settings_window(app, ctx);
     crate::ui::menus::project_window(app, ctx);
     crate::ui::menus::burp_items_window(app, ctx);
     settings_menu::windows(app, ctx);
     crate::repeater_ops::paste_file_window(app, ctx);
+    crate::ui::menus::burp_project_window(app, ctx);
+    crate::ui::menus::burp_export_window(app, ctx);
     crate::help_guides::window(ctx);
     crate::intruder_ui::attack_config::window(app, ctx);
     crate::project_start::window(app, ctx);
@@ -286,6 +292,26 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     }
                     if ui.button("Import project file").clicked() {
                         ui.data_mut(|d| d.insert_temp(crate::ui::menus::project_window_id(), true));
+                        ui.close();
+                    }
+                    if ui
+                        .button("Import Burp project file (.burp)\u{2026}")
+                        .clicked()
+                    {
+                        ui.data_mut(|d| {
+                            d.insert_temp(crate::ui::menus::burp_project_window_id(), true)
+                        });
+                        ui.close();
+                    }
+                    if ui
+                        .button("Export as Burp project file (.burp)\u{2026}")
+                        .clicked()
+                    {
+                        ui.data_mut(|d| {
+                            // The base starts from the project's origin again.
+                            d.remove::<String>(egui::Id::unique("burp_project_export_base"));
+                            d.insert_temp(crate::ui::menus::burp_export_window_id(), true)
+                        });
                         ui.close();
                     }
                     if ui.button("Import Burp items (XML)").clicked() {
@@ -828,6 +854,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     event_log_window(app, ctx);
     search_window(app, ctx);
     history_menu_windows(app, ctx);
+    site_map_windows(app, ctx);
 
     // The space around the tools (Settings > Appearance).
     let margin = crate::ui_prefs::with(|p| p.layout.content_margin).round() as i8;
@@ -865,5 +892,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             Tab::Extensions => crate::extensions_ui::extensions(app, ui),
             Tab::BurpAi => burp_ai(app, ui),
             Tab::Discover => discover(app, ui),
+            Tab::Api => api_tab(app, ui),
         });
 }

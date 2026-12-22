@@ -14,7 +14,7 @@ use crate::theme;
 use crate::tools::{burp_options_json, hint};
 
 /// Top-level tool names for the project layout (same words as WEBPROBE_TAB).
-const TAB_NAMES: [(&str, crate::nav::Tab); 17] = [
+const TAB_NAMES: [(&str, crate::nav::Tab); 18] = [
     ("dashboard", crate::nav::Tab::Dashboard),
     ("target", crate::nav::Tab::Target),
     ("proxy", crate::nav::Tab::Proxy),
@@ -32,6 +32,7 @@ const TAB_NAMES: [(&str, crate::nav::Tab); 17] = [
     ("extensions", crate::nav::Tab::Extensions),
     ("burp_ai", crate::nav::Tab::BurpAi),
     ("discover", crate::nav::Tab::Discover),
+    ("api", crate::nav::Tab::Api),
 ];
 
 fn tab_name(t: crate::nav::Tab) -> &'static str {
@@ -516,6 +517,10 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             let n = webprobe_core::net::tls_negotiation(&app.shared);
             (!n.is_default()).then_some(n)
         },
+        network: {
+            let n = webprobe_core::net::network_options(&app.shared);
+            (!n.is_default()).then_some(n)
+        },
         traffic_logging: {
             let logging = webprobe_core::traffic_log::settings(&app.shared);
             (!logging.is_empty()).then_some(logging)
@@ -648,6 +653,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             split_detail: Some(app.detail.split),
             rep_split: Some(app.repeater.split),
             map_split: Some(app.target.map_split),
+            site_map_tabs: Some(app.target.site_tabs),
             repeater_tab: Some(app.repeater.sel),
         },
         editors: project::ProjectEditors {
@@ -674,6 +680,8 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             h2_alpn_override: app.rops.h2_alpn_override,
             normalize_line_endings: app.rops.normalize_line_endings,
             enforce_protocol_in_redirections: app.rops.enforce_protocol_in_redirections,
+            reuse_h1: app.rops.reuse_h1,
+            reuse_h2: app.rops.reuse_h2,
         }),
         // Issue #508: the display filters and the Organizer / Comparer view.
         // The Organizer status menu stays in egui's memory (issue #271).
@@ -719,9 +727,12 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             selector: app.sequencer.selector.clone(),
             field: app.sequencer.field.clone(),
             custom: app.sequencer.custom.clone(),
+            keep_abnormal_length: !app.sequencer.ignore_abnormal,
         },
+        tool_settings: webprobe_core::tool_settings::get(&app.shared),
         ca_fingerprint: Some(app.shared.mitm.ca_fingerprint()),
         api_client: (*webprobe_core::api_client::current(&app.shared)).clone(),
+        burp_origin: webprobe_core::burp_project::origin(&app.shared),
         ..project::ProjectData::default()
     }
 }
@@ -904,6 +915,9 @@ pub(crate) fn apply_project_with(
     content: bool,
     history: Option<Vec<net::HistEntry>>,
 ) {
+    // A scope that arrives with a project or a settings file is not the
+    // user's first entry.
+    app.shell.scope_had_entry = None;
     // Another project's messages must not stay held for this one, and what
     // it was running must not keep sending into this one.
     if content {
@@ -1052,12 +1066,15 @@ pub(crate) fn apply_project_with(
             webprobe_core::send_group::from_project(&data.repeater_groups, &fresh, || {
                 app.shared.rep.new_tab_id()
             });
+        // Restored tabs keep the groups the file gave them.
+        app.repeater.groups.seen_tab = None;
         *app.shared.issues.lock() = data
             .issues
             .iter()
             .map(project::ProjectIssue::to_issue)
             .collect();
         webprobe_core::api_client::replace(&app.shared, data.api_client.clone());
+        webprobe_core::burp_project::set_origin(&app.shared, data.burp_origin.clone());
         // Cross-response passive state belongs to the project it was built in.
         app.shared.passive().clear();
         // Montoya extensions get this project's extensionData().
@@ -1236,6 +1253,7 @@ pub(crate) fn apply_config_file_options(app: &mut App) -> Vec<String> {
     let mut notes = Vec::new();
     for tree in &trees {
         webprobe_core::burp_config::apply_project_connections(tree, &app.shared, &mut notes);
+        webprobe_core::burp_config::apply_network_options(tree, &app.shared, &mut notes);
         webprobe_core::burp_config::apply_proxy_message_options(tree, &app.shared, &mut notes);
         crate::tools::apply_view_options(app, tree, &mut notes);
     }
@@ -1407,6 +1425,8 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         app.rops.h2_alpn_override = o.h2_alpn_override;
         app.rops.normalize_line_endings = o.normalize_line_endings;
         app.rops.enforce_protocol_in_redirections = o.enforce_protocol_in_redirections;
+        app.rops.reuse_h1 = o.reuse_h1;
+        app.rops.reuse_h2 = o.reuse_h2;
     } else {
         app.repeater.update_cl = true;
         app.rops.follow = crate::repeater_ops::FollowMode::default();
@@ -1414,6 +1434,8 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         app.rops.h2_alpn_override = false;
         app.rops.normalize_line_endings = true;
         app.rops.enforce_protocol_in_redirections = false;
+        app.rops.reuse_h1 = false;
+        app.rops.reuse_h2 = true;
     }
     // #1253: "Behavior when closing result windows" is a setting too; older
     // files and Restore defaults carry none (Burp's defaults: ask).
@@ -1491,6 +1513,9 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     if let Some(v) = l.map_split {
         app.target.map_split = v.clamp(0.15, 0.85);
     }
+    if let Some(v) = l.site_map_tabs {
+        app.target.site_tabs = v;
+    }
     if let Some(v) = l.repeater_tab {
         app.repeater.sel = v;
     }
@@ -1517,6 +1542,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     }
     app.sequencer.field = seq.field.clone();
     app.sequencer.custom = seq.custom.clone();
+    app.sequencer.ignore_abnormal = !seq.keep_abnormal_length;
     // Intruder (#663: every tab) and Decoder buffers.
     for v in app.intr.tabs.parked.iter_mut().flatten() {
         v.stop_attack();

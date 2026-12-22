@@ -230,7 +230,7 @@ fn restore_project(app: &mut App, reset: ProjectReset) -> Result<usize, String> 
     }
     if reset.covers(ProjectReset::Proxy) {
         app.hist.filter = Default::default();
-        app.hist.cache_key.clear();
+        app.hist.cache.invalidate();
         app.rops.ws_filter = Default::default();
     }
     if reset.covers(ProjectReset::Repeater) {

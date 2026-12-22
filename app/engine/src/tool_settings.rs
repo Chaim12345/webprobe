@@ -1,0 +1,349 @@
+//! Project settings of the tools that have no home elsewhere: Sequencer live
+//! capture, the embedded browser, Collaborator polling, new tasks and the
+//! Repeater's default tab group. One value per `Shared`, saved in the project
+//! file and in project options JSON (Burp's key names where Burp has one).
+//! Everything that reads a project or an options file goes through here, so
+//! the desktop and the headless binary act on the same settings.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use webprobe_support::sync::Mutex;
+
+use crate::net::Shared;
+
+/// The most live capture threads: each holds a connection to the target.
+pub const MAX_CAPTURE_THREADS: usize = 100;
+/// The longest throttle between two live capture requests: one hour.
+pub const MAX_CAPTURE_THROTTLE_MS: u64 = 3_600_000;
+/// The largest length deviation the Sequencer can be told to tolerate.
+pub const MAX_LENGTH_DEVIATION: usize = 10_000;
+
+/// The settings. The defaults are Burp's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolSettings {
+    /// `sequencer.live_capture.num_threads`.
+    pub capture_threads: usize,
+    /// `sequencer.live_capture.throttle`, milliseconds between requests.
+    pub capture_throttle_ms: u64,
+    /// `sequencer.live_capture.max_length_deviation`, characters.
+    pub max_length_deviation: usize,
+    /// `misc.embedded_browser.allow_running_without_sandbox`.
+    pub browser_without_sandbox: bool,
+    /// `misc.embedded_browser.disable_gpu`.
+    pub browser_disable_gpu: bool,
+    /// `misc.collaborator_server.poll_over_unencrypted_http`.
+    pub collaborator_poll_http: bool,
+    /// "Don't use Burp Collaborator": `misc.collaborator_server.type`
+    /// `none`.
+    pub collaborator_off: bool,
+    /// New task auto-start: "Pause tasks". WebProbe's own key,
+    /// `misc.new_tasks_paused`.
+    pub pause_new_tasks: bool,
+    /// The Repeater tab group new tabs join; empty for none. WebProbe's own
+    /// key, `repeater.default_tab_group`.
+    pub default_tab_group: String,
+}
+
+impl Default for ToolSettings {
+    fn default() -> Self {
+        Self {
+            capture_threads: 5,
+            capture_throttle_ms: 0,
+            max_length_deviation: 5,
+            browser_without_sandbox: false,
+            browser_disable_gpu: false,
+            collaborator_poll_http: false,
+            collaborator_off: false,
+            pause_new_tasks: false,
+            default_tab_group: String::new(),
+        }
+    }
+}
+
+impl ToolSettings {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The values within their limits: a hand-edited file cannot ask for no
+    /// thread or a million of them.
+    fn clamped(mut self) -> Self {
+        self.capture_threads = self.capture_threads.clamp(1, MAX_CAPTURE_THREADS);
+        self.capture_throttle_ms = self.capture_throttle_ms.min(MAX_CAPTURE_THROTTLE_MS);
+        self.max_length_deviation = self.max_length_deviation.min(MAX_LENGTH_DEVIATION);
+        self
+    }
+}
+
+/// How the desktop's embedded browser keeps data and logs: user settings,
+/// which the desktop puts here before it starts a browser.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BrowserUserOptions {
+    /// Keep the profile in `data_folder` instead of a temporary one.
+    pub store_data: bool,
+    pub data_folder: String,
+    /// Write the browser's network log to `log_folder`.
+    pub log_communication: bool,
+    pub log_folder: String,
+}
+
+#[derive(Default)]
+struct State {
+    settings: Mutex<ToolSettings>,
+    browser_user: Mutex<BrowserUserOptions>,
+    /// The sandbox switch is process-wide: a `Shared` that never had the
+    /// setting on must not turn it off for one that did.
+    set_sandbox: AtomicBool,
+}
+
+crate::net::tool_slot!(
+    /// [`State`] as a tool-state slot of `Shared`.
+    StateSlot(State)
+);
+
+fn state(shared: &Shared) -> StateSlot {
+    shared.tool_state.get_or_insert()
+}
+
+/// The settings in force.
+pub fn get(shared: &Shared) -> ToolSettings {
+    state(shared).settings.lock().clone()
+}
+
+/// Put `settings` in force.
+pub fn set(shared: &Shared, settings: ToolSettings) {
+    let settings = settings.clamped();
+    let slot = state(shared);
+    if settings.browser_without_sandbox {
+        slot.set_sandbox.store(true, Ordering::SeqCst);
+        webprobe_support::browser_sandbox::set_allowed_off(true);
+    } else if slot.set_sandbox.swap(false, Ordering::SeqCst) {
+        webprobe_support::browser_sandbox::set_allowed_off(false);
+    }
+    *slot.settings.lock() = settings;
+}
+
+/// The user's embedded browser options in force.
+pub fn browser_user(shared: &Shared) -> BrowserUserOptions {
+    state(shared).browser_user.lock().clone()
+}
+
+pub fn set_browser_user(shared: &Shared, options: BrowserUserOptions) {
+    *state(shared).browser_user.lock() = options;
+}
+
+fn section<'a>(root: &'a mut Map<String, Value>, key: &str) -> Option<&'a mut Map<String, Value>> {
+    root.entry(key)
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+}
+
+/// Write the settings into an exported project options tree. Call after the
+/// Sequencer and Repeater sections are written and before the tree is nested
+/// under `project_options`.
+pub fn add_options(options: &mut Value, settings: &ToolSettings) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    if let Some(live) = section(root, "sequencer").and_then(|s| section(s, "live_capture")) {
+        live.insert("num_threads".into(), settings.capture_threads.into());
+        live.insert("throttle".into(), settings.capture_throttle_ms.into());
+        live.insert(
+            "max_length_deviation".into(),
+            settings.max_length_deviation.into(),
+        );
+    }
+    if let Some(misc) = section(root, "misc") {
+        if let Some(browser) = section(misc, "embedded_browser") {
+            browser.insert(
+                "allow_running_without_sandbox".into(),
+                settings.browser_without_sandbox.into(),
+            );
+            browser.insert("disable_gpu".into(), settings.browser_disable_gpu.into());
+        }
+        if let Some(collaborator) = section(misc, "collaborator_server") {
+            collaborator.insert(
+                "poll_over_unencrypted_http".into(),
+                settings.collaborator_poll_http.into(),
+            );
+            let kind = if settings.collaborator_off {
+                "none"
+            } else {
+                "default"
+            };
+            collaborator.insert("type".into(), kind.into());
+        }
+        misc.insert("new_tasks_paused".into(), settings.pause_new_tasks.into());
+    }
+    if let Some(repeater) = section(root, "repeater") {
+        repeater.insert(
+            "default_tab_group".into(),
+            settings.default_tab_group.clone().into(),
+        );
+    }
+}
+
+/// Take the settings an options tree names (each section at the top level or
+/// under `project_options`). Absent keys keep their value; a value of the
+/// wrong type or out of range is named in `notes`. True when anything was
+/// read.
+pub fn apply_options(json: &Value, settings: &mut ToolSettings, notes: &mut Vec<String>) -> bool {
+    let find = |path: &str| {
+        json.pointer(path)
+            .or_else(|| json.pointer(&format!("/project_options{path}")))
+    };
+    let mut seen = false;
+    for (path, slot, min, max) in [
+        (
+            "/sequencer/live_capture/num_threads",
+            &mut settings.capture_threads,
+            1,
+            MAX_CAPTURE_THREADS,
+        ),
+        (
+            "/sequencer/live_capture/max_length_deviation",
+            &mut settings.max_length_deviation,
+            0,
+            MAX_LENGTH_DEVIATION,
+        ),
+    ] {
+        let Some(value) = find(path) else { continue };
+        match value.as_u64().and_then(|v| usize::try_from(v).ok()) {
+            Some(v) if (min..=max).contains(&v) => {
+                *slot = v;
+                seen = true;
+            }
+            _ => notes.push(format!("{} is out of range; ignored", dotted(path))),
+        }
+    }
+    let path = "/sequencer/live_capture/throttle";
+    if let Some(value) = find(path) {
+        match value.as_u64() {
+            Some(v) if v <= MAX_CAPTURE_THROTTLE_MS => {
+                settings.capture_throttle_ms = v;
+                seen = true;
+            }
+            _ => notes.push(format!("{} is out of range; ignored", dotted(path))),
+        }
+    }
+    for (path, slot) in [
+        (
+            "/misc/embedded_browser/allow_running_without_sandbox",
+            &mut settings.browser_without_sandbox,
+        ),
+        (
+            "/misc/embedded_browser/disable_gpu",
+            &mut settings.browser_disable_gpu,
+        ),
+        (
+            "/misc/collaborator_server/poll_over_unencrypted_http",
+            &mut settings.collaborator_poll_http,
+        ),
+        ("/misc/new_tasks_paused", &mut settings.pause_new_tasks),
+    ] {
+        let Some(value) = find(path) else { continue };
+        match value.as_bool() {
+            Some(v) => {
+                *slot = v;
+                seen = true;
+            }
+            None => notes.push(format!("{} is not true or false; ignored", dotted(path))),
+        }
+    }
+    // A private server's location is not carried by these files, so only
+    // "none" against the others matters.
+    let path = "/misc/collaborator_server/type";
+    if let Some(value) = find(path) {
+        match value.as_str() {
+            Some(kind) => {
+                settings.collaborator_off = kind == "none";
+                seen = true;
+            }
+            None => notes.push(format!("{} is not a string; ignored", dotted(path))),
+        }
+    }
+    let path = "/repeater/default_tab_group";
+    if let Some(value) = find(path) {
+        match value.as_str() {
+            Some(name) => {
+                settings.default_tab_group = name.to_string();
+                seen = true;
+            }
+            None => notes.push(format!("{} is not a string; ignored", dotted(path))),
+        }
+    }
+    seen
+}
+
+fn dotted(path: &str) -> String {
+    path.trim_start_matches('/').replace('/', ".")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn tool_settings_round_trip_through_project_options_in_burps_key_names() {
+        let want = ToolSettings {
+            capture_threads: 3,
+            capture_throttle_ms: 250,
+            max_length_deviation: 2,
+            browser_without_sandbox: true,
+            browser_disable_gpu: true,
+            collaborator_poll_http: true,
+            collaborator_off: true,
+            pause_new_tasks: true,
+            default_tab_group: "Login".into(),
+        };
+        let mut tree = json!({});
+        add_options(&mut tree, &want);
+        assert_eq!(tree["sequencer"]["live_capture"]["num_threads"], 3);
+        assert_eq!(tree["sequencer"]["live_capture"]["throttle"], 250);
+        assert_eq!(tree["misc"]["embedded_browser"]["disable_gpu"], true);
+        assert_eq!(
+            tree["misc"]["collaborator_server"]["poll_over_unencrypted_http"],
+            true
+        );
+        for tree in [tree.clone(), json!({ "project_options": tree })] {
+            let mut got = ToolSettings::default();
+            let mut notes = Vec::new();
+            assert!(apply_options(&tree, &mut got, &mut notes));
+            assert_eq!(got, want);
+            assert!(notes.is_empty(), "{notes:?}");
+        }
+    }
+
+    #[test]
+    fn a_value_out_of_range_or_of_the_wrong_type_is_noted_and_ignored() {
+        let tree = json!({
+            "sequencer": {"live_capture": {"num_threads": 0, "throttle": -1}},
+            "misc": {"new_tasks_paused": "yes"}
+        });
+        let mut got = ToolSettings::default();
+        let mut notes = Vec::new();
+        assert!(!apply_options(&tree, &mut got, &mut notes));
+        assert!(got.is_default());
+        assert_eq!(notes.len(), 3, "{notes:?}");
+    }
+
+    #[test]
+    fn the_settings_in_force_are_kept_within_their_limits() {
+        let shared = Shared::in_memory();
+        assert!(get(&shared).is_default());
+        set(
+            &shared,
+            ToolSettings {
+                capture_threads: 0,
+                capture_throttle_ms: u64::MAX,
+                ..Default::default()
+            },
+        );
+        assert_eq!(get(&shared).capture_threads, 1);
+        assert_eq!(get(&shared).capture_throttle_ms, MAX_CAPTURE_THROTTLE_MS);
+    }
+}

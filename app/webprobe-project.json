@@ -1,9 +1,9 @@
 WEBPROBE PROJECT 2
 {
   "version": 2,
-  "version_floor": 14,
-  "saved_at": 1797948576,
-  "project_id": "ff99965e-66fa-47a1-af4c-03b067be24a9",
+  "version_floor": 16,
+  "saved_at": 1797958359,
+  "project_id": "f48b6d27-dacf-4f5f-b166-f8b2d51fb584",
   "appearance": {
     "palette": "light",
     "density": "compact",
@@ -264,6 +264,7 @@ WEBPROBE PROJECT 2
     "split_detail": 260.0,
     "rep_split": 0.5,
     "map_split": 0.24,
+    "site_map_tabs": false,
     "repeater_tab": 0
   },
   "editors": {
@@ -276,14 +277,16 @@ WEBPROBE PROJECT 2
   "sequencer": {
     "location": 0
   },
-  "ca_fingerprint": "7A:69:61:5A:65:30:1F:DC:88:64:2C:95:DD:AD:6D:31:E8:80:2C:B8:DF:50:64:1C:13:BC:23:90:B0:38:43:98",
+  "ca_fingerprint": "75:A2:4E:7C:02:BE:6F:E7:F8:76:7C:71:E7:6F:A2:09:FB:45:85:CE:2F:A2:21:90:AF:36:3C:52:7F:35:76:52",
   "repeater_options": {
     "update_cl": true,
     "follow": 0,
     "process_cookies": false,
     "h2_alpn_override": false,
     "normalize_line_endings": true,
-    "enforce_protocol_in_redirections": false
+    "enforce_protocol_in_redirections": false,
+    "reuse_h1": false,
+    "reuse_h2": true
   },
   "history_filter": {
     "text": "",

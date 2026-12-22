@@ -1079,10 +1079,10 @@ pub fn history_dump(history: &[net::RepHistoryEntry]) -> Vec<u8> {
 }
 
 /// Where "Paste text from file" keeps the tab it was asked for.
-const PASTE_CHOOSER: &str = "repeater_paste_file";
+pub(crate) const PASTE_CHOOSER: &str = "repeater_paste_file";
 
 /// The largest file "Paste text from file" puts into an editor.
-const PASTE_LIMIT: u64 = 2 * 1024 * 1024;
+pub(crate) const PASTE_LIMIT: u64 = 2 * 1024 * 1024;
 
 fn paste_tab_id() -> egui::Id {
     egui::Id::unique("repeater_paste_file_tab")
@@ -1091,14 +1091,30 @@ fn paste_tab_id() -> egui::Id {
 /// The text of `path`, refused when it is too long or not text.
 fn read_paste_file(path: &std::path::Path) -> std::io::Result<String> {
     use std::io::Read as _;
-    let mut text = String::new();
+    let mut bytes = Vec::new();
     std::fs::File::open(path)?
         .take(PASTE_LIMIT + 1)
-        .read_to_string(&mut text)?;
-    if text.len() as u64 > PASTE_LIMIT {
+        .read_to_end(&mut bytes)?;
+    // The length first: the cut can fall inside a character.
+    if bytes.len() as u64 > PASTE_LIMIT {
         return Err(std::io::Error::other("the file is larger than 2 MB"));
     }
-    Ok(text)
+    String::from_utf8(bytes).map_err(|_| std::io::Error::other("the file is not UTF-8 text"))
+}
+
+/// Paste the text of `path` into the request of tab `tab`, over the selection
+/// or at the cursor. Returns the message to show when the file is refused.
+pub(crate) fn paste_file(app: &mut crate::App, tab: u64, path: &std::path::Path) -> Option<String> {
+    match read_paste_file(path) {
+        Ok(text) => {
+            // The selection belongs to the tab on show.
+            let shown = selected_tab_id(app) == Some(tab);
+            let sel = app.repeater.req_pane.sel.filter(|_| shown);
+            replace_in_request(app, tab, sel, &text);
+            None
+        }
+        Err(e) => Some(format!("Could not paste {}: {e}", path.display())),
+    }
 }
 
 /// Draw "Paste text from file"'s chooser and paste the picked file into the
@@ -1112,17 +1128,8 @@ pub fn paste_file_window(app: &mut crate::App, ctx: &egui::Context) {
     let Some(tab) = ctx.data(|d| d.get_temp::<u64>(paste_tab_id())) else {
         return;
     };
-    match read_paste_file(&path) {
-        Ok(text) => {
-            // The selection belongs to the tab on show.
-            let shown = selected_tab_id(app) == Some(tab);
-            let sel = app.repeater.req_pane.sel.filter(|_| shown);
-            replace_in_request(app, tab, sel, &text);
-        }
-        Err(e) => crate::feedback::toast(
-            crate::feedback::Level::Error,
-            format!("Could not paste {}: {e}", path.display()),
-        ),
+    if let Some(refused) = paste_file(app, tab, &path) {
+        crate::feedback::toast(crate::feedback::Level::Error, refused);
     }
 }
 
@@ -1399,7 +1406,7 @@ pub const INTERCEPT_COLUMNS: [(&str, bool); 20] = [
 
 /// WebSockets history display filter (ProjectDefaults.json
 /// web_sockets_history_display_filter).
-#[derive(Clone, Debug, Default, Hash)]
+#[derive(Clone, Debug, Default, Hash, PartialEq)]
 pub struct WsFilter {
     pub hide_incoming: bool,
     pub hide_outgoing: bool,
@@ -1560,6 +1567,16 @@ pub fn normalize_http1_line_endings(req: &str) -> String {
     out
 }
 
+/// What the WebSockets history rows were built from.
+#[derive(Clone, PartialEq)]
+pub struct WsKey {
+    pub stamp: u64,
+    pub filter: WsFilter,
+    pub bambda: u64,
+    /// The sorted column and whether ascending; `None` is arrival order.
+    pub sort: Option<(usize, bool)>,
+}
+
 /// Repeater / intercept / WebSockets UI state owned by this module.
 pub struct State {
     /// #1334: the request editor's selection when "Record an issue" was
@@ -1609,9 +1626,9 @@ pub struct State {
     pub ws_filter_open: bool,
     pub ws_sel: Option<u64>,
     pub ws_hex: bool,
-    /// WebSockets history rows passing the filter: (history stamp, filter
-    /// hash, (row number, position)). Redone only when either changes.
-    pub ws_rows: (u64, u64, Vec<(usize, usize)>),
+    /// WebSockets history rows passing the filter, as (row number,
+    /// position). Redone only when the history or the filter changes.
+    pub ws_rows: crate::row_cache::RowCache<WsKey, Vec<(usize, usize)>>,
     /// The URL of each connection in the history, from its upgrade request
     /// (rebuilt with `ws_rows`).
     pub ws_urls: std::collections::HashMap<u64, String>,
@@ -1626,6 +1643,9 @@ pub struct State {
     pub send_mode: SendMode,
     /// #1205: the Custom actions panel's run state and last output.
     pub actions: crate::custom_actions::Panel,
+    /// The API tab (`crate::api_client`): the other place requests are
+    /// written and sent by hand.
+    pub api: crate::api_client::ApiView,
 }
 
 /// What the Repeater Send button sends (#971, Burp's caret menu).
@@ -1795,11 +1815,12 @@ impl Default for State {
             ws_filter_open: false,
             ws_sel: None,
             ws_hex: false,
-            ws_rows: (u64::MAX, 0, Vec::new()),
+            ws_rows: Default::default(),
             ws_urls: std::collections::HashMap::new(),
             ws_handshake: false,
             ws_cols: crate::table::TableState::sorted(),
             actions: Default::default(),
+            api: Default::default(),
         }
     }
 }
@@ -1812,6 +1833,8 @@ impl State {
         use webprobe_core::burp_config::{RepeaterFollow, RepeaterOptions};
         RepeaterOptions {
             allow_http2_alpn_override: self.h2_alpn_override,
+            enable_http1_keep_alive: self.reuse_h1,
+            enable_http2_connection_reuse: self.reuse_h2,
             enforce_protocol_in_redirections: self.enforce_protocol_in_redirections,
             follow_redirections: match self.follow {
                 FollowMode::Never => RepeaterFollow::Never,
@@ -1839,6 +1862,8 @@ impl State {
         self.normalize_line_endings = options.normalize_line_endings;
         self.process_cookies = options.process_cookies_in_redirections;
         self.h2_strip_connection = options.strip_connection_header_over_http2;
+        self.reuse_h1 = options.enable_http1_keep_alive;
+        self.reuse_h2 = options.enable_http2_connection_reuse;
     }
 }
 
@@ -1894,7 +1919,13 @@ pub enum Needs {
     Selection,
     /// Left out until the tab has a response.
     Response,
+    /// Greyed out while Burp Collaborator is switched off.
+    Collaborator,
 }
+
+/// Why "Insert Collaborator payload" cannot be used.
+pub(crate) const COLLABORATOR_OFF: &str =
+    "Burp Collaborator is switched off in the Collaborator settings";
 
 /// One row of the Repeater request menu.
 #[derive(Clone, Copy, Debug)]
@@ -1949,7 +1980,7 @@ pub const REQUEST_MENU: &[MenuEntry] = &[
     Item(
         "Insert Collaborator payload",
         RepAction::InsertCollaboratorPayload,
-        Needs::Nothing,
+        Needs::Collaborator,
     ),
     Sub("More comparisons", COMPARE_MENU),
     RecordIssue,
@@ -2124,11 +2155,19 @@ pub fn request_menu(
     has_selection: bool,
     sel_text: Option<&str>,
     has_response: bool,
+    collaborator: bool,
 ) -> Option<RepAction> {
     ui.set_min_width(260.0);
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.spacing_mut().button_padding.y = 4.0;
-    let out = menu_rows(ui, st, REQUEST_MENU, has_selection, has_response);
+    let out = menu_rows(
+        ui,
+        st,
+        REQUEST_MENU,
+        has_selection,
+        has_response,
+        collaborator,
+    );
     if matches!(out, Some(RepAction::CreateIssue | RepAction::AddToIssue)) {
         st.issue_sel = sel_text.filter(|s| !s.is_empty()).map(str::to_owned);
     }
@@ -2141,6 +2180,7 @@ fn menu_rows(
     entries: &[MenuEntry],
     has_selection: bool,
     has_response: bool,
+    collaborator: bool,
 ) -> Option<RepAction> {
     let text = |label: &str| RichText::new(label).size(13.0);
     let mut out = None;
@@ -2148,9 +2188,17 @@ fn menu_rows(
         match *entry {
             Item(_, _, Needs::Response) if !has_response => {}
             Item(label, action, needs) => {
-                let enabled = needs != Needs::Selection || has_selection;
+                let enabled = match needs {
+                    Needs::Selection => has_selection,
+                    Needs::Collaborator => collaborator,
+                    Needs::Nothing | Needs::Response => true,
+                };
                 let button = egui::Button::new(text(label)).wrap_mode(egui::TextWrapMode::Extend);
-                if ui.add_enabled(enabled, button).clicked() {
+                let mut response = ui.add_enabled(enabled, button);
+                if needs == Needs::Collaborator {
+                    response = response.on_disabled_hover_text(COLLABORATOR_OFF);
+                }
+                if response.clicked() {
                     ui.close();
                     out = Some(action);
                 }
@@ -2162,7 +2210,9 @@ fn menu_rows(
                         .all(|r| matches!(r, Item(_, _, Needs::Response)));
                 if !empty {
                     ui.menu_button(text(label), |ui| {
-                        if let Some(a) = menu_rows(ui, st, rows, has_selection, has_response) {
+                        if let Some(a) =
+                            menu_rows(ui, st, rows, has_selection, has_response, collaborator)
+                        {
                             out = Some(a);
                         }
                     });
@@ -2829,8 +2879,22 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
     use crate::feedback::{Level, toast};
     use crate::nav::Tab;
     let Some((req, svc, resp)) = current_tab(app).or_else(|| {
-        // An empty tab still takes "Paste URL as request".
-        (action == RepAction::PasteUrl).then(|| (String::new(), Service::new("", 80, false), None))
+        // Editing needs no target: a new, empty tab takes these too.
+        matches!(
+            action,
+            RepAction::PasteUrl
+                | RepAction::PasteFromFile
+                | RepAction::InsertCollaboratorPayload
+                | RepAction::SaveSelection
+                | RepAction::CopySelection
+                | RepAction::ConvertSelection(_)
+        )
+        .then(|| {
+            let reps = app.shared.repeaters.lock();
+            let tab = reps.get(app.repeater.sel.min(reps.len().saturating_sub(1)));
+            let request = tab.map(|t| t.request.clone()).unwrap_or_default();
+            (request, Service::new("", 80, false), None)
+        })
     }) else {
         toast(Level::Warn, "The Repeater tab has no request with a target");
         return true;
@@ -2953,7 +3017,9 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
             }
         }
         RepAction::InsertCollaboratorPayload => {
-            if let Some(tab) = selected_tab_id(app) {
+            if webprobe_core::tool_settings::get(&app.shared).collaborator_off {
+                toast(Level::Warn, COLLABORATOR_OFF);
+            } else if let Some(tab) = selected_tab_id(app) {
                 let payload = app.collab_state.lock().generate_payload();
                 let sel = app.repeater.req_pane.sel;
                 replace_in_request(app, tab, sel, &payload.dns_name);
@@ -3517,10 +3583,11 @@ fn ws_table(
     let State {
         ws_cols: state,
         ws_sel: selected,
-        ws_rows: (_, _, rows),
+        ws_rows,
         ws_urls: urls,
         ..
     } = st;
+    let rows: &[(usize, usize)] = ws_rows;
     let id_at = |r: &(usize, usize)| history.with_rows(|all| all.get(r.1).map_or(0, |e| e.id));
     table::keyboard_select(ui.ctx(), rows, selected, state, 10, id_at);
     state.empty_message = Some(
@@ -3702,16 +3769,13 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
     // A new Bambda verdict is a filter change (R-16).
     let sort = (st.ws_cols.sort_col < WS_COLUMNS.len())
         .then_some((st.ws_cols.sort_col, st.ws_cols.sort_asc));
-    let filter_key = {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        st.ws_filter.hash(&mut h);
-        app.bambdas.tables.websocket.filter_version().hash(&mut h);
-        sort.hash(&mut h);
-        h.finish()
+    let key = WsKey {
+        stamp: history.stamp(),
+        filter: st.ws_filter.clone(),
+        bambda: app.bambdas.tables.websocket.filter_version(),
+        sort,
     };
-    let stamp = history.stamp();
-    if st.ws_rows.0 != stamp || st.ws_rows.1 != filter_key {
+    if !st.ws_rows.is_current(&key) {
         let f = st.ws_filter.clone();
         // The sort key of each kept row, taken in the same pass that
         // filters, so sorting never copies a payload.
@@ -3750,11 +3814,8 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
             }
             positions = order.into_iter().map(|i| positions[i]).collect();
         }
-        st.ws_rows = (
-            stamp,
-            filter_key,
-            positions.into_iter().enumerate().collect(),
-        );
+        st.ws_rows
+            .put(&key, positions.into_iter().enumerate().collect());
         st.ws_urls = urls;
     }
     let table_h = (ui.available_height() * 0.5).max(120.0);
@@ -5652,8 +5713,10 @@ mod tests {
             .map(|(n, w)| crate::table::Column::new(*n, *w))
             .collect();
         cols.push(crate::table::Column::new("Mine", 160.0));
-        let mut st = State::default();
-        st.ws_rows.2 = (0..2000).map(|k| (k, k)).collect();
+        let mut st = State {
+            ws_rows: crate::row_cache::RowCache::holding((0..2000).map(|k| (k, k)).collect()),
+            ..Default::default()
+        };
         let ctx = egui::Context::default();
         let draw = |ui: &mut Ui, st: &mut State| {
             ws_table(ui, &shared, st, &cols, 200.0, &|id| {
@@ -6054,6 +6117,8 @@ mod protocol_tests {
             h2_strip_connection: false,
             normalize_line_endings: false,
             enforce_protocol_in_redirections: true,
+            reuse_h1: true,
+            reuse_h2: false,
             ..Default::default()
         };
         let snapshot = state.options_snapshot();
@@ -6061,6 +6126,8 @@ mod protocol_tests {
             snapshot,
             RepeaterOptions {
                 allow_http2_alpn_override: true,
+                enable_http1_keep_alive: true,
+                enable_http2_connection_reuse: false,
                 enforce_protocol_in_redirections: true,
                 follow_redirections: RepeaterFollow::InScope,
                 normalize_line_endings: false,
@@ -6075,6 +6142,7 @@ mod protocol_tests {
         assert!(fresh.process_cookies && fresh.h2_alpn_override);
         assert!(!fresh.h2_strip_connection && !fresh.normalize_line_endings);
         assert!(fresh.enforce_protocol_in_redirections);
+        assert!(fresh.reuse_h1 && !fresh.reuse_h2);
         // And the snapshot of the restored state is the same snapshot.
         assert_eq!(fresh.options_snapshot(), snapshot);
     }

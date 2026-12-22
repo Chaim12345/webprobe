@@ -14,6 +14,7 @@ use crate::sync::Mutex;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// Set to `1` to start every browser without its sandbox.
@@ -37,7 +38,9 @@ impl Off {
             Off::Root => {
                 "WebProbe runs as root, and Chromium does not start as root with its sandbox on"
             }
-            Off::Asked => "WEBPROBE_BROWSER_NO_SANDBOX is set",
+            Off::Asked => {
+                "the setting allows it (Embedded browser settings, or WEBPROBE_BROWSER_NO_SANDBOX is set)"
+            }
             Off::DoesNotStart => {
                 "this browser does not start with its sandbox on this system (user namespaces are unavailable or restricted)"
             }
@@ -60,8 +63,18 @@ pub fn running_as_root() -> bool {
     }
 }
 
+/// The project's "Allow the browser to run without a sandbox" setting, set
+/// by whoever loads the project: it feeds the same decision as [`ENV`].
+static ALLOWED_OFF: AtomicBool = AtomicBool::new(false);
+
+/// Turn the setting's half of the wish on or off. The variable keeps working
+/// either way.
+pub fn set_allowed_off(on: bool) {
+    ALLOWED_OFF.store(on, Ordering::SeqCst);
+}
+
 fn asked() -> bool {
-    std::env::var_os(ENV).is_some_and(|v| v == "1")
+    ALLOWED_OFF.load(Ordering::SeqCst) || std::env::var_os(ENV).is_some_and(|v| v == "1")
 }
 
 /// The rule: root and the user's wish need no trial; otherwise the sandbox
@@ -146,6 +159,11 @@ fn decided() -> &'static Mutex<HashMap<PathBuf, Option<Off>>> {
 /// Why `bin` is started without its sandbox, or None when it keeps it.
 /// Tried once per binary in a process; the reason is logged once.
 pub fn off_for(bin: &Path) -> Option<Off> {
+    // Root and the wish need no trial and are never remembered: the setting
+    // can change while WebProbe runs.
+    if let Some(off) = off_without_trial() {
+        return Some(off);
+    }
     if let Some(known) = decided().lock().get(bin) {
         return *known;
     }
@@ -207,6 +225,24 @@ mod tests {
         };
         assert_eq!(decide(false, true, trial), Some(Off::Asked));
         assert!(!tried.get());
+    }
+
+    /// The setting is the variable's equal: it takes the sandbox off with no
+    /// trial, and off again it leaves the decision as it was.
+    #[test]
+    fn the_setting_feeds_the_same_decision_as_the_variable() {
+        set_allowed_off(true);
+        let expected = if running_as_root() {
+            Off::Root
+        } else {
+            Off::Asked
+        };
+        assert_eq!(off_without_trial(), Some(expected));
+        assert_eq!(off_for(Path::new("/nonexistent/browser")), Some(expected));
+        set_allowed_off(false);
+        if !running_as_root() && std::env::var_os(ENV).is_none() {
+            assert_eq!(off_without_trial(), None);
+        }
     }
 
     /// The trial reads the browser's exit: a stand-in that exits 0 starts,

@@ -713,7 +713,15 @@ mod tests {
             ),
             (include_str!("report.rs"), &["report_save"]),
             (include_str!("ui/target.rs"), &["new_scan_api"]),
-            (include_str!("ui/menus.rs"), &["burp_items_import"]),
+            (
+                include_str!("ui/menus.rs"),
+                &[
+                    "burp_items_import",
+                    "burp_project_import",
+                    "burp_export_base",
+                    "burp_export_out",
+                ],
+            ),
             (include_str!("analysis_ui.rs"), &["analysis_export"]),
         ] {
             let src = squash(src);

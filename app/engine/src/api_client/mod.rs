@@ -13,19 +13,27 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use webprobe_support::util;
 
+mod edit;
 mod live;
 mod openapi;
 #[cfg(test)]
 mod openapi_tests;
 mod postman;
 mod raw;
+mod send;
 #[cfg(test)]
 mod tests;
 
+pub use edit::{apply_raw_edit, full_url, raw_template, set_url, variable_names};
 pub use live::{add_collection, current, new_id, replace, revision, update};
 pub use openapi::import_openapi;
 pub use postman::{export_postman, import_postman};
 pub use raw::ReadFile;
+pub use send::{
+    Prepared, TOOL, active_environment, counts, decoded_body, export_without_secrets,
+    find_environment, find_request, inherited_auth, prepare, rewrite_strings, secrets, send,
+    variables,
+};
 
 /// Why a collection could not be imported or a request could not be built.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]

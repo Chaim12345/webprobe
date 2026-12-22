@@ -174,6 +174,32 @@ pub(crate) fn menu_action(ui: &mut Ui, label: &str) -> bool {
     }
 }
 
+/// The API tab, and what it hands to the other tools.
+pub(crate) fn api_tab(app: &mut App, ui: &mut Ui) {
+    let commands =
+        crate::api_client::show(&mut app.rops.api, &app.shared, &mut app.shell.toasts, ui);
+    for command in commands {
+        use crate::api_client::Target;
+        let p = command.request;
+        let parts = util::parse_http(&p.raw);
+        let e = net::HistEntry {
+            method: parts.method.clone(),
+            path: parts.path.clone(),
+            host: p.host,
+            port: p.port,
+            https: p.https,
+            req_raw: p.raw.into(),
+            ..Default::default()
+        };
+        match command.target {
+            Target::Repeater => send_entry_to_repeater(app, &e),
+            Target::Intruder => send_entry_to_intruder(app, &e),
+            Target::ActiveScan => run_active_scan_on(app, &e),
+            Target::CopyCurl => ui.ctx().copy_text(curl_command_of(&e)),
+        }
+    }
+}
+
 /// Run the light active scan on one history entry (shared by the scanner
 /// button and the history context menu): one Collaborator payload per URL
 /// parameter for the OOB family, plus two per parameter for Burp's SMTP

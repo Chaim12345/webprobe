@@ -280,7 +280,11 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                         app.intr.req = intruder::clear_markers(&app.intr.req);
                     }
                     if ui.add(egui::Button::new(RichText::new("Auto \u{00A7}").strong()).min_size(egui::vec2(76.0, 20.0))).clicked() {
-                        app.intr.req = intruder::auto_mark(&app.intr.req);
+                        app.intr.req = if crate::ui_prefs::with(|p| p.tools.intruder_append_payloads) {
+                            intruder::auto_mark_appending(&app.intr.req)
+                        } else {
+                            intruder::auto_mark(&app.intr.req)
+                        };
                     }
                 });
                 ui.add_space(4.0);

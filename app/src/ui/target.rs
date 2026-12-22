@@ -755,14 +755,15 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         let history = &app.shared.history;
                         let listed = card_task(card).is_some();
                         let phases = (st.sort_col >= 5).then(|| records.revision());
-                        let key = format!(
-                            "{:?}|{}|{card:?}|{listed}|{phases:?}|{}|{}",
-                            history.stamp(),
-                            history.shown_edits(),
-                            st.sort_col,
-                            st.sort_asc
-                        );
-                        if app.dash.items_rows.0 != key {
+                        let key = crate::dash_view::ItemsKey {
+                            stamp: history.stamp(),
+                            shown_edits: history.shown_edits(),
+                            card,
+                            listed,
+                            phases,
+                            sort: (st.sort_col, st.sort_asc),
+                        };
+                        let rows = app.dash.items_rows.rows_for(key, || {
                             let task_rows = task_rows(&app.shared.tasks.lock(), card);
                             let mut rows: Vec<net::HistRow> = history.with_rows(|h| {
                                 h.iter()
@@ -780,9 +781,8 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                 4 => e.status.clone(),
                                 _ => audit_sort_key(&records.get(e.id).unwrap_or_default(), col),
                             });
-                            app.dash.items_rows = (key, std::sync::Arc::new(rows));
-                        }
-                        let rows = app.dash.items_rows.1.clone();
+                            rows
+                        });
                         if app
                             .dash
                             .items_sel
@@ -1322,17 +1322,24 @@ fn task_side_cards(app: &mut App, ui: &mut Ui) {
     let msgs = app.shared.conn.messages.load(Ordering::SeqCst);
     // The live tasks' numbers are about proxied traffic: a Scanner or
     // crawl request listed in history (#1666) is not one of their items.
-    let (total, audited, net_errors) = {
-        app.shared.history.with_rows(|h| {
-            let mut counts = (0usize, 0usize, 0usize);
-            for e in h.iter().filter(|e| e.source.is_proxy()) {
-                counts.0 += 1;
-                counts.1 += usize::from(e.audited);
-                counts.2 += usize::from(e.resp_raw.is_none());
-            }
-            counts
-        })
-    };
+    // Counted again only when a row was added, removed or changed: this
+    // walks the whole history under its lock.
+    let history = &app.shared.history;
+    let (len, last) = history.stamp();
+    let (total, audited, net_errors) =
+        *app.dash
+            .proxy_counts
+            .rows_for((len, last, history.edits()), || {
+                history.with_rows(|h| {
+                    let mut counts = (0usize, 0usize, 0usize);
+                    for e in h.iter().filter(|e| e.source.is_proxy()) {
+                        counts.0 += 1;
+                        counts.1 += usize::from(e.audited);
+                        counts.2 += usize::from(e.resp_raw.is_none());
+                    }
+                    counts
+                })
+            });
     // #578: progress belongs to the selected card. A queued
     // scan task carries its own counters; the crawl card
     // counts captured history; the live audit (and the
@@ -1615,98 +1622,86 @@ fn audit_log_tab(app: &mut App, ui: &mut Ui) {
     // Built once per change of the log, the card, the filters or the sort:
     // the log holds up to 10,000 rows, and copying, filtering and sorting
     // them on every frame was a fixed cost per frame.
-    let audit_key = {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        crate::scan::audit_log_revision(&app.shared).hash(&mut h);
-        format!("{:?}", app.dash.task).hash(&mut h);
-        sev_on.hash(&mut h);
-        (
-            &app.dash.audit_table.filter,
-            app.dash.audit_table.sort_col,
-            app.dash.audit_table.sort_asc,
-        )
-            .hash(&mut h);
-        let mut named: Vec<(&u64, &String)> = names.iter().collect();
-        named.sort_unstable();
-        named.hash(&mut h);
-        h.finish()
+    let mut named: Vec<(u64, String)> = names.iter().map(|(id, n)| (*id, n.clone())).collect();
+    named.sort_unstable();
+    let audit_key = crate::dash_view::AuditKey {
+        revision: crate::scan::audit_log_revision(&app.shared),
+        card: app.dash.task,
+        severities: sev_on,
+        filter: app.dash.audit_table.filter.clone(),
+        sort: (app.dash.audit_table.sort_col, app.dash.audit_table.sort_asc),
+        names: named,
     };
-    let (any, rows) = match &app.dash.audit_rows_cache {
-        Some((k, any, rows)) if *k == audit_key => (*any, std::sync::Arc::clone(rows)),
-        _ => {
-            // (row, Source, Severity as shown)
-            let all: Vec<(crate::scan::AuditLogEntry, String, String)> =
-                crate::scan::audit_log_rows(&app.shared)
-                    .into_iter()
-                    .filter(|e| match (app.dash.task, e.task) {
-                        (crate::dash_view::DashCard::Audit, None) => true,
-                        (crate::dash_view::DashCard::Direct, Some(0)) => true,
-                        (crate::dash_view::DashCard::Task(card), Some(task)) => card == task,
-                        _ => false,
-                    })
-                    .rev()
-                    .map(|e| {
-                        let source = match e.task {
-                            None => "Live audit".to_string(),
-                            Some(0) => "Active scan".to_string(),
-                            Some(t) => names
-                                .get(&t)
-                                .cloned()
-                                .unwrap_or_else(|| format!("Task {t}")),
-                        };
-                        let sev = sev_word(&e.sev);
-                        (e, source, sev)
-                    })
-                    .collect();
-            let any = !all.is_empty();
-            let shown: Vec<_> = all
+    let rows = app.dash.audit_rows.rows_for(audit_key, || {
+        // (row, Source, Severity as shown)
+        let all: Vec<(crate::scan::AuditLogEntry, String, String)> =
+            crate::scan::audit_log_rows(&app.shared)
                 .into_iter()
-                .filter(|(e, _, _)| {
-                    let k = match e.sev.as_str() {
-                        "high" => 0,
-                        "medium" => 1,
-                        "low" => 2,
-                        _ => 3,
+                .filter(|e| match (app.dash.task, e.task) {
+                    (crate::dash_view::DashCard::Audit, None) => true,
+                    (crate::dash_view::DashCard::Direct, Some(0)) => true,
+                    (crate::dash_view::DashCard::Task(card), Some(task)) => card == task,
+                    _ => false,
+                })
+                .rev()
+                .map(|e| {
+                    let source = match e.task {
+                        None => "Live audit".to_string(),
+                        Some(0) => "Active scan".to_string(),
+                        Some(t) => names
+                            .get(&t)
+                            .cloned()
+                            .unwrap_or_else(|| format!("Task {t}")),
                     };
-                    sev_on[k]
+                    let sev = sev_word(&e.sev);
+                    (e, source, sev)
                 })
                 .collect();
-            let mut rows = table::filter_rows(&shown, &app.dash.audit_table, |(e, src, sev)| {
-                format!(
-                    "{} {src} {} {} {} {} {} {sev} {} {}",
-                    e.n,
-                    e.action.label(),
-                    e.issue,
-                    e.host,
-                    e.path,
-                    e.insertion_point,
-                    e.confidence,
-                    e.comment
-                )
-            });
-            table::sort_rows(
-                &mut rows,
-                &app.dash.audit_table,
-                |(e, src, sev), col| match col {
-                    0 | 1 => format!("{:020}", e.n),
-                    2 => src.clone(),
-                    3 => e.action.label().to_string(),
-                    4 => e.issue.clone(),
-                    5 => e.host.clone(),
-                    6 => e.path.clone(),
-                    7 => e.insertion_point.clone(),
-                    8 => sev.clone(),
-                    9 => e.confidence.clone(),
-                    _ => e.comment.clone(),
-                },
-            );
-
-            let rows = std::sync::Arc::new(rows);
-            app.dash.audit_rows_cache = Some((audit_key, any, std::sync::Arc::clone(&rows)));
-            (any, rows)
-        }
-    };
+        app.dash.audit_any = !all.is_empty();
+        let shown: Vec<_> = all
+            .into_iter()
+            .filter(|(e, _, _)| {
+                let k = match e.sev.as_str() {
+                    "high" => 0,
+                    "medium" => 1,
+                    "low" => 2,
+                    _ => 3,
+                };
+                sev_on[k]
+            })
+            .collect();
+        let mut rows = table::filter_rows(&shown, &app.dash.audit_table, |(e, src, sev)| {
+            format!(
+                "{} {src} {} {} {} {} {} {sev} {} {}",
+                e.n,
+                e.action.label(),
+                e.issue,
+                e.host,
+                e.path,
+                e.insertion_point,
+                e.confidence,
+                e.comment
+            )
+        });
+        table::sort_rows(
+            &mut rows,
+            &app.dash.audit_table,
+            |(e, src, sev), col| match col {
+                0 | 1 => format!("{:020}", e.n),
+                2 => src.clone(),
+                3 => e.action.label().to_string(),
+                4 => e.issue.clone(),
+                5 => e.host.clone(),
+                6 => e.path.clone(),
+                7 => e.insertion_point.clone(),
+                8 => sev.clone(),
+                9 => e.confidence.clone(),
+                _ => e.comment.clone(),
+            },
+        );
+        rows
+    });
+    let any = app.dash.audit_any;
     ui.horizontal(|ui| {
         ui.label(
             RichText::new("Severity:")
@@ -2371,97 +2366,10 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
     }
     ui.add_space(4.0);
 
-    // The site contents are rebuilt only when a row already in them, the
-    // scope or the filter changed (a note is an edit, #952 review); what was
-    // recorded since the last frame is added to them.
-    let edits = (
-        app.shared.history.shown_edits(),
-        app.shared.crawl.items.shown_edits(),
-    );
-    let scope_key = app.shared.scope.lock().cache_key();
-    let key = format!(
-        "{edits:?}|{}|{}|{}|{}|{:?}|{scope_key}",
-        app.bambdas.tables.site_map.filter_version(),
-        app.target.site_filter.text,
-        app.target.site_filter.in_scope_only,
-        app.target.site_filter.hide_unrequested,
-        app.target.site_filter.rules
-    );
-    // Issue markers: the most severe issue under each node gets a dot.
-    // Rebuilt when the issue list changes, not on every frame.
-    let issues_rev = app.shared.issues.rev();
-    if app.target.issue_marks.0 != issues_rev {
-        let marks = app
-            .shared
-            .issues
-            .lock()
-            .iter()
-            .filter(|i| !i.false_positive)
-            .map(|i| {
-                (
-                    i.host.clone(),
-                    i.path.clone(),
-                    crate::report::severity_index(&i.sev),
-                )
-            })
-            .collect();
-        app.target.issue_marks = (issues_rev, std::sync::Arc::new(marks));
-    }
-    // Advanced mode narrows even with no enabled include rule (the scope
-    // then holds nothing, #853); simple mode narrows only with includes.
+    let loading = refresh_site_contents(app, ui.ctx());
+    // Advanced mode narrows even with no enabled include rule (#853).
     let scope_set = app.shared.scope.lock().narrows();
-    let marks_key = format!("{issues_rev}|{scope_set}|{scope_key}");
-    let bambda = app.bambdas.tables.site_map.filter.applied().cloned();
-    let follow = {
-        let (shared, filter) = (app.shared.clone(), app.target.site_filter.clone());
-        let marks = app.target.issue_marks.1.clone();
-        move |contents: &mut crate::site_map::SiteContents, stop: &crate::background_view::Stop| {
-            let keeps = |row| !stop.is_set() && bambda.as_ref().is_none_or(|a| a.keeps(row));
-            contents.follow(&shared, &filter, &keeps);
-            contents.mark(&marks, &marks_key, &|origin| {
-                !scope_set || net::in_scope(&shared, origin)
-            });
-        }
-    };
-    let unread = app.target.site_cache.unread(&app.shared);
-    let loading = if key != app.target.site_cache_key
-        || unread.is_none_or(|n| n > crate::background_view::FRAME_ROWS)
-    {
-        // Made anew. For a long history on a worker thread, and the site
-        // map on screen stays until the new one is there.
-        let version = app.target.site_cache.version;
-        let make = move |stop: &crate::background_view::Stop| {
-            let mut contents = crate::site_map::SiteContents::in_place_of(version);
-            follow(&mut contents, stop);
-            contents
-        };
-        let (history, items) = (&app.shared.history, &app.shared.crawl.items);
-        let build_key = format!(
-            "{key}|{}|{}",
-            history.responses_rev(),
-            items.responses_rev()
-        );
-        let rows = history.len() + items.len();
-        let built = (app.target.site_build).get(ui.ctx(), "site-map", &build_key, rows, make);
-        let loading = built.is_none();
-        if let Some(contents) = built {
-            let contents = std::sync::Arc::new(contents);
-            let old = std::mem::replace(&mut app.target.site_cache, contents);
-            let n = old.len();
-            crate::background_view::free(old, n);
-            app.target.site_cache_key = key;
-        }
-        loading
-    } else {
-        // Shared only while the selected node's rows are made from it: what
-        // was recorded meanwhile waits for that.
-        match std::sync::Arc::get_mut(&mut app.target.site_cache) {
-            Some(contents) => follow(contents, &Default::default()),
-            None => ui.ctx().request_repaint(),
-        }
-        false
-    };
-    let contents = app.target.site_cache.clone();
+    let contents = app.target.site_cache.rows().clone();
     let links = &contents.links;
     if loading && contents.len() == 0 {
         ui.add_space(ui.available_height() * 0.25);
@@ -2508,82 +2416,62 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
         .horizontal(|mut strip| {
             strip.cell(|ui| {
                 let r = ui.max_rect();
-                ui.painter().vline(r.right(), r.y_range(), egui::Stroke::new(1.0, theme::line()));
-                egui::ScrollArea::both().id_salt("site_tree").auto_shrink([false, false]).show(ui, |ui| {
-                    // Swing-tree density: ~18 px rows.
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.spacing_mut().interact_size.y = 18.0;
-                    if app.target.view == 1 {
-                        ui.label(RichText::new("Crawl paths (links found by the live passive crawl)").size(12.0).color(theme::ink_hint()));
-                        for (origin, path) in links.iter() {
-                            let label = format!("{origin}{path}");
-                            let sel = app.target.node.as_ref() == Some(&(origin.clone(), path.clone()));
-                            if ui.selectable_label(sel, RichText::new(label).size(12.5).color(theme::ink_faint())).clicked() {
-                                app.target.node = Some((origin.clone(), path.clone()));
-                            }
-                        }
-                        return;
-                    }
-                    // "Expand branch" from the node menu, asked for last frame.
-                    crate::engagement::open_expanded_folders(ui.ctx());
-                    // Recursive tree painter; its arguments are the path down the tree.
-                    #[expect(clippy::too_many_arguments, reason = "the parameters are one call's inputs; a struct would only move the list to the call sites")]
-                    fn draw(ui: &mut Ui, app: &mut App, scope_set: bool, origin: &str, prefix: &str, name: &str, node: &crate::site_map::MapNode, depth: usize) {
-                        let full = format!("{prefix}{name}");
-                        let sel = app.target.node.as_ref().map(|(o, p)| o == origin && p == &full).unwrap_or(false);
-                        // Burp: unrequested items grey; with a scope defined,
-                        // hosts outside it grey and in-scope hosts in bold.
-                        let in_scope = depth > 0 || node.in_scope;
-                        let colour = if node.requested && in_scope { theme::ink() } else { theme::ink_hint() };
-                        let icon = if node.children.is_empty() { theme::icon::FILE } else { theme::icon::FOLDER };
-                        let mut text = RichText::new(format!("{icon} {}", if depth == 0 { origin } else { name })).size(12.5).color(colour);
-                        if depth == 0 && scope_set && in_scope {
-                            text = text.strong();
-                        }
-                        let dot = |ui: &mut Ui| {
-                            if let Some(rank) = node.worst {
-                                let sev = ["high", "medium", "low", "info"][rank.min(3)];
-                                ui.label(RichText::new("\u{25cf}").size(10.0).color(scan_sev_color(sev))).on_hover_text(webprobe_core::util::plurals(format!("{} issue(s) here", crate::report::SEVERITIES[rank.min(3)])));
-                            }
-                        };
-                        if node.children.is_empty() {
-                            ui.horizontal(|ui| {
-                                ui.add_space(18.0);
-                                let r = ui.selectable_label(sel, text);
-                                dot(ui);
-                                if r.clicked() {
-                                    app.target.node = Some((origin.to_string(), full.clone()));
+                ui.painter().vline(
+                    r.right(),
+                    r.y_range(),
+                    egui::Stroke::new(1.0, theme::line()),
+                );
+                egui::ScrollArea::both()
+                    .id_salt("site_tree")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        // Swing-tree density: ~18 px rows.
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.spacing_mut().interact_size.y = 18.0;
+                        if app.target.view == 1 {
+                            ui.label(
+                                RichText::new(
+                                    "Crawl paths (links found by the live passive crawl)",
+                                )
+                                .size(12.0)
+                                .color(theme::ink_hint()),
+                            );
+                            for (origin, path) in links.iter() {
+                                let label = format!("{origin}{path}");
+                                let sel = app.target.node.as_ref()
+                                    == Some(&(origin.clone(), path.clone()));
+                                if ui
+                                    .selectable_label(
+                                        sel,
+                                        RichText::new(label).size(12.5).color(theme::ink_faint()),
+                                    )
+                                    .clicked()
+                                {
+                                    app.target.node = Some((origin.clone(), path.clone()));
                                 }
-                                // L-02: copy URLs / Engagement tools.
-                                r.context_menu(|ui| {
-                                    crate::engagement::site_map_menu(ui, app, origin, &full, None);
-                                });
-                            });
-                        } else {
-                            let id = crate::engagement::folder_id(origin, &full);
-                            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
-                                .show_header(ui, |ui| {
-                                    let r = ui.selectable_label(sel, text);
-                                    dot(ui);
-                                    if r.clicked() {
-                                        app.target.node = Some((origin.to_string(), full.clone()));
-                                    }
-                                    r.context_menu(|ui| {
-                                        let folder = Some(node);
-                                        crate::engagement::site_map_menu(ui, app, origin, &full, folder);
-                                    });
-                                })
-                                .body(|ui| {
-                                    for (child, n) in &node.children {
-                                        draw(ui, app, scope_set, origin, &full, child, n, depth + 1);
-                                    }
-                                });
+                            }
+                            return;
                         }
-                    }
-                    for (origin, node) in &contents.tree {
-                        draw(ui, app, scope_set, origin, "/", "", node, 0);
-                    }
-                });
+                        // "Expand branch" from the node menu, asked for last frame.
+                        crate::engagement::open_expanded_folders(ui.ctx());
+                        let mut picked = app.target.node.clone();
+                        let ids = crate::engagement::folder_id;
+                        for (origin, node) in &contents.tree {
+                            draw_site_node(
+                                ui,
+                                app,
+                                &mut picked,
+                                ids,
+                                scope_set,
+                                origin,
+                                "/",
+                                "",
+                                node,
+                                0,
+                            );
+                        }
+                        app.target.node = picked;
+                    });
             });
             strip.cell(|ui| {
                 // The selected node's items in table order. New items are put
@@ -2596,169 +2484,60 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                     sort_col: app.target.table.sort_col,
                     sort_asc: app.target.table.sort_asc,
                 };
-                let frame_rows = crate::background_view::FRAME_ROWS;
-                match app.target.site_rows.unread(&shown, &contents) {
-                    Some(0) => {}
-                    Some(n) if n <= frame_rows => {
-                        // Not shared between frames.
-                        if let Some(rows) = std::sync::Arc::get_mut(&mut app.target.site_rows) {
-                            rows.take_in(&contents, &Default::default());
-                        }
-                    }
-                    _ => {
-                        let key = format!("{shown:?}|{}", contents.made);
-                        let (from, n) = (contents.clone(), contents.len());
-                        let make = move |stop: &crate::background_view::Stop| {
-                            crate::site_rows::SiteRows::new(shown, &from, stop)
-                        };
-                        let build = &mut app.target.site_rows_build;
-                        if let Some(rows) = build.get(ui.ctx(), "site-rows", &key, n, make) {
-                            app.target.site_multi.retain_visible(&rows.keys);
-                            let old = std::mem::replace(&mut app.target.site_rows, std::sync::Arc::new(rows));
-                            let n = old.keys.len();
-                            crate::background_view::free(old, n);
-                        }
-                    }
-                }
+                update_site_rows(
+                    ui.ctx(),
+                    &mut app.target.site_rows,
+                    &mut app.target.site_rows_build,
+                    &mut app.target.site_multi,
+                    "site-rows",
+                    shown,
+                    &contents,
+                );
                 let rows = app.target.site_rows.clone();
+                let tabs = app.target.site_tabs;
+                if tabs && let Some(tab) = sub_tabs(ui, &SITE_TABS, app.target.site_tab) {
+                    app.target.site_tab = tab;
+                }
+                let (show_table, show_messages) = site_view_parts(tabs, app.target.site_tab);
                 let full_h = ui.available_height();
+                let (table_size, message_size) = site_part_sizes(show_table, show_messages);
                 egui_extras::StripBuilder::new(ui)
-                    .size(egui_extras::Size::relative(0.45))
-                    .size(egui_extras::Size::remainder())
+                    .size(table_size)
+                    .size(message_size)
                     .vertical(|mut col| {
                         col.cell(|ui| {
-                            let cols = site_contents_columns();
+                            if !show_table {
+                                return;
+                            }
                             let mut st = app.target.table.clone();
-                            let mut pick = None;
-                            let h = ui.available_height();
-                            let sel = app.target.entry;
-                            // #1335: Ctrl and Shift click build a multi-row
-                            // selection; the row menu acts on all of it when
-                            // the clicked row is part of it (Burp's rule).
-                            let order = &rows.keys;
                             let multi = std::mem::take(&mut app.target.site_multi);
-                            let mut click = None;
-                            let mut menu: Option<(u64, &'static str)> = None;
-let view = st.view();
-                            table::table_body(ui, "site_contents", &cols, &rows.rows, &mut st, 19.0, h, &mut |row, ui| {
-                                let (is_crawl, e) = (row.crawled, &*row.entry);
-                                let rr = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), 19.0));
-                                let key = site_key((is_crawl, e.id));
-                                if sel == Some((is_crawl, e.id)) || multi.ids.contains(&key) {
-                                    ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
-                                }
-                                let row = ui.horizontal(|ui| {
-                                    table::cells(ui, &cols, &view, 19.0, &[
-                                        (0, history_host(e), None),
-                                        (1, e.method.clone(), None),
-                                        (2, e.path.clone(), None),
-                                        (3, if e.params { theme::icon::CHECK.to_string() } else { String::new() }, None),
-                                        (4, e.status.clone(), None),
-                                        (5, e.resp_len.to_string(), None),
-                                        (6, crate::history_filter::HistoryFilter::burp_mime_of(e).to_string(), None),
-                                        (7, e.title.clone(), None),
-                                        (8, e.note.clone().unwrap_or_default(), None),
-                                        (9, crate::timefmt::history_time(e.ts), None),
-                                    ]);
-                                }).response.interact(egui::Sense::click());
-                                if row.clicked() {
-                                    pick = Some((is_crawl, e.id));
-                                    let m = ui.input(|i| i.modifiers);
-                                    click = Some((key, m.command, m.shift));
-                                }
-                                row.context_menu(|ui| {
-                                    ui.set_min_width(240.0);
-                                    let n = multi.targets(order, key).len();
-                                    let head = if n > 1 { format!("{n} items selected") } else { format!("{}{}", history_host(e), e.path) };
-                                    ui.label(RichText::new(head).strong().size(12.5));
-                                    ui.separator();
-                                    // Burp's Contents row menu, in its order
-                                    // (qa/ui-gap-2026-12-22): scope, scans,
-                                    // Send to, Record an issue, the browser
-                                    // items, Delete, the copies and Save.
-                                    for (label, cmd) in SITE_MENU {
-                                        if label.is_empty() {
-                                            ui.separator();
-                                        } else if ui.button(site_menu_label(label, n)).clicked() {
-                                            menu = Some((key, *cmd));
-                                            ui.close();
-                                        }
-                                    }
-                                    ui.separator();
-                                    // #1335: Burp's "Record an issue" takes
-                                    // "one or more rows in Target > Site map".
-                                    match crate::manual_issue_ui::record_menu(ui, true, e.resp_raw.is_some()) {
-                                        Some(crate::manual_issue_ui::Pick::Create) => menu = Some((key, "issue_create")),
-                                        Some(crate::manual_issue_ui::Pick::AddTo) => menu = Some((key, "issue_add")),
-                                        None => {}
-                                    }
-                                    ui.separator();
-                                    // The browser items name one stored
-                                    // history item: a crawler's row has no
-                                    // history id, and several rows have
-                                    // several.
-                                    let one_history_row = n <= 1 && !is_crawl;
-                                    if ui.add_enabled(one_history_row && e.resp_raw.is_some(), egui::Button::new("Open response in browser")).clicked() {
-                                        menu = Some((key, "show_browser"));
-                                        ui.close();
-                                    }
-                                    ui.add_enabled_ui(one_history_row, |ui| {
-                                        ui.menu_button("Request in browser", |ui| {
-                                            if ui.button("In original session").clicked() {
-                                                menu = Some((key, "req_browser_original"));
-                                                ui.close();
-                                            }
-                                            if ui.button("In current session").clicked() {
-                                                menu = Some((key, "req_browser"));
-                                                ui.close();
-                                            }
-                                        });
-                                    });
-                                    ui.separator();
-                                    for (label, cmd) in SITE_MENU_TAIL {
-                                        if label.is_empty() {
-                                            ui.separator();
-                                        } else if ui.button(site_menu_label(label, n)).clicked() {
-                                            menu = Some((key, *cmd));
-                                            ui.close();
-                                        }
-                                    }
-                                ui.separator();
-crate::table::copy_menu(ui);
-});
-                            });
+                            let mut tab_view = app.target.site_tabs;
+                            let team = crate::team_ui::row_map(app);
+                            let job_free = app.eng.job.is_none();
+                            let clicks = site_contents_table(
+                                ui,
+                                "site_contents",
+                                &rows.rows,
+                                &rows.keys,
+                                &mut st,
+                                app.target.entry,
+                                &multi,
+                                &team,
+                                job_free,
+                                &mut tab_view,
+                            );
                             app.target.table = st;
                             app.target.site_multi = multi;
-                            if pick.is_some() {
-                                app.target.entry = pick;
+                            app.target.site_tabs = tab_view;
+                            if clicks.pick.is_some() {
+                                app.target.entry = clicks.pick;
                             }
-                            if let Some((key, ctrl, shift)) = click {
-                                app.target.site_multi.click(order, key, ctrl, shift);
+                            if let Some((key, ctrl, shift)) = clicks.click {
+                                app.target.site_multi.click(&rows.keys, key, ctrl, shift);
                             }
-                            if let Some((key, cmd)) = menu {
-                                let keys = app.target.site_multi.targets(order, key);
-                                let all: Vec<(bool, &net::HistEntry)> = rows.rows.iter().map(|r| (r.crawled, &*r.entry)).collect();
-                                let targets = site_selection_entries(&all, &keys);
-                                match cmd {
-                                    "copy_url" => {
-                                        let urls: Vec<String> = targets.iter().map(crate::site_index::url_of).collect();
-                                        ui.ctx().copy_text(urls.join("\n"));
-                                    }
-                                    "copy_curl" => {
-                                        let all: Vec<String> = targets.iter().map(curl_command_of).collect();
-                                        ui.ctx().copy_text(all.join("\n"));
-                                    }
-                                    "copy_links" => {
-                                        let all: Vec<String> = targets.iter().map(links_in_response).filter(|l| !l.is_empty()).collect();
-                                        ui.ctx().copy_text(all.join("\n"));
-                                    }
-                                    "delete" => {
-                                        let (crawl, history): (Vec<u64>, Vec<u64>) = keys.iter().partition(|k| **k & SITE_KEY_CRAWL != 0);
-                                        let crawl: Vec<u64> = crawl.iter().map(|k| k & !SITE_KEY_CRAWL).collect();
-                                        history::delete_site_rows(app, &history, &crawl);
-                                    }
-                                    _ => site_rows_command(app, &targets, cmd),
-                                }
+                            if let Some((key, pick)) = clicks.menu {
+                                let keys = app.target.site_multi.targets(&rows.keys, key);
+                                run_site_menu(app, ui.ctx(), &rows.rows, &keys, key, pick);
                             }
                             // Extension hotkeys of the site-map contents
                             // table: on the selected row, while no text
@@ -2766,40 +2545,76 @@ crate::table::copy_menu(ui);
                             if let Some(key) = app.target.entry
                                 && !ui.ctx().egui_wants_keyboard_input()
                             {
-                                crate::ext_menu::hotkeys(ui, &app.shared, "SITE_MAP_CONTENTS_TABLE", None, || {
-                                    let entry = contents.find(key)?;
-                                    Some(webprobe_core::ext_host::MenuContext {
-                                        tool: "Target".into(),
-                                        invocation: "SITE_MAP_TABLE".into(),
-                                        messages: vec![crate::ext_menu::message_of(entry)],
-                                        editor: None,
-                                    })
-                                });
+                                crate::ext_menu::hotkeys(
+                                    ui,
+                                    &app.shared,
+                                    "SITE_MAP_CONTENTS_TABLE",
+                                    None,
+                                    || {
+                                        let entry = contents.find(key)?;
+                                        Some(webprobe_core::ext_host::MenuContext {
+                                            tool: "Target".into(),
+                                            invocation: "SITE_MAP_TABLE".into(),
+                                            messages: vec![crate::ext_menu::message_of(entry)],
+                                            editor: None,
+                                        })
+                                    },
+                                );
                             }
                         });
                         col.cell(|ui| {
+                            if !show_messages {
+                                return;
+                            }
                             let e = app.target.entry.and_then(|key| contents.find(key).cloned());
                             let (req, resp) = site_messages(e.as_ref());
                             // #1693: stored bodies are known by their place in
                             // the store; the panes need not fingerprint them.
-                            app.target.site_req_pane.stable = e.as_ref().and_then(|e| e.req_raw.stored_identity());
-                            app.target.site_resp_pane.stable = resp.as_ref().and_then(|b| b.stored_identity());
+                            app.target.site_req_pane.stable =
+                                e.as_ref().and_then(|e| e.req_raw.stored_identity());
+                            app.target.site_resp_pane.stable =
+                                resp.as_ref().and_then(|b| b.stored_identity());
                             let h = ui.available_height().max(full_h * 0.5);
                             // #956: Burp's Inspector sits beside Request and
                             // Response; the dock on the right collapses it,
                             // and a narrow area gives it up so the panes stay usable.
-                            let insp_w = site_inspector_width(ui.available_width(), app.target.site_insp_open);
+                            let insp_w = site_inspector_width(
+                                ui.available_width(),
+                                app.target.site_insp_open,
+                            );
                             egui_extras::StripBuilder::new(ui)
                                 .size(egui_extras::Size::remainder())
                                 .size(egui_extras::Size::remainder())
                                 .size(egui_extras::Size::exact(insp_w))
                                 .size(egui_extras::Size::exact(26.0))
                                 .horizontal(|mut s2| {
-                                    s2.cell(|ui| crate::msgpane::message_pane(ui, "site_req", "Request", req.as_deref(), &mut app.target.site_req_pane, false, h));
+                                    s2.cell(|ui| {
+                                        crate::msgpane::message_pane(
+                                            ui,
+                                            "site_req",
+                                            "Request",
+                                            req.as_deref(),
+                                            &mut app.target.site_req_pane,
+                                            false,
+                                            h,
+                                        )
+                                    });
                                     s2.cell(|ui| {
                                         let r = ui.max_rect();
-                                        ui.painter().vline(r.left(), r.y_range(), egui::Stroke::new(1.0, theme::line()));
-                                        crate::msgpane::message_pane(ui, "site_resp", "Response", resp.as_deref(), &mut app.target.site_resp_pane, true, h)
+                                        ui.painter().vline(
+                                            r.left(),
+                                            r.y_range(),
+                                            egui::Stroke::new(1.0, theme::line()),
+                                        );
+                                        crate::msgpane::message_pane(
+                                            ui,
+                                            "site_resp",
+                                            "Response",
+                                            resp.as_deref(),
+                                            &mut app.target.site_resp_pane,
+                                            true,
+                                            h,
+                                        )
                                     });
                                     s2.cell(|ui| {
                                         if !app.target.site_insp_open {
@@ -2807,15 +2622,31 @@ crate::table::copy_menu(ui);
                                         }
                                         let r = ui.max_rect();
                                         ui.painter().rect_filled(r, 0.0, theme::chrome());
-                                        ui.painter().vline(r.left(), r.y_range(), egui::Stroke::new(1.0, theme::line()));
-                                        crate::msgpane::inspector(ui, "site_insp", req.as_deref(), resp.as_deref(), &mut app.target.site_insp);
+                                        ui.painter().vline(
+                                            r.left(),
+                                            r.y_range(),
+                                            egui::Stroke::new(1.0, theme::line()),
+                                        );
+                                        crate::msgpane::inspector(
+                                            ui,
+                                            "site_insp",
+                                            req.as_deref(),
+                                            resp.as_deref(),
+                                            &mut app.target.site_insp,
+                                        );
                                     });
                                     s2.cell(|ui| {
                                         let r = ui.max_rect();
                                         ui.painter().rect_filled(r, 0.0, theme::chrome());
-                                        ui.painter().vline(r.left(), r.y_range(), egui::Stroke::new(1.0, theme::line()));
+                                        ui.painter().vline(
+                                            r.left(),
+                                            r.y_range(),
+                                            egui::Stroke::new(1.0, theme::line()),
+                                        );
                                         let active = if app.target.site_insp_open { 0 } else { 1 };
-                                        if crate::msgpane::side_dock_of(ui, &["Inspector"], active).is_some() {
+                                        if crate::msgpane::side_dock_of(ui, &["Inspector"], active)
+                                            .is_some()
+                                        {
                                             app.target.site_insp_open = !app.target.site_insp_open;
                                         }
                                     });
@@ -2832,6 +2663,893 @@ crate::table::copy_menu(ui);
         &mut app.target.map_split,
         map_w,
     );
+}
+
+/// Bring the cached site map contents up to date with the traffic, the scope
+/// and the filter; true while a long history's are being made on a worker.
+/// Every window that shows the site map calls it, and they all read the one
+/// cache it keeps.
+pub(crate) fn refresh_site_contents(app: &mut App, ctx: &egui::Context) -> bool {
+    // The site contents are rebuilt only when a row already in them, the
+    // scope or the filter changed (a note is an edit, #952 review); what was
+    // recorded since the last frame is added to them.
+    let edits = (
+        app.shared.history.shown_edits(),
+        app.shared.crawl.items.shown_edits(),
+    );
+    let scope_key = app.shared.scope.lock().cache_key();
+    let key = crate::target_view::SiteKey {
+        edits,
+        bambda: app.bambdas.tables.site_map.filter_version(),
+        filter: app.target.site_filter.clone(),
+        scope: scope_key.clone(),
+    };
+    // Issue markers: the most severe issue under each node gets a dot.
+    // Rebuilt when the issue list changes, not on every frame.
+    let issues_rev = app.shared.issues.rev();
+    if app.target.issue_marks.0 != issues_rev {
+        let marks = app
+            .shared
+            .issues
+            .lock()
+            .iter()
+            .filter(|i| !i.false_positive)
+            .map(|i| {
+                (
+                    i.host.clone(),
+                    i.path.clone(),
+                    crate::report::severity_index(&i.sev),
+                )
+            })
+            .collect();
+        app.target.issue_marks = (issues_rev, std::sync::Arc::new(marks));
+    }
+    // Advanced mode narrows even with no enabled include rule (the scope
+    // then holds nothing, #853); simple mode narrows only with includes.
+    let scope_set = app.shared.scope.lock().narrows();
+    let marks_key = format!("{issues_rev}|{scope_set}|{scope_key}");
+    let bambda = app.bambdas.tables.site_map.filter.applied().cloned();
+    let follow = {
+        let (shared, filter) = (app.shared.clone(), app.target.site_filter.clone());
+        let marks = app.target.issue_marks.1.clone();
+        move |contents: &mut crate::site_map::SiteContents, stop: &crate::background_view::Stop| {
+            let keeps = |row| !stop.is_set() && bambda.as_ref().is_none_or(|a| a.keeps(row));
+            contents.follow(&shared, &filter, &keeps);
+            contents.mark(&marks, &marks_key, &|origin| {
+                !scope_set || net::in_scope(&shared, origin)
+            });
+        }
+    };
+    let unread = app.target.site_cache.unread(&app.shared);
+    if !app.target.site_cache.is_current(&key)
+        || unread.is_none_or(|n| n > crate::background_view::FRAME_ROWS)
+    {
+        // Made anew. For a long history on a worker thread, and the site
+        // map on screen stays until the new one is there.
+        let version = app.target.site_cache.version;
+        let make = move |stop: &crate::background_view::Stop| {
+            let mut contents = crate::site_map::SiteContents::in_place_of(version);
+            follow(&mut contents, stop);
+            contents
+        };
+        let (history, items) = (&app.shared.history, &app.shared.crawl.items);
+        let build_key = format!(
+            "{key:?}|{}|{}",
+            history.responses_rev(),
+            items.responses_rev()
+        );
+        let rows = history.len() + items.len();
+        let built = (app.target.site_build).get(ctx, "site-map", &build_key, rows, make);
+        let loading = built.is_none();
+        if let Some(contents) = built {
+            let old = app.target.site_cache.put(&key, contents);
+            let n = old.len();
+            crate::background_view::free(old, n);
+        }
+        loading
+    } else {
+        // Shared only while the selected node's rows are made from it: what
+        // was recorded meanwhile waits for that.
+        match app.target.site_cache.exclusive() {
+            Some(contents) => follow(contents, &Default::default()),
+            None => ctx.request_repaint(),
+        }
+        false
+    }
+}
+
+/// One node of the site map tree and, when open, the nodes under it. A click
+/// sets `picked`; `ids` keys the open folders, each tree its own.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the parameters are one call's inputs; a struct would only move the list to the call sites"
+)]
+fn draw_site_node(
+    ui: &mut Ui,
+    app: &mut App,
+    picked: &mut Option<(String, String)>,
+    ids: fn(&str, &str) -> egui::Id,
+    scope_set: bool,
+    origin: &str,
+    prefix: &str,
+    name: &str,
+    node: &crate::site_map::MapNode,
+    depth: usize,
+) {
+    let full = format!("{prefix}{name}");
+    let sel = picked
+        .as_ref()
+        .map(|(o, p)| o == origin && p == &full)
+        .unwrap_or(false);
+    // Burp: unrequested items grey; with a scope defined,
+    // hosts outside it grey and in-scope hosts in bold.
+    let in_scope = depth > 0 || node.in_scope;
+    let colour = if node.requested && in_scope {
+        theme::ink()
+    } else {
+        theme::ink_hint()
+    };
+    let icon = if node.children.is_empty() {
+        theme::icon::FILE
+    } else {
+        theme::icon::FOLDER
+    };
+    let mut text = RichText::new(format!("{icon} {}", if depth == 0 { origin } else { name }))
+        .size(12.5)
+        .color(colour);
+    if depth == 0 && scope_set && in_scope {
+        text = text.strong();
+    }
+    let dot = |ui: &mut Ui| {
+        if let Some(rank) = node.worst {
+            let sev = ["high", "medium", "low", "info"][rank.min(3)];
+            ui.label(
+                RichText::new("\u{25cf}")
+                    .size(10.0)
+                    .color(scan_sev_color(sev)),
+            )
+            .on_hover_text(webprobe_core::util::plurals(format!(
+                "{} issue(s) here",
+                crate::report::SEVERITIES[rank.min(3)]
+            )));
+        }
+    };
+    if node.children.is_empty() {
+        ui.horizontal(|ui| {
+            ui.add_space(18.0);
+            let r = ui.selectable_label(sel, text);
+            dot(ui);
+            if r.clicked() {
+                *picked = Some((origin.to_string(), full.clone()));
+            }
+            // L-02: copy URLs / Engagement tools.
+            r.context_menu(|ui| {
+                crate::engagement::site_map_menu(ui, app, origin, &full, None, ids);
+            });
+        });
+    } else {
+        let id = ids(origin, &full);
+        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
+            .show_header(ui, |ui| {
+                let r = ui.selectable_label(sel, text);
+                dot(ui);
+                if r.clicked() {
+                    *picked = Some((origin.to_string(), full.clone()));
+                }
+                r.context_menu(|ui| {
+                    let folder = Some(node);
+                    crate::engagement::site_map_menu(ui, app, origin, &full, folder, ids);
+                });
+            })
+            .body(|ui| {
+                for (child, n) in &node.children {
+                    draw_site_node(
+                        ui,
+                        app,
+                        picked,
+                        ids,
+                        scope_set,
+                        origin,
+                        &full,
+                        child,
+                        n,
+                        depth + 1,
+                    );
+                }
+            });
+    }
+}
+
+/// The Contents tab names of View > Tab view.
+pub(crate) const SITE_TABS: [&str; 2] = ["Contents", "Request and response"];
+
+/// Which of (the Contents table, the messages) are on screen.
+pub(crate) fn site_view_parts(tabs: bool, tab: usize) -> (bool, bool) {
+    if tabs {
+        (tab == 0, tab != 0)
+    } else {
+        (true, true)
+    }
+}
+
+fn site_part_sizes(table: bool, messages: bool) -> (egui_extras::Size, egui_extras::Size) {
+    use egui_extras::Size;
+    match (table, messages) {
+        (true, false) => (Size::remainder(), Size::exact(0.0)),
+        (false, _) => (Size::exact(0.0), Size::remainder()),
+        (true, true) => (Size::relative(0.45), Size::remainder()),
+    }
+}
+
+/// Put what came in since the last frame into a site map window's rows, or
+/// make them anew (another node, order or site map), on a worker thread when
+/// there are many.
+fn update_site_rows(
+    ctx: &egui::Context,
+    rows: &mut std::sync::Arc<crate::site_rows::SiteRows>,
+    build: &mut crate::background_view::Build<crate::site_rows::SiteRows>,
+    multi: &mut table::MultiSelect,
+    name: &'static str,
+    shown: crate::site_rows::Shown,
+    contents: &std::sync::Arc<crate::site_map::SiteContents>,
+) {
+    match rows.unread(&shown, contents) {
+        Some(0) => {}
+        Some(n) if n <= crate::background_view::FRAME_ROWS => {
+            // Not shared between frames.
+            if let Some(rows) = std::sync::Arc::get_mut(rows) {
+                rows.take_in(contents, &Default::default());
+            }
+        }
+        _ => {
+            let key = format!("{shown:?}|{}", contents.made);
+            let (from, n) = (contents.clone(), contents.len());
+            let make = move |stop: &crate::background_view::Stop| {
+                crate::site_rows::SiteRows::new(shown, &from, stop)
+            };
+            if let Some(made) = build.get(ctx, name, &key, n, make) {
+                multi.retain_visible(&made.keys);
+                let old = std::mem::replace(rows, std::sync::Arc::new(made));
+                let n = old.keys.len();
+                crate::background_view::free(old, n);
+            }
+        }
+    }
+}
+
+/// What a Contents row menu asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowPick {
+    Command(&'static str),
+    Tool(crate::engagement::Tool),
+}
+
+/// What happened in a Contents table this frame.
+#[derive(Default)]
+struct TableClicks {
+    pick: Option<(bool, u64)>,
+    /// The row's key, Ctrl and Shift.
+    click: Option<(u64, bool, bool)>,
+    menu: Option<(u64, RowPick)>,
+}
+
+/// A site map Contents table with its row menu, for the Target tab and the
+/// second window alike.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the parameters are one call's inputs; a struct would only move the list to the call sites"
+)]
+fn site_contents_table(
+    ui: &mut Ui,
+    id: &str,
+    rows: &[crate::site_rows::SiteRow],
+    order: &[u64],
+    st: &mut table::TableState,
+    sel: Option<(bool, u64)>,
+    multi: &table::MultiSelect,
+    team: &crate::team_ui::RowMap,
+    job_free: bool,
+    tab_view: &mut bool,
+) -> TableClicks {
+    let cols = site_contents_columns();
+    let mut out = TableClicks::default();
+    let h = ui.available_height();
+    let view = st.view();
+    table::table_body(ui, id, &cols, rows, st, 19.0, h, &mut |row, ui| {
+        let (is_crawl, e) = (row.crawled, &*row.entry);
+        let rr = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), 19.0));
+        let key = site_key((is_crawl, e.id));
+        // With a team session the server's annotations are the history's.
+        let from_team = team.is_active() && !is_crawl;
+        let highlight = if from_team {
+            team.highlight_of(e.item_uuid.as_deref())
+        } else {
+            e.highlight
+        };
+        let selected = sel == Some((is_crawl, e.id)) || multi.ids.contains(&key);
+        if selected {
+            ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
+            highlight_strip(ui, rr, highlight);
+        } else if let Some(k) = highlight {
+            ui.painter().rect_filled(rr, 0.0, highlight_colours(k).0);
+        }
+        let ink = highlight
+            .filter(|_| !selected)
+            .map(|k| highlight_colours(k).1);
+        let note = if from_team {
+            team.note_of(e.item_uuid.as_deref())
+        } else {
+            e.note.as_deref()
+        };
+        let row = ui
+            .horizontal(|ui| {
+                let params = if e.params {
+                    theme::icon::CHECK.to_string()
+                } else {
+                    String::new()
+                };
+                let mime = crate::history_filter::HistoryFilter::burp_mime_of(e);
+                table::cells(
+                    ui,
+                    &cols,
+                    &view,
+                    19.0,
+                    &[
+                        (0, history_host(e), ink),
+                        (1, e.method.clone(), ink),
+                        (2, e.path.clone(), ink),
+                        (3, params, ink),
+                        (4, e.status.clone(), ink),
+                        (5, e.resp_len.to_string(), ink),
+                        (6, mime.to_string(), ink),
+                        (7, e.title.clone(), ink),
+                        (8, note.unwrap_or_default().to_string(), ink),
+                        (9, crate::timefmt::history_time(e.ts), ink),
+                    ],
+                );
+            })
+            .response
+            .interact(egui::Sense::click());
+        if row.clicked() {
+            out.pick = Some((is_crawl, e.id));
+            let m = ui.input(|i| i.modifiers);
+            out.click = Some((key, m.command, m.shift));
+        }
+        row.context_menu(|ui| {
+            ui.set_min_width(240.0);
+            let n = multi.targets(order, key).len();
+            let head = if n > 1 {
+                format!("{n} items selected")
+            } else {
+                format!("{}{}", history_host(e), e.path)
+            };
+            ui.label(RichText::new(head).strong().size(12.5));
+            ui.separator();
+            let mut command = None;
+            // Burp's Contents row menu, in its order
+            // (qa/ui-gap-2026-12-22): scope, scans, Send to, Record an issue,
+            // the browser items, then SITE_MENU_TAIL.
+            for &(label, cmd) in SITE_MENU {
+                if label.is_empty() {
+                    ui.separator();
+                } else if ui.button(site_menu_label(label, n)).clicked() {
+                    command = Some(RowPick::Command(cmd));
+                    ui.close();
+                }
+            }
+            ui.separator();
+            // #1335: Burp's "Record an issue" takes "one or more rows in
+            // Target > Site map".
+            match crate::manual_issue_ui::record_menu(ui, true, e.resp_raw.is_some()) {
+                Some(crate::manual_issue_ui::Pick::Create) => {
+                    command = Some(RowPick::Command("issue_create"));
+                }
+                Some(crate::manual_issue_ui::Pick::AddTo) => {
+                    command = Some(RowPick::Command("issue_add"));
+                }
+                None => {}
+            }
+            ui.separator();
+            // The browser items name one stored history item: a crawler's
+            // row has no history id, and several rows have several.
+            let one_history_row = n <= 1 && !is_crawl;
+            if ui
+                .add_enabled(
+                    one_history_row && e.resp_raw.is_some(),
+                    egui::Button::new("Open response in browser"),
+                )
+                .clicked()
+            {
+                command = Some(RowPick::Command("show_browser"));
+                ui.close();
+            }
+            ui.add_enabled_ui(one_history_row, |ui| {
+                ui.menu_button("Request in browser", |ui| {
+                    if ui.button("In original session").clicked() {
+                        command = Some(RowPick::Command("req_browser_original"));
+                        ui.close();
+                    }
+                    if ui.button("In current session").clicked() {
+                        command = Some(RowPick::Command("req_browser"));
+                        ui.close();
+                    }
+                });
+            });
+            ui.separator();
+            for &(label, cmd) in SITE_MENU_TAIL {
+                match cmd {
+                    "" => {
+                        ui.separator();
+                    }
+                    "engagement" => {
+                        ui.menu_button(label, |ui| {
+                            if let Some(tool) =
+                                crate::engagement::engagement_menu(ui, job_free, true)
+                            {
+                                command = Some(RowPick::Tool(tool));
+                            }
+                        });
+                    }
+                    "highlight" => {
+                        ui.menu_button(label, |ui| {
+                            for (k, name) in HIGHLIGHT_NAMES.iter().enumerate() {
+                                let (bg, _) = highlight_colours(k as u8);
+                                if ui.add(egui::Button::new(*name).fill(bg)).clicked() {
+                                    command = Some(RowPick::Command(HIGHLIGHT_CMDS[k]));
+                                    ui.close();
+                                }
+                            }
+                            if ui.button("None").clicked() {
+                                command = Some(RowPick::Command("hl_none"));
+                                ui.close();
+                            }
+                        });
+                    }
+                    "view" => crate::engagement::view_menu(ui, tab_view),
+                    _ => {
+                        if ui.button(site_menu_label(label, n)).clicked() {
+                            command = Some(RowPick::Command(cmd));
+                            ui.close();
+                        }
+                    }
+                }
+            }
+            ui.separator();
+            crate::table::copy_menu(ui);
+            if let Some(command) = command {
+                out.menu = Some((key, command));
+            }
+        });
+    });
+    out
+}
+
+/// A row menu pick: `keys` are the rows it acts on, `key` the clicked one.
+pub(crate) fn run_site_menu(
+    app: &mut App,
+    ctx: &egui::Context,
+    rows: &[crate::site_rows::SiteRow],
+    keys: &[u64],
+    key: u64,
+    pick: RowPick,
+) {
+    let Some(clicked) = rows
+        .iter()
+        .find(|r| site_key((r.crawled, r.entry.id)) == key)
+        .map(|r| r.entry.clone())
+    else {
+        return;
+    };
+    let origin = history_host(&clicked);
+    let cmd = match pick {
+        RowPick::Tool(crate::engagement::Tool::CsrfPoc) => {
+            app.hist.csrf_poc = Some(csrf_poc_html(&clicked));
+            return;
+        }
+        RowPick::Tool(tool) => {
+            crate::engagement::run_engagement_tool(app, tool, &origin, &clicked.path);
+            return;
+        }
+        RowPick::Command(cmd) => cmd,
+    };
+    let targets = || {
+        let all: Vec<(bool, &net::HistEntry)> =
+            rows.iter().map(|r| (r.crawled, &*r.entry)).collect();
+        site_selection_entries(&all, keys)
+    };
+    match cmd {
+        "copy_url" => {
+            let urls: Vec<String> = targets().iter().map(crate::site_index::url_of).collect();
+            ctx.copy_text(urls.join("\n"));
+        }
+        "copy_curl" => {
+            let all: Vec<String> = targets().iter().map(curl_command_of).collect();
+            ctx.copy_text(all.join("\n"));
+        }
+        "copy_links" => {
+            let all: Vec<String> = targets()
+                .iter()
+                .map(links_in_response)
+                .filter(|l| !l.is_empty())
+                .collect();
+            ctx.copy_text(all.join("\n"));
+        }
+        "delete" => {
+            let (history_ids, crawl_ids) = split_site_keys(keys);
+            delete_site_rows(app, &history_ids, &crawl_ids);
+        }
+        "notes" => {
+            app.target.note_edit = Some(crate::target_view::NoteEdit {
+                keys: keys.to_vec(),
+                text: clicked.note.clone().unwrap_or_default(),
+            });
+        }
+        "hl_none" => annotate_site_rows(app, keys, &Annotation::Highlight(None)),
+        hl if hl.starts_with("hl_") => {
+            let k = HIGHLIGHT_CMDS
+                .iter()
+                .position(|c| *c == hl)
+                .map(|k| k as u8);
+            annotate_site_rows(app, keys, &Annotation::Highlight(k));
+        }
+        "compare" => app.eng.compare.open_for(&origin, &clicked.path),
+        "new_window" => app.target.open_window(),
+        "docs" => app.tab = Tab::Discover,
+        _ => site_rows_command(app, &targets(), cmd),
+    }
+}
+
+/// The history ids and the crawler item ids among site map row keys.
+fn split_site_keys(keys: &[u64]) -> (Vec<u64>, Vec<u64>) {
+    let (crawl, history): (Vec<u64>, Vec<u64>) =
+        keys.iter().partition(|k| **k & SITE_KEY_CRAWL != 0);
+    (history, crawl.iter().map(|k| k & !SITE_KEY_CRAWL).collect())
+}
+
+/// A note or a highlight given to site map rows.
+pub(crate) enum Annotation {
+    Note(Option<String>),
+    Highlight(Option<u8>),
+}
+
+impl Annotation {
+    fn apply(&self, e: &mut net::HistEntry) {
+        match self {
+            Annotation::Note(note) => e.note = note.clone(),
+            Annotation::Highlight(k) => e.highlight = *k,
+        }
+    }
+}
+
+/// Annotate site map rows. A row from Proxy history is the history's own row,
+/// so both show the same note and highlight.
+pub(crate) fn annotate_site_rows(app: &mut App, keys: &[u64], change: &Annotation) {
+    let (history_ids, crawl_ids) = split_site_keys(keys);
+    for id in history_ids {
+        let uuid = app.shared.history.row(id).and_then(|e| e.item_uuid.clone());
+        let by_team = uuid.is_some_and(|uuid| match change {
+            Annotation::Note(note) => {
+                crate::team_ui::add_note(app, &uuid, note.as_deref().unwrap_or(""))
+            }
+            Annotation::Highlight(k) => crate::team_ui::set_highlight(app, &[&uuid], *k),
+        });
+        if !by_team {
+            app.shared.history.update(id, |e| change.apply(e));
+            history_patch_row(app, id, |e| change.apply(e));
+            app.hist.cache.invalidate();
+        }
+    }
+    for id in crawl_ids {
+        app.shared.crawl.items.update(id, |e| change.apply(e));
+    }
+}
+
+/// The site map's own windows, drawn on every tab: the second site map
+/// window and the note editor.
+pub(crate) fn site_map_windows(app: &mut App, ctx: &egui::Context) {
+    second_site_window(app, ctx);
+    site_note_window(app, ctx);
+}
+
+fn site_note_window(app: &mut App, ctx: &egui::Context) {
+    let Some(edit) = app.target.note_edit.as_mut() else {
+        return;
+    };
+    let mut open = true;
+    let (mut save, mut cancel) = (false, false);
+    crate::dialog::window("Add notes")
+        .id(egui::Id::unique("site_note"))
+        .default_pos(crate::theme::window_pos(ctx))
+        .resizable(false)
+        .show_dialog(ctx, &mut open, |ui| {
+            if edit.keys.len() > 1 {
+                ui.label(format!("{} items selected", edit.keys.len()));
+            }
+            ui.add(egui::TextEdit::singleline(&mut edit.text).desired_width(360.0));
+            ui.horizontal(|ui| {
+                save = ui.button("OK").clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+    if save {
+        if let Some(edit) = app.target.note_edit.take() {
+            let note = Some(edit.text).filter(|t| !t.trim().is_empty());
+            annotate_site_rows(app, &edit.keys, &Annotation::Note(note));
+        }
+    } else if cancel || !open {
+        app.target.note_edit = None;
+    }
+}
+
+fn second_site_window(app: &mut App, ctx: &egui::Context) {
+    if app.target.window.is_none() {
+        return;
+    }
+    app.bambdas.ensure_loaded();
+    let loading = refresh_site_contents(app, ctx);
+    let Some(mut w) = app.target.window.take() else {
+        return;
+    };
+    let mut open = true;
+    crate::dialog::panel("Site map")
+        .id(egui::Id::unique("site_map_window"))
+        .default_pos(crate::theme::window_pos(ctx))
+        .default_size(egui::vec2(900.0, 560.0))
+        .show_panel(ctx, &mut open, |ui| {
+            site_window_body(app, ui, &mut w, loading);
+        });
+    // Put back over a new one the window's own menu may have asked for.
+    app.target.window = open.then_some(w);
+}
+
+/// The part of the site map tree that leads to an item or link whose URL
+/// holds `query` (the Search box of the second window).
+pub(crate) fn site_tree_matching(
+    contents: &crate::site_map::SiteContents,
+    query: &str,
+) -> std::collections::BTreeMap<String, crate::site_map::MapNode> {
+    use crate::site_map::{MapNode, path_segments};
+    let childless = |n: &MapNode| MapNode {
+        children: Default::default(),
+        requested: n.requested,
+        worst: n.worst,
+        in_scope: n.in_scope,
+    };
+    let query = query.trim().to_ascii_lowercase();
+    let items = contents
+        .entries()
+        .map(|(_, e)| (crate::site_index::origin_of(e), e.path.clone()));
+    let mut out = std::collections::BTreeMap::new();
+    for (origin, path) in items.chain(contents.links.iter().cloned()) {
+        if !format!("{origin}{path}")
+            .to_ascii_lowercase()
+            .contains(&query)
+        {
+            continue;
+        }
+        let Some(mut from) = contents.tree.get(&origin) else {
+            continue;
+        };
+        let mut into = out.entry(origin).or_insert_with(|| childless(from));
+        for segment in path_segments(&path) {
+            let Some(next) = from.children.get(&segment) else {
+                break;
+            };
+            from = next;
+            into = into
+                .children
+                .entry(segment)
+                .or_insert_with(|| childless(next));
+        }
+    }
+    out
+}
+
+/// The rows whose URL holds `query`, in their order.
+pub(crate) fn site_rows_matching(
+    rows: &[crate::site_rows::SiteRow],
+    query: &str,
+) -> Vec<crate::site_rows::SiteRow> {
+    let query = query.trim().to_ascii_lowercase();
+    rows.iter()
+        .filter(|r| {
+            crate::site_index::url_of(&r.entry)
+                .to_ascii_lowercase()
+                .contains(&query)
+        })
+        .cloned()
+        .collect()
+}
+
+fn site_window_body(
+    app: &mut App,
+    ui: &mut Ui,
+    w: &mut crate::target_view::SiteWindow,
+    loading: bool,
+) {
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut w.filter)
+                .hint_text("Search")
+                .desired_width(260.0),
+        );
+        if loading {
+            ui.spinner();
+        }
+    });
+    let contents = app.target.site_cache.rows().clone();
+    let scope_set = app.shared.scope.lock().narrows();
+    // Pruned again only when the contents, their marks or the text change.
+    if w.filter.trim().is_empty() {
+        w.filtered_tree = None;
+    } else if !w.filtered_tree.as_ref().is_some_and(|t| {
+        t.version == contents.version && t.marked == contents.marked() && t.filter == w.filter
+    }) {
+        w.filtered_tree = Some(crate::target_view::FilteredTree {
+            version: contents.version,
+            marked: contents.marked().to_string(),
+            filter: w.filter.clone(),
+            nodes: std::sync::Arc::new(site_tree_matching(&contents, &w.filter)),
+        });
+    }
+    let pruned = w.filtered_tree.as_ref().map(|t| t.nodes.clone());
+    let tree_w = (ui.available_width() * 0.28).clamp(160.0, 360.0);
+    egui_extras::StripBuilder::new(ui)
+        .size(egui_extras::Size::exact(tree_w))
+        .size(egui_extras::Size::remainder())
+        .horizontal(|mut strip| {
+            strip.cell(|ui| {
+                egui::ScrollArea::both()
+                    .id_salt("site_window_tree")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.spacing_mut().interact_size.y = 18.0;
+                        crate::engagement::open_expanded_folders(ui.ctx());
+                        let mut picked = w.node.clone();
+                        let ids = crate::engagement::window_folder_id;
+                        for (origin, node) in pruned.as_deref().unwrap_or(&contents.tree) {
+                            draw_site_node(
+                                ui,
+                                app,
+                                &mut picked,
+                                ids,
+                                scope_set,
+                                origin,
+                                "/",
+                                "",
+                                node,
+                                0,
+                            );
+                        }
+                        w.node = picked;
+                    });
+            });
+            strip.cell(|ui| site_window_contents(app, ui, w, &contents));
+        });
+}
+
+fn site_window_contents(
+    app: &mut App,
+    ui: &mut Ui,
+    w: &mut crate::target_view::SiteWindow,
+    contents: &std::sync::Arc<crate::site_map::SiteContents>,
+) {
+    let (origin, prefix) = w.node.clone().unwrap_or_default();
+    let shown = crate::site_rows::Shown {
+        origin,
+        prefix,
+        sort_col: w.table.sort_col,
+        sort_asc: w.table.sort_asc,
+    };
+    update_site_rows(
+        ui.ctx(),
+        &mut w.rows,
+        &mut w.rows_build,
+        &mut w.multi,
+        "site-window-rows",
+        shown,
+        contents,
+    );
+    // Filtered again only when the rows or the text change.
+    let at = std::sync::Arc::as_ptr(&w.rows) as usize;
+    let count = w.rows.keys.len();
+    if w.filter.trim().is_empty() {
+        w.filtered = None;
+    } else if !w.filtered.as_ref().is_some_and(|f| {
+        f.made == contents.made && f.from.0 == at && f.from.1 == count && f.from.2 == w.filter
+    }) {
+        let rows = site_rows_matching(&w.rows.rows, &w.filter);
+        let keys = rows
+            .iter()
+            .map(|r| site_key((r.crawled, r.entry.id)))
+            .collect();
+        w.filtered = Some(crate::target_view::FilteredRows {
+            made: contents.made,
+            from: (at, count, w.filter.clone()),
+            rows,
+            keys,
+        });
+    }
+    let all = w.rows.clone();
+    let filtered = w.filtered.take();
+    let (rows, order): (&[crate::site_rows::SiteRow], &[u64]) = match &filtered {
+        Some(f) => (&f.rows, &f.keys),
+        None => (&all.rows, &all.keys),
+    };
+    let tabs = app.target.site_tabs;
+    if tabs && let Some(tab) = sub_tabs(ui, &SITE_TABS, w.tab) {
+        w.tab = tab;
+    }
+    let (show_table, show_messages) = site_view_parts(tabs, w.tab);
+    let (table_size, message_size) = site_part_sizes(show_table, show_messages);
+    let team = crate::team_ui::row_map(app);
+    let job_free = app.eng.job.is_none();
+    let mut tab_view = tabs;
+    let mut clicks = TableClicks::default();
+    egui_extras::StripBuilder::new(ui)
+        .size(table_size)
+        .size(message_size)
+        .vertical(|mut col| {
+            col.cell(|ui| {
+                if show_table {
+                    clicks = site_contents_table(
+                        ui,
+                        "site_window_contents",
+                        rows,
+                        order,
+                        &mut w.table,
+                        w.entry,
+                        &w.multi,
+                        &team,
+                        job_free,
+                        &mut tab_view,
+                    );
+                }
+            });
+            col.cell(|ui| {
+                if !show_messages {
+                    return;
+                }
+                let e = w.entry.and_then(|key| contents.find(key).cloned());
+                let (req, resp) = site_messages(e.as_ref());
+                w.req_pane.stable = e.as_ref().and_then(|e| e.req_raw.stored_identity());
+                w.resp_pane.stable = resp.as_ref().and_then(|b| b.stored_identity());
+                let h = ui.available_height();
+                ui.columns(2, |c| {
+                    crate::msgpane::message_pane(
+                        &mut c[0],
+                        "site_window_req",
+                        "Request",
+                        req.as_deref(),
+                        &mut w.req_pane,
+                        false,
+                        h,
+                    );
+                    crate::msgpane::message_pane(
+                        &mut c[1],
+                        "site_window_resp",
+                        "Response",
+                        resp.as_deref(),
+                        &mut w.resp_pane,
+                        true,
+                        h,
+                    );
+                });
+            });
+        });
+    app.target.site_tabs = tab_view;
+    if clicks.pick.is_some() {
+        w.entry = clicks.pick;
+    }
+    if let Some((key, ctrl, shift)) = clicks.click {
+        w.multi.click(order, key, ctrl, shift);
+    }
+    if let Some((key, pick)) = clicks.menu {
+        let keys = w.multi.targets(order, key);
+        run_site_menu(app, ui.ctx(), rows, &keys, key, pick);
+    }
+    w.filtered = filtered;
 }
 
 /// The site map Contents columns, Burp's set and order (#952): "Notes" (the
@@ -2870,14 +3588,27 @@ pub(crate) const SITE_MENU: &[(&str, &str)] = &[
     ("Send to Organizer", "organizer"),
 ];
 
-/// The rest of the Contents row menu, after the browser items.
+/// The rest of the Contents row menu, after the browser items. "engagement",
+/// "highlight" and "view" are submenus.
 pub(crate) const SITE_MENU_TAIL: &[(&str, &str)] = &[
+    ("Engagement tools", "engagement"),
+    ("", ""),
+    ("Add notes", "notes"),
+    ("Highlight", "highlight"),
+    ("", ""),
     ("Delete item", "delete"),
     ("", ""),
     ("Copy URL", "copy_url"),
     ("Copy as curl command (bash)", "copy_curl"),
     ("Copy links in response", "copy_links"),
     ("Save item", "save_item"),
+    ("", ""),
+    ("Compare site maps", "compare"),
+    ("", ""),
+    ("View", "view"),
+    (crate::engagement::NEW_SITE_WINDOW, "new_window"),
+    ("", ""),
+    ("Site map documentation", "docs"),
 ];
 
 /// A Contents menu label for `n` selected rows.
@@ -3134,6 +3865,81 @@ mod site_selection_tests {
         );
     }
 
+    /// A site map row from Proxy history is the history's row: its note and
+    /// highlight show in both. A crawler's item is annotated in its own list.
+    #[test]
+    fn notes_and_highlights_go_to_the_rows_own_store() {
+        let shared = net::Shared::in_memory();
+        let entry = |id: u64| net::HistEntry {
+            id,
+            host: "h.test".into(),
+            port: 80,
+            ..Default::default()
+        };
+        shared.history.extend([entry(1), entry(2)]);
+        shared.crawl.items.extend([entry(1)]);
+        let mut app = App::new(shared.clone());
+        let keys = [site_key((false, 2)), site_key((true, 1))];
+        annotate_site_rows(&mut app, &keys, &Annotation::Highlight(Some(3)));
+        annotate_site_rows(&mut app, &keys, &Annotation::Note(Some("seen".into())));
+        let marks = |s: &webprobe_core::history::ProxyHistory| {
+            s.with_rows(|r| {
+                r.iter()
+                    .map(|e| (e.highlight, e.note.clone()))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let marked = (Some(3), Some("seen".to_string()));
+        assert_eq!(marks(&shared.history), [(None, None), marked.clone()]);
+        assert_eq!(marks(&shared.crawl.items), [marked]);
+    }
+
+    #[test]
+    fn tab_view_shows_one_part_and_split_view_both() {
+        assert_eq!(site_view_parts(false, 1), (true, true));
+        assert_eq!(site_view_parts(true, 0), (true, false));
+        assert_eq!(site_view_parts(true, 1), (false, true));
+    }
+
+    #[test]
+    fn the_view_choice_is_kept_in_the_project() {
+        let mut app = App::new(net::Shared::in_memory());
+        app.target.site_tabs = true;
+        let data = crate::project_io::project_snapshot(&mut app);
+        assert_eq!(data.layout.site_map_tabs, Some(true));
+        let mut other = App::new(net::Shared::in_memory());
+        crate::project_io::apply_project(&mut other, &data, true);
+        assert!(other.target.site_tabs);
+    }
+
+    #[test]
+    fn the_second_windows_filter_keeps_the_rows_that_hold_the_text() {
+        let shared = net::Shared::in_memory();
+        let entry = |id: u64, path: &str| net::HistEntry {
+            id,
+            host: "h.test".into(),
+            port: 80,
+            path: path.into(),
+            ..Default::default()
+        };
+        shared
+            .history
+            .extend([entry(1, "/Admin/users"), entry(2, "/public")]);
+        let mut contents = crate::site_map::SiteContents::in_place_of(0);
+        contents.follow(&shared, &crate::site_map::SiteFilter::default(), &|_| true);
+        let rows =
+            crate::site_rows::SiteRows::new(Default::default(), &contents, &Default::default());
+        let ids = |query: &str| {
+            site_rows_matching(&rows.rows, query)
+                .iter()
+                .map(|r| r.entry.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(" admin "), [1]);
+        assert_eq!(ids("h.test/p"), [2]);
+        assert!(ids("none").is_empty());
+    }
+
     /// The Contents row menu has Burp's entries in Burp's order
     /// (qa/ui-gap-2026-12-22), and each command does its work.
     #[test]
@@ -3163,12 +3969,42 @@ mod site_selection_tests {
         assert_eq!(
             labels(SITE_MENU_TAIL),
             [
+                "Engagement tools",
+                "Add notes",
+                "Highlight",
                 "Delete item",
                 "Copy URL",
                 "Copy as curl command (bash)",
                 "Copy links in response",
                 "Save item",
+                "Compare site maps",
+                "View",
+                "Show new site map window",
+                "Site map documentation",
             ]
+        );
+        // Burp's Engagement tools, in Burp's order, lead the submenu.
+        let tools: Vec<&str> = crate::engagement::ENGAGEMENT_TOOLS
+            .iter()
+            .map(|(label, ..)| *label)
+            .take(8)
+            .collect();
+        assert_eq!(
+            tools,
+            [
+                "Search",
+                "Find comments",
+                "Find scripts",
+                "Find references",
+                "Analyze target",
+                "Discover content",
+                "Schedule task",
+                "Generate CSRF PoC",
+            ]
+        );
+        assert_eq!(
+            crate::engagement::SITE_VIEWS.map(|(label, _)| label),
+            ["Split view", "Tab view"]
         );
         assert_eq!(site_menu_label("Delete item", 1), "Delete item");
         assert_eq!(site_menu_label("Delete item", 3), "Delete items");

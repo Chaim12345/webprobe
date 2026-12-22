@@ -302,6 +302,28 @@ pub fn specs() -> Vec<ToolSpec> {
             schema(json!({"path": str_prop("project file path")}), &["path"]),
         ),
         ToolSpec::new(
+            "burp_project_import",
+            "Import a Burp Suite project file (.burp): history, site map, issues and WebSocket messages. into=current (default) adds them to this session; into=new replaces its traffic and issues and takes the file's target scope. Running scans stop. Repeater tabs and Organizer items are not added by this tool. Returns what was imported and what was not.",
+            schema(
+                json!({
+                    "path": str_prop("Burp project file path"),
+                    "into": str_prop("new or current, default current"),
+                }),
+                &["path"],
+            ),
+        ),
+        ToolSpec::new(
+            "burp_project_export",
+            "Write this session's new Proxy history into a copy of a Burp project: out must not exist; base defaults to the .burp the project was imported from, and only items it does not hold are appended. Without an import, base is required and every item is appended. Repeater tabs, issues and the site map are not written.",
+            schema(
+                json!({
+                    "out": str_prop("new .burp file to write"),
+                    "base": str_prop("Burp project to copy, default the imported one"),
+                }),
+                &["out"],
+            ),
+        ),
+        ToolSpec::new(
             "decode",
             "Run Decoder operations (comma-separated, e.g. base64-decode,url-decode) over input.",
             schema(
@@ -560,6 +582,8 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
         "intercept_release" => intercept_release(ctx, args),
         "project_save" => project_save(ctx, args),
         "project_open" => project_open(ctx, args),
+        "burp_project_import" => burp_project_import(ctx, args),
+        "burp_project_export" => burp_project_export(ctx, args),
         "decode" | "encode" => decode(ctx, args),
         "repeater_create" => repeater_create(ctx, args),
         "repeater_send" => repeater_send(ctx, call),
@@ -1359,6 +1383,70 @@ fn project_open(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             )
         }
         Err(e) => ToolOutcome::err(format!("project_open: {e}")),
+    }
+}
+
+fn burp_project_import(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    let Some(path) = as_str(args.get("path")) else {
+        return ToolOutcome::err("burp_project_import needs a path".into());
+    };
+    let into_new = match as_str(args.get("into")) {
+        None | Some("current") => false,
+        Some("new") => true,
+        Some(_) => return ToolOutcome::err("burp_project_import: into is new or current".into()),
+    };
+    let (imported, mut summary) =
+        match crate::burp_project::import_burp_project(std::path::Path::new(path)) {
+            Ok(read) => read,
+            Err(e) => return ToolOutcome::err(format!("burp_project_import: {e}")),
+        };
+    // As for project_open: the outgoing lists' scans report nothing into
+    // the ones that replace them.
+    if !crate::tasks::fence_for_project_switch(
+        ctx.shared.as_ref(),
+        std::time::Duration::from_secs(3),
+    ) {
+        ctx.shared
+            .log("Burp import: a scan was still stopping when the session was replaced");
+    }
+    if into_new {
+        crate::burp_project::replace_session(ctx.shared.as_ref(), &imported);
+    } else {
+        if summary.scope_rules > 0 {
+            summary.scope_rules = 0;
+            summary
+                .notes
+                .push("The session's target scope was not changed".to_string());
+        }
+        let current = crate::project::capture_engine(ctx.shared.as_ref());
+        let data = crate::burp_project::merge(current, imported, &mut summary);
+        crate::project::apply_engine_content(ctx.shared.as_ref(), &data);
+    }
+    // The tool puts no tabs into a session; say so rather than count them.
+    if summary.repeater_tabs + summary.organizer > 0 {
+        summary.notes.push(format!(
+            "{} Repeater tab(s) and {} Organizer item(s) were not added: use the desktop import",
+            summary.repeater_tabs, summary.organizer
+        ));
+        summary.repeater_tabs = 0;
+        summary.organizer = 0;
+    }
+    ToolOutcome::ok(
+        json!({"imported": path, "summary": summary, "lines": summary.lines()}).to_string(),
+    )
+}
+
+fn burp_project_export(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    let Some(out) = as_str(args.get("out")) else {
+        return ToolOutcome::err("burp_project_export needs out".into());
+    };
+    let base = as_str(args.get("base")).map(std::path::Path::new);
+    match crate::burp_project::export_session(ctx.shared.as_ref(), base, std::path::Path::new(out))
+    {
+        Ok(report) => {
+            ToolOutcome::ok(json!({"report": report, "lines": report.lines()}).to_string())
+        }
+        Err(e) => ToolOutcome::err(format!("burp_project_export: {e}")),
     }
 }
 

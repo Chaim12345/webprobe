@@ -246,6 +246,15 @@ pub struct IncomingRequestEdits {
     /// crawl send are also listed in HTTP history, each with its source.
     /// Absent from a project saved before it existed, which loads as on.
     pub tool_requests_in_history: bool,
+    /// `set_connection_header_on_requests` (on): an HTTP/1 request the
+    /// proxy forwards gets `Connection: keep-alive` or `close` as the
+    /// proxy's keep-alive switch says. Off, the client's own header goes to
+    /// the server as sent.
+    pub set_connection_header_on_requests: bool,
+    /// TLS pass through's `automatically_add_entries_on_client_ssl_negotiation_failure`
+    /// (off): a host whose certificate the client refuses is passed through
+    /// from its next connection.
+    pub tls_pass_through_auto_add: bool,
 }
 
 /// Where the head of an edited message ends: the offset of its blank
@@ -503,6 +512,8 @@ impl Default for IncomingRequestEdits {
             update_response_length: true,
             disable_web_interface: false,
             tool_requests_in_history: true,
+            set_connection_header_on_requests: true,
+            tls_pass_through_auto_add: false,
         }
     }
 }

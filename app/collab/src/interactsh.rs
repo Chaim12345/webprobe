@@ -31,7 +31,7 @@
 //! transport endpoint the route dials; with a proxy, the proxy resolves
 //! the server name (CONNECT authority / SOCKS5 remote DNS).
 
-use std::io::Write;
+use std::io::{Read, Write};
 #[cfg(test)]
 use std::net::TcpStream;
 use std::sync::Arc;
@@ -210,6 +210,15 @@ pub fn decrypt_messages(
 /// Largest interactsh response read (polls carry interaction batches).
 const MAX_RESPONSE: usize = 16 * 1024 * 1024;
 
+/// What one request is written to and read from: TLS, or the socket itself.
+trait Wire: Read + Write {}
+
+impl<T: Read + Write> Wire for T {}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one request's worth of parameters"
+)]
 fn https_request(
     host: &str,
     port: u16,
@@ -218,18 +227,26 @@ fn https_request(
     method: &str,
     path: &str,
     body: Option<&str>,
+    plain: bool,
 ) -> Result<(u16, Vec<u8>), String> {
-    // Production TLS for our own service: WebPKI roots plus any operator
-    // extra roots (WEBPROBE_EXTRA_CA, for a private-server CA; #610).
-    let mut cfg =
-        (*webprobe_support::tls::verified_service_config().map_err(|e| e.to_string())?).clone();
-    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
-    https_request_with(host, port, route, Arc::new(cfg), auth, method, path, body)
+    // "Poll over unencrypted HTTP": no TLS at all, for a server with no
+    // certificate. The route is followed as for HTTPS.
+    let cfg = if plain {
+        None
+    } else {
+        // Production TLS for our own service: WebPKI roots plus any operator
+        // extra roots (WEBPROBE_EXTRA_CA, for a private-server CA; #610).
+        let mut cfg =
+            (*webprobe_support::tls::verified_service_config().map_err(|e| e.to_string())?).clone();
+        cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+        Some(Arc::new(cfg))
+    };
+    https_request_with(host, port, route, cfg, auth, method, path, body)
 }
 
 /// `https_request` with the TLS client config supplied (tests inject a
 /// fixture root; production uses `verified_service_config`: WebPKI roots
-/// plus any `WEBPROBE_EXTRA_CA` file).
+/// plus any `WEBPROBE_EXTRA_CA` file). None sends in clear.
 #[expect(
     clippy::too_many_arguments,
     reason = "one request's worth of parameters"
@@ -238,24 +255,32 @@ fn https_request_with(
     host: &str,
     port: u16,
     route: &webprobe_upstream::upstream::UpstreamConfig,
-    cfg: Arc<rustls::ClientConfig>,
+    cfg: Option<Arc<rustls::ClientConfig>>,
     auth: Option<&str>,
     method: &str,
     path: &str,
     body: Option<&str>,
 ) -> Result<(u16, Vec<u8>), String> {
-    let name = rustls::pki_types::ServerName::try_from(host.to_string())
-        .map_err(|e| format!("server name: {e}"))?;
-    let conn = rustls::ClientConnection::new(cfg, name).map_err(|e| format!("tls: {e}"))?;
+    let tls = match cfg {
+        Some(cfg) => {
+            let name = rustls::pki_types::ServerName::try_from(host.to_string())
+                .map_err(|e| format!("server name: {e}"))?;
+            Some(rustls::ClientConnection::new(cfg, name).map_err(|e| format!("tls: {e}"))?)
+        }
+        None => None,
+    };
     // The transport follows the effective route; a failed route fails the
     // request, it never falls back to a direct connection.
     let sock = webprobe_upstream::upstream::connect_tls_target(route, host, port)
         .map_err(|e| format!("route to {host} ({:?}): {e}", route.kind))?;
     sock.set_read_timeout(Some(Duration::from_secs(20))).ok();
     sock.set_write_timeout(Some(Duration::from_secs(10))).ok();
-    let mut tls = rustls::StreamOwned::new(conn, sock);
+    let (mut stream, default_port): (Box<dyn Wire>, u16) = match tls {
+        Some(conn) => (Box::new(rustls::StreamOwned::new(conn, sock)), 443),
+        None => (Box::new(sock), 80),
+    };
     let body = body.unwrap_or("");
-    let host_hdr = if port == 443 {
+    let host_hdr = if port == default_port {
         host.to_string()
     } else {
         format!("{host}:{port}")
@@ -268,12 +293,13 @@ fn https_request_with(
         "{method} {path} HTTP/1.1\r\nHost: {host_hdr}\r\nUser-Agent: webprobe-interactsh\r\n{auth}Accept: application/json\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
-    tls.write_all(req.as_bytes())
+    stream
+        .write_all(req.as_bytes())
         .map_err(|e| format!("write: {e}"))?;
     // Bounded: a server streaming without end cannot exhaust memory.
     // (Servers that close without close_notify still sent a full response.)
     let resp =
-        webprobe_support::util::read_capped(&mut tls, MAX_RESPONSE, "the interactsh response")
+        webprobe_support::util::read_capped(&mut *stream, MAX_RESPONSE, "the interactsh response")
             .map_err(|e| format!("read: {e}"))?;
     let p = webprobe_support::util::parse_http(&resp);
     let status: u16 = p
@@ -305,6 +331,48 @@ pub struct Session {
     /// captured at registration; a route change applies to the next
     /// registration.
     route: webprobe_upstream::upstream::UpstreamConfig,
+    /// Talk to the server over unencrypted HTTP.
+    plain: bool,
+}
+
+/// One line of "Run health check ...": what was tried and how it went.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HealthStep {
+    pub what: &'static str,
+    pub ok: bool,
+    pub detail: String,
+}
+
+/// Check the configured server: register a throw-away session, make a
+/// payload and poll once. Stops at the first step that fails.
+pub fn health_check(
+    server: &str,
+    token: Option<&str>,
+    route: &webprobe_upstream::upstream::UpstreamConfig,
+    plain: bool,
+) -> Vec<HealthStep> {
+    let step = |what, ok, detail: String| HealthStep { what, ok, detail };
+    let session = match Session::register_over(server, token, route, plain) {
+        Ok(session) => session,
+        Err(e) => return vec![step("Register with the server", false, e.to_string())],
+    };
+    let mut steps = vec![step(
+        "Register with the server",
+        true,
+        format!("{}:{}", session.server, session.port),
+    )];
+    let (_, host) = session.new_payload();
+    steps.push(step("Generate a payload", true, host));
+    match session.poll() {
+        Ok(found) => steps.push(step(
+            "Poll for interactions",
+            true,
+            format!("answered, {} waiting", found.len()),
+        )),
+        Err(e) => steps.push(step("Poll for interactions", false, e.to_string())),
+    }
+    session.deregister();
+    steps
 }
 
 /// Why an interactsh session could not be registered. The text is what
@@ -392,8 +460,26 @@ impl Session {
         token: Option<&str>,
         route: &webprobe_upstream::upstream::UpstreamConfig,
     ) -> Result<Self, RegisterError> {
+        Self::register_over(server, token, route, false)
+    }
+
+    /// [`register_with`](Self::register_with), with `plain` choosing
+    /// unencrypted HTTP for every control-server request of the session. A
+    /// server given without a port is then dialled on 80.
+    pub fn register_over(
+        server: &str,
+        token: Option<&str>,
+        route: &webprobe_upstream::upstream::UpstreamConfig,
+        plain: bool,
+    ) -> Result<Self, RegisterError> {
         use rsa::pkcs8::EncodePublicKey;
+        let explicit_port = server
+            .trim()
+            .trim_start_matches("https://")
+            .trim_end_matches('/')
+            .contains(':');
         let (server, port) = parse_server(server)?;
+        let port = if plain && !explicit_port { 80 } else { port };
         if let Some(t) = token {
             check_token(t.trim())?;
         }
@@ -415,6 +501,7 @@ impl Session {
             secret: random_uuid(),
             key,
             route: route.clone(),
+            plain,
         };
         let body = serde_json::json!({
             "public-key": B64.encode(pem.as_bytes()),
@@ -449,6 +536,7 @@ impl Session {
             method,
             path,
             body,
+            self.plain,
         )
     }
 
@@ -507,6 +595,64 @@ impl Session {
         let body = serde_json::json!({ "correlation-id": self.cid, "secret-key": self.secret })
             .to_string();
         let _ = self.request("POST", "/deregister", Some(&body));
+    }
+}
+
+#[cfg(test)]
+mod health_tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    /// The health check over unencrypted HTTP registers, polls and
+    /// deregisters in clear; a server that is not there fails the first step.
+    #[test]
+    fn the_health_check_reports_each_step() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (seen_tx, seen_rx) = std::sync::mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(3) {
+                let mut stream = stream.unwrap();
+                let mut got = Vec::new();
+                let mut chunk = [0u8; 4096];
+                // The head and its whole body, so the answer is not cut off
+                // by closing with bytes unread.
+                loop {
+                    let n = stream.read(&mut chunk).unwrap_or(0);
+                    got.extend_from_slice(&chunk[..n]);
+                    let p = webprobe_support::util::parse_http(&got);
+                    let want = webprobe_support::util::get_header(&p.headers, "Content-Length")
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if n == 0 || (p.head_len > 0 && got.len() >= p.head_len + want) {
+                        break;
+                    }
+                }
+                let line = String::from_utf8_lossy(&got)
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                let _ = seen_tx.send(line);
+                let body = "{}";
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let route = webprobe_upstream::upstream::UpstreamConfig::default();
+        let steps = health_check(&format!("127.0.0.1:{port}"), None, &route, true);
+        assert_eq!(steps.len(), 3, "{steps:?}");
+        assert!(steps.iter().all(|s| s.ok), "{steps:?}");
+        let lines: Vec<String> = seen_rx.iter().take(3).collect();
+        assert!(lines[0].starts_with("POST /register "), "{lines:?}");
+        assert!(lines[1].starts_with("GET /poll?"), "{lines:?}");
+        assert!(lines[2].starts_with("POST /deregister "), "{lines:?}");
+        let gone = health_check("127.0.0.1:1", None, &route, true);
+        assert_eq!(gone.len(), 1);
+        assert!(!gone[0].ok);
     }
 }
 
@@ -723,7 +869,16 @@ mod tests {
             .with_root_certificates(roots)
             .with_no_client_auth();
         cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
-        https_request_with(host, port, route, Arc::new(cfg), None, method, path, body)
+        https_request_with(
+            host,
+            port,
+            route,
+            Some(Arc::new(cfg)),
+            None,
+            method,
+            path,
+            body,
+        )
     }
 
     fn tls_server_config(

@@ -15,7 +15,7 @@ crate::net::tool_slot!(
 
 crate::net::tool_slot!(
     /// The Organizer's items.
-    pub OrganizerSlot(Mutex<webprobe_support::organizer::Organizer>)
+    pub OrganizerSlot(super::organizer_store::OrganizerStore)
 );
 
 pub struct Shared {
