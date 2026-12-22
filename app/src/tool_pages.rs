@@ -216,6 +216,12 @@ pub(crate) fn repeater_settings(app: &mut App, ui: &mut Ui) {
         &mut app.rops.enforce_protocol_in_redirections,
         "Use selected protocol for cross-domain redirects",
     );
+    heading(ui, "Conversion tags");
+    crate::conversion_tags_ui::switch(
+        app,
+        ui,
+        webprobe_core::conversion_tags::TagTool::Repeater,
+    );
     heading(ui, "Default tab group");
     let current = tool_settings::get(&app.shared).default_tab_group;
     let mut chosen = current.clone();

@@ -349,6 +349,14 @@ pub fn specs() -> Vec<ToolSpec> {
             ),
         ),
         ToolSpec::new(
+            "tags_expand",
+            "Expand conversion tags such as <@base64-encode>text</@base64-encode> (every Decoder operation by its name, nestable) and return the result. Sends nothing; Repeater and Intruder sends expand them only with their switch on (settings_set).",
+            schema(
+                json!({"text": str_prop("text or request holding tags")}),
+                &["text"],
+            ),
+        ),
+        ToolSpec::new(
             "repeater_create",
             "Create a Repeater tab with a raw request. Returns the tab id.",
             schema(
@@ -419,7 +427,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         ToolSpec::new(
             "settings_set",
-            "Set scan speed (0-2), accuracy (0-2), extra checks, concurrency, whether crawls discover content and guess hidden parameters first, extended link discovery, and whether scanner and crawler requests are listed in HTTP history.",
+            "Set scan speed (0-2), accuracy (0-2), extra checks, concurrency, whether crawls discover content and guess hidden parameters first, extended link discovery, whether scanner and crawler requests are listed in HTTP history, and whether Repeater and Intruder expand conversion tags.",
             schema(
                 json!({
                     "speed": int_prop("0 fast, 1 normal, 2 thorough"),
@@ -432,6 +440,8 @@ pub fn specs() -> Vec<ToolSpec> {
                     "parallel_timing": bool_prop("time-based probes run beside the host's other scan requests instead of alone (WebProbe; faster, off by default as in Burp)"),
                     "keep_alive": bool_prop("reuse HTTP/1 connections (Burp's http.http1.enable_keep_alive; off by default)"),
                     "scanner_history": bool_prop("also list the Scanner's and its crawl's requests in HTTP history, each with its source (WebProbe; on by default)"),
+                    "repeater_expand_tags": bool_prop("Repeater sends expand conversion tags (off by default)"),
+                    "intruder_expand_tags": bool_prop("Intruder attacks expand conversion tags, after payload placement (off by default)"),
                     "disabled_checks": {"type": "array", "items": {"type": "string"}, "description": "check ids to leave out (replaces the list; [] runs every check), e.g. active.client-side-desync"},
                 }),
                 &[],
@@ -601,6 +611,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
         "burp_project_import" => burp_project_import(ctx, args),
         "burp_project_export" => burp_project_export(ctx, args),
         "decode" | "encode" => decode(ctx, args),
+        "tags_expand" => tags_expand(args),
         "repeater_create" => repeater_create(ctx, args),
         "repeater_send" => repeater_send(ctx, call),
         "repeater_delete" => repeater_delete(ctx, args),
@@ -1546,6 +1557,23 @@ fn decode(_ct: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     }
 }
 
+fn tags_expand(args: &Value) -> ToolOutcome {
+    let Some(text) = as_str(args.get("text")) else {
+        return ToolOutcome::err("tags_expand needs text".into());
+    };
+    match crate::conversion_tags::expand(text.as_bytes()) {
+        Ok(out) => ToolOutcome::ok(
+            match std::str::from_utf8(&out) {
+                Ok(result) => json!({"result": result}),
+                // A decode can give bytes that are not text.
+                Err(_) => json!({"result_base64": webprobe_support::util::b64_encode(&out)}),
+            }
+            .to_string(),
+        ),
+        Err(e) => ToolOutcome::err(e.to_string()),
+    }
+}
+
 fn repeater_create(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let Some(host) = as_str(args.get("host")) else {
         return ToolOutcome::err("repeater_create needs a host".into());
@@ -1621,17 +1649,48 @@ fn repeater_send(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
             )
         }
     };
+    // Conversion tags, when Repeater's switch is on. The tab keeps them;
+    // what goes out and is recorded is the expanded request.
+    let expanded = if crate::conversion_tags::switched_on(
+        &ctx.shared,
+        crate::conversion_tags::TagTool::Repeater,
+    ) {
+        // Plain text gets its CRLF line endings first, as send_one would.
+        let wire = if request.contains("\r\n\r\n") {
+            request.clone().into_bytes()
+        } else {
+            crate::agent::tools::send::normalize_request(&request)
+        };
+        match crate::conversion_tags::prepare(
+            &ctx.shared,
+            crate::conversion_tags::TagTool::Repeater,
+            &wire,
+            true,
+        )
+        .map(crate::conversion_tags::changed)
+        {
+            Ok(expanded) => expanded,
+            Err(e) => return ToolOutcome::err(e.to_string()),
+        }
+    } else {
+        None
+    };
     let send_args = json!({
         "https": https,
         "host": host,
         "port": port,
-        "request_b64": webprobe_support::util::b64_encode(request.as_bytes()),
+        "request_b64": webprobe_support::util::b64_encode(
+            expanded.as_deref().unwrap_or(request.as_bytes()),
+        ),
     });
     let send_ctx = super::tools::send_context(ctx);
     let outcome = super::tools::from_wp(
         crate::agent::tools::send::send_one(ctx.shared.as_ref(), &send_ctx, &send_args, &call.id),
         true,
     );
+    if expanded.is_some() {
+        crate::conversion_tags::mark_history(&ctx.shared, &outcome.history);
+    }
     if let Some(id) = tab_id {
         let mut tabs = ctx.shared.repeaters.lock();
         if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == id) {
@@ -1649,6 +1708,7 @@ fn repeater_send(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
             "history_id": outcome.history.first(),
             "sends": outcome.sends,
             "detail": outcome.content,
+            "conversion_tags_expanded": expanded.is_some(),
         })
         .to_string(),
     )
@@ -1694,8 +1754,11 @@ fn scope_remove(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
 }
 
 fn settings_get(ctx: &mut ToolCtx<'_>) -> ToolOutcome {
+    let tools = crate::tool_settings::get(ctx.shared.as_ref());
     ToolOutcome::ok(
         json!({
+            "repeater_expand_tags": tools.repeater_expand_tags,
+            "intruder_expand_tags": tools.intruder_expand_tags,
             "speed": ctx.shared.scan_cfg.speed.load(Ordering::SeqCst),
             "accuracy": ctx.shared.scan_cfg.accuracy.load(Ordering::SeqCst),
             "extra_checks": ctx.shared.scan_cfg.extra_checks.load(Ordering::SeqCst),
@@ -1727,6 +1790,17 @@ fn settings_set(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             .scan_cfg
             .accuracy
             .store(accuracy.min(2) as u8, Ordering::SeqCst);
+    }
+    {
+        let mut tools = crate::tool_settings::get(ctx.shared.as_ref());
+        let switch = |key: &str| args.get(key).and_then(Value::as_bool);
+        let repeater = switch("repeater_expand_tags");
+        let intruder = switch("intruder_expand_tags");
+        if repeater.is_some() || intruder.is_some() {
+            tools.repeater_expand_tags = repeater.unwrap_or(tools.repeater_expand_tags);
+            tools.intruder_expand_tags = intruder.unwrap_or(tools.intruder_expand_tags);
+            crate::tool_settings::set(ctx.shared.as_ref(), tools);
+        }
     }
     if let Some(on) = args.get("scanner_history").and_then(Value::as_bool) {
         let mut edits = crate::net::incoming_request_edits(ctx.shared);

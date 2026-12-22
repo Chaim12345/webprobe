@@ -187,6 +187,10 @@ pub fn jar_response(shared: &Shared, ctx: &SendContext, host: &str, request: &[u
     }
 }
 
+/// What a Logger row, a history entry or a status line says of a request
+/// whose conversion tags were expanded (`conversion_tags::MARK`).
+pub const TAGS_EXPANDED_NOTE: &str = "Conversion tags expanded";
+
 /// Marks the current thread as working for `tool` until the guard is dropped:
 /// every request it sends through `send_raw`/`send_tls_raw` is then recorded
 /// in the Logger under that name.
@@ -242,6 +246,9 @@ pub struct SendContext {
     /// added to it. The authorization matrix compares who is let in, so
     /// what goes out must be exactly who it says.
     pub(crate) as_written: bool,
+    /// The request had its conversion tags expanded: the Logger row says
+    /// so. Set on an explicit context only.
+    pub(crate) expanded_tags: bool,
 }
 
 impl SendContext {
@@ -261,6 +268,7 @@ impl SendContext {
             read_streams: false,
             history_source: None,
             as_written: false,
+            expanded_tags: false,
         }
     }
 
@@ -285,6 +293,13 @@ impl SendContext {
     /// [`SendContext::read_streams`]).
     pub fn reading_streams(mut self) -> Self {
         self.read_streams = true;
+        self
+    }
+
+    /// This context saying whether its request's conversion tags were
+    /// expanded (see [`SendContext::expanded_tags`]).
+    pub fn with_expanded_tags(mut self, expanded: bool) -> Self {
+        self.expanded_tags = expanded;
         self
     }
 
@@ -453,6 +468,11 @@ pub fn log_tool_exchange(
             resp_len,
             mime,
             timing: up.timing,
+            note: if ctx.expanded_tags {
+                TAGS_EXPANDED_NOTE.to_string()
+            } else {
+                String::new()
+            },
             task: if tool == "Scanner" {
                 shared.scan.current_task()
             } else {

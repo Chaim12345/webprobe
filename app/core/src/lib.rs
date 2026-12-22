@@ -29,6 +29,7 @@ pub use webprobe_engine::burp_config;
 pub use webprobe_engine::burp_items;
 pub use webprobe_engine::burp_project;
 pub use webprobe_engine::ca_export;
+pub use webprobe_engine::conversion_tags;
 pub mod collab_pump;
 pub use webprobe_collab::collaborator;
 pub use webprobe_engine::body_convert;

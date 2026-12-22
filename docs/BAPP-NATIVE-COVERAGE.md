@@ -229,7 +229,9 @@ is sent, from any tool.
 - **Exists:** Decoder with chained operations (`codec/src/decoder_ops.rs`; `decode` and `encode`
   agent tools), editor hotkeys that convert the selection (`src/msgpane.rs` `transform_text`;
   test `convert_selection_hotkeys_replace_only_the_selection`), Intruder payload processing.
-- **Missing:** the tags: nothing is expanded when a request is sent.
+- **Exists too:** conversion tags expanded when Repeater or Intruder sends, one for each Decoder
+  operation (`engine/src/conversion_tags.rs`, `docs/CONVERSION-TAGS.md`, the `tags_expand` tool).
+- **Missing:** tags with arguments (keys, encryption) and scripted or custom tags.
 
 ### 14. InQL - GraphQL Scanner: partly
 

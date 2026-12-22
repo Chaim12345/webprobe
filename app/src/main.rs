@@ -107,6 +107,7 @@ mod report;
 mod sequencer_ui;
 mod sessions_ui;
 use webprobe_core::rules;
+mod conversion_tags_ui;
 mod row_cache;
 use row_cache::RowCache;
 mod rules_ui;

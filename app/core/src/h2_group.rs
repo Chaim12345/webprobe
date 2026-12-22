@@ -304,6 +304,7 @@ mod tests {
                 http2: true,
                 websocket: false,
                 sni: None,
+                update_content_length: true,
             })
             .collect();
         let cancel = AtomicBool::new(false);
