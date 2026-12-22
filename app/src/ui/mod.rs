@@ -828,6 +828,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     event_log_window(app, ctx);
     search_window(app, ctx);
     history_menu_windows(app, ctx);
+    site_map_windows(app, ctx);
 
     // The space around the tools (Settings > Appearance).
     let margin = crate::ui_prefs::with(|p| p.layout.content_margin).round() as i8;

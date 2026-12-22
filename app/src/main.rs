@@ -116,6 +116,7 @@ use webprobe_core::sync;
 use webprobe_core::tasks;
 mod tab_order;
 mod table;
+mod target_analysis_ui;
 mod team_ui;
 mod theme;
 use webprobe_core::tls;

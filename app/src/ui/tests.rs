@@ -3871,6 +3871,29 @@ mod dialog_key_tests {
                 |a, _| a.hist.window_open,
             ),
             case(
+                "Site map window",
+                Tab::Dashboard,
+                |a, _| a.target.open_window(),
+                |a, _| a.target.window.is_some(),
+            ),
+            case(
+                "Add notes",
+                Tab::Dashboard,
+                |a, _| {
+                    a.target.note_edit = Some(crate::target_view::NoteEdit {
+                        keys: vec![1],
+                        text: String::new(),
+                    })
+                },
+                |a, _| a.target.note_edit.is_some(),
+            ),
+            case(
+                "Analyze target",
+                Tab::Dashboard,
+                |a, _| a.eng.analyze.open_for("http://h.test", "/", Vec::new()),
+                |a, _| a.eng.analyze.open.is_some(),
+            ),
+            case(
                 "Report issues",
                 Tab::Dashboard,
                 |a, _| a.eng.report.open = true,

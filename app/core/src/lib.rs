@@ -125,6 +125,7 @@ pub mod sitemap_compare;
 pub use webprobe_stored::stored;
 #[cfg(test)]
 mod streaming_tests;
+pub use webprobe_engine::target_analysis;
 pub use webprobe_engine::tasks;
 pub use webprobe_engine::traffic_log;
 pub use webprobe_tls_cert::tls_cert;

@@ -51,6 +51,7 @@ mod scan_resolver;
 pub mod scan_send;
 pub mod search;
 pub mod subdomains;
+pub mod target_analysis;
 pub mod tasks;
 pub mod tech_detect;
 pub mod vhost_discovery;
