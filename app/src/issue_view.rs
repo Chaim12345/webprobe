@@ -258,10 +258,22 @@ pub fn grouped_list(
                     if row.clicked() {
                         *selected = Some(issue.id);
                     }
+                    crate::table::note_row_in(ui, row.rect, || {
+                        format!(
+                            "{}\t{}\t{}\t{}{}",
+                            issue.name,
+                            sev_label(issue),
+                            issue.confidence,
+                            issue.host,
+                            issue.path
+                        )
+                    });
                     row.context_menu(|ui| {
                         if let Some(a) = issue_menu(ui, issue) {
                             action = Some((issue.id, a));
                         }
+                        ui.separator();
+                        crate::table::copy_menu(ui);
                     });
                 }
             });

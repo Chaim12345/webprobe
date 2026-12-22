@@ -756,6 +756,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         let mut clicked = None;
                         let full = ui.available_height();
                         let h = if selected.is_some() { full * 0.5 } else { full };
+                        let view = st.view();
                         table::table_body(
                             ui,
                             "dash_items",
@@ -773,7 +774,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                 table::cells(
                                     ui,
                                     &cols,
-                                    &table::TableState::default(),
+                                    &view,
                                     19.0,
                                     &[
                                         (0, e.id.to_string(), None),
@@ -785,14 +786,13 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                         (6, phase(record.active), None),
                                     ],
                                 );
-                                if ui
-                                    .interact(
-                                        rect,
-                                        ui.scope_id().with(("dash_item", e.id)),
-                                        egui::Sense::click(),
-                                    )
-                                    .clicked()
-                                {
+                                let item = ui.interact(
+                                    rect,
+                                    ui.scope_id().with(("dash_item", e.id)),
+                                    egui::Sense::click(),
+                                );
+                                item.context_menu(table::copy_menu);
+                                if item.clicked() {
                                     clicked = Some(e.id);
                                 }
                             },
@@ -1775,6 +1775,8 @@ fn audit_log_tab(app: &mut App, ui: &mut Ui) {
                                 action = Some((e.issue_id, a));
                             }
                         }
+                        ui.separator();
+                        crate::table::copy_menu(ui);
                     });
                 },
             );
@@ -2601,6 +2603,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                             let multi = app.target.site_multi.clone();
                             let mut click = None;
                             let mut menu: Option<(u64, &'static str)> = None;
+let view = st.view();
                             table::table_body(ui, "site_contents", &cols, &rows, &mut st, 19.0, h, &mut |&(is_crawl, e), ui| {
                                 let rr = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), 19.0));
                                 let key = site_key((is_crawl, e.id));
@@ -2608,7 +2611,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                     ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
                                 }
                                 let row = ui.horizontal(|ui| {
-                                    table::cells(ui, &cols, &table::TableState::default(), 19.0, &[
+                                    table::cells(ui, &cols, &view, 19.0, &[
                                         (0, history_host(e), None),
                                         (1, e.method.clone(), None),
                                         (2, e.path.clone(), None),
@@ -2646,7 +2649,9 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                         Some(crate::manual_issue_ui::Pick::AddTo) => menu = Some((key, "issue_add")),
                                         None => {}
                                     }
-                                });
+                                ui.separator();
+crate::table::copy_menu(ui);
+});
                             });
                             app.target.table = st;
                             if pick.is_some() {

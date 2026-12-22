@@ -535,6 +535,7 @@ fn bapp_store(app: &mut App, ui: &mut Ui) {
                 if row.clicked() {
                     selected = Some(b.uuid.clone());
                 }
+                row.context_menu(table::copy_menu);
             },
         );
     });
@@ -1097,6 +1098,10 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                         if row.clicked() {
                             pick = Some(*i);
                         }
+                        crate::table::note_row_in(ui, row.rect, || {
+                            format!("{ty}\t{name}\t{hooks}")
+                        });
+                        row.context_menu(crate::table::copy_menu);
                     },
                 );
             },

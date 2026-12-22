@@ -256,7 +256,7 @@ pub(crate) fn search_view(app: &mut App, ui: &mut Ui) {
                 let mut command: Option<(usize, &'static str)> = None;
                 let sel = app.search.sel;
                 let results = &app.search.results;
-                let cell_state = st_view(&app.search.table);
+                let cell_state = app.search.table.view();
                 let h = (ui.available_height() - ROW_H - 12.0).max(40.0);
                 table::table_body(
                     ui,
@@ -307,6 +307,8 @@ pub(crate) fn search_view(app: &mut App, ui: &mut Ui) {
                             if menu_action(ui, "Copy URL") {
                                 ui.ctx().copy_text(hit.url.clone());
                             }
+                            ui.separator();
+                            crate::table::copy_menu(ui);
                         });
                     },
                 );
@@ -370,15 +372,5 @@ pub(crate) fn search_view(app: &mut App, ui: &mut Ui) {
     if app.search.is_running() {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(100));
-    }
-}
-
-/// The column visibility and widths of the table, for the row cells (the
-/// header's own state is being edited while the rows are drawn).
-fn st_view(state: &table::TableState) -> table::TableState {
-    table::TableState {
-        widths: state.widths.clone(),
-        hidden: state.hidden.clone(),
-        ..table::TableState::default()
     }
 }

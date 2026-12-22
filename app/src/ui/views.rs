@@ -70,6 +70,7 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                     });
                     let h = (full_h / 2.0 - 70.0).max(100.0);
                     ui.allocate_ui(egui::vec2(ui.available_width(), h + 28.0), |ui| {
+let view = st.view();
                         table::table_body(
                             ui,
                             if k == 0 { "cmp1" } else { "cmp2" },
@@ -105,7 +106,7 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                                     table::cells(
                                         ui,
                                         &cols,
-                                        &table::TableState::default(),
+                                        &view,
                                         19.0,
                                         &[
                                             (0, (i + 1).to_string(), None),
@@ -121,7 +122,8 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                                         ],
                                     );
                                 });
-                                if row.clicked() {
+                                row.context_menu(table::copy_menu);
+if row.clicked() {
                                     pick = Some(*i);
                                 }
                             },
@@ -1224,6 +1226,7 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                 let mut highlight_set: Option<(u64, Option<u8>)> = None;
                 let sel = app.log.sel;
                 let h = ui.available_height();
+let view = st.view();
                 table::table_body(
                     ui,
                     "logger_rows",
@@ -1292,7 +1295,7 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                                 table::cells(
                                     ui,
                                     &cols,
-                                    &table::TableState::default(),
+                                    &view,
                                     19.0,
                                     &cells,
                                 );
@@ -1361,7 +1364,9 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                             if menu_action(ui, "Copy as curl command (bash)") {
                                 menu = Some((e.id, "copy_curl"));
                             }
-                        });
+                        ui.separator();
+crate::table::copy_menu(ui);
+});
                     },
                 );
                 app.log.table = st;
@@ -1899,6 +1904,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                             let mut send_to: Option<(u64, &'static str)> = None;
                             let sel = app.org.sel;
                             let h = ui.available_height();
+let view = st.view();
                             table::table_body(
                                 ui,
                                 "org_rows",
@@ -1927,7 +1933,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                             table::cells(
                                                 ui,
                                                 &cols,
-                                                &table::TableState::default(),
+                                                &view,
                                                 19.0,
                                                 &it
                                                     .cells(ic, crate::timefmt::display_time)
@@ -2027,7 +2033,9 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                                 }
                                             }
                                         });
-                                    });
+                                    ui.separator();
+crate::table::copy_menu(ui);
+});
                                 },
                             );
                             app.org.table = st;

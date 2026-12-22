@@ -2889,6 +2889,7 @@ pub fn intercept_table(ui: &mut Ui, st: &mut State, rows: &[HeldRow], height: f3
                                 egui::vec2(width(k), 20.0),
                                 egui::Sense::hover(),
                             );
+                            crate::table::note_cell(ui, r, "", &row.cells[k]);
                             if sel {
                                 ui.painter().rect_filled(
                                     r,
@@ -2917,6 +2918,15 @@ pub fn intercept_table(ui: &mut Ui, st: &mut State, rows: &[HeldRow], height: f3
                     .response
                     .interact(egui::Sense::click());
                 painted_row_a11y(&resp, sel, cols.iter().map(|&k| row.cells[k].as_str()));
+                // The cells are painted, so their text is copied from the
+                // row's menu.
+                crate::table::note_row_in(ui, resp.rect, || {
+                    cols.iter()
+                        .map(|&k| row.cells[k].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\t")
+                });
+                resp.context_menu(crate::table::copy_menu);
                 if resp.clicked() {
                     st.intercept_sel = Some(row.id);
                 }
@@ -3283,6 +3293,7 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
                             }
                             let (r, _) =
                                 ui.allocate_exact_size(egui::vec2(w, 20.0), egui::Sense::hover());
+                            crate::table::note_cell(ui, r, "", t);
                             if sel {
                                 ui.painter().rect_filled(
                                     r,
@@ -3327,6 +3338,15 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
                 if resp.clicked() {
                     st.ws_sel = Some(e.id);
                 }
+                crate::table::note_row_in(ui, resp.rect, || {
+                    cells
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| shown[*i])
+                        .map(|(_, t)| t.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\t")
+                });
                 // Right-click: Send to Repeater, and the items Montoya
                 // extensions add for a WebSocket message.
                 resp.context_menu(|ui| {
@@ -3337,6 +3357,8 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
                     let ctx = crate::ext_menu::ws_menu_context(&shared, e);
                     crate::ext_menu::ws_editor_item(ui, &shared, &ctx);
                     crate::ext_menu::submenu(ui, &shared, &ctx, None);
+                    ui.separator();
+                    crate::table::copy_menu(ui);
                 });
             }
         });

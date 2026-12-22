@@ -134,6 +134,8 @@ pub(crate) fn event_log_table(
                             ui.ctx().copy_text(e.message.clone());
                             ui.close();
                         }
+                        ui.separator();
+                        crate::table::copy_menu(ui);
                     });
                 },
             );
