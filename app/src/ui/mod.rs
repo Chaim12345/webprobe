@@ -180,6 +180,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     settings_window(app, ctx);
     crate::ui::menus::project_window(app, ctx);
     crate::ui::menus::burp_items_window(app, ctx);
+    crate::ui::menus::burp_project_window(app, ctx);
     crate::help_guides::window(ctx);
     crate::intruder_ui::attack_config::window(app, ctx);
     crate::project_start::window(app, ctx);
@@ -277,6 +278,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     }
                     if ui.button("Import project file").clicked() {
                         ui.data_mut(|d| d.insert_temp(crate::ui::menus::project_window_id(), true));
+                        ui.close();
+                    }
+                    if ui.button("Import Burp project file (.burp)\u{2026}").clicked() {
+                        ui.data_mut(|d| {
+                            d.insert_temp(crate::ui::menus::burp_project_window_id(), true)
+                        });
                         ui.close();
                     }
                     if ui.button("Import Burp items (XML)").clicked() {

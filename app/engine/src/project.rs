@@ -72,7 +72,7 @@ pub enum ProjectError {
     #[error("not a WebProbe project file {label}: missing \"{magic} <version>\" header")]
     MissingHeader { label: String, magic: &'static str },
     #[error(
-        "{label} looks like a Burp Suite project file. WebProbe cannot read Burp's binary project format. In Burp, select the items you need (Proxy history or Target site map) and use Save items to write them as XML, then import that file in WebProbe with Project > Import Burp items (XML)."
+        "{label} looks like a Burp Suite project file. It cannot be opened as a WebProbe project. In Burp, select the items you need (Proxy history or Target site map) and use Save items to write them as XML, then import that file in WebProbe with Project > Import Burp items (XML). Or import this file with Project > Import Burp project file (.burp), which reads what it can and lists what it leaves out."
     )]
     BurpProject { label: String },
     #[error(

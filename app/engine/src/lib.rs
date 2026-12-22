@@ -11,6 +11,7 @@ pub mod api_workbench;
 pub mod audit_plan;
 pub mod burp_config;
 pub mod burp_items;
+pub mod burp_project;
 pub mod ca_export;
 pub mod crawl;
 pub mod crawl_confine;

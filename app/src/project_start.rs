@@ -4,6 +4,7 @@
 
 use crate::dialog::WindowExt as _;
 use eframe::egui::{self, RichText, Ui};
+use webprobe_core::burp_project::ImportSummary;
 use webprobe_core::project_files;
 
 use crate::App;
@@ -160,6 +161,9 @@ pub struct Opening {
     /// The restore at start ([`restore_at_start`]): the command line's
     /// settings to put in force once the project is in. None for Open.
     at_start: Option<StartupOverrides>,
+    /// A Burp import: what it brought in, and whether it goes into the
+    /// current project rather than the new file at `path`.
+    burp: Option<BurpImport>,
     /// Say "Project restored" when the project is in: the restore the user
     /// asked for from the recovery prompt, not the one every start does.
     announce: bool,
@@ -261,6 +265,11 @@ pub fn open_in_background(app: &mut App, path: &str) -> Result<(), String> {
     if let Some(o) = &app.proj.opening {
         return Err(format!("{} is still being opened", o.path));
     }
+    // A Burp project is not opened: its import is offered instead.
+    if webprobe_core::burp_project::is_burp_file(std::path::Path::new(path)) {
+        app.proj.burp_offer = Some(path.to_string());
+        return Ok(());
+    }
     let file = std::path::PathBuf::from(path);
     let Ok(result) = read_in_background(move || {
         project_files::checked_load(&file)
@@ -275,9 +284,108 @@ pub fn open_in_background(app: &mut App, path: &str) -> Result<(), String> {
         path: path.to_string(),
         result,
         at_start: None,
+        burp: None,
         announce: false,
         started: std::time::Instant::now(),
     });
+    Ok(())
+}
+
+struct BurpImport {
+    add: bool,
+    summary: std::sync::Arc<webprobe_core::sync::Mutex<Option<ImportSummary>>>,
+}
+
+/// The new project file for a Burp project: beside the current project,
+/// named after the .burp, never over an existing file.
+fn burp_import_target(current: &str, burp: &std::path::Path, today: time::Date) -> String {
+    let stem = burp.file_stem().map_or_else(
+        || "burp-import".into(),
+        |s| s.to_string_lossy().into_owned(),
+    );
+    let dir = std::path::Path::new(current)
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new(""));
+    let mut n = 1u32;
+    loop {
+        let name = if n == 1 {
+            stem.clone()
+        } else {
+            format!("{stem}-{n}")
+        };
+        let path = dir
+            .join(new_project_file(&name, today, false))
+            .display()
+            .to_string();
+        if !taken(&path) {
+            return path;
+        }
+        n += 1;
+    }
+}
+
+/// Project > Import Burp project file: read the .burp on a worker thread.
+/// With `add` false its contents are written to a new project file, which
+/// [`poll_opening`] then opens; with `add` they join the current project.
+/// The .burp itself is only read.
+pub fn import_burp_in_background(app: &mut App, burp: &str, add: bool) -> Result<(), String> {
+    if let Some(o) = &app.proj.opening {
+        return Err(format!("{} is still being opened", o.path));
+    }
+    let file = std::path::PathBuf::from(burp);
+    let path = if add {
+        burp.to_string()
+    } else {
+        burp_import_target(
+            &app.proj.path,
+            &file,
+            time::OffsetDateTime::now_utc().date(),
+        )
+    };
+    let summary = std::sync::Arc::new(webprobe_core::sync::Mutex::new(None));
+    let (slot, target) = (summary.clone(), path.clone());
+    let result = read_in_background(move || {
+        let (data, found) =
+            webprobe_core::burp_project::import_burp_project(&file).map_err(|e| e.to_string())?;
+        if !add {
+            webprobe_core::project::save_new(std::path::Path::new(&target), &data)
+                .map_err(|e| format!("{target} could not be created ({e})"))?;
+        }
+        *slot.lock() = Some(found);
+        Ok((data, None))
+    })
+    .map_err(|e| format!("no thread to import on: {e}"))?;
+    app.proj.status = format!("Importing {burp}...");
+    app.proj.opening = Some(Opening {
+        path,
+        result,
+        at_start: None,
+        burp: Some(BurpImport { add, summary }),
+        announce: false,
+        started: std::time::Instant::now(),
+    });
+    Ok(())
+}
+
+/// Put a finished Burp import in place and keep its summary for the dialog.
+fn finish_burp_import(
+    app: &mut App,
+    path: &str,
+    import: &BurpImport,
+    loaded: Loaded,
+) -> Result<(), String> {
+    let (data, _) = loaded?;
+    let Some(mut summary) = import.summary.lock().take() else {
+        return Err("the Burp import gave no summary".into());
+    };
+    if import.add {
+        let current = crate::project_io::project_snapshot(app);
+        let merged = webprobe_core::burp_project::merge(current, data, &mut summary);
+        crate::project_io::apply_project(app, &merged, true);
+    } else {
+        switch_to(app, path, data)?;
+    }
+    app.proj.import_summary = Some(summary.lines());
     Ok(())
 }
 
@@ -337,6 +445,7 @@ fn restore_behind_window(
         path: app.proj.path.clone(),
         result,
         at_start: Some(overrides),
+        burp: None,
         announce,
         started: std::time::Instant::now(),
     });
@@ -373,7 +482,11 @@ pub fn poll_opening(app: &mut App) -> bool {
         }
         return false;
     }
-    match loaded.and_then(|(data, _)| switch_to(app, &path, data)) {
+    let done = match &opening.burp {
+        Some(import) => finish_burp_import(app, &path, import, loaded),
+        None => loaded.and_then(|(data, _)| switch_to(app, &path, data)),
+    };
+    match done {
         Ok(()) => {
             app.proj.chooser.open = false;
             app.proj.chooser.checked = None;
@@ -1292,6 +1405,7 @@ mod tests {
             path: path.clone(),
             result: result.clone(),
             at_start: Some(StartupOverrides::default()),
+            burp: None,
             announce: false,
             started: std::time::Instant::now(),
         });

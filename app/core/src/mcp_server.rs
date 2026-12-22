@@ -105,7 +105,7 @@ pub fn annotations(name: &str) -> Value {
         "proxy_start",
         "scan_resume",
     ];
-    const DESTRUCTIVE: [&str; 9] = [
+    const DESTRUCTIVE: [&str; 10] = [
         "cookie_jar_clear",
         "organizer_remove",
         "repeater_delete",
@@ -115,6 +115,7 @@ pub fn annotations(name: &str) -> Value {
         "extension_unload",
         "project_open",
         "options_import",
+        "burp_project_import",
     ];
     const READ_PARTS: [&str; 12] = [
         "_list",

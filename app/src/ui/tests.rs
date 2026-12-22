@@ -3824,6 +3824,14 @@ mod dialog_key_tests {
                 |_, c| flag(c, super::menus::burp_items_window_id()),
             ),
             case(
+                "Import Burp project",
+                Tab::Dashboard,
+                |_, c| {
+                    c.data_mut(|d| d.insert_temp(super::menus::burp_project_window_id(), true));
+                },
+                |_, c| flag(c, super::menus::burp_project_window_id()),
+            ),
+            case(
                 "Save attack config",
                 Tab::Dashboard,
                 |_, c| crate::intruder_ui::attack_config::open(c, true, false),

@@ -41,6 +41,10 @@ pub struct ProjectView {
     /// The project's API collections and environments. No screen shows them
     /// yet; they are held here so that a save does not drop them.
     pub api_client: webprobe_core::api_client::ProjectApiClient,
+    /// A `.burp` file the user asked to open: its import window opens on it.
+    pub burp_offer: Option<String>,
+    /// What the last Burp import brought in and left out, until dismissed.
+    pub import_summary: Option<Vec<String>>,
 }
 
 impl ProjectView {
@@ -70,6 +74,8 @@ impl Default for ProjectView {
             team: None,
             opening: None,
             api_client: Default::default(),
+            burp_offer: None,
+            import_summary: None,
         }
     }
 }
