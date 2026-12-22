@@ -408,14 +408,31 @@ const UNDO_HISTORY_DELETE: &str = "undo_history_delete";
 
 /// The rows a history delete removed, each with the index it had. The
 /// delete's toast holds them while it offers Undo (#1700).
-struct DeletedHistory(Vec<(usize, net::HistEntry)>);
+struct DeletedHistory {
+    history: Vec<(usize, net::HistEntry)>,
+    /// The site map's crawler items, which have their own store.
+    crawl: Vec<(usize, net::HistEntry)>,
+}
 
 /// Delete the history rows with these ids and offer Undo in the toast.
 /// Returns how many rows went.
 pub(crate) fn delete_history_rows(app: &mut App, ids: &[u64]) -> usize {
-    let ids: std::collections::HashSet<u64> = ids.iter().copied().collect();
-    let removed = app.shared.history.remove_where(|h| ids.contains(&h.id));
-    let n = removed.len();
+    delete_site_rows(app, ids, &[])
+}
+
+/// [`delete_history_rows`] for site map rows: `crawl_ids` are the crawler's
+/// items among them.
+pub(crate) fn delete_site_rows(app: &mut App, ids: &[u64], crawl_ids: &[u64]) -> usize {
+    let take = |store: &webprobe_core::history::ProxyHistory, ids: &[u64]| {
+        let ids: std::collections::HashSet<u64> = ids.iter().copied().collect();
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        store.remove_where(|h| ids.contains(&h.id))
+    };
+    let history = take(&app.shared.history, ids);
+    let crawl = take(&app.shared.crawl.items, crawl_ids);
+    let n = history.len() + crawl.len();
     if n == 0 {
         return 0;
     }
@@ -425,7 +442,7 @@ pub(crate) fn delete_history_rows(app: &mut App, ids: &[u64]) -> usize {
         webprobe_core::util::plurals(format!("Deleted {n} item(s)")),
         "Undo",
         UNDO_HISTORY_DELETE,
-        DeletedHistory(removed),
+        DeletedHistory { history, crawl },
     );
     n
 }
@@ -433,9 +450,14 @@ pub(crate) fn delete_history_rows(app: &mut App, ids: &[u64]) -> usize {
 /// Put back the rows of a history delete whose toast's Undo was pressed:
 /// same ids, same places. Called every frame, whichever tab is shown.
 pub(crate) fn poll_history_undo(app: &mut App) {
-    while let Some(DeletedHistory(removed)) = app.shell.toasts.take_action(UNDO_HISTORY_DELETE) {
-        let n = removed.len();
-        let restored = app.shared.history.restore(removed);
+    while let Some(DeletedHistory { history, crawl }) =
+        app.shell.toasts.take_action(UNDO_HISTORY_DELETE)
+    {
+        let n = history.len() + crawl.len();
+        let mut restored = app.shared.history.restore(history);
+        if !crawl.is_empty() {
+            restored += app.shared.crawl.items.restore(crawl);
+        }
         app.hist.cache_key.clear();
         if restored == n {
             feedback::toast(

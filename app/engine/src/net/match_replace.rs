@@ -68,13 +68,12 @@ pub fn append_cookie(raw: &[u8], name: &str, value: &str) -> Vec<u8> {
 
 /// The latest value each cookie was set to by a proxied response, by lower
 /// case name: what [`latest_cookie`] answers from. Follows the history from
-/// `(rows read, id of the last one)`; a response removed, restored or
-/// replaced since (`rev`) makes it start again.
+/// `at`; a response removed, restored or replaced (`rev`) makes it start
+/// again.
 #[derive(Default)]
 struct LatestCookies {
     rev: u64,
-    cursor: usize,
-    cursor_id: u64,
+    at: webprobe_session::history::Cursor,
     values: std::collections::HashMap<String, String>,
 }
 
@@ -84,28 +83,21 @@ impl LatestCookies {
     /// Read the responses recorded since the last call. The history is
     /// locked only to copy their handles.
     fn follow(&mut self, history: &webprobe_session::history::ProxyHistory) {
-        let (from_start, new): (bool, Vec<webprobe_support::body::Body>) =
-            history.with_rows(|rows| {
-                let rev = history.responses_rev();
-                let same = rev == self.rev
-                    && self.cursor <= rows.len()
-                    && (self.cursor == 0 || rows[self.cursor - 1].id == self.cursor_id);
-                let start = if same { self.cursor } else { 0 };
-                self.rev = rev;
-                self.cursor = rows.len();
-                self.cursor_id = rows.last().map_or(0, |e| e.id);
-                // Proxied rows only: a cookie a Scanner request was answered
-                // with is not the browser's session (#1666).
-                let new = rows[start..]
-                    .iter()
-                    .filter(|e| e.source.is_proxy())
-                    .filter_map(|e| e.resp_raw.clone())
-                    .collect();
-                (!same, new)
-            });
-        if from_start {
-            self.values.clear();
+        // Proxied rows only: a cookie a Scanner request was answered with is
+        // not the browser's session (#1666).
+        let response = |e: &HistEntry| e.resp_raw.clone().filter(|_| e.source.is_proxy());
+        let rev = history.responses_rev();
+        let mut new = None;
+        if rev == self.rev {
+            new = history.read_new(&mut self.at, response);
         }
+        let new = new.unwrap_or_else(|| {
+            *self = LatestCookies {
+                rev,
+                ..Default::default()
+            };
+            history.read_new(&mut self.at, response).unwrap_or_default()
+        });
         for resp in &new {
             // Backwards, so that of a response setting one name twice the
             // first header stays.

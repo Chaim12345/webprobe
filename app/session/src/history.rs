@@ -30,6 +30,14 @@ pub struct ProxyHistory {
     tool_rows: AtomicUsize,
 }
 
+/// How far a reader has followed the history: see
+/// [`ProxyHistory::read_new`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cursor {
+    rows: usize,
+    last_id: u64,
+}
+
 fn tool_rows_in(rows: &[HistEntry]) -> usize {
     rows.iter().filter(|e| !e.source.is_proxy()).count()
 }
@@ -51,7 +59,7 @@ fn grow_gently(rows: &mut Vec<HistEntry>) {
 /// but for a few neighbours (a row is numbered when its exchange starts and
 /// appended when it ends) and restored rows. Only when that misses is the
 /// table walked, newest first.
-fn index_of(rows: &[HistEntry], id: u64) -> Option<usize> {
+pub fn index_of(rows: &[HistEntry], id: u64) -> Option<usize> {
     let last = rows.len().checked_sub(1)?;
     if rows[last].id == id {
         return Some(last);
@@ -138,6 +146,30 @@ impl ProxyHistory {
         (out, new_cursor, new_cursor_id, !valid)
     }
 
+    /// What `pick` takes from the rows added since `at`, which moves to the
+    /// end. `None` when the rows before `at` changed (a removal, a project
+    /// load): `at` is back at the start, and the reader drops what it has
+    /// and reads again. A fresh cursor reads every row.
+    pub fn read_new<T>(
+        &self,
+        at: &mut Cursor,
+        pick: impl FnMut(&HistEntry) -> Option<T>,
+    ) -> Option<Vec<T>> {
+        let rows = self.rows.lock();
+        let lines_up =
+            at.rows <= rows.len() && (at.rows == 0 || rows[at.rows - 1].id == at.last_id);
+        if !lines_up {
+            *at = Cursor::default();
+            return None;
+        }
+        let new = rows[at.rows..].iter().filter_map(pick).collect();
+        *at = Cursor {
+            rows: rows.len(),
+            last_id: rows.last().map_or(0, |e| e.id),
+        };
+        Some(new)
+    }
+
     pub fn len(&self) -> usize {
         self.rows.lock().len()
     }
@@ -168,8 +200,8 @@ impl ProxyHistory {
     }
 
     /// Changes whenever a stored response was removed, restored or
-    /// replaced; new rows and other edits leave it alone. Read it inside
-    /// [`Self::with_rows`] to pair it with the rows.
+    /// replaced; new rows and other edits leave it alone. Read it before the
+    /// rows: a change in between is then seen the next time.
     pub fn responses_rev(&self) -> u64 {
         self.responses.load(Ordering::SeqCst)
     }
@@ -331,6 +363,30 @@ impl ProxyHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cursor_reads_each_row_once_until_earlier_rows_change() {
+        let row = |id: u64| HistEntry {
+            id,
+            ..Default::default()
+        };
+        let h = ProxyHistory::default();
+        let mut at = Cursor::default();
+        let read = |at: &mut Cursor| h.read_new(at, |e| Some(e.id));
+        assert_eq!(read(&mut at), Some(vec![]));
+        h.extend([row(1), row(2)]);
+        assert_eq!(read(&mut at), Some(vec![1, 2]));
+        assert_eq!(read(&mut at), Some(vec![]));
+        h.push(row(3));
+        assert_eq!(read(&mut at), Some(vec![3]));
+        // A row went and another came: as many rows, another history.
+        h.retain(|e| e.id != 1);
+        h.push(row(4));
+        assert_eq!(read(&mut at), None);
+        assert_eq!(read(&mut at), Some(vec![2, 3, 4]));
+        h.clear();
+        assert_eq!(read(&mut at), None);
+    }
 
     #[test]
     fn the_responses_revision_ignores_new_rows_and_notes() {

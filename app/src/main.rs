@@ -134,11 +134,6 @@ use crate::sync::Mutex;
 
 use eframe::egui::{self, ViewportCommand};
 
-/// The history and issue rows the site map tree is built from.
-/// The third member says, per entry, whether it is a crawler item (its id comes
-/// from the crawl counter, so selection keys on (is_crawl, id)).
-pub type SiteCache = (Vec<net::HistEntry>, Vec<(String, String)>, Vec<bool>);
-
 pub struct App {
     pub bambdas: bambda_ui::State,
     pub shared: Arc<net::Shared>,

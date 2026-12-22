@@ -1,4 +1,9 @@
-//! Site map helpers: the filter and the issue markers of Target > Site map.
+//! Target > Site map without its drawing: the filter, the contents and
+//! their tree, and the issue markers.
+
+use crate::net::{HistEntry, Shared};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use webprobe_core::history::Cursor;
 
 /// Burp's site map filter (the subset WebProbe offers).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -205,16 +210,278 @@ pub fn node_holds(path: &str, node: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(['?', '#']))
 }
 
-/// The most severe issue (lowest severity index: 0 = High) located at or
-/// under the node `prefix` on `host`, or `None`. A file node takes only
-/// its own issues (any query), not a longer sibling's (#951 review).
-pub fn worst_issue(issues: &[(String, String, usize)], host: &str, prefix: &str) -> Option<usize> {
-    let prefix = if prefix.is_empty() { "/" } else { prefix };
-    issues
-        .iter()
-        .filter(|(h, p, _)| h == host && node_holds(p, prefix))
-        .map(|(_, _, rank)| *rank)
-        .min()
+/// An issue as the site map marks it: (host, path, severity rank; 0 = High).
+pub type IssueMark = (String, String, usize);
+
+/// One node of the site map tree.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MapNode {
+    pub children: BTreeMap<String, MapNode>,
+    /// It or something below it was requested.
+    pub requested: bool,
+    /// The most severe issue at or under it.
+    pub worst: Option<usize>,
+    /// Whether a host node is in scope (as of the last marking).
+    pub in_scope: bool,
+}
+
+impl MapNode {
+    fn insert(&mut self, path: &str, requested: bool) {
+        self.requested |= requested;
+        let mut node = self;
+        for seg in path_segments(path) {
+            node = node.children.entry(seg).or_default();
+            node.requested |= requested;
+        }
+    }
+
+    fn clear_marks(&mut self) {
+        self.worst = None;
+        self.children.values_mut().for_each(MapNode::clear_marks);
+    }
+
+    /// Mark the nodes an issue at `path` is at or under, this host node
+    /// first.
+    fn mark(&mut self, path: &str, rank: usize) {
+        let mut node = self;
+        let mut full = String::from("/");
+        let mut segs = path_segments(path).into_iter();
+        while node_holds(path, &full) {
+            node.worst = Some(node.worst.map_or(rank, |w| w.min(rank)));
+            let Some(seg) = segs.next() else { break };
+            let Some(child) = node.children.get_mut(&seg) else {
+                break;
+            };
+            full.push_str(&seg);
+            node = child;
+        }
+    }
+}
+
+/// The site map tree nodes for a path: its folders (with their trailing
+/// slash) and the file. The query is left out, so every query variant of
+/// a path sits under one node and shows as a Contents row (#951, as Burp).
+pub fn path_segments(path: &str) -> Vec<String> {
+    let p = path.split(['?', '#']).next().unwrap_or(path);
+    let parts: Vec<&str> = p.split('/').collect();
+    let last = parts.len() - 1;
+    parts
+        .into_iter()
+        .enumerate()
+        .filter(|(_, seg)| !seg.is_empty())
+        // Folders keep their trailing slash, as Burp's tree shows them.
+        .map(|(i, seg)| {
+            if i < last {
+                format!("{seg}/")
+            } else {
+                seg.to_string()
+            }
+        })
+        .collect()
+}
+
+/// What Target > Site map shows: the items and links that pass the filter,
+/// and their tree. Follows the history and the crawl: new rows are filtered
+/// and added on their own, so traffic does not make it go through the whole
+/// history again.
+#[derive(Clone, Default)]
+pub struct SiteContents {
+    history: Vec<HistEntry>,
+    /// The crawler's items: they number independently of the history's.
+    crawl: Vec<HistEntry>,
+    /// Unrequested items (origin, path): the passive crawl's links, then
+    /// the folders in `emptied`.
+    pub links: Vec<(String, String)>,
+    /// Folders of items the rules hide, with "Hide empty folders" off.
+    emptied: BTreeSet<(String, String)>,
+    pub tree: BTreeMap<String, MapNode>,
+    /// Changes with the contents, for caches made from them.
+    pub version: u64,
+    history_at: Cursor,
+    crawl_at: Cursor,
+    /// The crawl's links and the folders `links` was made from, counted.
+    links_from: Option<(usize, usize)>,
+    marked: String,
+}
+
+impl SiteContents {
+    /// Take in what was recorded since the last call. `keeps_row` is the
+    /// Bambda filter's verdict on a row id (`SITE_MAP_CRAWL_ID` marks the
+    /// crawler's). `rebuild` starts over: the filter, the scope or a row
+    /// already taken in changed.
+    pub fn follow(
+        &mut self,
+        shared: &Shared,
+        filter: &SiteFilter,
+        keeps_row: &dyn Fn(u64) -> bool,
+        rebuild: bool,
+    ) {
+        let links_len = shared.crawl.links.lock().len();
+        // Links are only ever added, but for a deleted branch.
+        let deleted = self.links_from.is_some_and(|(n, _)| links_len < n);
+        if rebuild || deleted {
+            self.start_over();
+        }
+        let (mut new, mut crawled) = self.read(shared);
+        if new.is_none() || crawled.is_none() {
+            self.start_over();
+            (new, crawled) = self.read(shared);
+        }
+        let before = (self.history.len(), self.crawl.len());
+        for e in new.unwrap_or_default() {
+            if self.take_in(shared, filter, keeps_row, &e, false) {
+                self.history.push(e);
+            }
+        }
+        for e in crawled.unwrap_or_default() {
+            if self.take_in(shared, filter, keeps_row, &e, true) {
+                self.crawl.push(e);
+            }
+        }
+        let from = (links_len, self.emptied.len());
+        if self.links_from != Some(from) {
+            self.links_from = Some(from);
+            self.collect_links(shared, filter);
+            self.version += 1;
+        } else if before != (self.history.len(), self.crawl.len()) {
+            self.version += 1;
+        }
+    }
+
+    fn start_over(&mut self) {
+        *self = SiteContents {
+            version: self.version + 1,
+            ..Default::default()
+        };
+    }
+
+    #[expect(clippy::type_complexity, reason = "the two stores' new rows, once")]
+    fn read(&mut self, shared: &Shared) -> (Option<Vec<HistEntry>>, Option<Vec<HistEntry>>) {
+        // Proxied rows: a scan's requests listed in history (#1666) are not
+        // site map contents. The crawler's are, from their own store (Burp
+        // keeps them out of Proxy history but in the site map).
+        let history = &shared.history;
+        let items = &shared.crawl.items;
+        (
+            history.read_new(&mut self.history_at, |e| {
+                e.source.is_proxy().then(|| e.clone())
+            }),
+            items.read_new(&mut self.crawl_at, |e| Some(e.clone())),
+        )
+    }
+
+    /// Whether `e` is shown; its node is then in the tree.
+    fn take_in(
+        &mut self,
+        shared: &Shared,
+        filter: &SiteFilter,
+        keeps_row: &dyn Fn(u64) -> bool,
+        e: &HistEntry,
+        crawled: bool,
+    ) -> bool {
+        let origin = crate::net::history_host(e);
+        let url = || format!("{origin}{}", e.path);
+        if !filter.keeps(&origin, &e.path, || crate::net::in_scope(shared, &url())) {
+            return false;
+        }
+        let row = if crawled {
+            e.id | webprobe_core::bambda_rows::SITE_MAP_CRAWL_ID
+        } else {
+            e.id
+        };
+        if filter.keeps_entry(e) && keeps_row(row) {
+            self.tree.entry(origin).or_default().insert(&e.path, true);
+            return true;
+        }
+        if !filter.rules.hide_empty_folders
+            && let Some(folder) = folder_of(&e.path)
+        {
+            self.emptied.insert((origin, folder));
+        }
+        false
+    }
+
+    fn collect_links(&mut self, shared: &Shared, filter: &SiteFilter) {
+        self.links.clear();
+        if !filter.hide_unrequested {
+            // Copied first: the scope is not asked under the links' lock.
+            let all: Vec<_> = shared.crawl.links.lock().iter().cloned().collect();
+            self.links.extend(all.into_iter().filter(|(o, p)| {
+                filter.keeps(o, p, || crate::net::in_scope(shared, &format!("{o}{p}")))
+            }));
+        }
+        let listed: std::collections::HashSet<_> = self.links.iter().cloned().collect();
+        self.links.extend(
+            self.emptied
+                .iter()
+                .filter(|f| !listed.contains(*f))
+                .cloned(),
+        );
+        for (origin, path) in &self.links {
+            self.tree
+                .entry(origin.clone())
+                .or_default()
+                .insert(path, false);
+        }
+    }
+
+    /// Put the issue markers and the hosts' scope on the tree. Does nothing
+    /// while the tree and `key`, which stands for both inputs, are the same.
+    pub fn mark(&mut self, issues: &[IssueMark], key: &str, in_scope: &dyn Fn(&str) -> bool) {
+        let key = format!("{}|{key}", self.version);
+        if self.marked == key {
+            return;
+        }
+        self.marked = key;
+        let mut by_host: HashMap<&str, Vec<&IssueMark>> = HashMap::new();
+        for i in issues {
+            by_host.entry(&i.0).or_default().push(i);
+        }
+        for (origin, node) in &mut self.tree {
+            node.clear_marks();
+            node.in_scope = in_scope(origin);
+            for (_, path, rank) in by_host.get(origin_host(origin)).into_iter().flatten() {
+                node.mark(path, *rank);
+            }
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.history.len() + self.crawl.len()
+    }
+
+    /// The items: the history's, then the crawler's, each oldest first,
+    /// with whether the crawler requested it.
+    pub fn entries(&self) -> impl Iterator<Item = (bool, &HistEntry)> {
+        let history = self.history.iter().map(|e| (false, e));
+        history.chain(self.crawl.iter().map(|e| (true, e)))
+    }
+
+    /// The `i`th of [`Self::entries`].
+    pub fn get(&self, i: usize) -> Option<(bool, &HistEntry)> {
+        match self.history.get(i) {
+            Some(e) => Some((false, e)),
+            None => self.crawl.get(i - self.history.len()).map(|e| (true, e)),
+        }
+    }
+
+    /// The item a selection key points at. Proxy history and crawler items
+    /// number independently, so the id alone is ambiguous: the key is
+    /// (is_crawl, id).
+    pub fn find(&self, (crawled, id): (bool, u64)) -> Option<&HistEntry> {
+        let rows = if crawled { &self.crawl } else { &self.history };
+        webprobe_core::history::index_of(rows, id).map(|i| &rows[i])
+    }
+}
+
+/// Host of an origin such as `http://app.test:8080` as issues record it
+/// (no scheme, no port).
+pub fn origin_host(origin: &str) -> &str {
+    let rest = origin.split_once("://").map(|(_, r)| r).unwrap_or(origin);
+    match rest.rsplit_once(':') {
+        Some((h, p)) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => h,
+        _ => rest,
+    }
 }
 
 /// The folder a request path is in, with its trailing slash, or `None`
@@ -374,6 +641,19 @@ mod tests {
         assert!(f.in_scope_only && f.text == "x");
     }
 
+    /// The most severe issue (lowest severity index: 0 = High) located at or
+    /// under the node `prefix` on `host`, or `None`. A file node takes only
+    /// its own issues (any query), not a longer sibling's (#951 review).
+    /// The rule `MapNode::mark` applies to the whole tree at once.
+    fn worst_issue(issues: &[IssueMark], host: &str, prefix: &str) -> Option<usize> {
+        let prefix = if prefix.is_empty() { "/" } else { prefix };
+        issues
+            .iter()
+            .filter(|(h, p, _)| h == host && node_holds(p, prefix))
+            .map(|(_, _, rank)| *rank)
+            .min()
+    }
+
     #[test]
     fn worst_issue_takes_the_most_severe_under_a_node() {
         let issues = vec![
@@ -395,5 +675,154 @@ mod tests {
         ];
         assert_eq!(worst_issue(&more, "a.test", "/app"), Some(2));
         assert_eq!(worst_issue(&more, "a.test", "/app/"), Some(1));
+    }
+
+    fn entry(id: u64, path: &str, status: &str) -> HistEntry {
+        HistEntry {
+            id,
+            host: ["a.test", "b.test"][id as usize % 2].into(),
+            port: 80,
+            path: path.into(),
+            status: status.into(),
+            ..Default::default()
+        }
+    }
+
+    const PATHS: [&str; 9] = [
+        "/",
+        "/app",
+        "/app?x=/y/",
+        "/apple",
+        "/app/child",
+        "/app//twice",
+        "/app/deep/er/x.php?q#f",
+        "/blog/",
+        "",
+    ];
+
+    /// The contents as a fresh reader builds them.
+    fn anew(shared: &Shared, filter: &SiteFilter, keeps: &dyn Fn(u64) -> bool) -> SiteContents {
+        let mut c = SiteContents::default();
+        c.follow(shared, filter, keeps, false);
+        c
+    }
+
+    fn assert_same(a: &SiteContents, b: &SiteContents, what: &str) {
+        let rows = |c: &SiteContents| -> Vec<(bool, u64)> {
+            c.entries().map(|(crawled, e)| (crawled, e.id)).collect()
+        };
+        assert_eq!(rows(a), rows(b), "{what}: rows");
+        assert_eq!(a.links, b.links, "{what}: links");
+        assert_eq!(a.tree, b.tree, "{what}: tree");
+        assert_eq!(a.len(), rows(a).len());
+        for (i, key) in rows(a).into_iter().enumerate() {
+            let (crawled, e) = a.get(i).unwrap();
+            assert_eq!((crawled, e.id), key);
+            assert_eq!(a.find(key).unwrap().id, e.id);
+        }
+        assert!(a.get(a.len()).is_none());
+    }
+
+    #[test]
+    fn contents_that_follow_the_history_equal_a_fresh_build() {
+        let mut filter = SiteFilter::default();
+        filter.rules.hide_empty_folders = false;
+        // The Bambda filter drops one history row and one crawler row.
+        let crawl_bit = webprobe_core::bambda_rows::SITE_MAP_CRAWL_ID;
+        let keeps = move |row: u64| row != 7 && row != (3 | crawl_bit);
+        let shared = Shared::in_memory();
+        let mut c = SiteContents::default();
+        let mut id = 0;
+        for round in 0..6 {
+            for (k, path) in PATHS.iter().enumerate() {
+                id += 1;
+                // 404s are hidden by the default rules; their folder stays.
+                let status = if k % 4 == 3 { "404" } else { "200" };
+                shared.history.push(entry(id, path, status));
+                if k % 3 == 0 {
+                    shared.crawl.items.push(entry(id, path, status));
+                }
+            }
+            let link = format!("/link{round}/x");
+            shared
+                .crawl
+                .links
+                .lock()
+                .insert(("http://a.test".into(), link));
+            let before = c.version;
+            c.follow(&shared, &filter, &keeps, false);
+            assert!(c.version > before);
+            assert_same(&c, &anew(&shared, &filter, &keeps), "new rows");
+        }
+        // Nothing new: nothing changes.
+        let version = c.version;
+        c.follow(&shared, &filter, &keeps, false);
+        assert_eq!(c.version, version);
+        // A tool's row is not site map contents.
+        shared.history.push(HistEntry {
+            source: crate::net::HistSource::Scanner,
+            ..entry(id + 1, "/scanned", "200")
+        });
+        c.follow(&shared, &filter, &keeps, false);
+        assert_eq!(c.version, version);
+        // Rows deleted without a word, as many added: noticed all the same.
+        shared.history.retain(|e| e.id != 2);
+        shared.history.push(entry(id + 2, "/late", "200"));
+        c.follow(&shared, &filter, &keeps, false);
+        assert_same(&c, &anew(&shared, &filter, &keeps), "a removed row");
+        // Links of a deleted branch leave the tree.
+        shared
+            .crawl
+            .links
+            .lock()
+            .retain(|(_, p)| !p.starts_with("/link1/"));
+        c.follow(&shared, &filter, &keeps, false);
+        assert_same(&c, &anew(&shared, &filter, &keeps), "removed links");
+        assert!(!c.tree["http://a.test"].children.contains_key("link1/"));
+        // An edited row or a changed filter: the caller asks for a rebuild.
+        filter.rules.only_commented = true;
+        shared.history.update(3, |e| e.note = Some("n".into()));
+        c.follow(&shared, &filter, &keeps, true);
+        assert_same(&c, &anew(&shared, &filter, &keeps), "another filter");
+        assert_eq!(c.len(), 1);
+    }
+
+    #[test]
+    fn marking_the_tree_equals_asking_each_node() {
+        let shared = Shared::in_memory();
+        let mut id = 0;
+        for path in PATHS {
+            for _ in 0..2 {
+                id += 1;
+                shared.history.push(entry(id, path, "200"));
+            }
+        }
+        // Another port of a host carries the host's issues too.
+        shared.history.push(HistEntry {
+            port: 8080,
+            ..entry(id + 2, "/app/child", "200")
+        });
+        let mut c = anew(&shared, &SiteFilter::default(), &|_| true);
+        fn check(node: &MapNode, issues: &[IssueMark], host: &str, full: &str) -> usize {
+            assert_eq!(node.worst, worst_issue(issues, host, full), "{host} {full}");
+            let below = |(name, n)| check(n, issues, host, &format!("{full}{name}"));
+            1 + node.children.iter().map(below).sum::<usize>()
+        }
+        let mut issues: Vec<IssueMark> = Vec::new();
+        for (k, path) in PATHS.iter().chain(&["/none/x", "/app/deep/"]).enumerate() {
+            issues.push((["a.test", "b.test"][k % 2].into(), path.to_string(), k % 4));
+            c.mark(&issues, &format!("{k}"), &|o| o.contains("b.test"));
+            let mut nodes = 0;
+            for (origin, node) in &c.tree {
+                nodes += check(node, &issues, origin_host(origin), "/");
+                assert_eq!(node.in_scope, origin.contains("b.test"));
+            }
+            assert!(nodes > 15 && c.tree.len() == 3, "{nodes}");
+        }
+        // The same key: nothing is redone. An issue gone: its marks go.
+        c.mark(&[], "10", &|_| false);
+        assert!(c.tree.values().all(|n| n.worst.is_some()));
+        c.mark(&[], "11", &|_| false);
+        assert!(c.tree.values().all(|n| n.worst.is_none() && !n.in_scope));
     }
 }

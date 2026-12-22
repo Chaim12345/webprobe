@@ -2094,50 +2094,6 @@ pub(crate) fn start_url_scan(
     crate::tasks::set_config_name(&app.shared, id, Some(label));
 }
 
-/// One node of the site map tree.
-#[derive(Default)]
-pub(crate) struct MapNode {
-    children: std::collections::BTreeMap<String, MapNode>,
-    requested: bool,
-}
-
-impl MapNode {
-    fn insert(&mut self, segs: &[&str], requested: bool) {
-        let mut node = self;
-        for seg in segs {
-            node = node.children.entry(seg.to_string()).or_default();
-        }
-        node.requested |= requested;
-    }
-    fn any_requested(&self) -> bool {
-        self.requested || self.children.values().any(|c| c.any_requested())
-    }
-}
-
-/// The site map tree nodes for a path: its folders (with their trailing
-/// slash) and the file. The query is left out, so every query variant of
-/// a path sits under one node and shows as a Contents row (#951, as Burp).
-pub(crate) fn path_segments(path: &str) -> Vec<String> {
-    let p = path.split(['?', '#']).next().unwrap_or(path);
-    let mut v: Vec<String> = Vec::new();
-    let trimmed = p.trim_start_matches('/');
-    if !trimmed.is_empty() {
-        let parts: Vec<&str> = trimmed.split('/').collect();
-        for (i, seg) in parts.iter().enumerate() {
-            if seg.is_empty() {
-                continue;
-            }
-            // Folders keep their trailing slash, as Burp's tree shows them.
-            if i + 1 < parts.len() {
-                v.push(format!("{seg}/"))
-            } else {
-                v.push(seg.to_string())
-            }
-        }
-    }
-    v
-}
-
 pub(crate) fn target(app: &mut App, ui: &mut Ui) {
     // Burp's Target: Site map | Scope | Issues (live 52685 reference).
     if let Some(v) = sub_tabs(ui, &["Site map", "Scope", "Issues"], app.target.sub) {
@@ -2301,99 +2257,29 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
     }
     ui.add_space(4.0);
 
-    // The site contents are rebuilt only when the history, the crawl, the
-    // scope or the filter changed, not on every frame.
-    // Proxied rows: a scan's requests listed in history (#1666) are not
-    // site map contents, so they do not rebuild it either.
-    let (hist_len, crawl_len) = (
-        app.shared.history.proxied_len(),
-        app.shared.crawl.items.len(),
-    );
-    // Edits in place (a note, #952 review) keep the length: count them too.
+    // The site contents are rebuilt only when a row already in them, the
+    // scope or the filter changed (a note is an edit, #952 review); what was
+    // recorded since the last frame is added to them.
     let edits = (app.shared.history.edits(), app.shared.crawl.items.edits());
     let scope_key = app.shared.scope.lock().cache_key();
     let key = format!(
-        "{hist_len}|{crawl_len}|{edits:?}|{}|{}|{}|{}|{:?}|{scope_key}",
+        "{edits:?}|{}|{}|{}|{}|{:?}|{scope_key}",
         app.bambdas.tables.site_map.filter_version(),
         app.target.site_filter.text,
         app.target.site_filter.in_scope_only,
         app.target.site_filter.hide_unrequested,
         app.target.site_filter.rules
     );
-    if key != app.target.site_cache_key {
-        let mut all: Vec<(bool, net::HistEntry)> = app
-            .shared
-            .history
-            .proxied_snapshot()
-            .into_iter()
-            .map(|e| (false, e))
-            .collect();
-        // Crawler requests are site-map contents too (Burp keeps them out of
-        // Proxy history but in the site map).
-        all.extend(
-            app.shared
-                .crawl
-                .items
-                .snapshot()
-                .iter()
-                .cloned()
-                .map(|e| (true, e)),
-        );
-        let shared = app.shared.clone();
-        let filter = app.target.site_filter.clone();
-        // "Hide empty folders" off: the folder of an item the rules filter
-        // out stays in the tree, as an entry with no request of its own.
-        let mut emptied: Vec<(String, String)> = Vec::new();
-        let bambda = app.bambdas.tables.site_map.filter.applied().cloned();
-        let (kept_flags, kept): (Vec<bool>, Vec<net::HistEntry>) = all
-            .into_iter()
-            .filter(|(crawled, e)| {
-                if !filter.keeps(&history_host(e), &e.path, || {
-                    net::in_scope(&shared, &history_url(e))
-                }) {
-                    return false;
-                }
-                let row = if *crawled {
-                    e.id | webprobe_core::bambda_rows::SITE_MAP_CRAWL_ID
-                } else {
-                    e.id
-                };
-                let kept = filter.keeps_entry(e) && bambda.as_ref().is_none_or(|a| a.keeps(row));
-                if !kept
-                    && !filter.rules.hide_empty_folders
-                    && let Some(folder) = crate::site_map::folder_of(&e.path)
-                {
-                    emptied.push((history_host(e), folder));
-                }
-                kept
-            })
-            .unzip();
-        emptied.sort();
-        emptied.dedup();
-        let mut links: Vec<(String, String)> = if filter.hide_unrequested {
-            Vec::new()
-        } else {
-            app.shared
-                .crawl
-                .links
-                .lock()
-                .iter()
-                .filter(|(o, p)| filter.keeps(o, p, || net::in_scope(&shared, &format!("{o}{p}"))))
-                .cloned()
-                .collect()
-        };
-        for folder in emptied {
-            if !links.contains(&folder) {
-                links.push(folder);
-            }
-        }
-        app.target.site_cache = std::sync::Arc::new((kept, links, kept_flags));
-        app.target.site_cache_key = key;
-    }
-    let cache = app.target.site_cache.clone();
-    let entries: &Vec<net::HistEntry> = &cache.0;
-    let links: &Vec<(String, String)> = &cache.1;
-    let crawl_flags: &Vec<bool> = &cache.2;
+    let rebuild = key != app.target.site_cache_key;
+    app.target.site_cache_key = key;
+    let bambda = app.bambdas.tables.site_map.filter.applied().cloned();
+    // Not shared between frames, so this is not a copy.
+    std::sync::Arc::make_mut(&mut app.target.site_cache).follow(
+        &app.shared,
+        &app.target.site_filter,
+        &|row| bambda.as_ref().is_none_or(|a| a.keeps(row)),
+        rebuild,
+    );
     // Issue markers: the most severe issue under each node gets a dot.
     // Rebuilt when the issue list changes, not on every frame.
     let issues_rev = app.shared.issues.rev();
@@ -2414,11 +2300,17 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
             .collect();
         app.target.issue_marks = (issues_rev, std::sync::Arc::new(marks));
     }
-    let issue_marks = app.target.issue_marks.1.clone();
     // Advanced mode narrows even with no enabled include rule (the scope
     // then holds nothing, #853); simple mode narrows only with includes.
     let scope_set = app.shared.scope.lock().narrows();
-    if entries.is_empty() && links.is_empty() {
+    std::sync::Arc::make_mut(&mut app.target.site_cache).mark(
+        &app.target.issue_marks.1,
+        &format!("{issues_rev}|{scope_set}|{scope_key}"),
+        &|origin| !scope_set || net::in_scope(&app.shared, origin),
+    );
+    let contents = app.target.site_cache.clone();
+    let links = &contents.links;
+    if contents.len() == 0 && links.is_empty() {
         ui.add_space(ui.available_height() * 0.25);
         ui.vertical_centered(|ui| {
             ui.label(RichText::new(theme::icon::TREE_STRUCTURE).size(56.0).color(c(0x26649D)));
@@ -2440,40 +2332,6 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
         });
         return;
     }
-
-    // Build the tree: requested items from the history, unrequested ones from
-    // the live passive crawl (shown grey, as in Burp). Rebuilt only when the
-    // contents or the view change: rebuilding it every frame cost ~100 ms a
-    // frame with 10k items.
-    let tree_key = format!("{}|{}", app.target.site_cache_key, app.target.view);
-    if tree_key != app.target.site_tree_key {
-        let mut roots: std::collections::BTreeMap<String, MapNode> =
-            std::collections::BTreeMap::new();
-        for e in entries.iter() {
-            let segs = path_segments(&e.path);
-            let refs: Vec<&str> = segs.iter().map(String::as_str).collect();
-            let root = roots.entry(history_host(e)).or_default();
-            if refs.is_empty() {
-                root.requested = true;
-            } else {
-                root.insert(&refs, true);
-            }
-        }
-        if app.target.view == 0 {
-            for (origin, path) in links.iter() {
-                let segs = path_segments(path);
-                let refs: Vec<&str> = segs.iter().map(String::as_str).collect();
-                roots
-                    .entry(origin.clone())
-                    .or_default()
-                    .insert(&refs, false);
-            }
-        }
-        app.target.site_tree = std::sync::Arc::new(roots);
-        app.target.site_tree_key = tree_key;
-    }
-    let roots_arc = app.target.site_tree.clone();
-    let roots = &*roots_arc;
 
     // Tree | contents divider: draggable, kept in the project layout.
     let map_w = ui.available_width().max(500.0);
@@ -2502,28 +2360,22 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                         }
                         return;
                     }
-                    struct Marks<'a> {
-                        issues: &'a [(String, String, usize)],
-                        scope_set: bool,
-                    }
                     // Recursive tree painter; its arguments are the path down the tree.
                     #[expect(clippy::too_many_arguments, reason = "the parameters are one call's inputs; a struct would only move the list to the call sites")]
-                    fn draw(ui: &mut Ui, app: &mut App, marks: &Marks, origin: &str, prefix: &str, name: &str, node: &MapNode, depth: usize) {
+                    fn draw(ui: &mut Ui, app: &mut App, scope_set: bool, origin: &str, prefix: &str, name: &str, node: &crate::site_map::MapNode, depth: usize) {
                         let full = format!("{prefix}{name}");
                         let sel = app.target.node.as_ref().map(|(o, p)| o == origin && p == &full).unwrap_or(false);
                         // Burp: unrequested items grey; with a scope defined,
                         // hosts outside it grey and in-scope hosts in bold.
-                        let in_scope = depth > 0 || !marks.scope_set || net::in_scope(&app.shared, origin);
-                        let colour = if node.any_requested() && in_scope { theme::ink() } else { theme::ink_hint() };
+                        let in_scope = depth > 0 || node.in_scope;
+                        let colour = if node.requested && in_scope { theme::ink() } else { theme::ink_hint() };
                         let icon = if node.children.is_empty() { theme::icon::FILE } else { theme::icon::FOLDER };
                         let mut text = RichText::new(format!("{icon} {}", if depth == 0 { origin } else { name })).size(12.5).color(colour);
-                        if depth == 0 && marks.scope_set && in_scope {
+                        if depth == 0 && scope_set && in_scope {
                             text = text.strong();
                         }
-                        let host = crate::engagement::origin_host(origin);
-                        let worst = crate::site_map::worst_issue(marks.issues, host, &full);
                         let dot = |ui: &mut Ui| {
-                            if let Some(rank) = worst {
+                            if let Some(rank) = node.worst {
                                 let sev = ["high", "medium", "low", "info"][rank.min(3)];
                                 ui.label(RichText::new("\u{25cf}").size(10.0).color(scan_sev_color(sev))).on_hover_text(webprobe_core::util::plurals(format!("{} issue(s) here", crate::report::SEVERITIES[rank.min(3)])));
                             }
@@ -2552,14 +2404,13 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                 })
                                 .body(|ui| {
                                     for (child, n) in &node.children {
-                                        draw(ui, app, marks, origin, &full, child, n, depth + 1);
+                                        draw(ui, app, scope_set, origin, &full, child, n, depth + 1);
                                     }
                                 });
                         }
                     }
-                    let marks = Marks { issues: &issue_marks, scope_set };
-                    for (origin, node) in roots {
-                        draw(ui, app, &marks, origin, "/", "", node, 0);
+                    for (origin, node) in &contents.tree {
+                        draw(ui, app, scope_set, origin, "/", "", node, 0);
                     }
                 });
             });
@@ -2573,24 +2424,22 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                 // much to redo on every frame.
                 let rows_key = format!(
                     "{}|{origin}|{prefix}|{}|{}",
-                    app.target.site_tree_key, app.target.table.sort_col, app.target.table.sort_asc
+                    contents.version, app.target.table.sort_col, app.target.table.sort_asc
                 );
                 if rows_key != app.target.site_rows_key {
-                    let mut idx: Vec<usize> = entries
-                        .iter()
+                    let mut at: Vec<usize> = contents
+                        .entries()
                         .enumerate()
-                        .filter(|(_, e)| origin.is_empty() || (crate::site_map::node_holds(&e.path, &prefix) && history_host(e) == origin))
+                        .filter(|(_, (_, e))| origin.is_empty() || (crate::site_map::node_holds(&e.path, &prefix) && history_host(e) == origin))
                         .map(|(i, _)| i)
                         .collect();
-                    table::sort_rows(&mut idx, &app.target.table, |&i, col| site_sort_key(&entries[i], col));
-                    app.target.site_rows = std::sync::Arc::new(idx);
+                    table::sort_rows(&mut at, &app.target.table, |&i, col| contents.get(i).map_or_else(String::new, |(_, e)| site_sort_key(e, col)));
+                    let keys = at.iter().filter_map(|&i| contents.get(i)).map(|(c, e)| site_key((c, e.id))).collect();
+                    app.target.site_rows = std::sync::Arc::new(crate::target_view::SiteRows { at, keys });
                     app.target.site_rows_key = rows_key;
+                    app.target.site_multi.retain_visible(&app.target.site_rows.keys);
                 }
-                let row_idx = app.target.site_rows.clone();
-                let rows: Vec<(bool, &net::HistEntry)> = row_idx
-                    .iter()
-                    .filter_map(|&i| entries.get(i).map(|e| (crawl_flags.get(i).copied().unwrap_or(false), e)))
-                    .collect();
+                let rows = app.target.site_rows.clone();
                 let full_h = ui.available_height();
                 egui_extras::StripBuilder::new(ui)
                     .size(egui_extras::Size::relative(0.45))
@@ -2605,13 +2454,13 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                             // #1335: Ctrl and Shift click build a multi-row
                             // selection; the row menu acts on all of it when
                             // the clicked row is part of it (Burp's rule).
-                            let order: Vec<u64> = rows.iter().map(|&(c, e)| site_key((c, e.id))).collect();
-                            app.target.site_multi.retain_visible(&order);
-                            let multi = app.target.site_multi.clone();
+                            let order = &rows.keys;
+                            let multi = std::mem::take(&mut app.target.site_multi);
                             let mut click = None;
                             let mut menu: Option<(u64, &'static str)> = None;
 let view = st.view();
-                            table::table_body(ui, "site_contents", &cols, &rows, &mut st, 19.0, h, &mut |&(is_crawl, e), ui| {
+                            table::table_body(ui, "site_contents", &cols, &rows.at, &mut st, 19.0, h, &mut |&at, ui| {
+                                let Some((is_crawl, e)) = contents.get(at) else { return };
                                 let rr = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), 19.0));
                                 let key = site_key((is_crawl, e.id));
                                 if sel == Some((is_crawl, e.id)) || multi.ids.contains(&key) {
@@ -2638,13 +2487,15 @@ let view = st.view();
                                 }
                                 row.context_menu(|ui| {
                                     ui.set_min_width(240.0);
-                                    let n = multi.targets(&order, key).len();
+                                    let n = multi.targets(order, key).len();
                                     let head = if n > 1 { format!("{n} items selected") } else { format!("{}{}", history_host(e), e.path) };
                                     ui.label(RichText::new(head).strong().size(12.5));
                                     ui.separator();
-                                    for (label, cmd) in [("Add to scope", "scope"), ("Scan", "scan"), ("Passive scan selected items", "passive")] {
-                                        if ui.button(label).clicked() {
-                                            menu = Some((key, cmd));
+                                    for (label, cmd) in SITE_MENU {
+                                        if label.is_empty() {
+                                            ui.separator();
+                                        } else if ui.button(*label).clicked() {
+                                            menu = Some((key, *cmd));
                                             ui.close();
                                         }
                                     }
@@ -2661,15 +2512,29 @@ crate::table::copy_menu(ui);
 });
                             });
                             app.target.table = st;
+                            app.target.site_multi = multi;
                             if pick.is_some() {
                                 app.target.entry = pick;
                             }
                             if let Some((key, ctrl, shift)) = click {
-                                app.target.site_multi.click(&order, key, ctrl, shift);
+                                app.target.site_multi.click(order, key, ctrl, shift);
                             }
                             if let Some((key, cmd)) = menu {
-                                let targets = site_selection_entries(&rows, &app.target.site_multi.targets(&order, key));
-                                site_rows_command(app, &targets, cmd);
+                                let keys = app.target.site_multi.targets(order, key);
+                                let all: Vec<(bool, &net::HistEntry)> = rows.at.iter().filter_map(|&i| contents.get(i)).collect();
+                                let targets = site_selection_entries(&all, &keys);
+                                match cmd {
+                                    "copy_url" => {
+                                        let urls: Vec<String> = targets.iter().map(crate::site_index::url_of).collect();
+                                        ui.ctx().copy_text(urls.join("\n"));
+                                    }
+                                    "delete" => {
+                                        let (crawl, history): (Vec<u64>, Vec<u64>) = keys.iter().partition(|k| **k & SITE_KEY_CRAWL != 0);
+                                        let crawl: Vec<u64> = crawl.iter().map(|k| k & !SITE_KEY_CRAWL).collect();
+                                        history::delete_site_rows(app, &history, &crawl);
+                                    }
+                                    _ => site_rows_command(app, &targets, cmd),
+                                }
                             }
                             // Extension hotkeys of the site-map contents
                             // table: on the selected row, while no text
@@ -2678,7 +2543,7 @@ crate::table::copy_menu(ui);
                                 && !ui.ctx().egui_wants_keyboard_input()
                             {
                                 crate::ext_menu::hotkeys(ui, &app.shared, "SITE_MAP_CONTENTS_TABLE", None, || {
-                                    let entry = find_site_entry(entries, crawl_flags, key)?;
+                                    let entry = contents.find(key)?;
                                     Some(webprobe_core::ext_host::MenuContext {
                                         tool: "Target".into(),
                                         invocation: "SITE_MAP_TABLE".into(),
@@ -2689,7 +2554,7 @@ crate::table::copy_menu(ui);
                             }
                         });
                         col.cell(|ui| {
-                            let e = app.target.entry.and_then(|key| find_site_entry(entries, crawl_flags, key).cloned());
+                            let e = app.target.entry.and_then(|key| contents.find(key).cloned());
                             let (req, resp) = site_messages(e.as_ref());
                             // #1693: stored bodies are known by their place in
                             // the store; the panes need not fingerprint them.
@@ -2784,8 +2649,27 @@ pub(crate) fn site_sort_key(e: &net::HistEntry, col: usize) -> String {
 /// multi-row selection. Proxy history and crawler items number
 /// independently, so the crawl flag takes the top bit.
 pub(crate) fn site_key((is_crawl, id): (bool, u64)) -> u64 {
-    id | (u64::from(is_crawl) << 63)
+    if is_crawl { id | SITE_KEY_CRAWL } else { id }
 }
+
+const SITE_KEY_CRAWL: u64 = 1 << 63;
+
+/// The Contents row menu: label and command ("" is a separator), as in
+/// Proxy history's menu.
+const SITE_MENU: &[(&str, &str)] = &[
+    ("Add to scope", "scope"),
+    ("Scan", "scan"),
+    ("Passive scan selected items", "passive"),
+    ("", ""),
+    ("Send to Intruder", "intruder"),
+    ("Send to Repeater", "repeater"),
+    ("Send to Organizer", "organizer"),
+    ("Send to Comparer (request)", "cmp_req"),
+    ("Send to Comparer (response)", "cmp_resp"),
+    ("", ""),
+    ("Copy URL", "copy_url"),
+    ("Delete", "delete"),
+];
 
 /// #1335: the selected rows, in table order, for `keys` from `site_key`.
 pub(crate) fn site_selection_entries(
@@ -2833,28 +2717,23 @@ fn site_rows_command(app: &mut App, entries: &[net::HistEntry], cmd: &str) {
                 crate::manual_issue_ui::open_for_entries(app, pick, first, &refs);
             }
         }
-        "scope" | "scan" | "passive" => history::bulk_history_command(app, entries, cmd),
+        "scope" | "scan" | "passive" | "cmp_req" | "cmp_resp" => {
+            history::bulk_history_command(app, entries, cmd)
+        }
+        // From the rows' own messages: a crawler row is not in the history.
+        "intruder" | "repeater" | "organizer" => {
+            for e in entries {
+                entry_command(app, e, cmd, "Target");
+            }
+        }
         _ => {}
     }
-}
-
-/// The site map row a selection key points at. Proxy history and crawler items
-/// number independently, so the id alone is ambiguous: the key is (is_crawl, id).
-pub(crate) fn find_site_entry<'a>(
-    entries: &'a [net::HistEntry],
-    crawl_flags: &[bool],
-    key: (bool, u64),
-) -> Option<&'a net::HistEntry> {
-    entries
-        .iter()
-        .enumerate()
-        .find(|(i, e)| e.id == key.1 && crawl_flags.get(*i).copied().unwrap_or(false) == key.0)
-        .map(|(_, e)| e)
 }
 
 #[cfg(test)]
 mod site_selection_tests {
     use super::*;
+    use crate::site_map::path_segments;
 
     /// #951: query variants share one tree node and are its Contents rows.
     #[test]
@@ -2955,28 +2834,53 @@ mod site_selection_tests {
         );
     }
 
+    /// The menu's commands take crawler rows, which the history does not
+    /// hold, and Undo puts both kinds back.
     #[test]
-    fn selection_distinguishes_history_and_crawl_rows_with_the_same_id() {
-        let entry = |id, path: &str| net::HistEntry {
+    fn row_commands_work_on_history_and_crawl_rows_with_the_same_id() {
+        let shared = net::Shared::in_memory();
+        let entry = |id, host: &str| net::HistEntry {
             id,
-            path: path.into(),
+            host: host.into(),
+            port: 80,
+            method: "GET".into(),
+            path: "/x".into(),
+            req_raw: format!("GET /x HTTP/1.1\r\nHost: {host}\r\n\r\n")
+                .into_bytes()
+                .into(),
             ..Default::default()
         };
-        let entries = vec![
-            entry(1, "/history"),
-            entry(1, "/crawled"),
-            entry(2, "/other"),
-        ];
-        let flags = vec![false, true, false];
-        assert_eq!(
-            find_site_entry(&entries, &flags, (false, 1)).unwrap().path,
-            "/history"
+        shared
+            .history
+            .extend([entry(1, "h.test"), entry(2, "h2.test")]);
+        shared
+            .crawl
+            .items
+            .extend([entry(1, "c.test"), entry(2, "c2.test")]);
+        let mut app = App::new(shared.clone());
+        let rows = [entry(1, "h.test"), entry(1, "c.test")];
+        site_rows_command(&mut app, &rows, "repeater");
+        let hosts: Vec<_> = shared
+            .repeaters
+            .lock()
+            .iter()
+            .map(|r| r.host.clone())
+            .collect();
+        assert!(
+            hosts.ends_with(&["h.test".into(), "c.test".into()]),
+            "{hosts:?}"
         );
+        site_rows_command(&mut app, &rows, "organizer");
+        assert_eq!(shared.organizer().lock().items.len(), 2);
+
+        let ids = |s: &webprobe_core::history::ProxyHistory| {
+            s.with_rows(|r| r.iter().map(|e| e.id).collect::<Vec<_>>())
+        };
+        assert_eq!(history::delete_site_rows(&mut app, &[1], &[2]), 2);
         assert_eq!(
-            find_site_entry(&entries, &flags, (true, 1)).unwrap().path,
-            "/crawled"
+            (ids(&shared.history), ids(&shared.crawl.items)),
+            (vec![2], vec![1])
         );
-        assert!(find_site_entry(&entries, &flags, (true, 2)).is_none());
     }
 }
 
