@@ -27,7 +27,7 @@ use base64::Engine as _;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use webprobe_support::body::Body;
@@ -51,6 +51,57 @@ const CODEC_STORED: i64 = 0;
 const CODEC_DEFLATE: i64 = 1;
 /// Shorter bodies are not worth compressing.
 const MIN_COMPRESS: usize = 256;
+/// How much body data one step of a save or a load holds while it is
+/// compressed or checked, so a project of any size costs a bounded amount of
+/// memory beyond what it loads.
+const BATCH_BYTES: usize = 64 << 20;
+
+/// `f` over `items` on all cores, results in the order of `items`. Each
+/// worker has its own `state` (a compressor is worth keeping between
+/// bodies). A few items are done here: threads cost more than they save.
+fn par_map<T: Send, S, R: Send>(
+    mut items: Vec<T>,
+    state: impl Fn() -> S + Sync,
+    f: impl Fn(&mut S, T) -> R + Sync,
+) -> Vec<R> {
+    let workers = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(8);
+    if workers < 2 || items.len() < 32 {
+        let mut state = state();
+        return items.into_iter().map(|item| f(&mut state, item)).collect();
+    }
+    let size = items.len().div_ceil(workers);
+    // Cut from the end, so each cut moves only its own part.
+    let mut parts = Vec::with_capacity(workers);
+    while items.len() > size {
+        parts.push(items.split_off(items.len() - size));
+    }
+    parts.push(items);
+    parts.reverse();
+    let (state, f) = (&state, &f);
+    std::thread::scope(|scope| {
+        let running: Vec<_> = parts
+            .into_iter()
+            .map(|part| {
+                scope.spawn(move || {
+                    let mut state = state();
+                    part.into_iter()
+                        .map(|item| f(&mut state, item))
+                        .collect::<Vec<R>>()
+                })
+            })
+            .collect();
+        running
+            .into_iter()
+            .flat_map(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    })
+}
 
 /// The lists of [`ProjectData`] stored one row per element. `$m` is called
 /// with every field name.
@@ -153,18 +204,21 @@ impl StoredRow {
     }
 }
 
+fn packer() -> flate2::Compress {
+    flate2::Compress::new(flate2::Compression::new(6), false)
+}
+
 /// The bytes a body row holds, and how: deflated only when that saves at
 /// least a tenth, so images and compressed downloads are not made slower to
 /// load for nothing.
-fn encode_body(bytes: &[u8]) -> (i64, Cow<'_, [u8]>) {
+fn encode_body<'a>(packer: &mut flate2::Compress, bytes: &'a [u8]) -> (i64, Cow<'a, [u8]>) {
     if bytes.len() >= MIN_COMPRESS {
-        let mut encoder =
-            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::new(6));
-        // Writing into a Vec does not fail; storing as is would be right
-        // if it did.
-        if encoder.write_all(bytes).is_ok()
-            && let Ok(packed) = encoder.finish()
-            && packed.len() * 10 <= bytes.len() * 9
+        packer.reset();
+        // Room for nine tenths and no more: a body that needs more is
+        // stored as it is, and the compressor stops as soon as that shows.
+        let mut packed = Vec::with_capacity(bytes.len() - bytes.len().div_ceil(10));
+        if let Ok(flate2::Status::StreamEnd) =
+            packer.compress_vec(bytes, &mut packed, flate2::FlushCompress::Finish)
         {
             return (CODEC_DEFLATE, Cow::Owned(packed));
         }
@@ -172,10 +226,22 @@ fn encode_body(bytes: &[u8]) -> (i64, Cow<'_, [u8]>) {
     (CODEC_STORED, Cow::Borrowed(bytes))
 }
 
+/// Where a body's bytes are, for the length of one save: the bodies are not
+/// changed or freed while it runs, so this names the content.
+fn place(body: &[u8]) -> (usize, usize) {
+    (body.as_ptr() as usize, body.len())
+}
+
 /// The statements that add a body the file does not hold yet.
 struct BodyWriter<'c> {
     has: rusqlite::Statement<'c>,
     put: rusqlite::Statement<'c>,
+    packer: flate2::Compress,
+    /// The file held no body when this save began (a first save): nothing
+    /// needs looking up before it is written.
+    starts_empty: bool,
+    /// The bodies [`Self::add_all`] has seen to, by [`place`].
+    put_already: HashMap<(usize, usize), BodyHash>,
 }
 
 impl<'c> BodyWriter<'c> {
@@ -185,16 +251,64 @@ impl<'c> BodyWriter<'c> {
             put: conn.prepare(
                 "INSERT OR IGNORE INTO body(hash, codec, raw_len, data) VALUES (?1, ?2, ?3, ?4)",
             )?,
+            packer: packer(),
+            starts_empty: !conn.prepare("SELECT 1 FROM body LIMIT 1")?.exists([])?,
+            put_already: HashMap::new(),
         })
+    }
+
+    /// Write the rows of the `bodies` the file does not hold yet. They are
+    /// hashed and compressed on all cores, which is most of what a first
+    /// save of a long history costs; [`Self::add`] then only looks the
+    /// hash up.
+    fn add_all(&mut self, bodies: Vec<&[u8]>) -> Result<(), rusqlite::Error> {
+        let hashes = par_map(bodies.clone(), || (), |(), body| BodyHash::of(body));
+        let mut seen = HashSet::new();
+        let mut missing: Vec<(BodyHash, &[u8])> = Vec::new();
+        for (body, hash) in bodies.into_iter().zip(hashes) {
+            self.put_already.insert(place(body), hash);
+            // Looked up first: a body already held is not compressed again.
+            if !body.is_empty()
+                && seen.insert(hash)
+                && (self.starts_empty || !self.has.exists(rusqlite::params![hash.0])?)
+            {
+                missing.push((hash, body));
+            }
+        }
+        // In key order, so the table grows at its end instead of all over.
+        missing.sort_unstable_by_key(|(hash, _)| hash.0);
+        let mut missing = missing.into_iter().peekable();
+        while missing.peek().is_some() {
+            let mut batch = Vec::new();
+            let mut bytes = 0;
+            while bytes < BATCH_BYTES
+                && let Some((hash, body)) = missing.next()
+            {
+                bytes += body.len();
+                batch.push((hash, body));
+            }
+            let packed = par_map(batch, packer, |packer, (hash, body)| {
+                let (codec, data) = encode_body(packer, body);
+                (hash, codec, body.len() as i64, data)
+            });
+            for (hash, codec, raw_len, data) in packed {
+                self.put
+                    .execute(rusqlite::params![hash.0, codec, raw_len, data])?;
+            }
+        }
+        Ok(())
     }
 
     /// The body's hash, after writing its row if the file has none. An
     /// empty body needs no row: its hash says all there is.
     fn add(&mut self, body: &[u8]) -> Result<BodyHash, rusqlite::Error> {
+        if let Some(hash) = self.put_already.get(&place(body)) {
+            return Ok(*hash);
+        }
         let hash = BodyHash::of(body);
         // Looked up first: a body already held is not compressed again.
         if !body.is_empty() && !self.has.exists(rusqlite::params![hash.0])? {
-            let (codec, data) = encode_body(body);
+            let (codec, data) = encode_body(&mut self.packer, body);
             self.put
                 .execute(rusqlite::params![hash.0, codec, body.len() as i64, data])?;
         }
@@ -240,89 +354,153 @@ fn sweep_bodies(
     )
 }
 
-/// The bodies of one load. Rows that name the same hash share one [`Body`].
-struct BodyReader<'c> {
-    get: rusqlite::Statement<'c>,
-    loaded: HashMap<BodyHash, Body>,
+/// The bytes of a body row, checked against the length the row states and
+/// the hash that is its key; the error says what is wrong with it.
+fn decode_body(
+    codec: i64,
+    raw_len: i64,
+    data: Vec<u8>,
+    hash: BodyHash,
+) -> Result<Vec<u8>, &'static str> {
+    let raw_len = u64::try_from(raw_len).map_err(|_| "its length is negative")?;
+    let bytes = match codec {
+        CODEC_STORED => data,
+        CODEC_DEFLATE => {
+            // The stated length is not trusted with the allocation.
+            let mut out = Vec::with_capacity(raw_len.min(16 << 20) as usize);
+            // One byte past the stated length is enough to see that
+            // the row is wrong, however far it would inflate.
+            flate2::read::DeflateDecoder::new(data.as_slice())
+                .take(raw_len.saturating_add(1))
+                .read_to_end(&mut out)
+                .map_err(|_| "it does not decompress")?;
+            out
+        }
+        _ => return Err("it is compressed in a way this build does not know"),
+    };
+    if bytes.len() as u64 != raw_len {
+        return Err("its length does not match");
+    }
+    if BodyHash::of(&bytes) != hash {
+        return Err("its content does not match its hash");
+    }
+    Ok(bytes)
 }
 
-impl BodyReader<'_> {
-    /// The body `hash` names, checked against its key; `item` and `part`
-    /// name the message in the error.
-    fn body(
-        &mut self,
-        path: &Path,
-        item: u64,
-        part: &'static str,
-        hash: BodyHash,
-    ) -> Result<Body, ProjectError> {
-        if let Some(body) = self.loaded.get(&hash) {
-            return Ok(body.clone());
-        }
-        if hash == BodyHash::of(&[]) {
-            return Ok(Body::default());
-        }
-        let err = db_error(path);
-        let damaged = |reason: &'static str| ProjectError::DamagedBody {
-            path: path.to_path_buf(),
-            item,
-            part,
-            reason,
-        };
-        let mut found = self.get.query(rusqlite::params![hash.0]).map_err(&err)?;
-        let Some(row) = found.next().map_err(&err)? else {
-            return Err(ProjectError::MissingBody {
-                path: path.to_path_buf(),
-                item,
-                part,
-            });
-        };
-        let codec: i64 = row.get(0).map_err(&err)?;
-        let raw_len: i64 = row.get(1).map_err(&err)?;
-        let data: Vec<u8> = row.get(2).map_err(&err)?;
-        let raw_len = u64::try_from(raw_len).map_err(|_| damaged("its length is negative"))?;
-        let bytes = match codec {
-            CODEC_STORED => data,
-            CODEC_DEFLATE => {
-                let mut out = Vec::new();
-                // One byte past the stated length is enough to see that
-                // the row is wrong, however far it would inflate.
-                flate2::read::DeflateDecoder::new(data.as_slice())
-                    .take(raw_len.saturating_add(1))
-                    .read_to_end(&mut out)
-                    .map_err(|_| damaged("it does not decompress"))?;
-                out
+/// The history items of format 3 rows, with their messages. Each body is
+/// read once, and rows that name the same hash share one [`Body`]. The
+/// bodies are decompressed and checked on all cores, [`BATCH_BYTES`] at a
+/// time.
+fn items_with_bodies(
+    conn: &rusqlite::Connection,
+    path: &Path,
+    rows: Vec<StoredRow>,
+) -> Result<Vec<ProjectHistory>, ProjectError> {
+    let err = db_error(path);
+    let empty = BodyHash::of(&[]);
+    // Each body with the first message that names it, which an error names.
+    let mut wanted: HashMap<BodyHash, (u64, &'static str)> = HashMap::new();
+    for row in &rows {
+        let parts = [
+            "request",
+            "response",
+            "original request",
+            "original response",
+        ];
+        for (hash, part) in row.hashes().into_iter().zip(parts) {
+            if let Some(hash) = hash
+                && hash != empty
+            {
+                wanted.entry(hash).or_insert((row.item.id, part));
             }
-            _ => {
-                return Err(damaged(
-                    "it is compressed in a way this build does not know",
-                ));
+        }
+    }
+    let mut loaded: HashMap<BodyHash, Body> = HashMap::with_capacity(wanted.len());
+    let mut decode = |batch: Vec<(BodyHash, i64, i64, Vec<u8>)>| -> Result<(), ProjectError> {
+        let decoded = par_map(
+            batch,
+            || (),
+            |(), (hash, codec, raw_len, data)| {
+                let body = decode_body(codec, raw_len, data, hash)
+                    .map(|bytes| webprobe_support::body::spill(&bytes.into()));
+                (hash, body)
+            },
+        );
+        for (hash, body) in decoded {
+            let body = body.map_err(|reason| {
+                let (item, part) = wanted[&hash];
+                ProjectError::DamagedBody {
+                    path: path.to_path_buf(),
+                    item,
+                    part,
+                    reason,
+                }
+            })?;
+            loaded.insert(hash, body);
+        }
+        Ok(())
+    };
+    // The table is read once from end to end, which is far cheaper than a
+    // lookup for each body; a row that no item names is passed over.
+    let mut all = conn
+        .prepare("SELECT hash, codec, raw_len, data FROM body")
+        .map_err(&err)?;
+    let mut found = all.query([]).map_err(&err)?;
+    let mut batch = Vec::new();
+    let mut bytes = 0usize;
+    while let Some(row) = found.next().map_err(&err)? {
+        let Ok(hash) = row.get::<_, [u8; 32]>(0).map(BodyHash) else {
+            continue;
+        };
+        if !wanted.contains_key(&hash) {
+            continue;
+        }
+        let codec: i64 = row.get(1).map_err(&err)?;
+        let raw_len: i64 = row.get(2).map_err(&err)?;
+        let data: Vec<u8> = row.get(3).map_err(&err)?;
+        // What the batch holds once decoded, as far as the row is honest.
+        bytes = bytes.saturating_add(data.len().max(usize::try_from(raw_len).unwrap_or(0)));
+        batch.push((hash, codec, raw_len, data));
+        if bytes >= BATCH_BYTES {
+            decode(std::mem::take(&mut batch))?;
+            bytes = 0;
+        }
+    }
+    decode(batch)?;
+    // In the order of the rows, so the first message without its body is
+    // the one named.
+    for row in &rows {
+        let parts = [
+            "request",
+            "response",
+            "original request",
+            "original response",
+        ];
+        for (hash, part) in row.hashes().into_iter().zip(parts) {
+            if let Some(hash) = hash
+                && hash != empty
+                && !loaded.contains_key(&hash)
+            {
+                return Err(ProjectError::MissingBody {
+                    path: path.to_path_buf(),
+                    item: row.item.id,
+                    part,
+                });
             }
-        };
-        if bytes.len() as u64 != raw_len {
-            return Err(damaged("its length does not match"));
         }
-        if BodyHash::of(&bytes) != hash {
-            return Err(damaged("its content does not match its hash"));
-        }
-        let body = webprobe_support::body::spill(&bytes.into());
-        self.loaded.insert(hash, body.clone());
-        Ok(body)
     }
-
-    /// The history item of a format 3 row, with its messages.
-    fn item(&mut self, path: &Path, row: StoredRow) -> Result<ProjectHistory, ProjectError> {
-        let mut item = row.item;
-        let id = item.id;
-        item.request = self.body(path, id, "request", row.request)?;
-        let mut optional = |part: &'static str, hash: Option<BodyHash>| {
-            hash.map(|hash| self.body(path, id, part, hash)).transpose()
-        };
-        item.response = optional("response", row.response)?;
-        item.original_request = optional("original request", row.original_request)?;
-        item.original_response = optional("original response", row.original_response)?;
-        Ok(item)
-    }
+    let body = |hash: BodyHash| loaded.get(&hash).cloned().unwrap_or_default();
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let mut item = row.item;
+            item.request = body(row.request);
+            item.response = row.response.map(body);
+            item.original_request = row.original_request.map(body);
+            item.original_response = row.original_response.map(body);
+            item
+        })
+        .collect())
 }
 
 /// What this process knows of a history row it wrote: the signature of the
@@ -340,6 +518,8 @@ struct Written {
     /// None when the history was keyed by position (duplicate ids): such a
     /// history is rewritten whole.
     rows: Option<HashMap<i64, RowState>>,
+    /// The history row keys, in order.
+    order: Vec<i64>,
     /// Each section's row hashes, in order.
     sections: HashMap<&'static str, Vec<RowHash>>,
 }
@@ -604,8 +784,36 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
         let mut bodies = BodyWriter::new(&tx).map_err(&err)?;
         // The bodies named by rows that this save replaces or deletes.
         let mut dropped: Vec<BodyHash> = Vec::new();
-        for (entry, key) in history.iter().zip(&keys) {
-            let signature = if by_id { signature(entry) } else { 0 };
+        // What each row is now, worked out on all cores: on a save that
+        // writes little, this is most of the work.
+        let signatures: Vec<u64> = if by_id {
+            par_map(
+                history.iter().collect(),
+                || (),
+                |(), entry| signature(entry),
+            )
+        } else {
+            vec![0; history.len()]
+        };
+        // The bodies of the rows this save writes go in first, hashed and
+        // compressed on all cores; `row` then finds each one there.
+        let mut to_put: Vec<&[u8]> = Vec::new();
+        for ((entry, key), signature) in history.iter().zip(&keys).zip(&signatures) {
+            if known
+                .and_then(|k| k.get(key))
+                .is_none_or(|old| old.signature != *signature)
+            {
+                to_put.push(&entry.request);
+                let others = [
+                    &entry.response,
+                    &entry.original_request,
+                    &entry.original_response,
+                ];
+                to_put.extend(others.into_iter().filter_map(|body| body.as_deref()));
+            }
+        }
+        bodies.add_all(to_put).map_err(&err)?;
+        for ((entry, key), signature) in history.iter().zip(&keys).zip(signatures) {
             let old = known.and_then(|k| k.get(key));
             let named = match old {
                 Some(old) if old.signature == signature => old.bodies,
@@ -652,11 +860,21 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
                 sweep_bodies(&tx, &live).map_err(&err)?;
             }
         }
-        tx.execute("DELETE FROM history_order", []).map_err(&err)?;
+        // The order: appended to when the old one is a prefix of the new one
+        // (the usual case: items are added at the end), else rewritten. A
+        // save of a long history that adds a few items then writes a few
+        // rows here, not one for every item.
+        let from = match previous.as_ref().map(|w| &w.order) {
+            Some(old) if keys.len() >= old.len() && keys[..old.len()] == old[..] => old.len(),
+            _ => {
+                tx.execute("DELETE FROM history_order", []).map_err(&err)?;
+                0
+            }
+        };
         let mut order = tx
             .prepare("INSERT INTO history_order(seq, key) VALUES (?1, ?2)")
             .map_err(&err)?;
-        for (seq, key) in keys.iter().enumerate() {
+        for (seq, key) in keys.iter().enumerate().skip(from) {
             order
                 .execute(rusqlite::params![seq as i64, key])
                 .map_err(&err)?;
@@ -695,6 +913,7 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
         Written {
             generation,
             rows: by_id.then_some(rows),
+            order: keys,
             sections: section_hashes,
         },
     );
@@ -732,16 +951,13 @@ pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
         .prepare("SELECT h.row FROM history_order o JOIN history h ON h.key = o.key ORDER BY o.seq")
         .map_err(&err)?;
     let mut found = rows.query([]).map_err(&err)?;
-    let mut bodies = if with_bodies {
-        Some(BodyReader {
-            get: conn
-                .prepare("SELECT codec, raw_len, data FROM body WHERE hash = ?1")
-                .map_err(&err)?,
-            loaded: HashMap::new(),
-        })
-    } else {
-        None
+    let parse = |source| ProjectError::Parse {
+        label: label.clone(),
+        source,
     };
+    // Format 3 rows are small (no messages), so they are all read before
+    // their bodies are; older rows hold their messages and go one by one.
+    let mut stored: Vec<StoredRow> = Vec::new();
     while let Some(row) = found.next().map_err(&err)? {
         let bytes = row.get_ref(0).map_err(&err)?.as_blob().map_err(|e| {
             err(rusqlite::Error::FromSqlConversionFailure(
@@ -750,18 +966,15 @@ pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
                 Box::new(e),
             ))
         })?;
-        let parse = |source| ProjectError::Parse {
-            label: label.clone(),
-            source,
-        };
-        let entry: ProjectHistory = match &mut bodies {
-            Some(bodies) => {
-                let stored: StoredRow = serde_json::from_slice(bytes).map_err(parse)?;
-                bodies.item(path, stored)?
-            }
-            None => serde_json::from_slice(bytes).map_err(parse)?,
-        };
-        data.history.push(entry);
+        if with_bodies {
+            stored.push(serde_json::from_slice(bytes).map_err(parse)?);
+        } else {
+            data.history
+                .push(serde_json::from_slice(bytes).map_err(parse)?);
+        }
+    }
+    if with_bodies {
+        data.history = items_with_bodies(&conn, path, stored)?;
     }
     if with_sections {
         macro_rules! read_section {
@@ -1212,6 +1425,42 @@ mod tests {
             path,
             &format!("SELECT count(*) FROM touched WHERE what = '{what}'"),
         )
+    }
+
+    #[test]
+    fn a_save_that_adds_items_appends_to_the_order() {
+        let dir = TestDir::new();
+        let path = dir.0.join("p.wpdb");
+        let mut data = ProjectData {
+            history: (1..=5).map(|i| entry(i, "")).collect(),
+            ..Default::default()
+        };
+        save(&path, &data, false).unwrap();
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE order_writes(n INTEGER);
+                 CREATE TRIGGER order_in AFTER INSERT ON history_order
+                     BEGIN INSERT INTO order_writes VALUES (1); END;
+                 CREATE TRIGGER order_out AFTER DELETE ON history_order
+                     BEGIN INSERT INTO order_writes VALUES (1); END;",
+            )
+            .unwrap();
+        let writes = || count(&path, "SELECT count(*) FROM order_writes");
+        // Nothing new: nothing written.
+        save(&path, &data, false).unwrap();
+        assert_eq!(writes(), 0);
+        // Two items at the end: two rows.
+        data.history.push(entry(6, ""));
+        data.history.push(entry(7, ""));
+        save(&path, &data, false).unwrap();
+        assert_eq!(writes(), 2);
+        // An item gone from the middle: the order is written again.
+        data.history.remove(2);
+        save(&path, &data, false).unwrap();
+        assert!(writes() > 2);
+        let ids: Vec<u64> = load(&path).unwrap().history.iter().map(|e| e.id).collect();
+        assert_eq!(ids, [1, 2, 4, 5, 6, 7]);
     }
 
     #[test]

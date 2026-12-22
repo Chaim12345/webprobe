@@ -42,9 +42,15 @@ APP = os.path.join(ROOT, "app")
 
 # The commands whose artifacts are worth keeping warm: the desktop and headless
 # binaries, the test binaries CI runs, and the lint build.
+# One feature set for each kind of build, so the directory holds one copy of
+# each: the binaries with `mcp` (what QA drives), tests and lints with every
+# feature (what CI's widest job builds). A build with another feature set or
+# an ad-hoc profile makes a second copy of every crate, which is what filled
+# the directory to 33 GB in a day (2026-12-22).
 USUAL = [
     ["build", "--locked", "--bin", "webprobe", "--bin", "webprobe-headless", "--features", "mcp"],
-    ["test", "--no-run", "--locked", "--workspace", "--features", "mcp"],
+    # `cargo test --no-run` has no --keep-going; `build --tests` builds the same units.
+    ["build", "--locked", "--workspace", "--tests", "--all-features"],
     ["clippy", "--locked", "--workspace", "--all-targets", "--all-features"],
     ["build", "--release", "--locked", "--bin", "webprobe", "--features", "mcp"],
 ]
@@ -75,7 +81,7 @@ def deny_wrapper(tmp):
     return path
 
 
-def live_units(wrapper):
+def live_units(wrapper, app):
     live, notes = set(), []
     # CARGO_BUILD_RUSTC_WRAPPER wins over RUSTC_WRAPPER, so both. WP_USE_SCCACHE
     # tells this machine's /usr/local/bin/cargo wrapper to leave them alone
@@ -84,7 +90,7 @@ def live_units(wrapper):
                WP_USE_SCCACHE="1", CARGO_TERM_COLOR="never")
     for cmd in USUAL:
         p = subprocess.Popen(["cargo"] + cmd + ["--message-format=json", "--keep-going", "--offline", "-j", "4"],
-                             cwd=APP, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                             cwd=app, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                              start_new_session=True)
         try:
             stdout, _ = p.communicate(timeout=LIMIT_S)
@@ -144,27 +150,18 @@ def newest_mtime(path):
     return newest
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--apply", action="store_true", help="delete (default: report)")
-    ap.add_argument("--max-gb", type=float, default=0, help="do nothing while the directory is smaller")
-    ap.add_argument("--grace-hours", type=float, default=24, help="leave units built within this time (default 24)")
-    args = ap.parse_args()
-    target = target_dir()
-    gb = 1 << 30
-    total = size_of(target)
-    print("target directory: %s, %.1f GB" % (target, total / gb))
-    if args.max_gb and total < args.max_gb * gb:
-        print("under %.0f GB: nothing to do" % args.max_gb)
-        return
-    with tempfile.TemporaryDirectory() as tmp:
-        live, notes = live_units(deny_wrapper(tmp))
-    for n in notes:
-        print("  " + n)
-    if not live:
-        sys.exit("no reusable unit was reported (is the workspace built?): nothing is deleted")
-    cutoff = time.time() - args.grace_hours * 3600
-    dead, dead_bytes, kept_recent = [], 0, 0
+def local_crates():
+    """Names (with underscores) of the crates built from a path: the workspace's
+    own and its vendored ones. Each checkout gets its own copy of these."""
+    out = subprocess.run(["cargo", "metadata", "--format-version", "1", "--offline"],
+                         cwd=APP, capture_output=True, text=True)
+    if out.returncode != 0:
+        return None
+    return {p["name"].replace("-", "_") for p in json.loads(out.stdout)["packages"] if p.get("source") is None}
+
+
+def units(target):
+    """Every unit directory: (path, crate name with underscores)."""
     for profile in sorted(os.listdir(target)):
         build = os.path.join(target, profile, "build")
         if not os.path.isdir(build):
@@ -174,29 +171,115 @@ def main():
             if not os.path.isdir(cdir):
                 continue
             for h in os.listdir(cdir):
-                unit = os.path.join(cdir, h)
-                if unit in live or not re.fullmatch(r"[0-9a-f]{16}", h):
-                    continue
+                if re.fullmatch(r"[0-9a-f]{16}", h):
+                    yield os.path.join(cdir, h), crate.replace("-", "_")
+
+
+def sessions(target):
+    """Every incremental session directory: (path, crate name, profile)."""
+    for profile in sorted(os.listdir(target)):
+        inc = os.path.join(target, profile, "incremental")
+        if not os.path.isdir(inc):
+            continue
+        for s in os.listdir(inc):
+            yield os.path.join(inc, s), s.rsplit("-", 1)[0], profile
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--apply", action="store_true", help="delete (default: report)")
+    ap.add_argument("--max-gb", type=float, default=0, help="do nothing while the directory is smaller")
+    ap.add_argument("--grace-hours", type=float, default=2,
+                    help="leave units built within this time, for a build that is running (default 2)")
+    ap.add_argument("--keep-sessions", type=int, default=2,
+                    help="incremental sessions kept for each crate, the newest (default 2)")
+    ap.add_argument("--also", action="append", default=[], metavar="APP_DIR",
+                    help="another checkout's app directory whose builds are kept too (repeatable)")
+    ap.add_argument("--hard", action="store_true",
+                    help="the last resort before a wipe: delete every incremental session and every unit "
+                         "of the workspace's own crates, whatever their age; third-party units stay")
+    args = ap.parse_args()
+    target = target_dir()
+    gb = 1 << 30
+    total = size_of(target)
+    print("target directory: %s, %.1f GB" % (target, total / gb))
+    if args.max_gb and total < args.max_gb * gb:
+        print("under %.0f GB: nothing to do" % args.max_gb)
+        return
+    now = time.time()
+    dead, dead_bytes, kept_recent = [], 0, 0
+
+    def drop(path):
+        nonlocal dead_bytes
+        dead.append(path)
+        dead_bytes += size_of(path)
+
+    if args.hard:
+        local = local_crates()
+        if not local:
+            sys.exit("cannot list the workspace's own crates: nothing is deleted")
+        # A quarter of an hour, for a build that is running this minute.
+        cutoff = now - 900
+        for unit, crate in units(target):
+            if crate in local:
                 if newest_mtime(unit) > cutoff:
                     kept_recent += 1
+                else:
+                    drop(unit)
+        for sess, _, _ in sessions(target):
+            if newest_mtime(sess) > cutoff:
+                kept_recent += 1
+            else:
+                drop(sess)
+        print("hard: %d directories of the workspace's own crates and incremental sessions (%.1f GB); "
+              "built in the last 15 min, left alone: %d" % (len(dead), dead_bytes / gb, kept_recent))
+    else:
+        live, notes = set(), []
+        with tempfile.TemporaryDirectory() as tmp:
+            wrapper = deny_wrapper(tmp)
+            for app in [APP] + [os.path.abspath(a) for a in args.also]:
+                if not os.path.isfile(os.path.join(app, "Cargo.toml")):
+                    notes.append("%s: no Cargo.toml, skipped" % app)
                     continue
-                dead.append(unit)
-                dead_bytes += size_of(unit)
-        inc = os.path.join(target, profile, "incremental")
-        if os.path.isdir(inc):
-            for s in os.listdir(inc):
-                sess = os.path.join(inc, s)
-                if newest_mtime(sess) < time.time() - 3 * 86400:
-                    dead.append(sess)
-                    dead_bytes += size_of(sess)
-    print("live units: %d; not reusable and older than %.0f h: %d (%.1f GB); newer, left alone: %d"
-          % (len(live), args.grace_hours, len(dead), dead_bytes / gb, kept_recent))
+                found, more = live_units(wrapper, app)
+                live |= found
+                notes += ["%s: %s" % (os.path.basename(os.path.dirname(app)) or app, n) for n in more]
+        for n in notes:
+            print("  " + n)
+        if not live:
+            sys.exit("no reusable unit was reported (is the workspace built?): nothing is deleted")
+        cutoff = now - args.grace_hours * 3600
+        for unit, _ in units(target):
+            if unit in live:
+                continue
+            if newest_mtime(unit) > cutoff:
+                kept_recent += 1
+            else:
+                drop(unit)
+        # Incremental state is only worth its size (about 0.5 GB a session for
+        # the engine) in the checkout being edited: the newest few per crate.
+        by_crate = {}
+        for sess, crate, profile in sessions(target):
+            by_crate.setdefault((profile, crate), []).append((newest_mtime(sess), sess))
+        old_sessions = 0
+        for group in by_crate.values():
+            group.sort(reverse=True)
+            for mtime, sess in group[max(args.keep_sessions, 0):]:
+                if mtime > cutoff:
+                    kept_recent += 1
+                else:
+                    old_sessions += 1
+                    drop(sess)
+        print("live units: %d; not reusable and older than %.0f h: %d units and %d incremental sessions "
+              "(%.1f GB); newer, left alone: %d"
+              % (len(live), args.grace_hours, len(dead) - old_sessions, old_sessions, dead_bytes / gb, kept_recent))
     if not args.apply:
         print("report only; --apply deletes")
         return
     for d in dead:
         shutil.rmtree(d, ignore_errors=True)
-    print("deleted %d directories, %.1f GB" % (len(dead), dead_bytes / gb))
+    print("deleted %d directories, %.1f GB; the directory is now %.1f GB"
+          % (len(dead), dead_bytes / gb, size_of(target) / gb))
 
 
 if __name__ == "__main__":

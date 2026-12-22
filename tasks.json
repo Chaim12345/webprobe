@@ -2277,7 +2277,7 @@
       "acceptance": "On a machine with no Java, loading a BApp works after one confirmation on each platform CI covers; a wrong hash or a cut-off download leaves nothing half-installed; a configured or installed JDK always wins.",
       "effort": "M",
       "status": "todo",
-      "notes": "GitHub issue #1753. Same pattern as the Montoya API jar and Jython (app/support/src/maven.rs). Bambdas need javac: settle JDK or JRE plus compiler first."
+      "notes": "GitHub issue #1753. Same pattern as the Montoya API jar and Jython (app/support/src/maven.rs). Bambdas need javac: settle JDK or JRE plus compiler first. 2026-12-22, batch 1: pinned Temurin 21 for six platforms, fetched only on a click or WEBPROBE_FETCH_JAVA=1; 7 tests (wrong size or hash leaves no directory, a configured JDK wins) run on a local archive. Open: one real download per platform."
     },
     {
       "id": "UG-1",
@@ -2286,8 +2286,8 @@
       "title": "WebProbe's own predefined payload lists",
       "acceptance": "With no Burp install and no custom directory, Intruder 'Add from list' offers lists for Burp's main categories (usernames, passwords, fuzzing, format strings, field names, variable names); a user's Burp extract or .pay directory still works; every list's source and licence is recorded.",
       "effort": "M",
-      "status": "todo",
-      "notes": "Confirmed: predefined_payload_lists reads only Burp's PayloadStrings (app/support/src/paths.rs). No PortSwigger content may be copied."
+      "status": "done",
+      "notes": "Confirmed: predefined_payload_lists reads only Burp's PayloadStrings (app/support/src/paths.rs). No PortSwigger content may be copied. 2026-12-22, batch 1: WebProbe's own lists for 48 list names in support/data/payload_lists, no Burp install read (4 tests in support::payload_lists; agent tool predefined_list)."
     },
     {
       "id": "UG-2",
@@ -2296,8 +2296,8 @@
       "title": "Live tasks: active audit, configuration and resource pool choice",
       "acceptance": "A live active audit of in-scope Proxy traffic can be created from the Dashboard and audits a new item on a loopback fixture, never one out of scope; configuration and pool are chosen in the dialog; add-item-only and add-links tasks are offered.",
       "effort": "M",
-      "status": "todo",
-      "notes": "Confirmed: LiveKind has Audit (passive) and PassiveCrawl only."
+      "status": "done",
+      "notes": "Confirmed: LiveKind has Audit (passive) and PassiveCrawl only. 2026-12-22, batch 1: live active audit task and the wizard's controls; a_live_active_audit_sends_to_the_item_in_scope_and_never_to_the_other and five more tests in engine::live_active."
     },
     {
       "id": "UG-3",
@@ -2306,8 +2306,8 @@
       "title": "HTTP/2 switch governs what the tools send, or says it does not",
       "acceptance": "With the setting off, a loopback TLS server that offers h2 sees HTTP/1.1 from Proxy, Repeater, Intruder and the scanner, except where a tab pins a protocol; the Hidden HTTP/2 check keeps its current gate.",
       "effort": "S",
-      "status": "todo",
-      "notes": "Confirmed from the comment on http2_setting (app/src/proxy_settings.rs). Compare with Burp's Network > HTTP page."
+      "status": "done",
+      "notes": "Confirmed from the comment on http2_setting (app/src/proxy_settings.rs). Compare with Burp's Network > HTTP page. 2026-12-22, batch 1: the switch is on ConnState and governs every tool send; six loopback tests in net::http2_switch_tests."
     },
     {
       "id": "UG-4",
@@ -2317,7 +2317,7 @@
       "acceptance": "The crawler and headless DOM browser start without --no-sandbox when not root and the sandbox works; otherwise the event log says it is off and a setting controls it; a test pins the argument list.",
       "effort": "S",
       "status": "todo",
-      "notes": "Confirmed: app/engine/src/crawl.rs and app/core/src/headless.rs pass --no-sandbox unconditionally; they load target pages."
+      "notes": "Confirmed: app/engine/src/crawl.rs and app/core/src/headless.rs pass --no-sandbox unconditionally; they load target pages. 2026-12-22, batch 1: the sandbox stays on unless root, WEBPROBE_BROWSER_NO_SANDBOX=1 or a trial start fails (3 tests pin the argument list; trial run as an unprivileged user exits 0). Open: the setting, which comes with UG-16."
     },
     {
       "id": "UG-5",
@@ -2326,8 +2326,8 @@
       "title": "Dashboard: rename task and the missing audit item columns",
       "acceptance": "A task can be renamed and the name survives reload; audit items show JavaScript phase, insertion point count, start and end time.",
       "effort": "S",
-      "status": "todo",
-      "notes": "Confirmed by search and the column list in app/src/ui/target.rs."
+      "status": "done",
+      "notes": "Confirmed by search and the column list in app/src/ui/target.rs. 2026-12-22, batch 1: rename_task_on_a_card_renames_the_task, a_renamed_task_keeps_its_name_when_the_project_is_reopened, dashboard_audit_items_show_phases_insertion_points_and_times."
     },
     {
       "id": "UG-6",
@@ -2337,7 +2337,7 @@
       "acceptance": "Each entry exists and has a test.",
       "effort": "S",
       "status": "todo",
-      "notes": "Confirmed absent by search."
+      "notes": "Confirmed absent by search. 2026-12-22, batch 1: Expand branch, Expand requested items and Issues > Open in browser are in; site_map_expand_commands_open_the_tree covers the first two. Open: a test for Open in browser."
     },
     {
       "id": "UG-7",
@@ -2367,7 +2367,7 @@
       "acceptance": "'Convert selection' submenu, Save selected text to file, Paste text from file, Save entire history, Insert Collaborator payload; the menu bar Action menu offers what the editor menu does. Each has a test.",
       "effort": "M",
       "status": "todo",
-      "notes": "Confirmed absent by search; hotkeys for convert selection exist."
+      "notes": "Confirmed absent by search; hotkeys for convert selection exist. 2026-12-22, batch 1: the request menu holds Burp's entries in Burp's order (table test); Convert selection and Save entire history have behaviour tests. Open: behaviour tests for Paste text from file, Save selected text to file and Insert Collaborator payload."
     },
     {
       "id": "UG-10",
@@ -2376,8 +2376,8 @@
       "title": "Menu bar: project and user settings entries, Restart",
       "acceptance": "Project > Project settings (load, save, open) and user settings load/save use the existing Settings code; Restart restores the project.",
       "effort": "S",
-      "status": "todo",
-      "notes": "Load and save exist as Settings buttons (app/src/tools.rs)."
+      "status": "done",
+      "notes": "Load and save exist as Settings buttons (app/src/tools.rs). 2026-12-22, batch 1: the_settings_menus_hold_burps_entries_in_burps_order, a_restart_keeps_the_arguments_and_names_the_open_project, a_restart_opens_on_dashboard_and_restores_paused_tasks."
     },
     {
       "id": "UG-11",
@@ -2487,7 +2487,7 @@
       "acceptance": "A save after one new issue in a 100,000-row project takes under 50 ms.",
       "effort": "M",
       "status": "done",
-      "notes": "PR #1749 open; the timing target is unverified. Done 2026-12-22: PR #1749 merged (format 2: issues, Audit log, WebSocket messages, Logger, Organizer, crawl items, site map items and links, Intruder attacks and Repeater tabs one row each; 133 project tests)."
+      "notes": "PR #1749 open; the timing target is unverified. Done 2026-12-22: PR #1749 merged (format 2: issues, Audit log, WebSocket messages, Logger, Organizer, crawl items, site map items and links, Intruder attacks and Repeater tabs one row each; 133 project tests). Measured 2026-12-22 (format 3, 100,000 history items, loaded machine): a save after 100 new history items takes 122 ms, so the 50 ms target is not shown yet; the cost left is the per-item change check, which DL-5 removes."
     },
     {
       "id": "DL-4",
@@ -2497,7 +2497,7 @@
       "acceptance": "Killing the process under load loses at most the last 100 ms; added proxy latency is no worse; a closed project is one file.",
       "effort": "M",
       "status": "todo",
-      "notes": "After DL-3."
+      "notes": "After DL-3. 2026-12-22, batch 1: storage half done (format 3: each history body once under its SHA-256, deflated when 10% smaller, hashed, compressed and checked on all cores). 100,000 items: 344 MB against 626 MB as JSON; load 1.7 s against 1.9 s; first save 4.0 s against 2.1 s; a save after 100 new items 122 ms against 2.2 s. Open: write as recorded (the 100 ms bound), which needs the live store."
     },
     {
       "id": "DL-5",
@@ -2636,8 +2636,8 @@
       "title": "Persistence deltas for in-place list edits",
       "acceptance": "No whole snapshot is sent; persistence corpus and replay test stay green.",
       "effort": "S",
-      "status": "todo",
-      "notes": "M5 step 15."
+      "status": "done",
+      "notes": "M5 step 15. 2026-12-22, batch 1: list edits go as persist deltas; the 57 montoya_ and persist_ tests of ext_host pass with WEBPROBE_REQUIRE_JAVA=1 and the pinned Montoya jar (no skip)."
     },
     {
       "id": "MX-5",
@@ -2687,7 +2687,7 @@
       "acceptance": "In the CI job that has the JDK and jar, a missing prerequisite fails the tests.",
       "effort": "S",
       "status": "todo",
-      "notes": "Whether they can skip there today is unverified."
+      "notes": "Whether they can skip there today is unverified. 2026-12-22, batch 1: ci-jvm-tests.py corpus rejects a skipped prerequisite and the workflow runs it. Open: one green run of that job on the pull request."
     },
     {
       "id": "NX-3",
