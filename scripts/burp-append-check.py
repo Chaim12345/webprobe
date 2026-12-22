@@ -26,7 +26,8 @@ gives it. No field whose meaning is unknown is written. The URL record's
 field 4 (a lazy cache) and both cached hash fields of new records are left
 empty, except the editable string's hash, which is computed.
 
-If IN has no Proxy item for 127.0.0.1:8008 a new service record is written.
+If IN's service registry has no 127.0.0.1:8008 one is written and registered.
+app/engine/src/burp_project/write.rs writes the same records.
 """
 import struct
 import sys
@@ -41,6 +42,8 @@ ITEM = [(127, 4), (0, 4), (1, 8), (2, 8), (3, 8), (4, 8), (5, 1), (6, 2), (7, 2)
         (17, 8), (18, 8), (19, 8), (20, 8), (21, 8), (22, 8), (23, 8), (24, 1),
         (25, 1), (26, 1), (27, 8), (28, 8), (29, 8), (30, 8)]
 HTML = 0x0100
+# The most Burp adds to a project file at a time.
+GROWTH_STEP = 128 << 20
 
 
 class Project:
@@ -125,7 +128,7 @@ class Project:
         if end > len(self.data):
             size = len(self.data)
             while size < end:
-                size *= 2
+                size += min(size, GROWTH_STEP)
             self.data.extend(bytes(size - len(self.data)))
         self.data[at:end] = blob
         struct.pack_into(">Q", self.data, 56, end)
@@ -213,19 +216,35 @@ def history(project):
     return project.child(project.record(project.u64(64)), 1)
 
 
-def service_for(project, items, host, port):
-    for item in items:
-        url = project.child(project.record(item), 2)
-        service = project.u64(url[0])
+def service_for(project, host, port):
+    """The service from the project's registry (root field 5); a new one is
+    written unresolved and registered there."""
+    registry = project.u64(project.record(project.u64(64))[5])
+    for service in project.plain(registry):
         fields = project.record(service)
         if (project.string(project.u64(fields[0])), project.i32(fields[1]),
                 project.data[fields[2]]) == (host, port, 0):
             return service
     name = project.new_string(host)
-    address = project.new_bytes(bytes(int(part) for part in host.split(".")))
-    return project.new_record(0, [(0, ptr(name)), (1, i32(port)), (2, b"\0"),
-                                  (3, b"\x04"), (4, i64(now_ms())),
-                                  (5, ptr(address)), (6, i32(0))])
+    service = project.new_record(0, [(0, ptr(name)), (1, i32(port)),
+                                     (2, b"\0"), (3, b"\0"), (4, i64(0)),
+                                     (5, ptr(0)), (6, i32(0))])
+    project.plain_append(registry, service)
+    return service
+
+
+def shared_empty_text(project, template):
+    """The text the first item's notes record points at, or 0 when it is not
+    empty: a new item pointing at it would show the first item's comment."""
+    notes = project.u64(template[27])
+    text = project.u64(project.record(notes)[1]) if notes else 0
+    if not text:
+        return 0
+    fields = project.record(text)
+    if 1 not in fields:
+        return 0
+    chunks = project.u64(fields[1])
+    return 0 if chunks and project.paged(chunks) else text
 
 
 def now_ms():
@@ -261,9 +280,9 @@ def add_item(project, proxy, service, template, spec):
         layout.insert(layout.index((13, 1)), (12, 8))
         values[12] = ptr(project.new_text(spec["comment"]))
     else:
-        notes = project.child(template, 27)
-        values[27] = ptr(project.new_record(
-            0, [(1, ptr(project.u64(notes[1]))), (2, ptr(0))]))
+        text = shared_empty_text(project, template)
+        if text:
+            values[27] = ptr(project.new_record(0, [(1, ptr(text)), (2, ptr(0))]))
     item = project.new_record(
         1, [(field, values.get(field, bytes(width))) for field, width in layout])
     # The history, then the filtered view the history table shows.
@@ -331,7 +350,7 @@ def main(source, target, repeat=1):
     wanted = {field for field, _ in ITEM}
     if set(template) - {12} != wanted:
         sys.exit("the history record has fields this script does not know")
-    service = service_for(project, items, "127.0.0.1", 8008)
+    service = service_for(project, "127.0.0.1", 8008)
     for _ in range(repeat):
         for spec in specs():
             add_item(project, proxy, service, template, spec)

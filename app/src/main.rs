@@ -29,6 +29,7 @@ use search_view::SearchView;
 #[cfg(feature = "agent")]
 mod agent_card;
 mod api_workbench_ui;
+mod authz_view;
 mod crawl_live_ui;
 mod dash_view;
 mod event_log_view;
@@ -47,6 +48,7 @@ use intruder_view::IntruderView;
 mod org_view;
 use org_view::OrgView;
 mod log_view;
+mod logger_rules_ui;
 use log_view::LogView;
 mod bambda_tables;
 mod bambda_ui;
@@ -59,6 +61,7 @@ use webprobe_core::crawl;
 mod collab_runtime;
 mod collaborator_ui;
 mod confirm;
+mod convert_body_ui;
 use webprobe_core::decoder_ops;
 mod discovery;
 mod engagement;
@@ -71,6 +74,7 @@ use webprobe_glenv as gl_env;
 mod history_filter;
 use webprobe_core::intruder;
 mod issue_view;
+mod jwt_tab;
 use webprobe_core::intruder_run;
 mod intruder_history;
 mod intruder_ui;
@@ -79,6 +83,7 @@ mod manual_issue_ui;
 mod mcp_hook;
 mod msgpane;
 mod nav;
+mod param_guess_ui;
 mod reqfmt;
 mod timefmt;
 use webprobe_core::net;
@@ -267,6 +272,8 @@ fn settings_signature(app: &App) -> u64 {
     app.shared.scope.lock().cache_key().hash(&mut h);
     // The API tools change the project's collections without any traffic.
     webprobe_core::api_client::revision(&app.shared).hash(&mut h);
+    webprobe_core::jwt_keys::revision(&app.shared).hash(&mut h);
+    webprobe_core::authz::revision(&app.shared).hash(&mut h);
     format!("{:?}", *app.shared.streaming().lock()).hash(&mut h);
     format!(
         "{:?}",
@@ -302,6 +309,8 @@ impl eframe::App for App {
         // Held messages (HTTP and WebSocket) go on as they are: no proxy
         // thread stays blocked waiting for a verdict.
         webprobe_core::net::intercept_release_all(&self.shared, false);
+        // NX-15: the continuous export writes what is left and closes.
+        webprobe_core::logger_export::stop(&self.shared);
         crate::browser_launch_task::wait_for_pending_launch(&self.shared);
         browser_launch::close_launched_browsers(&self.shared);
         // A background save still writing finishes first: the process must
@@ -399,6 +408,8 @@ impl eframe::App for App {
         }
         feedback::drain(&mut self.shell.toasts);
         self.shell.toasts.tick(std::time::Instant::now());
+        // The message panes reach the project's JWT keys through this.
+        jwt_tab::publish(ctx, &self.shared);
         // Mirror new proxy traffic before drawing, so the Logger view and the
         // history table show the same frame's entries.
         if net::sync_logger_for_a_frame(&self.shared) {

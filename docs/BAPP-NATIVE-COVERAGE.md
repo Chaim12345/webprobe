@@ -97,8 +97,12 @@ as issues.
   `engine/src/js_recon.rs` `Collector`. Tests `endpoints_and_secrets_from_a_script` there and
   `js_recon_reads_captured_scripts` (`engine/src/agent/artex/tests.rs`). The extended crawl
   setting follows `sourceMappingURL` (`engine/src/crawl_extended.rs`).
-- **Missing:** running by itself as traffic arrives, results as issues, reading source maps back
-  into their original files, npm dependency names, cloud storage URLs and subdomains as findings.
+- **Added (NX-11):** passive checks `passive.js-*` (`engine/src/scan/js_mining.rs`) report
+  secrets (masked), source map files, npm package names, cloud storage and API addresses,
+  subdomains and endpoints as issues while traffic arrives; endpoints also become unrequested
+  site map items. Like other WebProbe-only checks they need "WebProbe extra checks".
+- **Missing:** writing a source map's original files out; a source map is read only when it is in
+  the traffic audited.
 
 ### 4. JSON Web Tokens: partly
 
@@ -113,14 +117,14 @@ edited token.
 Guesses hidden parameters, headers and cookies, including unkeyed inputs behind web cache
 poisoning.
 
-- **Exists:** `engine/src/param_discovery.rs` (query, form, JSON and header names; cache buster;
-  names mined from the page), "Guess parameters" on the site map (`src/engagement.rs`
-  `guess_params`), `webprobe-headless params --location`, the `discover_params` agent tool and a
-  crawl option. Tests `finds_a_switch_and_a_reflected_name_in_few_requests` and
-  `discover_params_finds_a_hidden_switch`. Cache poisoning is a scan check
+- **Exists:** `engine/src/param_discovery.rs` (query, form, JSON, header and cookie names; cache
+  buster; names mined from the page), "Guess parameters" on the site map and, with a choice of
+  location and word list, on a request in Proxy history and Repeater (`src/param_guess_ui.rs`),
+  findings recorded as issues (`engine/src/param_issues.rs`), `webprobe-headless params`, the
+  `discover_params` agent tool and a crawl option. Cache poisoning is a scan check
   (`engine/src/scan_checks/cache_checks.rs`).
-- **Missing:** cookie names; in the desktop, only query parameters on a site map path (no choice
-  of location or word list, no run on a chosen request); findings are a result window, not issues.
+- **Missing:** running by itself on traffic as it arrives; issues from the site-map entry and from
+  `webprobe-headless params`.
 
 ### 6. Autorize: partly
 
@@ -150,8 +154,10 @@ well-known vulnerabilities such as Shellshock, Log4Shell and Struts.
   `suspicious_input_transformation_against_a_live_lab`), React2Shell
   (`request_checks.rs`). Log4Shell can be run as an imported BCheck
   (`engine/src/scan/bcheck_checks.rs`, test `burp_log4shell_example_reports_only_with_a_first_payload_interaction`).
-- **Missing:** built-in checks for Shellshock, Log4Shell, the Struts remote code execution bugs
-  and the other named CVE probes.
+- **Added (NX-12):** `active.shellshock`, `active.log4shell` (needs a Collaborator server) and
+  `active.struts-content-type` (`engine/src/scan_checks/named_vuln_checks.rs`), run with
+  "WebProbe extra checks" on.
+- **Missing:** the other named CVE probes; Log4Shell payloads in body parameters.
 
 ### 8. Retire.js: yes
 
@@ -211,9 +217,9 @@ Converts a request body between form, JSON and XML so the same input can be trie
 parsers.
 
 - **Exists:** "Change body encoding" swaps URL-encoded and multipart in Repeater
-  (`src/repeater_ops.rs` `toggle_body_encoding`; test
-  `body_encoding_toggles_between_urlencoded_and_multipart`).
-- **Missing:** JSON and XML in either direction; a headless or agent form.
+  (`src/repeater_ops.rs`), "Convert body" converts between URL-encoded, JSON and XML in Repeater
+  and Intercept (`engine/src/body_convert.rs`), and the `request_convert_body` agent tool.
+- **Missing:** XML attributes and namespaces (such a body is refused).
 
 ### 13. Hackvertor: partly
 

@@ -537,12 +537,7 @@ pub(crate) fn confirm_clear_history(app: &mut App, ctx: &egui::Context) -> bool 
 /// "Save item": the default file name and the bytes (request, blank line,
 /// response).
 pub(crate) fn saved_item(e: &net::HistEntry) -> (String, Vec<u8>) {
-    let mut bytes = e.req_raw.to_vec();
-    bytes.extend_from_slice(b"\r\n\r\n");
-    if let Some(r) = &e.resp_raw {
-        bytes.extend_from_slice(r);
-    }
-    (format!("item-{}.http", e.id), bytes)
+    (format!("item-{}.http", e.id), crate::save_as::item_bytes(e))
 }
 
 pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cmd: &str) {
@@ -642,6 +637,7 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
         "delete" => {
             delete_history_rows(app, &ids);
         }
+        "authz" => authz_run_items(app, entries.to_vec()),
         "save_item" => {
             // #1702: ask where; nothing is written until a path is chosen.
             crate::save_as::ask(entries.iter().map(saved_item).collect());
@@ -1178,6 +1174,9 @@ fn proxy_history_with_browser_launcher(
                     pending_menu = Some((e.clone(), "organizer"));
                 }
                 crate::api_client::save_menu(ui, &ext_shared, e);
+                if menu_action(ui, "Send to Authorization") {
+                    pending_menu = Some((e.clone(), "authz"));
+                }
                 if menu_action(ui, "Send to Comparer (request)") {
                     pending_menu = Some((e.clone(), "cmp_req"));
                 }
@@ -1220,6 +1219,9 @@ fn proxy_history_with_browser_launcher(
                     }
                     if menu_action(ui, "Generate CSRF PoC") {
                         pending_menu = Some((e.clone(), "csrf_poc"));
+                    }
+                    if menu_action(ui, "Guess parameters") {
+                        pending_menu = Some((e.clone(), "guess_params"));
                     }
                     if menu_action(ui, "GraphQL operations") {
                         pending_menu = Some((e.clone(), "graphql"));
@@ -1380,6 +1382,7 @@ fn proxy_history_with_browser_launcher(
                     | "save_item"
                     | "cmp_req"
                     | "cmp_resp"
+                    | "authz"
             )
             || (ids.len() > 1 && cmd.starts_with("hl_"))
         {
@@ -1398,6 +1401,7 @@ fn proxy_history_with_browser_launcher(
     }
     if let Some((e, cmd)) = pending_menu {
         match cmd {
+            "authz" => authz_run_items(app, vec![net::HistEntry::clone(&e)]),
             "scope" => {
                 app.shared.scope.lock().add_origin(e.https, &e.host, e.port);
                 webprobe_core::ext_host::scope_changed(&app.shared);
@@ -1490,6 +1494,7 @@ fn proxy_history_with_browser_launcher(
                 app.search.start(&app.shared);
             }
             "csrf_poc" => app.hist.csrf_poc = Some(csrf_poc_html(&e)),
+            "guess_params" => app.eng.guess.open_for(e.https, &e.host, e.port, &e.req_raw),
             "graphql" => app.eng.graphql.open_for(Some(&e), ""),
             "decoder" => entry_command(app, &e, "decoder", "Proxy"),
             "sequencer" => {

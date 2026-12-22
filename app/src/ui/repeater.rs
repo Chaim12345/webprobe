@@ -326,6 +326,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                             sel.is_some(),
                             sel.as_deref(),
                             has_resp,
+                            !webprobe_core::tool_settings::get(&ext_shared).collaborator_off,
                         ) {
                             rep_action = Some(a);
                         }

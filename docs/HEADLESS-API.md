@@ -108,6 +108,29 @@ returns the decoded result; a tool error raises `WebProbeError`. The file
 is one module with no dependencies, and `python3 webprobe.py TOOL [JSON]`
 is a small command line over it.
 
+## Burp projects
+
+Start the proxy from a project Burp wrote, record traffic, and write a new
+`.burp` that Burp opens and continues from:
+
+```
+webprobe-headless proxy --burp-project base.burp --export-burp continued.burp --seconds 600
+```
+
+* `--burp-project FILE` imports the file at start: Proxy history, site map,
+  Repeater tabs, issues, Organizer items and target scope. The file is only
+  read. With `--project NEW.wpdb` the session is also saved as a WebProbe
+  project; an existing `--project` file is refused.
+* `--export-burp OUT` writes, when the run ends, a copy of the base with the
+  new Proxy history appended. `OUT` must not exist. `--burp-base BASE` names
+  the base for a session that was not imported from a `.burp`.
+* `scan --burp-project FILE` instead audits the file's history items.
+* The same two steps are the tools `burp_project_import` (`path`, `into`:
+  `new` or `current`) and `burp_project_export` (`out`, `base`).
+
+Only Proxy history is written back. Layout and limits:
+`docs/specs/BURP-PROJECT-FORMAT.md`.
+
 ## Who may call what
 
 The catalog is for a client that holds the API key or owns the process.
@@ -168,15 +191,22 @@ any random name.
 ## Hidden parameter discovery
 
 `webprobe-headless params URL` (or `params --request FILE [--https]`), the
-`discover_params` agent tool and the desktop's site-map menu item
-**Engagement tools > Guess parameters** look for parameters a page reads but
+`discover_params` agent tool and the desktop's menu item
+**Engagement tools > Guess parameters** (on the site map, and on a request in
+Proxy history or Repeater, where the location and word list are chosen) look for parameters a page reads but
 does not advertise, in the manner of x8 and Burp's Param Miner:
 
 1. Names come from the page itself first: form field names and ids, query
    keys in its links, JSON keys. Then, in the desktop and agent tool, names
    already seen on the host in captured traffic. Then the bundled SecLists
    list of 6,453 parameter names, or a list of 64 common headers for
-   `--location header`.
+   `--location header`, or common cookie names and then the 6,453 for
+   `--location cookie`. `--list NAME` takes a built-in payload list
+   instead, and `--wordlist FILE` a file.
+
+   The agent tool (`word_list`, `word_file`, `record_issues`) and the
+   desktop dialog record each name found as an Information issue with its
+   request and response.
 2. Names are sent in batches (128 per request, 32 for headers), each with
    a unique value. A batch whose response differs from the baseline (status,
    or word or line count beyond the noise between two identical requests) is
@@ -852,6 +882,9 @@ optional `delay_ms` between them).
 | `api_environment_set` | Create or replace an environment's variables, and make it active. |
 | `api_request_get` | One saved request and the variables in force, secrets masked. |
 | `api_request_send` | Send one saved request to a host named in the call's origins. |
+| `authz_identities_set` | Replace the authorization matrix's identities (name, cookies, headers, headers to remove). |
+| `authz_results` | The authorization matrix's verdicts, or one request and response of it, credentials hidden. |
+| `authz_run` | Send history items or a scope branch again as every identity and with no credential, and compare. In scope only; GET, HEAD and OPTIONS unless state-changing methods are included. |
 | `bcheck_import` | Add a BCheck script to the scanner. Returns Burp's load status and any errors. |
 | `ca_certificate` | The proxy's CA certificate as PEM, for a client or browser to trust. |
 | `collaborator_interactions` | The DNS, HTTP and SMTP interactions seen so far for the given payload ids. |
@@ -896,7 +929,8 @@ optional `delay_ms` between them).
 | `list_facts` | Facts recorded by workers, newest first. |
 | `list_findings` | All confirmed findings in this task. |
 | `logger_rows` | The Logger: every exchange of the proxy and the tools (Repeater, Intruder, Scanner, extensions, the API's own sends), oldest first. The desktop app and a window-less instance keep the same rows: the last 5000, the oldest without their messages past the Logger's memory limit. tool and host filter; with messages true each row carries its request and response text. |
-| `logger_control` | Turn the Logger's capture on or off (`on`), or remove its rows (`clear`). Returns the state. |
+| `logger_control` | Turn the Logger's capture on or off (`on`), remove its rows (`clear`), or set the filter expression (`expression`), highlight rules (`highlights`) and regex columns (`columns`). Returns the state. |
+| `logger_export_set` | Switch the continuous export of new Logger rows to a CSV or JSON Lines file on or off (`on`, `path`, `bodies`). |
 | `node_detail` | Full detail and evidence for one graph node. |
 | `options_export` | The project settings WebProbe models, as Burp's project options JSON (proxy listener, HTTP, match and replace, scope, interception rules, response modification, sessions, timeouts, hostname resolution overrides, traffic logging files). paths narrows it, e.g. ["proxy.match_replace_rules"]. |
 | `options_import` | Apply Burp project options JSON to this session. Only the keys present change. Returns the event-log lines the import wrote, which name every setting that was applied, skipped or not modelled. |
@@ -912,6 +946,7 @@ optional `delay_ms` between them).
 | `proxy_status` | Whether the proxy listener is running, its port, whether interception is on and how many items are held. |
 | `recon` | Subdomains, live sites, technologies, endpoints, secrets and (optionally) content in one run. A domain is sent to Cert Spotter and crt.sh. |
 | `record_fact` | Write one exploration fact back to the graph (summary + detail + confidence + evidence). |
+| `request_convert_body` | Convert a request body between URL-encoded form, JSON and XML; refused with the reason when something would be lost. |
 | `repeater_create` | Create a Repeater tab with a raw request. Returns the tab id. |
 | `repeater_delete` | Delete a Repeater tab by id. |
 | `repeater_list` | Open Repeater tabs and their targets. |

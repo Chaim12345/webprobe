@@ -30,12 +30,20 @@ pub fn passive_check_filtered(
     issues: Option<&webprobe_support::scan_filter::IssueFilter>,
 ) -> Vec<ScanIssue> {
     let config = crate::scan_config::run_config(shared).lock().clone();
+    // Script mining reports only WebProbe's own issues and adds site map
+    // paths, so without the extra checks its work is not done at all.
+    let extra = crate::scan_config::run_extra_checks(shared);
     let mut v = passive_check_budgeted(
         e,
-        &|id| config.check_enabled(id),
+        &|id| config.check_enabled(id) && (extra || !super::js_mining::is_mining_check(id)),
         Some(&*shared.passive()),
         config.static_js_budget(),
     );
+    // NX-11: paths the scripts name become unrequested site map items.
+    let links = shared.passive().take_script_links();
+    if !links.is_empty() {
+        shared.crawl.links.lock().extend(links);
+    }
     // R-11: "Issues reported" (passive scan type, individual selection).
     if let Some(f) = issues {
         v.retain(|i| webprobe_support::scan_filter::filter_allows(f, &i.name, false));

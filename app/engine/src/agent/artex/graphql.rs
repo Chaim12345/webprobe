@@ -5,10 +5,10 @@ use serde_json::{Value, json};
 use webprobe_support::util;
 
 use crate::api_client;
-use crate::tasks::{self, TaskKind};
 use crate::graphql::{
     self, Built, DEFAULT_DEPTH, Endpoint, GraphqlError, OperationKind, SCHEMA_MAX_BYTES, Schema,
 };
+use crate::tasks::{self, TaskKind};
 
 use super::model::{ToolCall, ToolSpec};
 use super::suite::{ToolError, ToolReply};
@@ -156,7 +156,9 @@ fn build(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
     let depth = args
         .get("depth")
         .and_then(Value::as_u64)
-        .map_or(DEFAULT_DEPTH, |d| usize::try_from(d).unwrap_or(DEFAULT_DEPTH));
+        .map_or(DEFAULT_DEPTH, |d| {
+            usize::try_from(d).unwrap_or(DEFAULT_DEPTH)
+        });
     let wanted = text(args, "operation");
     let built: Vec<Built> = schema
         .operations()
@@ -245,7 +247,10 @@ mod tests {
             "graphql_operations",
             json!({"url": url}),
         );
-        assert!(!ok && why.as_str().is_some_and(|w| w.contains("out of scope")), "{why}");
+        assert!(
+            !ok && why.as_str().is_some_and(|w| w.contains("out of scope")),
+            "{why}"
+        );
         let (ok, listed) = call(
             &shared,
             std::slice::from_ref(&url),
@@ -260,15 +265,20 @@ mod tests {
     #[test]
     fn built_requests_are_returned_and_saved() {
         let shared = Shared::in_memory();
-        let args = |save: &str| {
-            json!({"schema": fixture().to_string(), "url": "http://api.test/graphql", "save": save})
-        };
-        let (ok, built) = call(&shared, &[], "graphql_build_request", args("api_collection"));
+        let args = |save: &str| json!({"schema": fixture().to_string(), "url": "http://api.test/graphql", "save": save});
+        let (ok, built) = call(
+            &shared,
+            &[],
+            "graphql_build_request",
+            args("api_collection"),
+        );
         assert!(ok, "{built}");
         assert_eq!(built["built"], 5);
-        assert!(built["requests"][0]["request"]
-            .as_str()
-            .is_some_and(|r| r.starts_with("POST /graphql HTTP/1.1\r\n")));
+        assert!(
+            built["requests"][0]["request"]
+                .as_str()
+                .is_some_and(|r| r.starts_with("POST /graphql HTTP/1.1\r\n"))
+        );
         assert_eq!(api_client::current(&shared).collections.len(), 1);
         let (ok, added) = call(&shared, &[], "graphql_build_request", args("site_map"));
         assert!(ok, "{added}");
@@ -284,6 +294,9 @@ mod tests {
         assert!(!ok, "{unknown}");
         // A scan sends the operations, so it needs the url in the origins.
         let (ok, refused) = call(&shared, &[], "graphql_build_request", args("scan"));
-        assert!(!ok && refused.as_str().is_some_and(|w| w.contains("out of scope")), "{refused}");
+        assert!(
+            !ok && refused.as_str().is_some_and(|w| w.contains("out of scope")),
+            "{refused}"
+        );
     }
 }

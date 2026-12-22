@@ -94,16 +94,33 @@ fn the_fixture_lists_its_queries_then_its_mutations() {
     let ops = schema().operations();
     let shown: Vec<_> = ops
         .iter()
-        .map(|o| (o.kind.keyword(), o.name.as_str(), o.args_text(), o.returns.as_str()))
+        .map(|o| {
+            (
+                o.kind.keyword(),
+                o.name.as_str(),
+                o.args_text(),
+                o.returns.as_str(),
+            )
+        })
         .collect();
     assert_eq!(
         shown,
         [
             ("query", "me", String::new(), "User"),
             ("query", "user", "id: ID!, role: Role".to_string(), "User"),
-            ("query", "search", "filter: Filter, tags: [String!]".to_string(), "Result"),
+            (
+                "query",
+                "search",
+                "filter: Filter, tags: [String!]".to_string(),
+                "Result"
+            ),
             ("query", "version", String::new(), "String"),
-            ("mutation", "createPost", "input: PostInput!".to_string(), "Post"),
+            (
+                "mutation",
+                "createPost",
+                "input: PostInput!".to_string(),
+                "Post"
+            ),
         ]
     );
     assert!(ops[1].args[0].required && !ops[1].args[1].required);
@@ -119,7 +136,10 @@ fn selection_sets_stop_at_the_depth_and_at_cycles() {
     );
     assert_eq!(me.variables, json!({}));
     let shallow = s.build(OperationKind::Query, "me", 1).unwrap();
-    assert_eq!(shallow.query, "query me {\n  me {\n    id\n    name\n  }\n}");
+    assert_eq!(
+        shallow.query,
+        "query me {\n  me {\n    id\n    name\n  }\n}"
+    );
     let version = s.build(OperationKind::Query, "version", 3).unwrap();
     assert_eq!(version.query, "query version {\n  version\n}");
     assert_eq!(
@@ -153,9 +173,18 @@ fn variables_are_placeholders_of_the_right_types() {
 
 #[test]
 fn a_union_selects_each_member_and_aliases_a_field_they_disagree_on() {
-    let q = schema().build(OperationKind::Query, "search", 1).unwrap().query;
-    assert!(q.contains("... on User {\n      id\n      name\n    }"), "{q}");
-    assert!(q.contains("... on Post {\n      id\n      Post_name: name\n    }"), "{q}");
+    let q = schema()
+        .build(OperationKind::Query, "search", 1)
+        .unwrap()
+        .query;
+    assert!(
+        q.contains("... on User {\n      id\n      name\n    }"),
+        "{q}"
+    );
+    assert!(
+        q.contains("... on Post {\n      id\n      Post_name: name\n    }"),
+        "{q}"
+    );
     assert!(q.ends_with("    __typename\n  }\n}"), "{q}");
 }
 
@@ -178,9 +207,15 @@ fn a_document_that_is_no_schema_says_so() {
         Schema::from_json(br#"{"errors":[{"message":"off"}]}"#).err(),
         Some(GraphqlError::NoSchema)
     );
-    let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{}", fixture());
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{}",
+        fixture()
+    );
     assert_eq!(
-        Schema::from_document(response.as_bytes()).unwrap().operations().len(),
+        Schema::from_document(response.as_bytes())
+            .unwrap()
+            .operations()
+            .len(),
         5
     );
 }
@@ -192,13 +227,19 @@ fn a_captured_request_gives_the_endpoint_and_its_session() {
     assert_eq!(endpoint.url(), "https://api.test/graphql?v=2");
     let built = schema().build(OperationKind::Query, "version", 3).unwrap();
     let request = String::from_utf8(endpoint.request(&built)).unwrap();
-    assert!(request.starts_with("POST /graphql?v=2 HTTP/1.1\r\nHost: api.test\r\nX-Session: abc\r\n"), "{request}");
+    assert!(
+        request.starts_with("POST /graphql?v=2 HTTP/1.1\r\nHost: api.test\r\nX-Session: abc\r\n"),
+        "{request}"
+    );
     let found = detect(request.as_bytes()).unwrap();
     assert_eq!(found.query, built.query);
     assert_eq!(found.operation_name, "version");
     let body = request.split("\r\n\r\n").nth(1).unwrap();
     assert!(request.contains(&format!("Content-Length: {}\r\n", body.len())));
-    assert_eq!(Endpoint::from_url("ftp://h.test/"), Err(GraphqlError::BadUrl("ftp://h.test/".into())));
+    assert_eq!(
+        Endpoint::from_url("ftp://h.test/"),
+        Err(GraphqlError::BadUrl("ftp://h.test/".into()))
+    );
 }
 
 #[test]
@@ -278,7 +319,12 @@ fn a_search_box_is_not_graphql() {
         post("application/x-www-form-urlencoded", "q=1"),
         b"HTTP/1.1 200 OK\r\n\r\n{\"query\":\"{ a }\"}".to_vec(),
     ] {
-        assert_eq!(detect(&request), None, "{}", String::from_utf8_lossy(&request));
+        assert_eq!(
+            detect(&request),
+            None,
+            "{}",
+            String::from_utf8_lossy(&request)
+        );
     }
 }
 
@@ -286,36 +332,67 @@ fn a_search_box_is_not_graphql() {
 fn no_edit_keeps_every_byte_and_an_edit_touches_only_its_own_field() {
     let body = "{ \"x\" : [1, \"}\"],\n \"query\" : \"{ a }\" , \"variables\": {\"n\": 1} }";
     let json = post("application/json", body);
-    assert_eq!(rewrite(&json, Carrier::Json, Edit::default()).unwrap(), json);
+    assert_eq!(
+        rewrite(&json, Carrier::Json, Edit::default()).unwrap(),
+        json
+    );
     let edit = Edit {
         variables: Some("{\n  \"n\": 2\n}"),
         ..Edit::default()
     };
     let out = rewrite(&json, Carrier::Json, edit).unwrap();
-    assert_eq!(out, post("application/json", &body.replace("{\"n\": 1}", "{\"n\":2}")));
-    let added = rewrite(&json, Carrier::Json, Edit { operation_name: Some("A"), ..Edit::default() }).unwrap();
+    assert_eq!(
+        out,
+        post("application/json", &body.replace("{\"n\": 1}", "{\"n\":2}"))
+    );
+    let added = rewrite(
+        &json,
+        Carrier::Json,
+        Edit {
+            operation_name: Some("A"),
+            ..Edit::default()
+        },
+    )
+    .unwrap();
     assert_eq!(detect(&added).unwrap().operation_name, "A");
     assert!(matches!(
-        rewrite(&json, Carrier::Json, Edit { variables: Some("{"), ..Edit::default() }),
+        rewrite(
+            &json,
+            Carrier::Json,
+            Edit {
+                variables: Some("{"),
+                ..Edit::default()
+            }
+        ),
         Err(GraphqlError::VariablesNotJson(_))
     ));
 }
 
 #[test]
 fn variables_sent_as_a_string_stay_a_string() {
-    let json = post("application/json", r#"{"query":"{ a }","variables":"{\"n\":1}"}"#);
+    let json = post(
+        "application/json",
+        r#"{"query":"{ a }","variables":"{\"n\":1}"}"#,
+    );
     assert_eq!(detect(&json).unwrap().variables, r#"{"n":1}"#);
     let edit = Edit {
         variables: Some(r#"{"n":2}"#),
         ..Edit::default()
     };
     let out = rewrite(&json, Carrier::Json, edit).unwrap();
-    assert_eq!(out, post("application/json", r#"{"query":"{ a }","variables":"{\"n\":2}"}"#));
+    assert_eq!(
+        out,
+        post(
+            "application/json",
+            r#"{"query":"{ a }","variables":"{\"n\":2}"}"#
+        )
+    );
 }
 
 #[test]
 fn url_and_form_edits_keep_the_other_parameters() {
-    let get = b"GET /graphql?k=a+b&query=%7Ba%7D&operationName=A&z HTTP/1.1\r\nHost: h.test\r\n\r\n";
+    let get =
+        b"GET /graphql?k=a+b&query=%7Ba%7D&operationName=A&z HTTP/1.1\r\nHost: h.test\r\n\r\n";
     let edit = Edit {
         query: Some("{ b }"),
         operation_name: Some(""),
@@ -326,8 +403,19 @@ fn url_and_form_edits_keep_the_other_parameters() {
         b"GET /graphql?k=a+b&query=%7B%20b%20%7D&z HTTP/1.1\r\nHost: h.test\r\n\r\n"
     );
     let form = post("application/x-www-form-urlencoded", "a=%41&query=%7Ba%7D");
-    let out = rewrite(&form, Carrier::Form, Edit { query: Some("{b}"), ..Edit::default() }).unwrap();
-    assert_eq!(out, post("application/x-www-form-urlencoded", "a=%41&query=%7Bb%7D"));
+    let out = rewrite(
+        &form,
+        Carrier::Form,
+        Edit {
+            query: Some("{b}"),
+            ..Edit::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        post("application/x-www-form-urlencoded", "a=%41&query=%7Bb%7D")
+    );
 }
 
 #[test]
@@ -342,7 +430,10 @@ fragment F on User{id description(x:"""a "b" c""")}"#;
     assert_eq!(token_texts(&shown), token_texts(doc));
     assert_eq!(format_query(&shown), shown);
     assert_eq!(format_query("{ a(x: \"open) }"), "{ a(x: \"open) }");
-    assert_eq!(compact_json("{\n  \"b\": \"x y\",\n  \"a\": [1, 2]\n}"), r#"{"b":"x y","a":[1,2]}"#);
+    assert_eq!(
+        compact_json("{\n  \"b\": \"x y\",\n  \"a\": [1, 2]\n}"),
+        r#"{"b":"x y","a":[1,2]}"#
+    );
 }
 
 /// A one-request server on loopback answering with the fixture.
@@ -375,8 +466,11 @@ pub(crate) fn introspection_server() -> u16 {
 #[test]
 fn a_schema_is_fetched_over_loopback_and_scope_is_enforced() {
     let shared = crate::net::Shared::in_memory();
-    let endpoint = Endpoint::from_url(&format!("http://127.0.0.1:{}/graphql", introspection_server()))
-        .unwrap();
+    let endpoint = Endpoint::from_url(&format!(
+        "http://127.0.0.1:{}/graphql",
+        introspection_server()
+    ))
+    .unwrap();
     let elsewhere = ScopeRules::with_advanced(
         vec![],
         crate::net::AdvancedScopeRule::from_url("http://other.test/", true)
@@ -388,8 +482,10 @@ fn a_schema_is_fetched_over_loopback_and_scope_is_enforced() {
         fetch_introspection(&shared, &elsewhere, &endpoint),
         Err(GraphqlError::OutOfScope(_))
     ));
-    let (request, response) =
-        fetch_introspection(&shared, &Default::default(), &endpoint).unwrap();
+    let (request, response) = fetch_introspection(&shared, &Default::default(), &endpoint).unwrap();
     assert!(request.starts_with(b"POST /graphql HTTP/1.1\r\n"));
-    assert_eq!(Schema::from_response(&response).unwrap().operations().len(), 5);
+    assert_eq!(
+        Schema::from_response(&response).unwrap().operations().len(),
+        5
+    );
 }

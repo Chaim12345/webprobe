@@ -1117,6 +1117,10 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                         .filter(|e| app.bambdas.tables.logger.keeps(e.id))
                         .cloned()
                         .collect();
+                    let mut rows = rows;
+                    let rules = store.lock().rules.clone();
+                    app.log.rules_ui.compiled(&rules);
+                    rows.retain(|e| app.log.rules_ui.keeps(&app.shared, e));
                     let csv = crate::logger::to_csv(&rows, history_time);
                     match std::fs::write(&app.eng.log_export_path, csv) {
                         Ok(()) => {
@@ -1139,6 +1143,7 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
             });
     });
     ui.add_space(6.0);
+    crate::logger_rules_ui::bar(app, ui);
     // R-16: a Bambda filter or custom column for the Logger table.
     app.bambdas.ensure_loaded();
     {
@@ -1171,9 +1176,12 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
     // Filtered and sorted once per change of the log, the filter or the
     // sort, not on every frame: the copy and the per-row sort keys of a full
     // log cost several milliseconds a frame.
+    let rules = store.lock().rules.clone();
+    app.log.rules_ui.compiled(&rules);
     let rows_key = {
         let logger = &store.lock().logger;
         crate::log_view::RowsKey {
+            rules: rules.clone(),
             revision: logger.revision,
             len: logger.len(),
             next_id: logger.next_id,
@@ -1194,6 +1202,9 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
             .filter(|e| app.bambdas.tables.logger.keeps(e.id))
             .cloned()
             .collect();
+        let oldest = store.lock().logger.entries.front().map_or(0, |e| e.id);
+        app.log.rules_ui.forget_before(oldest);
+        rows.retain(|e| app.log.rules_ui.keeps(&app.shared, e));
         table::sort_rows(&mut rows, &app.log.table, |e, col| match col {
             0 => format!("{:020}", e.id),
             1 => format!("{:020}", e.ts),
@@ -1204,7 +1215,14 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
             6 => e.status.clone(),
             7 => format!("{:020}", e.resp_len),
             8 => logger_mime_label(&e.mime),
-            _ => e.note.clone(),
+            9 => e.note.clone(),
+            // A regex column; past them is the Bambda column.
+            _ => app
+                .log
+                .rules_ui
+                .verdict(e.id)
+                .and_then(|v| v.cells.get(col - 10).cloned())
+                .unwrap_or_else(|| e.note.clone()),
         });
         rows
     });
@@ -1241,6 +1259,11 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
         table::Column::new("MIME type", 90.0),
         table::Column::new("Notes", 160.0),
     ];
+    let rule_columns = app.log.rules_ui.column_labels();
+    let rule_column_count = rule_columns.len();
+    for label in rule_columns {
+        cols.push(table::Column::new(label, 160.0));
+    }
     let bambda_run = app.bambdas.tables.logger.column_run();
     let bambda_column = bambda_run.as_ref().map(|applied| {
         cols.push(table::Column::new(applied.label.clone(), 160.0));
@@ -1286,6 +1309,9 @@ let view = st.view();
                         } else {
                             e.highlight
                         };
+                        // A colour set by hand wins over a highlight rule's.
+                        let verdict = app.log.rules_ui.verdict(e.id);
+                        let hl = hl.or_else(|| verdict.and_then(|v| v.colour));
                         if sel == Some(e.id) {
                             ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
                             highlight_strip(ui, rr, hl);
@@ -1323,6 +1349,10 @@ let view = st.view();
                                         ink,
                                     ),
                                 ];
+                                for i in 0..rule_column_count {
+                                    let text = verdict.and_then(|v| v.cells.get(i).cloned());
+                                    cells.push((10 + i, text.unwrap_or_default(), ink));
+                                }
                                 if let Some(index) = bambda_column {
                                     cells.push((
                                         index,

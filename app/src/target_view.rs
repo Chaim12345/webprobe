@@ -66,6 +66,8 @@ pub struct TargetView {
     /// Contents menu > "Add notes", while its window is open.
     pub note_edit: Option<NoteEdit>,
     pub map_cache_len: usize,
+    /// Target > Authorization.
+    pub authz: crate::authz_view::AuthzView,
 }
 
 impl TargetView {
@@ -81,6 +83,7 @@ impl TargetView {
             self.window = Some(Default::default());
         }
         self.note_edit = None;
+        self.authz = Default::default();
     }
 
     /// Open the second site map window; an open one stays as it is.
@@ -103,10 +106,22 @@ pub struct SiteWindow {
     pub rows_build: crate::background_view::Build<site_rows::SiteRows>,
     /// The rows that pass `filter`, and what they were made from.
     pub filtered: Option<FilteredRows>,
+    /// The tree of what passes `filter`, and what it was made from.
+    pub filtered_tree: Option<FilteredTree>,
     pub req_pane: msgpane::PaneState,
     pub resp_pane: msgpane::PaneState,
     /// The shown tab of View > Tab view.
     pub tab: usize,
+}
+
+pub struct FilteredTree {
+    /// The contents' [`site_map::SiteContents::version`].
+    pub version: u64,
+    /// Their [`site_map::SiteContents::marked`]: issue dots and scope change
+    /// without a new version.
+    pub marked: String,
+    pub filter: String,
+    pub nodes: Arc<std::collections::BTreeMap<String, site_map::MapNode>>,
 }
 
 pub struct FilteredRows {
@@ -129,6 +144,7 @@ impl Default for SiteWindow {
             rows: Default::default(),
             rows_build: Default::default(),
             filtered: None,
+            filtered_tree: None,
             req_pane: msgpane::PaneState::default(),
             resp_pane: msgpane::PaneState::default(),
             tab: 0,
@@ -176,6 +192,7 @@ impl Default for TargetView {
             window: None,
             note_edit: None,
             map_cache_len: usize::MAX,
+            authz: Default::default(),
         }
     }
 }

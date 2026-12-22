@@ -46,13 +46,17 @@ fn the_tab_shows_the_query_laid_out_and_leaves_an_unedited_message_alone() {
     let mut painted = Vec::new();
     for _ in 0..3 {
         painted = frame(&ctx, |ui| {
-            assert!(!editable_pane(ui, "gql", "Request", &mut text, &mut st, 650.0));
+            assert!(!editable_pane(
+                ui, "gql", "Request", &mut text, &mut st, 650.0
+            ));
         });
     }
     assert_eq!(st.view, 3);
     assert!(painted.iter().any(|t| t == "GraphQL"), "{painted:?}");
     assert!(
-        painted.iter().any(|t| t == "query A {\n  a {\n    b\n  }\n}"),
+        painted
+            .iter()
+            .any(|t| t == "query A {\n  a {\n    b\n  }\n}"),
         "{painted:?}"
     );
     assert_eq!(text, original);
@@ -107,6 +111,9 @@ fn a_message_is_looked_at_once() {
     assert!(Slot::update(&mut slot, &message, pretty_body));
     slot.as_mut().unwrap().editor.as_mut().unwrap().now.query = "typed".into();
     assert!(Slot::update(&mut slot, &message, pretty_body));
-    assert_eq!(slot.as_ref().unwrap().editor.as_ref().unwrap().now.query, "typed");
+    assert_eq!(
+        slot.as_ref().unwrap().editor.as_ref().unwrap().now.query,
+        "typed"
+    );
     assert!(!Slot::update(&mut slot, &request("{}"), pretty_body));
 }

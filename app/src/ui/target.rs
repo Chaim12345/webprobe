@@ -2203,9 +2203,39 @@ pub(crate) fn start_url_scan(
     crate::tasks::set_config_name(&app.shared, id, Some(label));
 }
 
+/// Target > Authorization, and what it asks of the rest of the app.
+pub(crate) fn authz_tab(app: &mut App, ui: &mut Ui) {
+    use crate::authz_view::{Command, show};
+    let issue_menu = |ui: &mut Ui| crate::manual_issue_ui::record_menu(ui, true, true);
+    match show(&mut app.target.authz, &app.shared, &issue_menu, ui) {
+        Some(Command::Repeater(entry)) => send_entry_to_repeater(app, &entry),
+        Some(Command::Issue {
+            pick,
+            entry,
+            messages,
+        }) => {
+            let refs: Vec<(&[u8], Option<&[u8]>)> = messages
+                .iter()
+                .map(|(q, s)| (q.as_slice(), s.as_deref()))
+                .collect();
+            crate::manual_issue_ui::open_for_entries(app, pick, &entry, &refs);
+        }
+        None => {}
+    }
+}
+
+/// Proxy history rows sent to the authorization matrix.
+pub(crate) fn authz_run_items(app: &mut App, entries: Vec<net::HistEntry>) {
+    app.tab = Tab::Target;
+    app.target.sub = crate::authz_view::SUB_TAB;
+    crate::authz_view::run_items(&app.target.authz, &app.shared, entries);
+}
+
 pub(crate) fn target(app: &mut App, ui: &mut Ui) {
     // Burp's Target: Site map | Scope | Issues (live 52685 reference).
-    if let Some(v) = sub_tabs(ui, &["Site map", "Scope", "Issues"], app.target.sub) {
+    // "Authorization" is WebProbe's: what Autorize adds to Burp.
+    let labels = ["Site map", "Scope", "Issues", "Authorization"];
+    if let Some(v) = sub_tabs(ui, &labels, app.target.sub) {
         app.target.sub = v;
     }
     ui.add_space(6.0);
@@ -2220,6 +2250,10 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
             // #955: Burp's Target > Issues is the issue definitions
             // reference; the scanner panel is "All issues" (status bar).
             crate::issue_view::issue_definitions(app, ui);
+            return;
+        }
+        crate::authz_view::SUB_TAB => {
+            authz_tab(app, ui);
             return;
         }
         _ => {}
@@ -2824,7 +2858,7 @@ fn draw_site_node(
             }
             // L-02: copy URLs / Engagement tools.
             r.context_menu(|ui| {
-                crate::engagement::site_map_menu(ui, app, origin, &full, None);
+                crate::engagement::site_map_menu(ui, app, origin, &full, None, ids);
             });
         });
     } else {
@@ -2838,7 +2872,7 @@ fn draw_site_node(
                 }
                 r.context_menu(|ui| {
                     let folder = Some(node);
-                    crate::engagement::site_map_menu(ui, app, origin, &full, folder);
+                    crate::engagement::site_map_menu(ui, app, origin, &full, folder, ids);
                 });
             })
             .body(|ui| {
@@ -3307,6 +3341,49 @@ fn second_site_window(app: &mut App, ctx: &egui::Context) {
     app.target.window = open.then_some(w);
 }
 
+/// The part of the site map tree that leads to an item or link whose URL
+/// holds `query` (the Search box of the second window).
+pub(crate) fn site_tree_matching(
+    contents: &crate::site_map::SiteContents,
+    query: &str,
+) -> std::collections::BTreeMap<String, crate::site_map::MapNode> {
+    use crate::site_map::{MapNode, path_segments};
+    let childless = |n: &MapNode| MapNode {
+        children: Default::default(),
+        requested: n.requested,
+        worst: n.worst,
+        in_scope: n.in_scope,
+    };
+    let query = query.trim().to_ascii_lowercase();
+    let items = contents
+        .entries()
+        .map(|(_, e)| (crate::site_index::origin_of(e), e.path.clone()));
+    let mut out = std::collections::BTreeMap::new();
+    for (origin, path) in items.chain(contents.links.iter().cloned()) {
+        if !format!("{origin}{path}")
+            .to_ascii_lowercase()
+            .contains(&query)
+        {
+            continue;
+        }
+        let Some(mut from) = contents.tree.get(&origin) else {
+            continue;
+        };
+        let mut into = out.entry(origin).or_insert_with(|| childless(from));
+        for segment in path_segments(&path) {
+            let Some(next) = from.children.get(&segment) else {
+                break;
+            };
+            from = next;
+            into = into
+                .children
+                .entry(segment)
+                .or_insert_with(|| childless(next));
+        }
+    }
+    out
+}
+
 /// The rows whose URL holds `query`, in their order.
 pub(crate) fn site_rows_matching(
     rows: &[crate::site_rows::SiteRow],
@@ -3341,6 +3418,20 @@ fn site_window_body(
     });
     let contents = app.target.site_cache.rows().clone();
     let scope_set = app.shared.scope.lock().narrows();
+    // Pruned again only when the contents, their marks or the text change.
+    if w.filter.trim().is_empty() {
+        w.filtered_tree = None;
+    } else if !w.filtered_tree.as_ref().is_some_and(|t| {
+        t.version == contents.version && t.marked == contents.marked() && t.filter == w.filter
+    }) {
+        w.filtered_tree = Some(crate::target_view::FilteredTree {
+            version: contents.version,
+            marked: contents.marked().to_string(),
+            filter: w.filter.clone(),
+            nodes: std::sync::Arc::new(site_tree_matching(&contents, &w.filter)),
+        });
+    }
+    let pruned = w.filtered_tree.as_ref().map(|t| t.nodes.clone());
     let tree_w = (ui.available_width() * 0.28).clamp(160.0, 360.0);
     egui_extras::StripBuilder::new(ui)
         .size(egui_extras::Size::exact(tree_w))
@@ -3356,7 +3447,7 @@ fn site_window_body(
                         crate::engagement::open_expanded_folders(ui.ctx());
                         let mut picked = w.node.clone();
                         let ids = crate::engagement::window_folder_id;
-                        for (origin, node) in &contents.tree {
+                        for (origin, node) in pruned.as_deref().unwrap_or(&contents.tree) {
                             draw_site_node(
                                 ui,
                                 app,

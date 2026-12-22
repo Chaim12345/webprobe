@@ -14,6 +14,7 @@
 
 pub mod db;
 
+pub use crate::burp_origin::ProjectBurpOrigin;
 pub use crate::scan_config::{ProjectLibraryConfig, ProjectScanner};
 use std::io::Write;
 
@@ -138,6 +139,8 @@ use serde::{Deserialize, Serialize};
 use webprobe_upstream::upstream::UpstreamConfig;
 
 use crate::api_client::ProjectApiClient;
+use crate::authz::ProjectAuthz;
+use crate::jwt_keys::ProjectJwtKeys;
 
 /// First token of the header line that identifies a WebProbe project file.
 pub const PROJECT_MAGIC: &str = "WEBPROBE PROJECT";
@@ -233,7 +236,9 @@ const MIN_PROJECT_VERSION: u32 = 1;
 /// Floor 16: the tool settings (Sequencer live capture, embedded browser,
 /// Collaborator polling, new task auto-start, default Repeater tab group). An
 /// older build drops them on save, and each goes back to its default.
-pub const PROJECT_VERSION_FLOOR: u32 = 16;
+/// Floor 17: the Burp file a project was imported from. An older build drops
+/// it on save, and an export to Burp then appends the imported rows again.
+pub const PROJECT_VERSION_FLOOR: u32 = 17;
 
 fn is_zero_floor(value: &u32) -> bool {
     *value == 0
@@ -2683,6 +2688,12 @@ pub struct ProjectLoggerFilter {
     /// absent for the defaults, which capture everything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture: Option<webprobe_support::logger::CaptureFilter>,
+    /// NX-14: the filter expression, highlight rules and extra columns.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::log_expr::LoggerRules::is_empty"
+    )]
+    pub rules: crate::log_expr::LoggerRules,
 }
 
 impl Default for ProjectLoggerFilter {
@@ -2694,6 +2705,7 @@ impl Default for ProjectLoggerFilter {
             mime: String::new(),
             logging_on: true,
             capture: None,
+            rules: Default::default(),
         }
     }
 }
@@ -3055,6 +3067,14 @@ pub struct ProjectData {
     /// files, and not written while there are none.
     #[serde(default, skip_serializing_if = "ProjectApiClient::is_empty")]
     pub api_client: ProjectApiClient,
+    /// The JWT editor's keys and secrets; absent in older files, and not
+    /// written while there are none.
+    #[serde(default, skip_serializing_if = "ProjectJwtKeys::is_empty")]
+    pub jwt_keys: ProjectJwtKeys,
+    /// The authorization matrix's identities (names only) and results, with
+    /// credentials taken out.
+    #[serde(default, skip_serializing_if = "ProjectAuthz::is_empty")]
+    pub authz: ProjectAuthz,
     /// Sequencer live capture, embedded browser, Collaborator polling, new
     /// task auto-start and the default Repeater tab group.
     #[serde(
@@ -3062,6 +3082,9 @@ pub struct ProjectData {
         skip_serializing_if = "crate::tool_settings::ToolSettings::is_default"
     )]
     pub tool_settings: crate::tool_settings::ToolSettings,
+    /// Set by a Burp project import; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub burp_origin: Option<ProjectBurpOrigin>,
 }
 
 fn default_listener_port() -> u16 {
@@ -3143,7 +3166,10 @@ impl Default for ProjectData {
             organizer_view: ProjectOrganizerView::default(),
             comparer_view: ProjectComparerView::default(),
             api_client: ProjectApiClient::default(),
+            jwt_keys: ProjectJwtKeys::default(),
+            authz: ProjectAuthz::default(),
             tool_settings: Default::default(),
+            burp_origin: None,
         }
     }
 }
@@ -3311,6 +3337,7 @@ pub fn settings_only(data: &ProjectData) -> ProjectData {
         extension_data: Default::default(),
         // A settings file is not this project.
         project_id: String::new(),
+        burp_origin: None,
         intruder: blank.intruder,
         // #1253: saved attacks are project content.
         intruder_attacks: Vec::new(),
@@ -3325,6 +3352,9 @@ pub fn settings_only(data: &ProjectData) -> ProjectData {
         // Collections and environments are project content, and may hold
         // credentials.
         api_client: blank.api_client,
+        // Keys never leave the project in an exported settings file.
+        jwt_keys: blank.jwt_keys,
+        authz: blank.authz,
         cookie_jar: data.cookie_jar.as_ref().map(|j| ProjectCookieJar {
             cookies: Vec::new(),
             ..j.clone()
@@ -3850,6 +3880,7 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
         .history
         .with_rows(|rows| rows.iter().map(ProjectWebsocket::from_entry).collect());
     let websocket_services = ws_services_of(shared, &websockets);
+    let logger_rules = (*crate::net::log_store(shared).lock().rules).clone();
     ProjectData {
         history: shared
             .history
@@ -3878,7 +3909,14 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
             &shared.session.cookie_jar.lock(),
         )),
         api_client: (*crate::api_client::current(shared)).clone(),
+        logger_filter: ProjectLoggerFilter {
+            rules: logger_rules,
+            ..Default::default()
+        },
+        jwt_keys: (*crate::jwt_keys::current(shared)).clone(),
+        authz: (*crate::authz::current(shared)).clone(),
         tool_settings: crate::tool_settings::get(shared),
+        burp_origin: crate::burp_origin::origin(shared),
         ..Default::default()
     }
 }
@@ -3900,6 +3938,13 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
         websocket_services: now.websocket_services,
         cookie_jar: now.cookie_jar,
         api_client: now.api_client,
+        burp_origin: now.burp_origin.or_else(|| base.burp_origin.clone()),
+        logger_filter: ProjectLoggerFilter {
+            rules: now.logger_filter.rules,
+            ..base.logger_filter.clone()
+        },
+        jwt_keys: now.jwt_keys,
+        authz: now.authz,
         // #642: the id in force (an older file's migrated id included).
         project_id: crate::ext_calls::project_id(shared),
         ..base
@@ -4016,6 +4061,8 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
             .collect(),
         data.scope_advanced_mode,
     );
+    crate::net::log_store(shared).lock().rules =
+        std::sync::Arc::new(data.logger_filter.rules.clone());
     *shared.session.cookie_jar.lock() = data
         .cookie_jar
         .as_ref()
@@ -4129,6 +4176,9 @@ pub fn apply_engine_content(shared: &crate::net::Shared, data: &ProjectData) {
     *shared.issues.lock() = data.issues.iter().map(ProjectIssue::to_issue).collect();
     ProjectAuditLogEntry::restore(shared, &data.audit_log);
     crate::api_client::replace(shared, data.api_client.clone());
+    crate::burp_origin::set_origin(shared, data.burp_origin.clone());
+    crate::jwt_keys::replace(shared, data.jwt_keys.clone());
+    crate::authz::replace(shared, data.authz.clone());
     shared
         .crawl
         .items
@@ -5476,6 +5526,10 @@ mod tests {
                     },
                     ..Default::default()
                 }),
+                rules: crate::log_expr::LoggerRules {
+                    expression: "status >= 400".into(),
+                    ..Default::default()
+                },
             },
             site_filter: ProjectSiteFilter {
                 text: "shop".into(),
@@ -5503,7 +5557,17 @@ mod tests {
                 window_open: true,
             },
             api_client: ProjectApiClient::default(),
+            jwt_keys: ProjectJwtKeys::default(),
+            authz: ProjectAuthz::default(),
             tool_settings: Default::default(),
+            burp_origin: Some(ProjectBurpOrigin {
+                path: "/home/user/engagement.burp".into(),
+                length: 524_288,
+                next_free: 453_879,
+                last_number: 9,
+                newest_time: 1_797_936_926,
+                imported: vec![(1, 9)],
+            }),
         }
     }
 

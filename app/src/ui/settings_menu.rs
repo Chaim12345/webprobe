@@ -250,6 +250,7 @@ fn restore_project(app: &mut App, reset: ProjectReset) -> Result<usize, String> 
         log.logger.request_cap = defaults.request_cap;
         log.logger.response_cap = defaults.response_cap;
         log.logger.capture = defaults.capture;
+        log.rules = Default::default();
         log.logger.revision = log.logger.revision.wrapping_add(1);
     }
     if reset.covers(ProjectReset::Other) {

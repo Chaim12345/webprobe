@@ -59,6 +59,8 @@ pub(crate) use search::*;
 pub(crate) mod title_bar;
 
 #[cfg(test)]
+mod authz_tests;
+#[cfg(test)]
 mod frame_cost;
 #[cfg(test)]
 mod tests;
@@ -188,6 +190,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     settings_menu::windows(app, ctx);
     crate::repeater_ops::paste_file_window(app, ctx);
     crate::ui::menus::burp_project_window(app, ctx);
+    crate::ui::menus::burp_export_window(app, ctx);
     crate::help_guides::window(ctx);
     crate::intruder_ui::attack_config::window(app, ctx);
     crate::project_start::window(app, ctx);
@@ -299,6 +302,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     {
                         ui.data_mut(|d| {
                             d.insert_temp(crate::ui::menus::burp_project_window_id(), true)
+                        });
+                        ui.close();
+                    }
+                    if ui
+                        .button("Export as Burp project file (.burp)\u{2026}")
+                        .clicked()
+                    {
+                        ui.data_mut(|d| {
+                            // The base starts from the project's origin again.
+                            d.remove::<String>(egui::Id::unique("burp_project_export_base"));
+                            d.insert_temp(crate::ui::menus::burp_export_window_id(), true)
                         });
                         ui.close();
                     }

@@ -81,8 +81,9 @@ fn negotiated_version(request: &Value) -> &'static str {
 
 /// Annotations for a tool, from what its name says it does.
 pub fn annotations(name: &str) -> Value {
-    const SENDS: [&str; 25] = [
+    const SENDS: [&str; 26] = [
         "api_request_send",
+        "authz_run",
         "graphql_operations",
         "graphql_build_request",
         "scan_start",
@@ -135,7 +136,12 @@ pub fn annotations(name: &str) -> Value {
         "options_export",
         "ca_certificate",
     ];
-    const READ_NAMES: [&str; 11] = [
+    // The JWT tools only compute: nothing is stored or sent.
+    const READ_NAMES: [&str; 15] = [
+        "jwt_decode",
+        "jwt_sign",
+        "jwt_attack",
+        "authz_results",
         "api_collection_get",
         "api_request_get",
         "sitemap",
