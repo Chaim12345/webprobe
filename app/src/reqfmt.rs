@@ -170,3 +170,34 @@ pub(crate) fn is_http2(req: &str) -> bool {
     let first = req.lines().next().unwrap_or("");
     matches!(first.split_whitespace().nth(2), Some(v) if v.eq_ignore_ascii_case("HTTP/2") || v.eq_ignore_ascii_case("HTTP/2.0"))
 }
+
+/// Links found in a response body (href/src/action attribute values and bare
+/// absolute URLs), for "Copy links in response".
+pub(crate) fn links_in_response(e: &crate::net::HistEntry) -> String {
+    let Some(resp) = &e.resp_raw else {
+        return String::new();
+    };
+    let rp = crate::util::parse_http(resp);
+    let body = String::from_utf8_lossy(&resp[rp.head_len.min(resp.len())..]);
+    let mut links = Vec::new();
+    for attr in ["href", "src", "action"] {
+        // Every index is into `rest` and `rest` only moves forward: the old
+        // loop indexed the whole body with an offset found in `rest`, which
+        // looped forever (or panicked inside a multi-byte character) from
+        // the second link on.
+        let needle = format!("{attr}=\"");
+        let mut rest = body.as_ref();
+        while let Some(at) = rest.find(&needle) {
+            rest = &rest[at + needle.len()..];
+            let Some(end) = rest.find('"') else { break };
+            let link = &rest[..end];
+            if (link.starts_with("http://") || link.starts_with("https://"))
+                && !links.contains(&link)
+            {
+                links.push(link);
+            }
+            rest = &rest[end + 1..];
+        }
+    }
+    links.join("\n")
+}

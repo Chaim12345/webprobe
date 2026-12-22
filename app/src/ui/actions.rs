@@ -251,37 +251,6 @@ pub(crate) fn curl_command_of(e: &net::HistEntry) -> String {
     crate::repeater_ops::curl_command(&e.req_raw, &history_url(e))
 }
 
-/// Links found in a response body (href/src/action attribute values and bare
-/// absolute URLs), for "Copy links in response".
-pub(crate) fn links_in_response(e: &net::HistEntry) -> String {
-    let Some(resp) = &e.resp_raw else {
-        return String::new();
-    };
-    let rp = util::parse_http(resp);
-    let body = String::from_utf8_lossy(&resp[rp.head_len.min(resp.len())..]);
-    let mut links = Vec::new();
-    for attr in ["href", "src", "action"] {
-        // Every index is into `rest` and `rest` only moves forward: the old
-        // loop indexed the whole body with an offset found in `rest`, which
-        // looped forever (or panicked inside a multi-byte character) from
-        // the second link on.
-        let needle = format!("{attr}=\"");
-        let mut rest = body.as_ref();
-        while let Some(at) = rest.find(&needle) {
-            rest = &rest[at + needle.len()..];
-            let Some(end) = rest.find('"') else { break };
-            let link = &rest[..end];
-            if (link.starts_with("http://") || link.starts_with("https://"))
-                && !links.contains(&link)
-            {
-                links.push(link);
-            }
-            rest = &rest[end + 1..];
-        }
-    }
-    links.join("\n")
-}
-
 pub fn send_history_to_repeater(app: &mut App) {
     let Some(id) = app.hist.sel else { return };
     let entry = app.shared.history.get(id);
@@ -478,6 +447,11 @@ pub(crate) fn entry_command(app: &mut App, e: &net::HistEntry, cmd: &str, tool: 
             app.sequencer.requests.push(e.clone());
             app.sequencer.req_sel = Some(app.sequencer.requests.len() - 1);
             app.tab = Tab::Sequencer;
+        }
+        // The request, as Repeater's "Send to Decoder" sends it.
+        "decoder" => {
+            app.decoder.input = util::restore_binary_body(request_for_tools(&e.req_raw).as_bytes());
+            app.tab = Tab::Decoder;
         }
         "cmp_req" => {
             {

@@ -2563,10 +2563,14 @@ let view = st.view();
                                     let head = if n > 1 { format!("{n} items selected") } else { format!("{}{}", history_host(e), e.path) };
                                     ui.label(RichText::new(head).strong().size(12.5));
                                     ui.separator();
+                                    // Burp's Contents row menu, in its order
+                                    // (qa/ui-gap-2026-12-22): scope, scans,
+                                    // Send to, Record an issue, the browser
+                                    // items, Delete, the copies and Save.
                                     for (label, cmd) in SITE_MENU {
                                         if label.is_empty() {
                                             ui.separator();
-                                        } else if ui.button(*label).clicked() {
+                                        } else if ui.button(site_menu_label(label, n)).clicked() {
                                             menu = Some((key, *cmd));
                                             ui.close();
                                         }
@@ -2578,6 +2582,37 @@ let view = st.view();
                                         Some(crate::manual_issue_ui::Pick::Create) => menu = Some((key, "issue_create")),
                                         Some(crate::manual_issue_ui::Pick::AddTo) => menu = Some((key, "issue_add")),
                                         None => {}
+                                    }
+                                    ui.separator();
+                                    // The browser items name one stored
+                                    // history item: a crawler's row has no
+                                    // history id, and several rows have
+                                    // several.
+                                    let one_history_row = n <= 1 && !is_crawl;
+                                    if ui.add_enabled(one_history_row && e.resp_raw.is_some(), egui::Button::new("Open response in browser")).clicked() {
+                                        menu = Some((key, "show_browser"));
+                                        ui.close();
+                                    }
+                                    ui.add_enabled_ui(one_history_row, |ui| {
+                                        ui.menu_button("Request in browser", |ui| {
+                                            if ui.button("In original session").clicked() {
+                                                menu = Some((key, "req_browser_original"));
+                                                ui.close();
+                                            }
+                                            if ui.button("In current session").clicked() {
+                                                menu = Some((key, "req_browser"));
+                                                ui.close();
+                                            }
+                                        });
+                                    });
+                                    ui.separator();
+                                    for (label, cmd) in SITE_MENU_TAIL {
+                                        if label.is_empty() {
+                                            ui.separator();
+                                        } else if ui.button(site_menu_label(label, n)).clicked() {
+                                            menu = Some((key, *cmd));
+                                            ui.close();
+                                        }
                                     }
                                 ui.separator();
 crate::table::copy_menu(ui);
@@ -2599,6 +2634,14 @@ crate::table::copy_menu(ui);
                                     "copy_url" => {
                                         let urls: Vec<String> = targets.iter().map(crate::site_index::url_of).collect();
                                         ui.ctx().copy_text(urls.join("\n"));
+                                    }
+                                    "copy_curl" => {
+                                        let all: Vec<String> = targets.iter().map(curl_command_of).collect();
+                                        ui.ctx().copy_text(all.join("\n"));
+                                    }
+                                    "copy_links" => {
+                                        let all: Vec<String> = targets.iter().map(links_in_response).filter(|l| !l.is_empty()).collect();
+                                        ui.ctx().copy_text(all.join("\n"));
                                     }
                                     "delete" => {
                                         let (crawl, history): (Vec<u64>, Vec<u64>) = keys.iter().partition(|k| **k & SITE_KEY_CRAWL != 0);
@@ -2699,22 +2742,49 @@ pub(crate) fn site_contents_columns() -> [table::Column; 10] {
     ]
 }
 
-/// The Contents row menu: label and command ("" is a separator), as in
-/// Proxy history's menu.
-const SITE_MENU: &[(&str, &str)] = &[
+/// The Contents row menu up to "Record an issue": label and command ("" is
+/// a separator), in Burp 2026.11.3's order. A label is written for one row;
+/// [`site_menu_label`] gives the wording for several.
+pub(crate) const SITE_MENU: &[(&str, &str)] = &[
     ("Add to scope", "scope"),
+    ("", ""),
     ("Scan", "scan"),
-    ("Passive scan selected items", "passive"),
+    ("Passive scan selected message", "passive"),
+    ("Active scan selected message", "active"),
     ("", ""),
     ("Send to Intruder", "intruder"),
     ("Send to Repeater", "repeater"),
-    ("Send to Organizer", "organizer"),
+    ("Send to Sequencer", "sequencer"),
     ("Send to Comparer (request)", "cmp_req"),
     ("Send to Comparer (response)", "cmp_resp"),
+    ("Send to Decoder", "decoder"),
+    ("Send to Organizer", "organizer"),
+];
+
+/// The rest of the Contents row menu, after the browser items.
+pub(crate) const SITE_MENU_TAIL: &[(&str, &str)] = &[
+    ("Delete item", "delete"),
     ("", ""),
     ("Copy URL", "copy_url"),
-    ("Delete", "delete"),
+    ("Copy as curl command (bash)", "copy_curl"),
+    ("Copy links in response", "copy_links"),
+    ("Save item", "save_item"),
 ];
+
+/// A Contents menu label for `n` selected rows.
+pub(crate) fn site_menu_label(label: &str, n: usize) -> String {
+    if n <= 1 {
+        return label.to_string();
+    }
+    match label {
+        "Passive scan selected message" => "Passive scan selected items".into(),
+        "Active scan selected message" => "Active scan selected items".into(),
+        "Delete item" => "Delete items".into(),
+        "Copy URL" => "Copy URLs".into(),
+        "Save item" => "Save items".into(),
+        other => other.to_string(),
+    }
+}
 
 /// #1335: the selected rows, in table order, for `keys` from `site_key`.
 pub(crate) fn site_selection_entries(
@@ -2765,11 +2835,37 @@ fn site_rows_command(app: &mut App, entries: &[net::HistEntry], cmd: &str) {
         "scope" | "scan" | "passive" | "cmp_req" | "cmp_resp" => {
             history::bulk_history_command(app, entries, cmd)
         }
+        // "Active scan selected message": the audit of each row, as "Scan"
+        // starts it.
+        "active" => history::bulk_history_command(app, entries, "scan"),
         // From the rows' own messages: a crawler row is not in the history.
-        "intruder" | "repeater" | "organizer" => {
+        "intruder" | "repeater" | "organizer" | "sequencer" | "decoder" => {
             for e in entries {
                 entry_command(app, e, cmd, "Target");
             }
+        }
+        // One stored history item in the browser (the menu offers these for
+        // a single history row only).
+        "show_browser" => {
+            app.hist.browser_url = Some((
+                "Show response in browser".into(),
+                format!("http://webprobe/show/{}", first.id),
+            ))
+        }
+        "req_browser" => {
+            app.hist.browser_url = Some((
+                "Request in browser".into(),
+                format!("http://webprobe/repeat/{}", first.id),
+            ))
+        }
+        "req_browser_original" => {
+            app.hist.browser_url = Some((
+                "Request in browser (original session)".into(),
+                format!("http://webprobe/repeat/{}?session=original", first.id),
+            ))
+        }
+        "save_item" => {
+            crate::save_as::ask(entries.iter().map(history::saved_item).collect());
         }
         _ => {}
     }
@@ -2926,6 +3022,80 @@ mod site_selection_tests {
         assert_eq!(
             (ids(&shared.history), ids(&shared.crawl.items)),
             (vec![2], vec![1])
+        );
+    }
+
+    /// The Contents row menu has Burp's entries in Burp's order
+    /// (qa/ui-gap-2026-12-22), and each command does its work.
+    #[test]
+    fn the_contents_row_menu_follows_burp_and_its_commands_work() {
+        let labels = |m: &[(&'static str, &'static str)]| -> Vec<&'static str> {
+            m.iter()
+                .map(|(l, _)| *l)
+                .filter(|l| !l.is_empty())
+                .collect()
+        };
+        assert_eq!(
+            labels(SITE_MENU),
+            [
+                "Add to scope",
+                "Scan",
+                "Passive scan selected message",
+                "Active scan selected message",
+                "Send to Intruder",
+                "Send to Repeater",
+                "Send to Sequencer",
+                "Send to Comparer (request)",
+                "Send to Comparer (response)",
+                "Send to Decoder",
+                "Send to Organizer",
+            ]
+        );
+        assert_eq!(
+            labels(SITE_MENU_TAIL),
+            [
+                "Delete item",
+                "Copy URL",
+                "Copy as curl command (bash)",
+                "Copy links in response",
+                "Save item",
+            ]
+        );
+        assert_eq!(site_menu_label("Delete item", 1), "Delete item");
+        assert_eq!(site_menu_label("Delete item", 3), "Delete items");
+        assert_eq!(
+            site_menu_label("Passive scan selected message", 2),
+            "Passive scan selected items"
+        );
+        assert_eq!(site_menu_label("Send to Decoder", 2), "Send to Decoder");
+
+        let shared = net::Shared::in_memory();
+        let entry = net::HistEntry {
+            id: 7,
+            host: "h.test".into(),
+            port: 80,
+            method: "GET".into(),
+            path: "/x".into(),
+            req_raw: b"GET /x HTTP/1.1\r\nHost: h.test\r\n\r\n".to_vec().into(),
+            ..Default::default()
+        };
+        shared.history.push(entry.clone());
+        let mut app = App::new(shared);
+        let rows = [entry];
+        site_rows_command(&mut app, &rows, "decoder");
+        assert!(app.decoder.input.starts_with(b"GET /x HTTP/1.1"));
+        assert!(app.tab == Tab::Decoder);
+        site_rows_command(&mut app, &rows, "sequencer");
+        assert_eq!(app.sequencer.requests.len(), 1);
+        site_rows_command(&mut app, &rows, "req_browser_original");
+        assert_eq!(
+            app.hist.browser_url.as_ref().map(|(_, u)| u.as_str()),
+            Some("http://webprobe/repeat/7?session=original")
+        );
+        site_rows_command(&mut app, &rows, "show_browser");
+        assert_eq!(
+            app.hist.browser_url.as_ref().map(|(_, u)| u.as_str()),
+            Some("http://webprobe/show/7")
         );
     }
 }
