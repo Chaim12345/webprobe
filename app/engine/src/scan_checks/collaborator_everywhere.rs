@@ -415,7 +415,7 @@ pub fn run_point_checks(cx: &ScanCtx, points: &[InsertionPoint]) -> bool {
             all.oob_used.extend(st.oob_used.drain(seen.1..));
         }
     };
-    let workers = cx.shared.scan_cfg.concurrency().min(points.len());
+    let workers = crate::resource_pool::run_concurrency(&cx.shared).min(points.len());
     // A scan under an installed execution context (the budgeted lifecycle
     // engine, test builds only) stays on its thread: the context is bound
     // to it.

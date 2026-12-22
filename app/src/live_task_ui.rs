@@ -1,15 +1,19 @@
-//! #1028: Dashboard > "New live task": Burp's live-task dialog (task type,
-//! tools scope, URL scope, duplicate items) and the cards of the tasks it
-//! made. The tasks run in the engine (`net::live_tasks`).
+//! #1028: Dashboard > "New live task": Burp's live-task wizard (scan details,
+//! scan configuration, resource pool) and the cards of the tasks it made.
+//! The tasks collect in the engine (`net::live_tasks`); an active audit's
+//! items are turned into scan tasks by `live_active` (UG-2).
 
 use crate::dialog::WindowExt as _;
 use eframe::egui::{self, RichText, Ui};
+use webprobe_core::live_active;
 use webprobe_core::net::{self, LiveKind, LiveTask, LiveUrlScope};
+use webprobe_core::resource_pool::{NewPool, PoolOptions};
 
 use crate::App;
 use crate::theme;
 
-/// The dialog's starting point: a live audit of Proxy traffic, every URL.
+/// The dialog's starting point: a passive audit of Proxy traffic, every URL.
+/// Never an active one: that sends attack traffic and is the user's choice.
 pub fn draft() -> LiveTask {
     LiveTask {
         id: 0,
@@ -22,26 +26,80 @@ pub fn draft() -> LiveTask {
         paused: false,
         taken: Vec::new(),
         crawl: net::LiveCrawlOptions::default(),
+        active: false,
+        configs: Vec::new(),
+        settings: None,
+        pool: None,
     }
 }
 
-/// Burp's predefined live tasks: the task-type dropdown fills the dialog
-/// from one of these (#1028 review).
-pub const PREDEFINED: [(&str, LiveKind); 2] = [
+/// One of Burp's predefined live tasks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Predefined {
+    PassiveScan,
+    ActiveScan,
+    AddItems,
+    AddLinks,
+}
+
+/// The predefined-task dropdown, in Burp's words and order.
+pub const PREDEFINED: [(&str, Predefined); 4] = [
     (
-        "Live passive crawl from Proxy (all traffic)",
-        LiveKind::PassiveCrawl,
+        "Passively scan all traffic through Proxy",
+        Predefined::PassiveScan,
     ),
-    ("Live audit from Proxy (all traffic)", LiveKind::Audit),
+    (
+        "Actively scan all in-scope traffic through Proxy",
+        Predefined::ActiveScan,
+    ),
+    (
+        "Add all items requested through Proxy to site map",
+        Predefined::AddItems,
+    ),
+    (
+        "Add all links observed in traffic through Proxy to site map",
+        Predefined::AddLinks,
+    ),
 ];
 
-/// The draft a predefined task gives: its kind, Proxy only, every URL.
-pub fn predefined(kind: LiveKind) -> LiveTask {
-    LiveTask { kind, ..draft() }
+/// The draft a predefined task gives, and its URL scope choice.
+pub fn predefined(which: Predefined) -> (LiveTask, usize) {
+    let mut task = draft();
+    let mut scope = 0;
+    match which {
+        Predefined::PassiveScan => {}
+        Predefined::ActiveScan => {
+            task.active = true;
+            scope = 1;
+        }
+        Predefined::AddItems => {
+            task.kind = LiveKind::PassiveCrawl;
+            task.crawl.add_item_itself = true;
+            task.crawl.add_links = false;
+        }
+        Predefined::AddLinks => {
+            task.kind = LiveKind::PassiveCrawl;
+            task.crawl.add_item_itself = false;
+            task.crawl.add_links = true;
+            task.crawl.add_all_urls = true;
+        }
+    }
+    (task, scope)
 }
 
 /// The wizard's steps, in order (#1028 review).
-pub const STEPS: [&str; 3] = ["Task details", "Scan configuration", "Resource pool"];
+pub const STEPS: [&str; 3] = ["Scan details", "Scan configuration", "Resource pool"];
+
+/// The columns of the resource pool step's table.
+pub const POOL_COLUMNS: [&str; 7] = [
+    "Selected",
+    "Resource pool",
+    "Concurrent requests",
+    "Request delay",
+    "Random delay",
+    "Delay increment",
+    "Auto throttle",
+];
 
 /// The task the dialog's fields describe; None while no tool is chosen.
 pub fn task_of(draft: &LiveTask, scope: usize, custom: &str) -> Option<LiveTask> {
@@ -60,15 +118,38 @@ pub fn task_of(draft: &LiveTask, scope: usize, custom: &str) -> Option<LiveTask>
                 .collect(),
         ),
     };
-    Some(LiveTask {
+    let mut task = LiveTask {
         url_scope,
         ..draft.clone()
-    })
+    };
+    // What only an active audit has does not travel with another task.
+    task.active &= task.kind == LiveKind::Audit;
+    if !task.active {
+        task.configs.clear();
+        task.settings = None;
+        task.pool = None;
+    }
+    Some(task)
+}
+
+/// An active audit's scanner settings, taken now: the chosen library
+/// configurations applied over the current settings, as New scan does.
+fn with_settings(app: &mut App, mut task: LiveTask) -> LiveTask {
+    if task.active {
+        let mut picked = std::mem::take(&mut task.configs);
+        std::mem::swap(&mut app.dash.scan_lib.launch, &mut picked);
+        let (settings, applied) = crate::scan_library_ui::launch_settings(app);
+        std::mem::swap(&mut app.dash.scan_lib.launch, &mut picked);
+        live_active::configure(&mut task, &settings, app.dash.new_live_pool.as_ref());
+        task.configs = applied;
+    }
+    task
 }
 
 /// The card subtitle, as Burp's built-in live tasks word it.
-fn subtitle(kind: LiveKind) -> &'static str {
+fn subtitle(kind: LiveKind, active: bool) -> &'static str {
     match kind {
+        LiveKind::Audit if active => "Audit checks - active",
         LiveKind::Audit => "Audit checks - passive",
         LiveKind::PassiveCrawl => "Add links. Add item itself.",
     }
@@ -76,9 +157,8 @@ fn subtitle(kind: LiveKind) -> &'static str {
 
 /// The added tasks' cards, under the built-in ones in the Tasks rail.
 pub fn cards(app: &mut App, ui: &mut Ui, width: f32) {
-    let tasks = net::live_tasks(&app.shared);
-    for t in tasks.list() {
-        let title = format!("Live task {}: {}", t.id, t.title());
+    for t in net::live_tasks(&app.shared).cards() {
+        let title = format!("Live task {}: {}", t.id, t.title);
         crate::widgets::TaskCard::new(("live-task-card", t.id), &title)
             .width(width)
             .show(ui, |ui| {
@@ -102,7 +182,7 @@ pub fn cards(app: &mut App, ui: &mut Ui, width: f32) {
                             .on_hover_text("Delete task")
                             .clicked()
                         {
-                            tasks.remove(t.id);
+                            live_active::remove(&app.shared, t.id);
                         }
                         let glyph = if t.paused {
                             theme::icon::PLAY_CIRCLE
@@ -114,28 +194,47 @@ pub fn cards(app: &mut App, ui: &mut Ui, width: f32) {
                             .on_hover_text(if t.paused { "Resume" } else { "Pause" })
                             .clicked()
                         {
-                            tasks.set_paused(t.id, !t.paused);
+                            live_active::set_paused(&app.shared, t.id, !t.paused);
                         }
                     });
                 });
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(if t.paused { "Paused" } else { subtitle(t.kind) })
-                            .size(12.0)
-                            .color(theme::ink_dim()),
-                    )
-                    .selectable(false),
+                let line = |ui: &mut Ui, text: String| {
+                    ui.add(
+                        egui::Label::new(RichText::new(text).size(12.0).color(theme::ink_dim()))
+                            .selectable(false),
+                    );
+                };
+                line(
+                    ui,
+                    if t.paused {
+                        "Paused".to_string()
+                    } else {
+                        subtitle(t.kind, t.active).to_string()
+                    },
                 );
+                if t.active {
+                    let mut counts = webprobe_core::util::plurals(format!(
+                        "{} item(s) audited, {} waiting",
+                        t.audited, t.queued
+                    ));
+                    if t.refused > 0 {
+                        counts.push_str(&format!(", {} not taken (queue full)", t.refused));
+                    }
+                    line(ui, counts);
+                }
             });
     }
 }
 
-/// The "New live task" window: Burp's wizard, Task details, Scan
-/// configuration and Resource pool; OK on any step makes the task.
+/// The "New live task" window: Burp's wizard, Scan details, Scan
+/// configuration and Resource pool; Save on any step makes the task.
 pub fn dialog(app: &mut App, ctx: &egui::Context) {
     let step_id = egui::Id::unique("new_live_step");
     if !app.dash.new_live_open {
-        ctx.data_mut(|d| d.remove::<usize>(step_id));
+        ctx.data_mut(|d| {
+            d.remove::<usize>(step_id);
+            d.remove::<String>(codes_id());
+        });
         return;
     }
     let mut step: usize = ctx.data(|d| d.get_temp(step_id)).unwrap_or(0);
@@ -143,7 +242,7 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
     let mut done = false;
     crate::dialog::window("New live task")
         .default_pos(theme::window_pos(ctx))
-        .default_width(520.0)
+        .default_width(640.0)
         .show_dialog(ctx, &mut open, |ui| {
             ui.horizontal(|ui| {
                 for (i, name) in STEPS.iter().enumerate() {
@@ -168,9 +267,25 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
                 app.dash.new_live_scope,
                 &app.dash.new_live_custom,
             );
+            if task
+                .as_ref()
+                .is_some_and(|t| t.active && t.url_scope == LiveUrlScope::Everything)
+            {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("Warning: this task sends attack requests to every host seen in the chosen tools, including hosts outside your scope.")
+                            .size(12.5)
+                            .color(theme::warn()),
+                    )
+                    .wrap_mode(egui::TextWrapMode::Wrap),
+                );
+            }
             ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    done = true;
+                }
                 if ui
-                    .add_enabled(step > 0, egui::Button::new("Back"))
+                    .add_enabled(step > 0, egui::Button::new("Previous"))
                     .clicked()
                 {
                     step -= 1;
@@ -181,25 +296,23 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
                 {
                     step += 1;
                 }
-                let ok =
-                    egui::Button::new(RichText::new("OK").strong().color(egui::Color32::WHITE))
+                let save =
+                    egui::Button::new(RichText::new("Save").strong().color(egui::Color32::WHITE))
                         .fill(theme::accent_strong())
                         .min_size(egui::vec2(70.0, 24.0));
                 if ui
-                    .add_enabled(task.is_some(), ok)
+                    .add_enabled(task.is_some(), save)
                     .on_disabled_hover_text("Choose at least one tool")
                     .clicked()
                     && let Some(task) = task
                 {
+                    let task = with_settings(app, task);
                     let title = task.title();
-                    net::live_tasks(&app.shared).add(task);
+                    live_active::add(&app.shared, task);
                     crate::feedback::toast(
                         crate::feedback::Level::Success,
                         format!("Added: {title}"),
                     );
-                    done = true;
-                }
-                if ui.button("Cancel").clicked() {
                     done = true;
                 }
             });
@@ -212,18 +325,16 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
 }
 
 /// Step 1: the predefined-task dropdown, task type, tools scope, URL scope
-/// and duplicate items.
+/// and deduplication.
 fn details_step(app: &mut App, ui: &mut Ui) {
-    let d = &mut app.dash.new_live;
     ui.label(RichText::new("Task type").strong().size(13.5));
     egui::ComboBox::from_id_salt("new_live_predefined")
-        .selected_text("Predefined task ...")
-        .width(320.0)
+        .selected_text("Choose predefined task...")
+        .width(380.0)
         .show_ui(ui, |ui| {
-            for (name, kind) in PREDEFINED {
+            for (name, which) in PREDEFINED {
                 if ui.selectable_label(false, name).clicked() {
-                    *d = predefined(kind);
-                    app.dash.new_live_scope = 0;
+                    (app.dash.new_live, app.dash.new_live_scope) = predefined(which);
                 }
             }
         });
@@ -240,17 +351,20 @@ fn details_step(app: &mut App, ui: &mut Ui) {
     ui.add_space(6.0);
     ui.label(RichText::new("URL scope").strong().size(13.5));
     ui.radio_value(&mut app.dash.new_live_scope, 0, "Everything");
-    ui.radio_value(
-        &mut app.dash.new_live_scope,
-        1,
-        "Suite scope (defined in Target > Scope)",
-    );
-    ui.radio_value(
-        &mut app.dash.new_live_scope,
-        2,
-        "Custom scope (one URL prefix per line)",
-    );
+    ui.radio_value(&mut app.dash.new_live_scope, 1, "Suite scope");
+    ui.radio_value(&mut app.dash.new_live_scope, 2, "Custom scope");
+    if app.dash.new_live_scope == 1 {
+        hint(
+            ui,
+            if app.shared.scope.lock().has_includes() {
+                "As defined in Target > Scope."
+            } else {
+                "Target > Scope has no include rule, so the task takes nothing."
+            },
+        );
+    }
     if app.dash.new_live_scope == 2 {
+        hint(ui, "One URL prefix per line.");
         ui.add(
             egui::TextEdit::multiline(&mut app.dash.new_live_custom)
                 .desired_rows(3)
@@ -259,6 +373,7 @@ fn details_step(app: &mut App, ui: &mut Ui) {
         );
     }
     ui.add_space(6.0);
+    ui.label(RichText::new("Deduplication").strong().size(13.5));
     ui.checkbox(
         &mut app.dash.new_live.skip_duplicates,
         "Ignore duplicate items based on URL and parameter names",
@@ -272,29 +387,38 @@ fn hint(ui: &mut Ui, text: &str) {
     );
 }
 
-/// Step 2: the scan configuration. A live task runs its type's built-in
-/// configuration (passive checks, or adding links and the item itself);
-/// WebProbe has no other configuration for live tasks yet, so the step
-/// shows the one that runs.
+/// Step 2: the scan configuration. A passive audit runs the passive checks;
+/// an active one runs under library configurations, picked as in New scan;
+/// a crawl has its own settings.
 fn config_step(app: &mut App, ui: &mut Ui) {
-    ui.label(RichText::new("Scan configuration").strong().size(13.5));
-    let kind = app.dash.new_live.kind;
-    if kind == LiveKind::PassiveCrawl {
+    if app.dash.new_live.kind == LiveKind::PassiveCrawl {
+        ui.label(RichText::new("Scan configuration").strong().size(13.5));
         crawl_options(app, ui);
         return;
     }
-    ui.add(egui::RadioButton::new(true, subtitle(kind)));
-    hint(
-        ui,
-        match kind {
-            LiveKind::Audit => {
-                "Runs the passive audit checks on each response the task takes. It sends no requests of its own."
-            }
-            LiveKind::PassiveCrawl => {
-                "Adds each item the task takes, and the links in its response, to the site map. It sends no requests of its own."
-            }
-        },
+    let active = &mut app.dash.new_live.active;
+    ui.radio_value(active, false, subtitle(LiveKind::Audit, false));
+    ui.radio_value(
+        active,
+        true,
+        "Audit checks - active (sends attack requests)",
     );
+    if !*active {
+        hint(
+            ui,
+            "Runs the passive audit checks on each response the task takes. It sends no requests of its own.",
+        );
+        return;
+    }
+    ui.add_space(6.0);
+    // New scan's picker, on this task's own selection.
+    std::mem::swap(&mut app.dash.scan_lib.launch, &mut app.dash.new_live.configs);
+    crate::scan_library_ui::picker(
+        app,
+        ui,
+        "Configurations are applied in order onto the current scan settings; where two set the same setting, the later one wins. The result belongs to this task; Settings > Scanner stays as it is.",
+    );
+    std::mem::swap(&mut app.dash.scan_lib.launch, &mut app.dash.new_live.configs);
 }
 
 /// A live passive crawl's settings (Burp's `crawler.live_passive_crawl`):
@@ -355,16 +479,152 @@ fn scope_fields(scope: &LiveUrlScope) -> (usize, String) {
     }
 }
 
-/// Step 3: the resource pool. Live passive tasks send no requests, so they
-/// use the default pool and take nothing from it.
+/// One pool as the table shows it, after the "Selected" column.
+fn pool_cells(name: &str, limit: usize, o: &PoolOptions) -> [String; 6] {
+    let concurrent = if o.concurrent_request_limit_enabled {
+        limit.to_string()
+    } else {
+        "No limit".to_string()
+    };
+    let delay = if o.throttle_interval_enabled {
+        format!("{} ms", o.throttle_interval_millis)
+    } else {
+        String::new()
+    };
+    let random = if o.throttle_interval_enabled && o.throttle_random_enabled {
+        "Yes"
+    } else {
+        ""
+    };
+    let mut codes: Vec<u16> = Vec::new();
+    if o.auto_backoff {
+        if o.auto_backoff_after_429_status_returned {
+            codes.push(429);
+        }
+        if o.auto_backoff_after_503_status_returned {
+            codes.push(503);
+        }
+        if o.custom_auto_backoff_status_codes_enabled {
+            codes.extend(&o.custom_auto_backoff_status_codes);
+        }
+    }
+    let codes: Vec<String> = codes.iter().map(u16::to_string).collect();
+    [
+        name.to_string(),
+        concurrent,
+        delay,
+        random.to_string(),
+        // WebProbe's pools have no incremental delay.
+        String::new(),
+        codes.join(", "),
+    ]
+}
+
+/// Where the "Other" status codes are kept as typed.
+fn codes_id() -> egui::Id {
+    egui::Id::unique("new_live_pool_codes")
+}
+
+/// Step 3: the resource pool. Only an active audit sends requests, so only
+/// it can have a pool of its own.
 fn pool_step(app: &mut App, ui: &mut Ui) {
     ui.label(RichText::new("Resource pool").strong().size(13.5));
-    let _ = app;
-    ui.add(egui::RadioButton::new(true, "Default resource pool"));
-    hint(
-        ui,
-        "Live passive tasks send no requests of their own, so the pool's request limits do not slow them down.",
-    );
+    let active = app.dash.new_live.kind == LiveKind::Audit && app.dash.new_live.active;
+    let limit = app.shared.scan_cfg.concurrency();
+    let default = webprobe_core::resource_pool::pool_state(&app.shared).options();
+    let existing = !active || app.dash.new_live_pool.is_none();
+    egui::Grid::new("new_live_pools")
+        .striped(true)
+        .show(ui, |ui| {
+            for name in POOL_COLUMNS {
+                ui.label(RichText::new(name).strong().size(12.0));
+            }
+            ui.end_row();
+            ui.label(if existing { theme::icon::CHECK } else { "" });
+            for cell in pool_cells("Default resource pool", limit, &default) {
+                ui.label(RichText::new(cell).size(12.0));
+            }
+            ui.end_row();
+        });
+    if !active {
+        hint(
+            ui,
+            "Live passive tasks send no requests of their own, so the pool's request limits do not slow them down.",
+        );
+        return;
+    }
+    let mut new = app.dash.new_live_pool.is_some();
+    ui.radio_value(&mut new, false, "Use existing resource pool");
+    ui.radio_value(&mut new, true, "Create new resource pool");
+    let pool = &mut app.dash.new_live_pool;
+    if !new {
+        *pool = None;
+        return;
+    }
+    let pool = pool.get_or_insert_with(|| NewPool {
+        name: "Live audit pool".to_string(),
+        limit: net::DEFAULT_SCAN_CONCURRENCY,
+        options: PoolOptions::default(),
+    });
+    new_pool_fields(ui, pool);
+}
+
+fn new_pool_fields(ui: &mut Ui, pool: &mut NewPool) {
+    let o = &mut pool.options;
+    ui.horizontal(|ui| {
+        ui.label("Name:");
+        ui.text_edit_singleline(&mut pool.name);
+    });
+    ui.horizontal(|ui| {
+        ui.checkbox(
+            &mut o.concurrent_request_limit_enabled,
+            "Maximum concurrent requests:",
+        );
+        ui.add_enabled(
+            o.concurrent_request_limit_enabled,
+            egui::DragValue::new(&mut pool.limit).range(1..=net::MAX_SCAN_CONCURRENCY),
+        );
+    });
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut o.throttle_interval_enabled, "Delay between requests:");
+        ui.add_enabled(
+            o.throttle_interval_enabled,
+            egui::DragValue::new(&mut o.throttle_interval_millis).range(0..=3_600_000),
+        );
+        ui.label("milliseconds");
+    });
+    ui.add_enabled_ui(o.throttle_interval_enabled, |ui| {
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut o.throttle_random_enabled, false, "Fixed");
+            ui.radio_value(&mut o.throttle_random_enabled, true, "With random variations");
+        });
+    });
+    ui.checkbox(&mut o.auto_backoff, "Automatic throttling");
+    ui.add_enabled_ui(o.auto_backoff, |ui| {
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut o.auto_backoff_after_429_status_returned, "429");
+            ui.checkbox(&mut o.auto_backoff_after_503_status_returned, "503");
+            ui.checkbox(&mut o.custom_auto_backoff_status_codes_enabled, "Other");
+            // Kept as typed, so a trailing comma is not eaten.
+            let mut text: String = ui.data(|d| d.get_temp(codes_id())).unwrap_or_default();
+            if ui
+                .add_enabled(
+                    o.custom_auto_backoff_status_codes_enabled,
+                    egui::TextEdit::singleline(&mut text)
+                        .desired_width(160.0)
+                        .hint_text("CSV format (e.g. 504,505)"),
+                )
+                .changed()
+            {
+                o.custom_auto_backoff_status_codes = text
+                    .split([',', ' '])
+                    .filter_map(|c| c.trim().parse::<u16>().ok())
+                    .filter(|c| (100..=999).contains(c))
+                    .collect();
+                ui.data_mut(|d| d.insert_temp(codes_id(), text));
+            }
+        });
+    });
 }
 
 #[cfg(test)]
@@ -397,20 +657,61 @@ mod tests {
         assert!(task_of(&d, 0, "").is_none());
     }
 
-    /// #1028 review: the predefined tasks are Burp's two built-in live
-    /// tasks, Proxy only and every URL; the wizard has Burp's three steps.
+    /// UG-2: no task is active unless chosen, and only an audit can be.
     #[test]
-    fn predefined_tasks_fill_the_dialog() {
-        for (name, kind) in PREDEFINED {
-            let t = task_of(&predefined(kind), 0, "").unwrap();
-            assert_eq!(t.kind, kind);
+    fn only_an_audit_the_user_chose_is_active() {
+        assert!(!draft().active);
+        let mut d = draft();
+        d.active = true;
+        assert!(task_of(&d, 1, "").unwrap().active);
+        assert_eq!(
+            task_of(&d, 1, "").unwrap().title(),
+            "Live audit (active) from Proxy (suite scope)"
+        );
+        d.kind = LiveKind::PassiveCrawl;
+        assert!(!task_of(&d, 1, "").unwrap().active);
+    }
+
+    /// UG-2: the dropdown, the steps and the pool table hold Burp's
+    /// entries; only the active predefined task sends attack traffic.
+    #[test]
+    fn the_wizard_holds_burps_entries() {
+        assert_eq!(
+            PREDEFINED.map(|p| p.0),
+            [
+                "Passively scan all traffic through Proxy",
+                "Actively scan all in-scope traffic through Proxy",
+                "Add all items requested through Proxy to site map",
+                "Add all links observed in traffic through Proxy to site map",
+            ]
+        );
+        for (name, which) in PREDEFINED {
+            let (d, scope) = predefined(which);
+            let t = task_of(&d, scope, "").unwrap();
             assert!(t.proxy && !t.repeater && !t.intruder, "{name}");
-            assert_eq!(t.url_scope, LiveUrlScope::Everything);
-            assert!(name.ends_with("from Proxy (all traffic)"));
+            assert_eq!(t.active, which == Predefined::ActiveScan, "{name}");
+            let want = if t.active {
+                LiveUrlScope::Suite
+            } else {
+                LiveUrlScope::Everything
+            };
+            assert_eq!(t.url_scope, want, "{name}");
         }
+        let (items, _) = predefined(Predefined::AddItems);
+        assert!(items.crawl.add_item_itself && !items.crawl.add_links);
+        let (links, _) = predefined(Predefined::AddLinks);
+        assert!(!links.crawl.add_item_itself && links.crawl.add_links);
+        assert_eq!(
+            POOL_COLUMNS.join(" | "),
+            "Selected | Resource pool | Concurrent requests | Request delay | Random delay | Delay increment | Auto throttle"
+        );
+        assert_eq!(
+            pool_cells("Default resource pool", 10, &PoolOptions::default()),
+            ["Default resource pool", "10", "", "", "", "429"]
+        );
         assert_eq!(
             STEPS,
-            ["Task details", "Scan configuration", "Resource pool"]
+            ["Scan details", "Scan configuration", "Resource pool"]
         );
     }
 }

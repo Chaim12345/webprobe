@@ -242,6 +242,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         app.dash.new_live = crate::live_task_ui::draft();
                         app.dash.new_live_scope = 0;
                         app.dash.new_live_custom.clear();
+                        app.dash.new_live_pool = None;
                         app.dash.new_live_open = true;
                     }
                     #[cfg(feature = "agent")]

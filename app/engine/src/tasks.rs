@@ -523,6 +523,9 @@ pub fn engine_paused(shared: &Shared) -> bool {
 /// aborted, and the scans are given `wait` to stop. False when one was
 /// still stopping at the end.
 pub fn fence_for_project_switch(shared: &Shared, wait: std::time::Duration) -> bool {
+    // UG-2: no live audit may queue a new scan task from the old project's
+    // items behind the fence.
+    crate::net::live_tasks(shared).clear_queues();
     // Under the tasks lock, so the runner cannot claim a task (and open
     // its run) between the fence and the list of tasks to cancel.
     let (fenced, open) = {
@@ -747,11 +750,16 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
     // #1428: with tasks starting side by side, installing a task's settings
     // and taking its own copy of them is one step, so another task's install
     // (or the clean-up below) cannot land between them.
+    // UG-2: a live audit's scan task runs with its own settings and leaves
+    // the ones in force as they were: it starts again with every new item.
+    let live_batch = crate::net::live_tasks(shared).is_batch(id);
+    let mut before = None;
     let hand_off: SettingsHandOff = shared.tool_state.get_or_insert();
     let held = hand_off.lock();
     if let Some(settings) = take_queued_settings(shared, id)
         && state_of(shared, id).is_some_and(TaskState::is_open)
     {
+        before = live_batch.then(|| TaskScanSettings::current(shared));
         settings.install(shared);
     }
     // #1428: the task works for its own run; the threads it starts carry it
@@ -768,6 +776,9 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
     }
     crate::scan_config::begin_run(shared);
     let _run = RunGuard(shared);
+    if let Some(before) = before {
+        before.install(shared);
+    }
     drop(held);
     // The failed sends counted on the task's own run are its own (#661).
     let errors = || errors_of_run(shared, id);
@@ -880,7 +891,7 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
     drop(stored);
     // #1027, #1154: excluded URL prefixes and login credentials belong to
     // this scan only.
-    {
+    if !live_batch {
         let _held = hand_off.lock();
         let slot = crate::scan_config::shared_config(shared);
         let mut live = slot.lock();

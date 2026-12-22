@@ -2121,7 +2121,13 @@ impl ProjectScanTask {
     /// Progress inside a task is not kept: a task starts again from its
     /// first item.
     pub fn save_all(shared: &crate::net::Shared) -> Vec<Self> {
-        let tasks = shared.tasks.lock().clone();
+        // UG-2: a live audit's own scan task is not saved: the live task is
+        // the record, and it takes its items again when they are next seen.
+        let live = crate::net::live_tasks(shared);
+        let tasks: Vec<crate::tasks::ScanTask> = (shared.tasks.lock().iter())
+            .filter(|t| !live.is_batch(t.id))
+            .cloned()
+            .collect();
         let mut saved = Self::save_tasks(&tasks);
         for (s, t) in saved.iter_mut().zip(tasks.iter().filter(|t| kept_task(t))) {
             s.settings = crate::tasks::settings_of(shared, t.id).map(|x| x.to_saved());
@@ -5392,14 +5398,28 @@ mod tests {
                 add_all_urls: true,
                 ..Default::default()
             },
+            active: false,
+            configs: Vec::new(),
+            settings: None,
+            pool: None,
+        };
+        // UG-2: an active audit keeps its configuration and pool too.
+        let active = crate::net::LiveTask {
+            id: 4,
+            kind: crate::net::LiveKind::Audit,
+            active: true,
+            configs: vec!["Lightweight".into()],
+            settings: Some(serde_json::json!({"speed": 2})),
+            pool: Some(serde_json::json!({"name": "slow", "limit": 2})),
+            ..task.clone()
         };
         let tasks = ProjectTasks {
-            live_tasks: vec![task.clone()],
+            live_tasks: vec![task.clone(), active.clone()],
             ..Default::default()
         };
         let back: ProjectTasks =
             serde_json::from_str(&serde_json::to_string(&tasks).unwrap()).unwrap();
-        assert_eq!(back.live_tasks, [task]);
+        assert_eq!(back.live_tasks, [task, active]);
         let old: ProjectTasks = serde_json::from_str("{}").unwrap();
         assert!(old.live_tasks.is_empty());
     }

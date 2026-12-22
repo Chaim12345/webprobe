@@ -204,7 +204,7 @@ pub fn start_active_scan_collecting(
                 );
                 checks::with_beside_checks(&cx, || {
                     checks::run_stored_seeding(&cx, &points);
-                    let failed = if shared.scan_cfg.concurrency() > 1 {
+                    let failed = if crate::resource_pool::run_concurrency(&shared) > 1 {
                         // AR-05: the request-level checks do not wait for the
                         // insertion points; they run beside them.
                         let context = crate::net::SendContext::capture();
@@ -1843,7 +1843,7 @@ fn parallel_items(shared: &Shared, items: usize) -> usize {
         return 1;
     }
     drop(config);
-    (shared.scan_cfg.concurrency() / 3)
+    (crate::resource_pool::run_concurrency(shared) / 3)
         .clamp(1, 8)
         .min(items.max(1))
 }
