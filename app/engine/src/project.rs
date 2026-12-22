@@ -1302,6 +1302,17 @@ impl ProjectRepeater {
             .as_deref()
             .map(|r| decode_message(r, self.response_b64.as_deref()))
     }
+
+    /// The bytes the tab sends: its text, with the exact body when that was
+    /// stored and still matches.
+    pub fn request_bytes(&self) -> Vec<u8> {
+        let text = self.request.as_bytes();
+        let body = saved_request_body(&self.request, self.request_body_b64.as_deref());
+        match (body, self.request.find("\r\n\r\n")) {
+            (Some(body), Some(end)) => [&text[..end + 4], &body[..]].concat(),
+            _ => text.to_vec(),
+        }
+    }
 }
 
 impl ProjectRepeaterHistory {
