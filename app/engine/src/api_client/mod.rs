@@ -11,6 +11,7 @@
 use crate::api_workbench::{ApiAuth, postman_auth};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use webprobe_support::util;
 
 mod edit;
@@ -20,15 +21,24 @@ mod openapi;
 mod openapi_tests;
 mod postman;
 mod raw;
+mod runner;
+#[cfg(test)]
+mod runner_tests;
 mod send;
 #[cfg(test)]
 mod tests;
 
 pub use edit::{apply_raw_edit, full_url, raw_template, set_url, variable_names};
-pub use live::{add_collection, current, new_id, replace, revision, update};
+pub use live::{add_collection, current, mark, new_id, replace, revision, update};
 pub use openapi::import_openapi;
 pub use postman::{export_postman, import_postman};
 pub use raw::ReadFile;
+pub use runner::{
+    DataRow, Job, MAX_ITERATIONS, Reply, RunError, RunOptions, RunReport, RunRow, Selected,
+    TestLine, Totals, all_requests, find_collection, job_for, last_run, network_reply, parse_data,
+    pick_environment, run_collection, run_is_going, run_request, run_revision, scope_refusal,
+    scripts, select, stop_run,
+};
 pub use send::{
     Prepared, TOOL, active_environment, counts, decoded_body, export_without_secrets,
     find_environment, find_request, inherited_auth, prepare, rewrite_strings, secrets, send,
@@ -357,6 +367,50 @@ pub struct ProjectApiClient {
     pub environments: Vec<Environment>,
     #[serde(default)]
     pub active_environment_id: Option<String>,
+    /// How far each saved request has got in this project, by
+    /// [`coverage_key`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub coverage: BTreeMap<String, Coverage>,
+}
+
+/// What has been done with a saved request.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Coverage {
+    #[serde(default)]
+    pub sent: bool,
+    /// Handed to the scanner.
+    #[serde(default)]
+    pub scanned: bool,
+    /// Replayed by the authorization matrix.
+    #[serde(default)]
+    pub matrix: bool,
+}
+
+/// A step [`mark`] records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reached {
+    Sent,
+    Scanned,
+    Matrix,
+}
+
+impl Coverage {
+    /// Whether this changes anything. Scanning and the matrix send, too.
+    fn reach(&mut self, what: Reached) -> bool {
+        let before = *self;
+        self.sent = true;
+        match what {
+            Reached::Sent => {}
+            Reached::Scanned => self.scanned = true,
+            Reached::Matrix => self.matrix = true,
+        }
+        *self != before
+    }
+}
+
+/// A request's name in [`ProjectApiClient::coverage`].
+pub fn coverage_key(collection: &str, request: &str) -> String {
+    format!("{collection}/{request}")
 }
 
 impl ProjectApiClient {

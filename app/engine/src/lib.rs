@@ -16,6 +16,7 @@ pub mod burp_items;
 mod burp_origin;
 pub mod burp_project;
 pub mod ca_export;
+pub mod collection_security;
 pub mod crawl;
 pub mod crawl_confine;
 pub mod crawl_extended;

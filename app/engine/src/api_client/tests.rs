@@ -298,6 +298,14 @@ fn the_model_survives_serialization() {
             save_secrets: false,
         }],
         active_environment_id: Some("e".into()),
+        coverage: std::iter::once((
+            "c/r".to_string(),
+            Coverage {
+                sent: true,
+                ..Coverage::default()
+            },
+        ))
+        .collect(),
     };
     let text = serde_json::to_string(&section).unwrap();
     let back: ProjectApiClient = serde_json::from_str(&text).unwrap();

@@ -81,8 +81,12 @@ fn negotiated_version(request: &Value) -> &'static str {
 
 /// Annotations for a tool, from what its name says it does.
 pub fn annotations(name: &str) -> Value {
-    const SENDS: [&str; 26] = [
+    const SENDS: [&str; 30] = [
         "api_request_send",
+        "collection_run",
+        "collection_scan",
+        "collection_authz",
+        "collection_fuzz",
         "authz_run",
         "graphql_operations",
         "graphql_build_request",
@@ -137,7 +141,8 @@ pub fn annotations(name: &str) -> Value {
         "ca_certificate",
     ];
     // The JWT tools only compute: nothing is stored or sent.
-    const READ_NAMES: [&str; 15] = [
+    const READ_NAMES: [&str; 16] = [
+        "collection_run_results",
         "jwt_decode",
         "jwt_sign",
         "jwt_attack",
@@ -532,6 +537,11 @@ mod agent_surface_tests {
             ("api_collection_delete", false, true, false),
             ("api_environment_set", false, false, false),
             ("api_request_send", false, false, true),
+            ("collection_run", false, false, true),
+            ("collection_run_results", true, false, false),
+            ("collection_scan", false, false, true),
+            ("collection_authz", false, false, true),
+            ("collection_fuzz", false, false, true),
             ("graphql_operations", false, false, true),
             ("graphql_build_request", false, false, true),
         ] {

@@ -164,7 +164,7 @@ fn run(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
 }
 
 /// A row without its messages; the query string is shown as recorded.
-fn row_json(row: &authz::Row) -> Value {
+pub(super) fn row_json(row: &authz::Row) -> Value {
     let cells: Vec<Value> = row
         .cells
         .iter()

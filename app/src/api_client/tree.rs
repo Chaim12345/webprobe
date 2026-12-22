@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use eframe::egui::{self, RichText, Ui};
 use webprobe_core::api_client::{
-    self as engine, Collection, Folder, Item, ProjectApiClient, SavedRequest,
+    self as engine, Collection, Coverage, Folder, Item, ProjectApiClient, SavedRequest,
 };
 use webprobe_core::net;
 
@@ -16,6 +16,8 @@ use crate::{confirm, feedback, table, theme};
 use super::{ApiView, Target};
 
 const ROW: f32 = 22.0;
+/// The coverage columns: what has been done with each request.
+const COVERAGE: [(&str, f32); 3] = [("Sent", 34.0), ("Scanned", 56.0), ("Matrix", 46.0)];
 const IMPORT: &str = "api_import";
 const EXPORT: &str = "api_export";
 /// Names the delete toast's Undo button.
@@ -48,6 +50,8 @@ pub struct Row {
     /// The collapse state's name for a collection or folder.
     fold: String,
     open: bool,
+    /// A request's coverage.
+    reached: Coverage,
 }
 
 /// The tree's state.
@@ -112,6 +116,7 @@ fn item<'a>(section: &'a ProjectApiClient, key: &NodeKey) -> Option<&'a Item> {
 
 fn push_items(
     rows: &mut Vec<Row>,
+    section: &ProjectApiClient,
     collapsed: &BTreeSet<String>,
     items: &[Item],
     key: &NodeKey,
@@ -136,13 +141,19 @@ fn push_items(
                     method: String::new(),
                     fold: fold.clone(),
                     open,
+                    reached: Coverage::default(),
                 });
                 if open {
-                    push_items(rows, collapsed, &f.items, &key, &fold);
+                    push_items(rows, section, collapsed, &f.items, &key, &fold);
                 }
             }
             Item::Request(r) => rows.push(Row {
                 index: rows.len(),
+                reached: section
+                    .coverage
+                    .get(&engine::coverage_key(&key.collection, &r.id))
+                    .copied()
+                    .unwrap_or_default(),
                 key,
                 kind: Kind::Request(r.id.clone()),
                 label: r.name.clone(),
@@ -156,6 +167,21 @@ fn push_items(
             }),
         }
     }
+}
+
+/// A folder's path from its collection, as the runner takes it; "" for the
+/// collection itself.
+fn folder_path(section: &ProjectApiClient, key: &NodeKey) -> String {
+    let mut names = Vec::new();
+    let mut at = key.clone();
+    while !at.path.is_empty() {
+        if let Some(Item::Folder(f)) = item(section, &at) {
+            names.push(f.name.clone());
+        }
+        at.path.pop();
+    }
+    names.reverse();
+    names.join("/")
 }
 
 fn build(section: &ProjectApiClient, collapsed: &BTreeSet<String>) -> Vec<Row> {
@@ -175,9 +201,10 @@ fn build(section: &ProjectApiClient, collapsed: &BTreeSet<String>) -> Vec<Row> {
             method: String::new(),
             fold: fold.clone(),
             open,
+            reached: Coverage::default(),
         });
         if open {
-            push_items(&mut rows, collapsed, &c.items, &key, &fold);
+            push_items(&mut rows, section, collapsed, &c.items, &key, &fold);
         }
     }
     rows
@@ -447,6 +474,10 @@ enum MenuItem {
     Delete,
     Export,
     Send(Target),
+    Run,
+    Scan,
+    Matrix,
+    Fuzz,
 }
 
 enum Act {
@@ -469,8 +500,18 @@ fn menu(ui: &mut Ui, row: usize, kind: &Kind, acts: &mut Vec<Act>) {
         entry(ui, "Send to Intruder", MenuItem::Send(Target::Intruder));
         entry(ui, "Active scan", MenuItem::Send(Target::ActiveScan));
         entry(ui, "Copy as curl command", MenuItem::Send(Target::CopyCurl));
+        entry(ui, "Fuzz a variable", MenuItem::Fuzz);
         ui.separator();
     } else {
+        let folder = *kind == Kind::Folder;
+        entry(ui, if folder { "Run folder" } else { "Run collection" }, MenuItem::Run);
+        entry(
+            ui,
+            if folder { "Scan folder" } else { "Scan collection" },
+            MenuItem::Scan,
+        );
+        entry(ui, "Authorization matrix", MenuItem::Matrix);
+        ui.separator();
         entry(ui, "New request", MenuItem::NewRequest);
         entry(ui, "New folder", MenuItem::NewFolder);
         ui.separator();
@@ -484,33 +525,61 @@ fn menu(ui: &mut Ui, row: usize, kind: &Kind, acts: &mut Vec<Act>) {
     }
 }
 
-fn draw_row(row: &Row, selected: bool, ui: &mut Ui, acts: &mut Vec<Act>) {
+/// `cells`: the name column's width, then each coverage column's left edge
+/// and width.
+fn draw_row(
+    row: &Row,
+    selected: bool,
+    (name_width, cells): &(f32, [(f32, f32); 3]),
+    ui: &mut Ui,
+    acts: &mut Vec<Act>,
+) {
     let index = row.index;
     let rect = ui.max_rect();
     if selected {
         ui.painter().rect_filled(rect, 0.0, theme::selection_bg());
     }
+    let reached = [row.reached.sent, row.reached.scanned, row.reached.matrix];
+    for ((left, width), on) in cells.iter().zip(reached) {
+        if on {
+            ui.painter().text(
+                egui::pos2(rect.left() + left + width / 2.0, rect.center().y),
+                egui::Align2::CENTER_CENTER,
+                "\u{2714}",
+                egui::FontId::proportional(12.0),
+                theme::good(),
+            );
+        }
+    }
+    let name_rect = egui::Rect::from_min_size(rect.min, egui::vec2(*name_width, rect.height()));
+    let mut name_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(name_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    name_ui.set_clip_rect(name_rect.intersect(ui.clip_rect()));
+    name_ui.spacing_mut().item_spacing.x = 0.0;
     let text = |ui: &mut Ui, t: RichText| {
         ui.add(egui::Label::new(t).selectable(false).truncate());
     };
-    ui.add_space(6.0 + 14.0 * row.key.path.len() as f32);
+    name_ui.add_space(6.0 + 14.0 * row.key.path.len() as f32);
     match row.kind {
         Kind::Request(_) => text(
-            ui,
+            &mut name_ui,
             RichText::new(row.method.as_str())
                 .monospace()
                 .size(11.0)
                 .color(theme::ink_dim()),
         ),
         Kind::Collection | Kind::Folder => text(
-            ui,
+            &mut name_ui,
             RichText::new(if row.open { "\u{25be}" } else { "\u{25b8}" }).size(13.0),
         ),
     }
-    ui.add_space(6.0);
+    name_ui.add_space(6.0);
     let name = RichText::new(row.label.as_str()).color(theme::ink());
     text(
-        ui,
+        &mut name_ui,
         if row.kind == Kind::Collection {
             name.strong()
         } else {
@@ -595,10 +664,30 @@ pub fn show(view: &mut ApiView, shared: &net::Shared, toasts: &mut feedback::Toa
     }
 
     let mut acts = Vec::new();
-    let columns = [table::Column::new(
+    let taken: f32 = COVERAGE.iter().map(|(_, w)| w + table::DIVIDER).sum();
+    let mut columns = vec![table::Column::new(
         "Collections",
-        (ui.available_width() - 14.0 - table::DIVIDER).max(60.0),
+        (ui.available_width() - 14.0 - table::DIVIDER - taken).max(100.0),
     )];
+    columns.extend(COVERAGE.iter().map(|(label, w)| table::Column::new(*label, *w)));
+    // Where each column falls in a row, as the header lays them out.
+    let width = |i: usize| {
+        if view.tree.table.is_visible(i) {
+            view.tree.table.width_of(&columns, i)
+        } else {
+            0.0
+        }
+    };
+    let name_width = width(0);
+    let mut left = name_width + table::DIVIDER;
+    let mut cells = [(0.0, 0.0); 3];
+    for (i, cell) in cells.iter_mut().enumerate() {
+        *cell = (left, width(i + 1));
+        if cell.1 > 0.0 {
+            left += cell.1 + table::DIVIDER;
+        }
+    }
+    let layout = (name_width, cells);
     let height = (ui.available_height() - ROW - 8.0).max(60.0);
     let selected = view.tree.selected.clone();
     let tree = &mut view.tree;
@@ -611,7 +700,13 @@ pub fn show(view: &mut ApiView, shared: &net::Shared, toasts: &mut feedback::Toa
         ROW,
         height,
         &mut |row: &Row, ui: &mut Ui| {
-            draw_row(row, selected.as_ref() == Some(&row.key), ui, &mut acts);
+            draw_row(
+                row,
+                selected.as_ref() == Some(&row.key),
+                &layout,
+                ui,
+                &mut acts,
+            );
         },
         &mut |ui| {
             ui.add_space(8.0);
@@ -692,6 +787,19 @@ fn apply(view: &mut ApiView, shared: &net::Shared, ctx: &egui::Context, act: Act
             confirm::open(ctx, delete_id());
         }
         MenuItem::Export => ask_export(view, shared, ctx, &key.collection),
+        MenuItem::Run | MenuItem::Scan | MenuItem::Matrix => {
+            let folder = folder_path(&engine::current(shared), &key);
+            view.runner.choose(&key.collection, &folder);
+            // The send needs the shared handle itself: the tab does it.
+            view.runner.scan_wanted = matches!(what, MenuItem::Scan);
+        }
+        MenuItem::Fuzz => {
+            if let Kind::Request(id) = kind {
+                view.runner.choose(&key.collection, "");
+                view.runner.fuzz_request = id;
+                view.runner.reveal_fuzz = true;
+            }
+        }
         MenuItem::Send(target) => {
             if let Kind::Request(id) = kind {
                 view.hand_over(shared, &key.collection, &id, target);
