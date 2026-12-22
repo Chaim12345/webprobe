@@ -848,7 +848,8 @@ between calls run `webprobe-headless api` (or `mcp`) and keep it with
   them; `api_collection_export` writes Postman v2.1;
   `api_collection_delete` removes one.
 - `api_environment_set` keeps variables. A `secret` one is shown masked
-  and is not written to the project file.
+  and is not written to the project file; one with `"enabled": false` is
+  kept but not used.
 - `api_request_send` sends one request. The environment's variables win
   over the collection's, and a request without auth of its own uses its
   folder's or collection's. It goes out through the project's upstream proxy

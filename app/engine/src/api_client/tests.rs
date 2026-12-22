@@ -291,6 +291,7 @@ fn the_model_survives_serialization() {
             id: "e".into(),
             name: "Staging".into(),
             variables: vec![EnvVariable {
+                enabled: true,
                 name: "base".into(),
                 value: "https://api.test".into(),
                 secret: false,
@@ -319,6 +320,7 @@ fn a_secret_value_is_written_only_when_asked_for() {
     let mut section = ProjectApiClient {
         environments: vec![Environment {
             variables: vec![EnvVariable {
+                enabled: true,
                 name: "token".into(),
                 value: FIXTURE_SECRET.into(),
                 secret: true,
@@ -333,4 +335,21 @@ fn a_secret_value_is_written_only_when_asked_for() {
     section.environments[0].save_secrets = true;
     let text = serde_json::to_string(&section).unwrap();
     assert!(text.contains(FIXTURE_SECRET));
+}
+
+#[test]
+fn a_variable_switched_off_answers_nothing_and_an_old_one_is_on() {
+    let old: EnvVariable = serde_json::from_str(r#"{"name": "base"}"#).unwrap();
+    assert!(old.enabled);
+    let env = Environment {
+        variables: vec![EnvVariable {
+            enabled: false,
+            name: "base".into(),
+            value: "https://api.test".into(),
+            secret: false,
+        }],
+        ..Environment::default()
+    };
+    let vars = variables(&Collection::default(), Some(&env));
+    assert_eq!(vars.get("base"), None);
 }

@@ -654,6 +654,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             split_detail: Some(app.detail.split),
             rep_split: Some(app.repeater.split),
             map_split: Some(app.target.map_split),
+            api_split: Some(app.rops.api.split.share),
             site_map_tabs: Some(app.target.site_tabs),
             repeater_tab: Some(app.repeater.sel),
         },
@@ -1522,6 +1523,9 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     }
     if let Some(v) = l.map_split {
         app.target.map_split = v.clamp(0.15, 0.85);
+    }
+    if let Some(v) = l.api_split {
+        app.rops.api.split.share = v.clamp(0.15, 0.85);
     }
     if let Some(v) = l.site_map_tabs {
         app.target.site_tabs = v;

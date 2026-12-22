@@ -843,6 +843,7 @@ fn collection_source(
                 .into_iter()
                 .filter(|v| v.enabled)
                 .map(|v| EnvVariable {
+                    enabled: true,
                     name: v.name,
                     value: v.value,
                     secret: false,
@@ -864,6 +865,7 @@ fn collection_source(
         for v in given.variables.iter().filter(|v| v.enabled) {
             env.variables.retain(|o| o.name != v.name);
             env.variables.push(EnvVariable {
+                enabled: true,
                 name: v.name.clone(),
                 value: v.value.clone(),
                 secret: secret.contains(&v.name),

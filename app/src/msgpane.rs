@@ -1333,8 +1333,11 @@ pub fn message_lines(bytes: &[u8], pretty: bool) -> Vec<(LineKind, String)> {
     } else {
         (&text[..], "", false)
     };
+    // An empty head before the blank line is how a caller shows a body
+    // alone: there is no first line to show, nor a blank one under it.
+    let body_alone = has_body && head.is_empty();
     let mut out = Vec::new();
-    for (i, l) in head.split('\n').enumerate() {
+    for (i, l) in head.split('\n').enumerate().filter(|_| !body_alone) {
         let l = l.trim_end_matches('\r').to_string();
         out.push((
             if i == 0 {
@@ -1346,7 +1349,9 @@ pub fn message_lines(bytes: &[u8], pretty: bool) -> Vec<(LineKind, String)> {
         ));
     }
     if has_body {
-        out.push((LineKind::Body, String::new()));
+        if !body_alone {
+            out.push((LineKind::Body, String::new()));
+        }
         let b = if pretty {
             grpc_pretty(head, bytes).unwrap_or_else(|| pretty_body(body))
         } else {
@@ -2252,7 +2257,12 @@ pub fn message_pane_ex(
                         );
                     }
                     match st.view {
-                    2 => highlights = hex_view(ui, st, &mut cache, bytes, &font),
+                    // A body alone is dumped without the blank line that
+                    // stands for its head.
+                    2 => {
+                        let shown = bytes.strip_prefix(b"\r\n\r\n").unwrap_or(bytes);
+                        highlights = hex_view(ui, st, &mut cache, shown, &font);
+                    }
                     3 if !response => {
                         if let Some(gql) = &gql {
                             gql.show_read_only(ui, id);
@@ -2379,8 +2389,9 @@ pub fn message_pane_ex(
                             ui.close();
                         }
                         if ui.button("Copy all").clicked() {
+                            let all = bytes.strip_prefix(b"\r\n\r\n").unwrap_or(bytes);
                             ui.ctx()
-                                .copy_text(String::from_utf8_lossy(bytes).into_owned());
+                                .copy_text(String::from_utf8_lossy(all).into_owned());
                             ui.close();
                         }
                         if ui.button("Select all").clicked() {
@@ -3166,6 +3177,13 @@ pub(crate) fn sub_tabs(ui: &mut Ui, labels: &[&str], current: usize) -> Option<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_body_after_an_empty_head_is_shown_alone() {
+        let lines = message_lines(b"\r\n\r\nfirst\nsecond", false);
+        let shown: Vec<&str> = lines.iter().map(|(_, l)| l.as_str()).collect();
+        assert_eq!(shown, ["first", "second"]);
+    }
 
     #[test]
     fn hidden_headers_leave_the_first_line_and_body_alone() {

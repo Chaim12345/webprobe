@@ -318,6 +318,9 @@ pub struct Collection {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnvVariable {
+    /// A variable switched off is kept but answers nothing.
+    #[serde(default = "yes")]
+    pub enabled: bool,
     pub name: String,
     #[serde(default)]
     pub value: String,

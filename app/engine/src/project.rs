@@ -2429,6 +2429,9 @@ pub struct ProjectLayout {
     /// Site map tree | contents split (tree share of the width).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub map_split: Option<f32>,
+    /// API tab builder|response split (builder share of the height).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_split: Option<f32>,
     /// Site map View > Tab view: the contents table and the messages are in
     /// tabs, not both on screen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5494,6 +5497,7 @@ mod tests {
                 split_detail: Some(300.0),
                 rep_split: Some(0.4),
                 map_split: Some(0.3),
+                api_split: Some(0.6),
                 site_map_tabs: Some(true),
                 repeater_tab: Some(1),
             },

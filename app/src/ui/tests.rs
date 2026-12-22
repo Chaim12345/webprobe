@@ -4872,6 +4872,7 @@ mod api_tab_tests {
                     id: name.into(),
                     name: name.into(),
                     variables: vec![EnvVariable {
+                        enabled: true,
                         name: "base".into(),
                         value: base.into(),
                         secret: false,
@@ -4936,9 +4937,7 @@ mod api_tab_tests {
         }
         let texts = draw(&mut app, &ctx);
         assert!(has_text(&texts, "200 OK"), "{texts:?}");
-        // The body is checked in the tab's state: at this window size the
-        // response pane is too short to paint its third line (AC-2: the
-        // split between builder and response still needs a visual pass).
+        assert!(has_text(&texts, "hello"), "{texts:?}");
         let response = app.rops.api.tabs[0].send.response.as_ref().unwrap();
         assert!(response.body_bytes().ends_with(b"hello"));
         let got = String::from_utf8(server.join().unwrap()).unwrap();
@@ -5616,5 +5615,292 @@ mod jwt_tab_tests {
         assert_eq!(found.len(), 1, "{text}");
         assert_eq!(found[0].jwt.alg(), "none");
         assert_eq!(found[0].jwt.signature_b64, "");
+    }
+}
+
+/// The API tab's split, environments editor, send history and dragging.
+mod api_tab_layout_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use webprobe_core::api_client::{self as engine, EnvVariable, Environment, Item, SavedRequest};
+
+    const SECRET: &str = "fixture-secret-value";
+
+    type Texts = Vec<(String, egui::Pos2)>;
+
+    /// An app on the API tab with a collection "Shop API" holding "Me".
+    fn shop(url: &str) -> App {
+        let shared = net::Shared::in_memory();
+        let doc = serde_json::json!({
+            "info": {"name": "Shop API", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+            "item": [
+                {"name": "Me", "request": {"method": "GET", "url": url}},
+                {"name": "Orders", "item": [{"name": "List", "request": {"method": "GET", "url": url}}]},
+            ],
+        });
+        crate::api_client::tree::import_text(&shared, &doc.to_string()).unwrap();
+        let mut app = App::new(shared);
+        app.tab = Tab::Api;
+        app
+    }
+
+    /// Answers one connection per response, in order.
+    fn server(responses: &'static [&'static str]) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/me", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for response in responses {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut got = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = s.read(&mut buf).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    got.extend_from_slice(&buf[..n]);
+                }
+                s.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        url
+    }
+
+    const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello";
+    const GONE: &str =
+        "HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnope";
+
+    fn draw(app: &mut App, ctx: &egui::Context) -> Texts {
+        painted_frame(ctx, Vec::new(), app, show);
+        painted_frame(ctx, Vec::new(), app, show)
+    }
+
+    fn click(app: &mut App, ctx: &egui::Context, label: &str) -> Texts {
+        click_text(ctx, app, show, label, egui::PointerButton::Primary)
+    }
+
+    fn at(texts: &Texts, label: &str) -> egui::Pos2 {
+        texts
+            .iter()
+            .find(|(t, _)| t == label)
+            .unwrap_or_else(|| panic!("{label:?} is not painted: {texts:?}"))
+            .1
+    }
+
+    fn button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        }
+    }
+
+    /// A click on the last painted `label`: the one on top, or furthest right.
+    fn click_last(app: &mut App, ctx: &egui::Context, label: &str) -> Texts {
+        let texts = draw(app, ctx);
+        let pos = texts
+            .iter()
+            .rev()
+            .find(|(t, _)| t == label)
+            .unwrap_or_else(|| panic!("{label:?} is not painted: {texts:?}"))
+            .1;
+        painted_frame(ctx, vec![egui::Event::PointerMoved(pos)], app, show);
+        painted_frame(ctx, vec![button(pos, true)], app, show);
+        painted_frame(ctx, vec![button(pos, false)], app, show);
+        for _ in 0..10 {
+            painted_frame(ctx, Vec::new(), app, show);
+        }
+        draw(app, ctx)
+    }
+
+    fn drag(app: &mut App, ctx: &egui::Context, from: egui::Pos2, to: egui::Pos2) -> Texts {
+        painted_frame(ctx, vec![egui::Event::PointerMoved(from)], app, show);
+        painted_frame(ctx, vec![button(from, true)], app, show);
+        for i in 1..=4 {
+            let pos = from + (to - from) * (i as f32 / 4.0);
+            painted_frame(ctx, vec![egui::Event::PointerMoved(pos)], app, show);
+        }
+        painted_frame(ctx, vec![button(to, false)], app, show);
+        draw(app, ctx)
+    }
+
+    fn send(app: &mut App, ctx: &egui::Context) -> Texts {
+        click(app, ctx, "Send");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.rops.api.tabs[0].send.busy() {
+            assert!(std::time::Instant::now() < deadline, "no answer");
+            std::thread::yield_now();
+            painted_frame(ctx, Vec::new(), app, show);
+        }
+        draw(app, ctx)
+    }
+
+    #[test]
+    fn the_response_is_on_screen_in_a_1400_by_930_window() {
+        let mut app = shop(&server(&[OK]));
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, "Me");
+        send(&mut app, &ctx);
+        let small = |app: &mut App| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1400.0, 930.0),
+                )),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| show(app, ui));
+            let texts: Texts = out
+                .shapes
+                .iter()
+                .filter_map(|cs| match &cs.shape {
+                    egui::epaint::Shape::Text(t) => Some((
+                        t.galley.text().to_string(),
+                        t.visual_bounding_rect().center(),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            out.drop_without_applying_deltas();
+            texts
+        };
+        small(&mut app);
+        let texts = small(&mut app);
+        for label in ["200 OK", "hello", "wrap"] {
+            let pos = at(&texts, label);
+            assert!(pos.x < 1400.0 && pos.y < 900.0, "{label} at {pos:?}");
+        }
+        // The response starts around the middle, not at the foot.
+        assert!(at(&texts, "200 OK").y < 650.0, "{texts:?}");
+    }
+
+    #[test]
+    fn the_divider_between_builder_and_response_is_dragged() {
+        let mut app = shop("https://api.test/me");
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, "Me");
+        let before = at(&draw(&mut app, &ctx), "No response yet.");
+        // The divider is just above the response's first line.
+        let handle = egui::pos2(before.x + 300.0, before.y - 12.0);
+        let after = drag(&mut app, &ctx, handle, handle + egui::vec2(0.0, 80.0));
+        assert!(app.rops.api.split.share > 0.55, "{}", app.rops.api.split.share);
+        assert!(at(&after, "No response yet.").y > before.y + 60.0);
+    }
+
+    #[test]
+    fn choosing_an_earlier_send_shows_its_exchange() {
+        let mut app = shop(&server(&[OK, GONE]));
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, "Me");
+        send(&mut app, &ctx);
+        let texts = send(&mut app, &ctx);
+        assert!(has_text(&texts, "nope"), "{texts:?}");
+        let texts = click(&mut app, &ctx, "History");
+        for want in ["200 OK", "404 Not Found", "Size"] {
+            assert!(has_text(&texts, want), "{want:?} painted: {texts:?}");
+        }
+        let texts = click(&mut app, &ctx, "200 OK");
+        assert!(has_text(&texts, "hello"), "{texts:?}");
+        assert!(!has_text(&texts, "nope"), "{texts:?}");
+        assert_eq!(app.rops.api.tabs[0].send.shown, 1);
+    }
+
+    #[test]
+    fn the_environments_editor_adds_copies_and_deletes() {
+        let mut app = shop("https://api.test/me");
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, "Environments");
+        click(&mut app, &ctx, "Add");
+        // The name field is painted after the list's entry.
+        click_last(&mut app, &ctx, "New environment");
+        let select_all = egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        painted_frame(&ctx, vec![select_all], &mut app, show);
+        painted_frame(&ctx, vec![egui::Event::Text("Staging".into())], &mut app, show);
+        click(&mut app, &ctx, "Add variable");
+        let names = |app: &App| {
+            engine::current(&app.shared)
+                .environments
+                .iter()
+                .map(|e| (e.name.clone(), e.variables.len()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&app), [("Staging".to_string(), 1)]);
+        click(&mut app, &ctx, "Duplicate");
+        assert_eq!(
+            names(&app),
+            [("Staging".to_string(), 1), ("Staging copy".to_string(), 1)]
+        );
+        click(&mut app, &ctx, "Delete");
+        click_last(&mut app, &ctx, "Delete environment");
+        assert_eq!(names(&app), [("Staging".to_string(), 1)]);
+    }
+
+    #[test]
+    fn a_secret_is_masked_in_the_editor_and_left_out_of_an_export() {
+        let mut app = shop("https://api.test/me");
+        engine::update(&app.shared, |section| {
+            section.environments.push(Environment {
+                id: "e".into(),
+                name: "Staging".into(),
+                variables: vec![EnvVariable {
+                    enabled: true,
+                    name: "token".into(),
+                    value: SECRET.into(),
+                    secret: true,
+                }],
+                save_secrets: false,
+            });
+            // Written out literally in a request, too.
+            section.collections[0]
+                .items
+                .push(Item::Request(Box::new(SavedRequest {
+                    name: "Keyed".into(),
+                    method: "GET".into(),
+                    url: format!("https://api.test/{SECRET}"),
+                    ..SavedRequest::default()
+                })));
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .unwrap();
+        let ctx = egui::Context::default();
+        let texts = click(&mut app, &ctx, "Environments");
+        assert!(has_text(&texts, "token"), "{texts:?}");
+        assert!(!texts.iter().any(|(t, _)| t == SECRET), "{texts:?}");
+        let section = engine::current(&app.shared);
+        let doc = engine::export_without_secrets(&section, &section.collections[0]);
+        assert!(!doc.to_string().contains(SECRET), "{doc}");
+    }
+
+    #[test]
+    fn dragging_reorders_the_tree_and_moves_into_a_folder() {
+        let mut app = shop("https://api.test/me");
+        let ctx = egui::Context::default();
+        let texts = draw(&mut app, &ctx);
+        let (me, orders) = (at(&texts, "Me"), at(&texts, "Orders"));
+        drag(&mut app, &ctx, me, orders);
+        let section = engine::current(&app.shared);
+        let [Item::Folder(folder)] = section.collections[0].items.as_slice() else {
+            panic!("one folder: {:?}", section.collections[0].items)
+        };
+        assert_eq!(folder.items.len(), 2);
+        // Above the first request of the folder.
+        let texts = draw(&mut app, &ctx);
+        let (me, list) = (at(&texts, "Me"), at(&texts, "List"));
+        drag(&mut app, &ctx, me, list - egui::vec2(0.0, 6.0));
+        let section = engine::current(&app.shared);
+        let Item::Folder(folder) = &section.collections[0].items[0] else {
+            panic!("a folder")
+        };
+        let Item::Request(first) = &folder.items[0] else {
+            panic!("a request")
+        };
+        assert_eq!(first.name, "Me");
     }
 }

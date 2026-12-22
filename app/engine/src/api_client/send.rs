@@ -74,7 +74,11 @@ pub fn variables(c: &Collection, env: Option<&Environment>) -> Vars {
     for v in c.variables.iter().filter(|v| v.enabled) {
         vars.set(&v.name, &v.value);
     }
-    for v in env.into_iter().flat_map(|e| &e.variables) {
+    for v in env
+        .into_iter()
+        .flat_map(|e| &e.variables)
+        .filter(|v| v.enabled)
+    {
         vars.set(&v.name, &v.value);
     }
     vars

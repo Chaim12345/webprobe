@@ -68,6 +68,87 @@ pub struct TreeState {
     renaming: Option<(NodeKey, String)>,
     deleting: Option<NodeKey>,
     exporting: Option<String>,
+    /// How often the rows were built and how many the last frame drew, for
+    /// the frame guard.
+    #[cfg(test)]
+    pub(crate) builds: u64,
+    #[cfg(test)]
+    pub(crate) drawn: usize,
+}
+
+/// Where a dragged request or folder is dropped, against the row under it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Before,
+    /// At the end of the collection or folder.
+    Into,
+    After,
+}
+
+fn request_ids(item: &Item, out: &mut Vec<String>) {
+    match item {
+        Item::Request(r) => out.push(r.id.clone()),
+        Item::Folder(f) => f.items.iter().for_each(|i| request_ids(i, out)),
+    }
+}
+
+/// Move the request or folder at `from` next to or into the node `onto`.
+/// Returns the ids of the requests that went to another collection, with
+/// what had been done with them. `None`: nothing was moved (a folder cannot go
+/// into itself, and a collection does not move).
+pub fn move_node(
+    shared: &net::Shared,
+    from: &NodeKey,
+    onto: &NodeKey,
+    place: Place,
+) -> Option<Vec<String>> {
+    if from.collection == onto.collection && onto.path.starts_with(&from.path) {
+        return None;
+    }
+    change(shared, |section| {
+        let (&index, parent) = from.path.split_last()?;
+        item(section, from)?;
+        let (mut folder, mut at) = match place {
+            Place::Into => (onto.path.clone(), None),
+            Place::Before | Place::After => {
+                let (&i, above) = onto.path.split_last()?;
+                (above.to_vec(), Some(i + usize::from(place == Place::After)))
+            }
+        };
+        // The destination is there before anything is taken out.
+        list_mut(collection_mut(section, &onto.collection)?, &folder)?;
+        let moved = list_mut(collection_mut(section, &from.collection)?, parent)?.remove(index);
+        // What came after the one taken out has moved up a place.
+        if from.collection == onto.collection {
+            if folder.len() > parent.len()
+                && folder.starts_with(parent)
+                && folder[parent.len()] > index
+            {
+                folder[parent.len()] -= 1;
+            }
+            if folder == parent
+                && let Some(at) = &mut at
+                && *at > index
+            {
+                *at -= 1;
+            }
+        }
+        let mut ids = Vec::new();
+        if from.collection != onto.collection {
+            request_ids(&moved, &mut ids);
+            for id in &ids {
+                let old = engine::coverage_key(&from.collection, id);
+                if let Some(reached) = section.coverage.remove(&old) {
+                    let new = engine::coverage_key(&onto.collection, id);
+                    section.coverage.insert(new, reached);
+                }
+            }
+        }
+        let list = list_mut(collection_mut(section, &onto.collection)?, &folder)?;
+        let at = at.map_or(list.len(), |a| a.min(list.len()));
+        list.insert(at, moved);
+        Some(ids)
+    })
 }
 
 /// The saved request `id`, to change it.
@@ -483,6 +564,20 @@ enum MenuItem {
 enum Act {
     Click(usize),
     Menu(usize, MenuItem),
+    /// What was dragged, dropped on a row.
+    Drop(NodeKey, usize, Place),
+}
+
+/// Where a drop at height `y` on `row` lands. A collection takes it in; a
+/// folder does too, except along its top edge.
+fn place_at(row: &Row, rect: egui::Rect, y: f32) -> Place {
+    match row.kind {
+        Kind::Collection => Place::Into,
+        Kind::Folder if y < rect.top() + rect.height() / 4.0 => Place::Before,
+        Kind::Folder => Place::Into,
+        Kind::Request(_) if y < rect.center().y => Place::Before,
+        Kind::Request(_) => Place::After,
+    }
 }
 
 fn menu(ui: &mut Ui, row: usize, kind: &Kind, acts: &mut Vec<Act>) {
@@ -601,8 +696,36 @@ fn draw_row(
     let hit = ui.interact(
         rect,
         egui::Id::unique(("api_tree_row", index)),
-        egui::Sense::click(),
+        egui::Sense::click_and_drag(),
     );
+    if !row.key.path.is_empty() {
+        hit.dnd_set_drag_payload(row.key.clone());
+    }
+    let pointer = ui.input(|i| i.pointer.interact_pos());
+    let place = pointer.map(|p| place_at(row, rect, p.y));
+    if let Some(place) = place {
+        if hit
+            .dnd_hover_payload::<NodeKey>()
+            .is_some_and(|from| *from != row.key)
+        {
+            let line = egui::Stroke::new(2.0, theme::accent());
+            match place {
+                Place::Before => ui.painter().hline(rect.x_range(), rect.top() + 1.0, line),
+                Place::After => ui
+                    .painter()
+                    .hline(rect.x_range(), rect.bottom() - 1.0, line),
+                Place::Into => ui.painter().rect_stroke(
+                    rect,
+                    egui::CornerRadius::ZERO,
+                    line,
+                    egui::StrokeKind::Inside,
+                ),
+            };
+        }
+        if let Some(from) = hit.dnd_release_payload::<NodeKey>() {
+            acts.push(Act::Drop((*from).clone(), index, place));
+        }
+    }
     hit.widget_info(|| {
         egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, row.label.as_str())
     });
@@ -673,6 +796,10 @@ pub fn show(view: &mut ApiView, shared: &net::Shared, toasts: &mut feedback::Toa
     if view.tree.stale {
         view.tree.rows = build(&engine::current(shared), &view.tree.collapsed);
         view.tree.stale = false;
+        #[cfg(test)]
+        {
+            view.tree.builds += 1;
+        }
     }
 
     let mut acts = Vec::new();
@@ -707,6 +834,8 @@ pub fn show(view: &mut ApiView, shared: &net::Shared, toasts: &mut feedback::Toa
     let height = (ui.available_height() - ROW - 8.0).max(60.0);
     let selected = view.tree.selected.clone();
     let tree = &mut view.tree;
+    #[cfg(test)]
+    let mut drawn = 0;
     table::table_body_with_empty(
         ui,
         "api_tree",
@@ -716,6 +845,10 @@ pub fn show(view: &mut ApiView, shared: &net::Shared, toasts: &mut feedback::Toa
         ROW,
         height,
         &mut |row: &Row, ui: &mut Ui| {
+            #[cfg(test)]
+            {
+                drawn += 1;
+            }
             draw_row(
                 row,
                 selected.as_ref() == Some(&row.key),
@@ -729,6 +862,11 @@ pub fn show(view: &mut ApiView, shared: &net::Shared, toasts: &mut feedback::Toa
             ui.label(RichText::new("No collections yet.").color(theme::ink_dim()));
         },
     );
+
+    #[cfg(test)]
+    {
+        view.tree.drawn = drawn;
+    }
 
     for act in acts {
         apply(view, shared, ui.ctx(), act);
@@ -765,6 +903,10 @@ fn apply(view: &mut ApiView, shared: &net::Shared, ctx: &egui::Context, act: Act
     let (index, what) = match act {
         Act::Click(i) => (i, None),
         Act::Menu(i, m) => (i, Some(m)),
+        Act::Drop(from, onto, place) => {
+            dropped(view, shared, &from, onto, place);
+            return;
+        }
     };
     let Some(row) = view.tree.rows.get(index) else {
         return;
@@ -824,6 +966,27 @@ fn apply(view: &mut ApiView, shared: &net::Shared, ctx: &egui::Context, act: Act
     }
 }
 
+/// Move what was dragged, and take its open tabs along.
+fn dropped(view: &mut ApiView, shared: &net::Shared, from: &NodeKey, onto: usize, place: Place) {
+    let Some(onto) = view.tree.rows.get(onto).map(|r| r.key.clone()) else {
+        return;
+    };
+    if *from == onto {
+        return;
+    }
+    let Some(ids) = move_node(shared, from, &onto, place) else {
+        feedback::toast(feedback::Level::Warn, "It cannot be moved there");
+        return;
+    };
+    for tab in &mut view.tabs {
+        if tab.collection == from.collection && ids.contains(&tab.id) {
+            tab.collection.clone_from(&onto.collection);
+        }
+    }
+    // Positions have changed under the selection.
+    view.tree.selected = None;
+}
+
 /// The delete question, the rename dialog and the two file choosers.
 fn dialogs(
     view: &mut ApiView,
@@ -875,5 +1038,102 @@ fn dialogs(
         && let Some(collection) = view.tree.exporting.take()
     {
         export_file(shared, &collection, &path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(id: &str) -> Item {
+        Item::Request(Box::new(SavedRequest {
+            id: id.into(),
+            name: id.into(),
+            ..SavedRequest::default()
+        }))
+    }
+
+    fn folder(name: &str, items: Vec<Item>) -> Item {
+        Item::Folder(Folder {
+            name: name.into(),
+            items,
+            ..Folder::default()
+        })
+    }
+
+    fn names(items: &[Item]) -> Vec<String> {
+        items
+            .iter()
+            .map(|i| match i {
+                Item::Request(r) => r.name.clone(),
+                Item::Folder(f) => format!("{}({})", f.name, names(&f.items).join(" ")),
+            })
+            .collect()
+    }
+
+    fn key(collection: &str, path: &[usize]) -> NodeKey {
+        NodeKey {
+            collection: collection.into(),
+            path: path.to_vec(),
+        }
+    }
+
+    fn shared() -> std::sync::Arc<net::Shared> {
+        let shared = net::Shared::in_memory();
+        change(&shared, |section| {
+            engine::add_collection(
+                section,
+                Collection {
+                    id: "one".into(),
+                    items: vec![request("a"), request("b"), folder("f", vec![request("c")])],
+                    ..Collection::default()
+                },
+            );
+            engine::add_collection(
+                section,
+                Collection {
+                    id: "two".into(),
+                    ..Collection::default()
+                },
+            );
+            Some(())
+        });
+        shared
+    }
+
+    fn held(shared: &net::Shared, at: usize) -> String {
+        names(&engine::current(shared).collections[at].items).join(" ")
+    }
+
+    #[test]
+    fn a_node_moves_within_its_list_and_into_a_folder() {
+        let shared = shared();
+        move_node(&shared, &key("one", &[0]), &key("one", &[1]), Place::After).unwrap();
+        assert_eq!(held(&shared, 0), "b a f(c)");
+        // The folder's place shifts when what was above it is taken out.
+        move_node(&shared, &key("one", &[0]), &key("one", &[2]), Place::Into).unwrap();
+        assert_eq!(held(&shared, 0), "a f(c b)");
+        move_node(&shared, &key("one", &[1, 1]), &key("one", &[0]), Place::Before).unwrap();
+        assert_eq!(held(&shared, 0), "b a f(c)");
+    }
+
+    #[test]
+    fn a_folder_does_not_go_into_itself_and_a_collection_does_not_move() {
+        let shared = shared();
+        assert!(move_node(&shared, &key("one", &[2]), &key("one", &[2, 0]), Place::After).is_none());
+        assert!(move_node(&shared, &key("one", &[]), &key("two", &[]), Place::Into).is_none());
+        assert_eq!(held(&shared, 0), "a b f(c)");
+    }
+
+    #[test]
+    fn a_folder_moved_to_another_collection_keeps_its_coverage() {
+        let shared = shared();
+        engine::mark(&shared, "one", &["c".to_string()], engine::Reached::Sent);
+        let ids = move_node(&shared, &key("one", &[2]), &key("two", &[]), Place::Into).unwrap();
+        assert_eq!(ids, ["c"]);
+        assert_eq!(held(&shared, 1), "f(c)");
+        let section = engine::current(&shared);
+        assert!(section.coverage.contains_key(&engine::coverage_key("two", "c")));
+        assert!(!section.coverage.contains_key(&engine::coverage_key("one", "c")));
     }
 }

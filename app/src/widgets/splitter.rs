@@ -31,6 +31,37 @@ pub(crate) fn vsplit_handle(
     drag
 }
 
+/// A draggable divider at `y` between a pane and the one under it. `frac` is
+/// the upper pane's share of `total` height, kept within 0.15..0.85; the
+/// handle is as [`vsplit_handle`]'s, turned.
+pub(crate) fn hsplit_handle(
+    ui: &mut egui::Ui,
+    id: &str,
+    y: f32,
+    x: std::ops::RangeInclusive<f32>,
+    frac: &mut f32,
+    total: f32,
+) -> egui::Response {
+    let rect = egui::Rect::from_x_y_ranges(x, (y - 3.0)..=(y + 3.0));
+    let drag = ui.interact(rect, egui::Id::unique(("hsplit", id)), egui::Sense::drag());
+    if drag.dragged() && total > 0.0 {
+        *frac = (*frac + drag.drag_delta().y / total).clamp(0.15, 0.85);
+    }
+    let active = drag.hovered() || drag.dragged();
+    if active {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    }
+    let (width, colour) = if active {
+        (2.0, theme::accent())
+    } else {
+        (1.0, theme::line())
+    };
+    ui.painter()
+        .hline(rect.x_range(), y, egui::Stroke::new(width, colour));
+    drag.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Splitter, true, id));
+    drag
+}
+
 /// A draggable horizontal divider across the available width: `split` is
 /// the height of the pane below it, kept between 90 px and `total` less
 /// 140 px. Dragging it down shrinks the pane above (the table) and grows the

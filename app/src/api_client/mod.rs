@@ -20,6 +20,7 @@ use crate::{feedback, theme};
 
 mod body;
 mod builder;
+mod environments;
 mod response;
 mod rows;
 pub mod runner;
@@ -28,6 +29,21 @@ pub mod tree;
 
 pub use tabs::RequestTab;
 pub use tree::poll_undo;
+
+/// The least the builder and the response are given, whatever the split.
+const MIN_BUILDER: f32 = 130.0;
+const MIN_RESPONSE: f32 = 170.0;
+
+/// The builder's share of the height it has with the response under it.
+pub struct Split {
+    pub share: f32,
+}
+
+impl Default for Split {
+    fn default() -> Self {
+        Split { share: 0.5 }
+    }
+}
 
 /// What the API tab asks another tool to do with a request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +83,8 @@ pub struct ApiView {
     closing: Option<(String, String)>,
     commands: Vec<Command>,
     pub runner: runner::RunnerView,
+    pub split: Split,
+    environment_editor: environments::Editor,
 }
 
 impl ApiView {
@@ -161,6 +179,10 @@ pub fn show(
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut view.runner.open, false, "Builder");
                 ui.selectable_value(&mut view.runner.open, true, "Runner");
+                ui.separator();
+                if ui.button("Environments").clicked() {
+                    view.environment_editor.open();
+                }
             });
             if view.runner.open {
                 runner::show(view, shared, ui);
@@ -177,20 +199,41 @@ pub fn show(
                 });
                 return;
             }
-            let height = ui.available_height();
-            egui::Panel::top("api_builder")
-                .resizable(true)
-                .default_size(height * 0.5)
-                .size_range(130.0..=(height - 120.0).max(130.0))
-                .show(ui, |ui| {
-                    builder::show(view, shared, ui);
-                    ui.allocate_space(ui.available_size());
-                });
-            if let Some(tab) = view.tabs.get_mut(view.current) {
-                response::show(tab, ui);
-            }
+            split_panes(view, shared, ui);
         });
+    environments::show(view, shared, ui.ctx());
     std::mem::take(&mut view.commands)
+}
+
+/// The builder over the response, each in a rectangle of its own with a
+/// divider to drag between them. A resizable panel took the height of what
+/// it held, which grew until the response had none left.
+fn split_panes(view: &mut ApiView, shared: &std::sync::Arc<net::Shared>, ui: &mut Ui) {
+    let whole = ui.available_rect_before_wrap();
+    let total = whole.height();
+    let top = (total * view.split.share)
+        .min(total - MIN_RESPONSE)
+        .max(MIN_BUILDER);
+    let y = whole.top() + top;
+    let pane = |ui: &mut Ui, salt: &str, rect: egui::Rect| {
+        let mut child = ui.new_child(egui::UiBuilder::new().id_salt(salt).max_rect(rect));
+        child.set_clip_rect(rect.intersect(ui.clip_rect()));
+        child
+    };
+    let above = egui::Rect::from_min_max(whole.min, egui::pos2(whole.right(), y - 4.0));
+    builder::show(view, shared, &mut pane(ui, "api_builder", above));
+    let below = egui::Rect::from_min_max(egui::pos2(whole.left(), y + 4.0), whole.max);
+    if let Some(tab) = view.tabs.get_mut(view.current) {
+        response::show(tab, &mut pane(ui, "api_response", below));
+    }
+    crate::widgets::hsplit_handle(
+        ui,
+        "api_split",
+        y,
+        whole.x_range().min..=whole.x_range().max,
+        &mut view.split.share,
+        total,
+    );
 }
 
 /// Keep a captured exchange's request in a collection (`None`: a new one).

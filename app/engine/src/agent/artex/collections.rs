@@ -83,19 +83,20 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         ToolSpec::new(
             "api_environment_set",
-            "Create an environment, or replace the variables of the one with this name. A variable given without a value keeps the value it had. Secret values are masked in what the tools return and are not written to the project file.",
+            "Create an environment, or replace the variables of the one with this name. A variable given without a value keeps the value it had, and one switched off (enabled: false) is kept but not used. Secret values are masked in what the tools return and are not written to the project file.",
             schema(
                 json!({
                     "name": str_prop("environment name"),
                     "variables": {
                         "type": "array",
-                        "description": "{name, value, secret}",
+                        "description": "{name, value, secret, enabled}",
                         "items": {
                             "type": "object",
                             "properties": {
                                 "name": {"type": "string"},
                                 "value": {"type": "string"},
                                 "secret": {"type": "boolean"},
+                                "enabled": {"type": "boolean"},
                             },
                             "required": ["name"],
                         },
@@ -333,6 +334,10 @@ fn environment_set(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
             let key = required(row, "name")?;
             let old = held.iter().find(|v| v.name == key);
             variables.push(EnvVariable {
+                enabled: row
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or_else(|| old.is_none_or(|v| v.enabled)),
                 name: key.to_string(),
                 value: row
                     .get("value")
