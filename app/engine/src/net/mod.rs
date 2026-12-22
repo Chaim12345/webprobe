@@ -183,6 +183,7 @@ mod conn_state;
 mod egress_state;
 mod id_counters;
 pub mod issue_owners;
+pub mod issue_store;
 mod scan_settings;
 mod wake_state;
 mod ws_state;

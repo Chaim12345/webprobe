@@ -147,7 +147,8 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
         crate::net::crawl_drain_queue(&app.shared);
     }
 
-    let all_issues = app.shared.issues.lock().clone();
+    // Shared until an issue changes: this was a clone of the list per frame.
+    let all_issues = app.shared.issues.snapshot();
     let counts = |pred: &dyn Fn(&crate::scan::ScanIssue) -> bool| -> [usize; 4] {
         let mut v = [0usize; 4];
         for i in all_issues.iter().filter(|i| !i.false_positive && pred(i)) {
@@ -2394,20 +2395,26 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
     let links: &Vec<(String, String)> = &cache.1;
     let crawl_flags: &Vec<bool> = &cache.2;
     // Issue markers: the most severe issue under each node gets a dot.
-    let issue_marks: Vec<(String, String, usize)> = app
-        .shared
-        .issues
-        .lock()
-        .iter()
-        .filter(|i| !i.false_positive)
-        .map(|i| {
-            (
-                i.host.clone(),
-                i.path.clone(),
-                crate::report::severity_index(&i.sev),
-            )
-        })
-        .collect();
+    // Rebuilt when the issue list changes, not on every frame.
+    let issues_rev = app.shared.issues.rev();
+    if app.target.issue_marks.0 != issues_rev {
+        let marks = app
+            .shared
+            .issues
+            .lock()
+            .iter()
+            .filter(|i| !i.false_positive)
+            .map(|i| {
+                (
+                    i.host.clone(),
+                    i.path.clone(),
+                    crate::report::severity_index(&i.sev),
+                )
+            })
+            .collect();
+        app.target.issue_marks = (issues_rev, std::sync::Arc::new(marks));
+    }
+    let issue_marks = app.target.issue_marks.1.clone();
     // Advanced mode narrows even with no enabled include rule (the scope
     // then holds nothing, #853); simple mode narrows only with includes.
     let scope_set = app.shared.scope.lock().narrows();
