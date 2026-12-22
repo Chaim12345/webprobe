@@ -656,8 +656,11 @@ impl<'a> Job<'a> {
 
     /// Why nothing of this request is sent, if so.
     fn refusal(&self, e: &HistEntry, method: &str, url: &str, raw: &[u8]) -> Option<String> {
-        if !self.shared.scope.lock().in_scope(url) || !(self.allowed)(url) {
+        if !self.shared.scope.lock().in_scope(url) {
             return Some("out of scope".into());
+        }
+        if !(self.allowed)(url) {
+            return Some("outside the call's scope (pass it in origins)".into());
         }
         let parts = util::parse_http(raw);
         if method == "CONNECT" || util::get_header(&parts.headers, "Upgrade").is_some() {

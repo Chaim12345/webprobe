@@ -143,9 +143,15 @@ fn switching_on_lists_proxied_requests_with_verdicts_and_a_cell_opens_its_messag
     for want in ["Request", "Response", "Send to Repeater"] {
         assert!(texts.iter().any(|(t, _)| t == want), "{want}: {texts:?}");
     }
+    // Repeater starts with a tab of its own.
+    let tabs = app.shared.repeaters.lock().len();
     click(&ctx, &mut app, "Send to Repeater");
-    assert_eq!(app.shared.repeaters.lock().len(), 1);
-    assert!(!app.shared.repeaters.lock()[0].request.contains("Cookie"));
+    let reps = app.shared.repeaters.lock();
+    assert_eq!(reps.len(), tabs + 1);
+    let sent = &reps[tabs].request;
+    assert!(sent.starts_with("GET /admin "), "{sent}");
+    assert!(!sent.contains("Cookie"), "{sent}");
+    drop(reps);
 
     follow::set_enabled(&app.shared, false).unwrap();
 }
