@@ -1221,6 +1221,9 @@ fn proxy_history_with_browser_launcher(
                     if menu_action(ui, "Generate CSRF PoC") {
                         pending_menu = Some((e.clone(), "csrf_poc"));
                     }
+                    if menu_action(ui, "GraphQL operations") {
+                        pending_menu = Some((e.clone(), "graphql"));
+                    }
                 });
                 ui.separator();
                 if menu_action(ui, "Show new history window") {
@@ -1487,6 +1490,7 @@ fn proxy_history_with_browser_launcher(
                 app.search.start(&app.shared);
             }
             "csrf_poc" => app.hist.csrf_poc = Some(csrf_poc_html(&e)),
+            "graphql" => app.eng.graphql.open_for(Some(&e), ""),
             "decoder" => entry_command(app, &e, "decoder", "Proxy"),
             "sequencer" => {
                 app.hist.sel = Some(e.id);

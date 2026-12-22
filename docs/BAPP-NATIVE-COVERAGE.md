@@ -234,8 +234,11 @@ editor, and attacks them.
   batching, depth and debug output (`engine/src/scan_checks/graphql.rs`,
   `graphql_extra_checks.rs`), and string arguments as insertion points
   (`engine/src/insertion.rs`; test `graphql_arguments_are_nested_points`).
-- **Missing:** reading a schema into a list of operations and generating requests; a GraphQL view
-  in the message editor.
+- **Exists too:** a schema read from an introspection answer or JSON file into a list of queries
+  and mutations, with a request for each to Repeater, Intruder, a scan, the site map or an API
+  collection (`engine/src/graphql`, Engagement tools > GraphQL operations, the tools
+  `graphql_operations` and `graphql_build_request`), and a "GraphQL" tab in the message editor.
+- **Missing:** SDL schema files, subscriptions, batched (array) requests in the editor tab.
 
 ### 15. Auth Analyzer: partly
 
@@ -327,7 +330,7 @@ limited.
 A message editor tab for GraphQL queries and variables, and scan insertion points inside them.
 
 - **Exists:** the insertion points (see InQL).
-- **Missing:** the editor tab (NX-17 would cover it).
+- **Exists too:** the editor tab (NX-17).
 
 ### 25. Bypass WAF: partly
 

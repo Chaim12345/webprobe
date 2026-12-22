@@ -25,6 +25,7 @@ pub mod ext_host;
 mod ext_send_pool;
 pub mod forbidden_bypass;
 pub mod fuzz;
+pub mod graphql;
 pub mod host_probe_state;
 pub mod intruder_run;
 pub mod js_recon;

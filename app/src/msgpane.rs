@@ -67,6 +67,8 @@ pub struct PaneState {
     /// positions, search matches): built when the message, view, width or
     /// search changes and dropped with the selection (#1693).
     pub(crate) cache: Option<ViewCache>,
+    /// The "GraphQL" tab of an editable pane (NX-17).
+    pub(crate) gql: Option<Box<crate::gql_tab::Slot>>,
     /// The identity of the bytes the next `message_pane` call shows, when
     /// the caller has one that needs no reading (`Body::stored_identity`:
     /// equal identity, equal bytes). Set before each call; the call takes
@@ -94,6 +96,7 @@ impl Default for PaneState {
             crlf_paste: true,
             focused: false,
             cache: None,
+            gql: None,
             stable: None,
             work: FrameWork::default(),
         }
@@ -489,7 +492,7 @@ pub fn pretty_xml(text: &str) -> Option<String> {
 /// A fingerprint of a message's full content. Hashing is linear and cheap
 /// next to pretty-printing; sampling parts of the body would show stale
 /// lines for two same-length responses that differ in the middle.
-fn fingerprint(bytes: &[u8]) -> u64 {
+pub(crate) fn fingerprint(bytes: &[u8]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     bytes.hash(&mut h);
@@ -762,6 +765,8 @@ pub(crate) struct ViewCache {
     /// The text view's response on this frame (the right-click menu hangs
     /// on it).
     text_response: Option<egui::Response>,
+    /// The request's GraphQL, once looked for (`Some(None)`: there is none).
+    graphql: Option<Option<std::sync::Arc<crate::gql_tab::View>>>,
 }
 
 /// A place in a read-only text view: a line and a byte offset into it.
@@ -878,7 +883,15 @@ impl ViewCache {
             render_hits: None,
             render_galley: None,
             render_image: None,
+            graphql: None,
         }
+    }
+
+    /// The request's GraphQL view, made once per message.
+    fn graphql(&mut self, bytes: &[u8]) -> Option<std::sync::Arc<crate::gql_tab::View>> {
+        self.graphql
+            .get_or_insert_with(|| crate::gql_tab::View::of(bytes, pretty_body).map(std::sync::Arc::new))
+            .clone()
     }
 
     /// Bytes of line text held (tests).
@@ -2110,8 +2123,17 @@ pub fn message_pane_ex(
                 ui.add_space(14.0);
                 ui.label(RichText::new(title).strong().size(14.0).color(theme::ink()));
             });
+            // The caches of this message; another message's are dropped here.
+            let mut cache = bytes.map(|b| take_cache(st, preview_of(b).0));
+            // NX-17: a request that carries GraphQL gets a fourth tab.
+            let gql = match (&mut cache, bytes) {
+                (Some(cache), Some(b)) if !response => cache.graphql(preview_of(b).0),
+                _ => None,
+            };
             let labels: &[&str] = if response {
                 &["Pretty", "Raw", "Hex", "Render"]
+            } else if gql.is_some() {
+                &["Pretty", "Raw", "Hex", "GraphQL"]
             } else {
                 &["Pretty", "Raw", "Hex"]
             };
@@ -2153,7 +2175,7 @@ pub fn message_pane_ex(
                 .max(40.0);
             let font = FontId::monospace(theme::mono_size());
             let mut highlights = 0usize;
-            let Some(full_bytes) = bytes else {
+            let (Some(full_bytes), Some(mut cache)) = (bytes, cache) else {
                 // Nothing selected: nothing of the last message is kept.
                 st.cache = None;
                 st.stable = None;
@@ -2165,8 +2187,6 @@ pub fn message_pane_ex(
             };
             let total_len = full_bytes.len();
             let (bytes, clipped) = preview_of(full_bytes);
-            // The caches of this message; another message's are dropped here.
-            let mut cache = take_cache(st, bytes);
             let scroll = egui::ScrollArea::both()
                 .id_salt(id)
                 .max_height(body_h)
@@ -2186,6 +2206,11 @@ pub fn message_pane_ex(
                     }
                     match st.view {
                     2 => highlights = hex_view(ui, st, &mut cache, bytes, &font),
+                    3 if !response => {
+                        if let Some(gql) = &gql {
+                            gql.show_read_only(ui, id);
+                        }
+                    }
                     3 if clipped => {
                         ui.label(
                             RichText::new("Render is not available for a truncated preview; use Raw or Hex.")
@@ -2418,7 +2443,12 @@ pub fn editable_pane_ex(
                     ui.add_space(14.0);
                     ui.label(RichText::new(title).strong().size(14.0).color(theme::ink()));
                 });
-                let labels: &[&str] = &["Pretty", "Raw", "Hex"];
+                // NX-17: a request that carries GraphQL gets a fourth tab.
+                let labels: &[&str] = if crate::gql_tab::Slot::update(&mut st.gql, text, pretty_body) {
+                    &["Pretty", "Raw", "Hex", "GraphQL"]
+                } else {
+                    &["Pretty", "Raw", "Hex"]
+                };
                 if st.view >= labels.len() {
                     st.view = 1;
                 }
@@ -2451,6 +2481,12 @@ pub fn editable_pane_ex(
                 .min_scrolled_height(body_h)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    if st.view == 3 {
+                        if let Some(slot) = &mut st.gql {
+                            changed |= slot.show(ui, id, text);
+                        }
+                        return;
+                    }
                     if st.view == 2 {
                         // Edits go through the real bytes (AR-09).
                         let raw = hex_bytes(text);

@@ -475,6 +475,7 @@ pub fn catalog_specs() -> Vec<ToolSpec> {
     specs.extend(super::ops::specs());
     specs.extend(super::suite::specs());
     specs.extend(super::collections::specs());
+    specs.extend(super::graphql::specs());
     specs.sort_by(|a, b| a.name.cmp(&b.name));
     specs.dedup_by(|a, b| a.name == b.name);
     specs
@@ -679,6 +680,9 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
         return outcome;
     }
     if let Some(outcome) = super::collections::execute(ctx, call) {
+        return outcome;
+    }
+    if let Some(outcome) = super::graphql::execute(ctx, call) {
         return outcome;
     }
     match call.name.as_str() {
