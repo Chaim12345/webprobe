@@ -3,6 +3,14 @@
 
 use super::*;
 
+/// Whether the request's `Connection` header asks for the connection to
+/// close after it.
+fn asks_close(req: &[u8]) -> bool {
+    let parts = util::parse_http(req);
+    util::get_header(&parts.headers, "Connection")
+        .is_some_and(|v| v.to_ascii_lowercase().contains("close"))
+}
+
 /// Apply or replace a connection header without dropping the body.
 pub fn set_connection(req: &[u8], value: &str) -> Vec<u8> {
     let parts = util::parse_http(req);
@@ -272,7 +280,12 @@ pub fn send_inner(
     let keep_alive = ctx_choice(ctx)
         .and_then(|c| c.reuse.h1)
         .unwrap_or_else(|| shared.conn.keep_alive.load(Ordering::SeqCst));
-    let routed = if keep_alive {
+    let client_header = ctx_choice(ctx).is_some_and(|c| c.reuse.client_header);
+    // A header left as sent that asks for the close is not pooled.
+    let keep_alive = keep_alive && !(client_header && asks_close(&routed));
+    let routed = if client_header {
+        routed.to_vec()
+    } else if keep_alive {
         set_connection(&routed, "keep-alive")
     } else {
         set_connection(&routed, "close")
@@ -584,7 +597,11 @@ pub fn send_tls_inner(
     let keep_h2 = choice
         .and_then(|c| c.reuse.h2)
         .unwrap_or(project_keep_alive);
-    let req = if keep_alive {
+    let client_header = choice.is_some_and(|c| c.reuse.client_header);
+    let keep_alive = keep_alive && !(client_header && asks_close(&req));
+    let req = if client_header {
+        req.to_vec()
+    } else if keep_alive {
         set_connection(&req, "keep-alive")
     } else {
         set_connection(&req, "close")

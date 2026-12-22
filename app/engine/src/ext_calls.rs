@@ -1604,7 +1604,11 @@ pub fn dispatch(
                     serde_json::to_value(rules).unwrap_or_else(|_| json!([])),
                 );
             }
-            crate::burp_config::add_tls_pass_through_options(&mut all, &shared.egress.tls_bypass.lock());
+            crate::burp_config::add_tls_pass_through_options(
+                &mut all,
+                &shared.egress.tls_bypass.lock(),
+                crate::net::incoming_request_edits(shared).tls_pass_through_auto_add,
+            );
             crate::burp_config::add_proxy_switches(
                 &mut all,
                 crate::burp_config::proxy_switches_in_force(shared),
@@ -1634,6 +1638,7 @@ pub fn dispatch(
                 &mut all,
                 &crate::burp_config::repeater_state(shared).current.lock(),
             );
+            crate::tool_settings::add_options(&mut all, &crate::tool_settings::get(shared));
             if let Some(s) = all.get_mut("sessions").and_then(Value::as_object_mut) {
                 let macros = shared.session.macros.lock().clone();
                 s.insert("macros".into(), crate::burp_config::export_macros(&macros));
@@ -1821,6 +1826,8 @@ pub fn dispatch(
                 || switches.unpack_responses.is_some()
                 || switches.unpack_requests.is_some()
                 || switches.disable_web_interface.is_some()
+                || switches.set_connection_header.is_some()
+                || switches.tls_auto_add.is_some()
             {
                 let mut edits = crate::net::incoming_request_edits(shared);
                 let before = edits;
@@ -1928,6 +1935,20 @@ pub fn dispatch(
                     *slot.current.lock() = sequencer.clone();
                     *slot.imported.lock() = Some(sequencer);
                     switch_parts.push("sequencer options".to_string());
+                }
+            }
+            {
+                let mut tools = crate::tool_settings::get(shared);
+                let sandboxed = !tools.browser_without_sandbox;
+                if crate::tool_settings::apply_options(&tree, &mut tools, &mut notes) {
+                    // Not from here: an extension or an agent must not take
+                    // the browser's sandbox off.
+                    if sandboxed && tools.browser_without_sandbox {
+                        tools.browser_without_sandbox = false;
+                        notes.push("misc.embedded_browser.allow_running_without_sandbox is not applied by this import; set it in Settings or a --config-file".to_string());
+                    }
+                    crate::tool_settings::set(shared, tools);
+                    switch_parts.push("tool settings".to_string());
                 }
             }
             if crate::resource_pool::apply_to(shared, &tree, &mut notes) {

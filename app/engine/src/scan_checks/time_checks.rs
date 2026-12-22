@@ -384,6 +384,7 @@ impl RawSend for FreshH1<'_> {
                 reuse: crate::net::ConnReuse {
                     h1: Some(false),
                     h2: None,
+                    client_header: false,
                 },
             }),
             response_timeout_ms: timeout.map(|t| t.as_millis() as u64),

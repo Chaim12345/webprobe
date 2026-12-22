@@ -928,6 +928,12 @@ const HEADLESS_APPLIED: &[&str] = &[
     "sessions.cookie_jar.",
     "sessions.macros.macros",
     "sessions.session_handling_rules.",
+    // `tool_settings::apply_options`.
+    "misc.collaborator_server.poll_over_unencrypted_http",
+    "misc.collaborator_server.type",
+    "misc.embedded_browser.allow_running_without_sandbox",
+    "misc.embedded_browser.disable_gpu",
+    "misc.new_tasks_paused",
 ];
 
 /// And the view settings only the desktop app has

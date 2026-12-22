@@ -1703,6 +1703,13 @@ pub(crate) fn save_project_options(app: &mut App, path: &str) {
     webprobe_core::burp_config::add_tls_pass_through_options(
         &mut json,
         &app.shared.egress.tls_bypass.lock(),
+        webprobe_core::net::incoming_request_edits(&app.shared).tls_pass_through_auto_add,
+    );
+    // After the Sequencer and Repeater sections, whose live capture numbers
+    // and default tab group it writes.
+    webprobe_core::tool_settings::add_options(
+        &mut json,
+        &webprobe_core::tool_settings::get(&app.shared),
     );
     if let Some(root) = json.as_object_mut() {
         let target = root
@@ -1816,6 +1823,8 @@ pub(crate) fn load_project_options(app: &mut App, path: &str) {
             webprobe_core::scan_config::apply_http_options(&app.shared, &http);
             if let Some(scope) = webprobe_core::burp_config::scope_from_options(&json, &mut notes) {
                 *app.shared.scope.lock() = scope;
+                // Loaded, not the user's first entry.
+                app.shell.scope_had_entry = None;
                 webprobe_core::ext_host::scope_changed(&app.shared);
             }
             if let Some(oos) =
@@ -1918,6 +1927,7 @@ pub(crate) fn save_user_options(app: &mut App, path: &str) {
         .lock()
         .clone();
     let mut json = webprobe_core::burp_config::export_user_options(&api);
+    crate::tool_pages::add_user_options(&mut json, &crate::ui_prefs::with(|p| p.tools.clone()));
     let mut conn_notes = Vec::new();
     let connections = webprobe_core::burp_config::export_connections(
         &app.shared.egress.rules.lock(),
@@ -1983,6 +1993,7 @@ pub(crate) fn load_user_options(app: &mut App, path: &str) {
                     Err(e) => notes.push(format!("user_options.webprobe: {e}; ignored")),
                 }
             }
+            crate::tool_pages::load_user_options(app, &json, &mut notes);
             // Apply a freshly enabled API at once; the server has no
             // shutdown, so disabling takes effect on the next start.
             if api.enabled

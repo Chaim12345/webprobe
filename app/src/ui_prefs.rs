@@ -639,6 +639,128 @@ pub const TAB_NAMES: [&str; 14] = [
 
 pub const STATUS_ITEMS: [&str; 5] = ["Event log", "All issues", "Proxy", "Scan", "Memory"];
 
+/// "Default Proxy interception state".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterceptAtStart {
+    /// What was selected when WebProbe closed.
+    Restore,
+    Enable,
+    #[default]
+    Disable,
+}
+
+impl InterceptAtStart {
+    /// The name in user options JSON.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Restore => "restore",
+            Self::Enable => "enable",
+            Self::Disable => "disable",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        [Self::Restore, Self::Enable, Self::Disable]
+            .into_iter()
+            .find(|v| v.key() == key)
+    }
+}
+
+/// "Proxy history logging": what happens when the scope gets its first entry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeLogging {
+    /// Stop logging out-of-scope items.
+    Stop,
+    /// Ask me what to do each time.
+    #[default]
+    Ask,
+    DoNothing,
+}
+
+impl ScopeLogging {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Stop => "stop",
+            Self::Ask => "ask",
+            Self::DoNothing => "do_nothing",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        [Self::Stop, Self::Ask, Self::DoNothing]
+            .into_iter()
+            .find(|v| v.key() == key)
+    }
+}
+
+/// Where a new Intruder tab's configuration comes from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NewIntruderTab {
+    #[default]
+    Default,
+    CopyFirst,
+    CopyLast,
+}
+
+impl NewIntruderTab {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::CopyFirst => "copy_first",
+            Self::CopyLast => "copy_last",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        [Self::Default, Self::CopyFirst, Self::CopyLast]
+            .into_iter()
+            .find(|v| v.key() == key)
+    }
+}
+
+/// The tools' user settings (Burp's "User setting" rows on the Settings
+/// pages): kept with the installation, carried by user options JSON.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolPrefs {
+    pub intercept_at_start: InterceptAtStart,
+    /// Interception when last seen, for "Restore".
+    pub last_intercept: bool,
+    /// Proxy history opens on the original rather than the auto-modified
+    /// request.
+    pub original_requests: bool,
+    pub original_responses: bool,
+    pub scope_logging: ScopeLogging,
+    pub intruder_new_tab: NewIntruderTab,
+    /// "Append to base parameter value" for Auto positions.
+    pub intruder_append_payloads: bool,
+    /// New Intruder tabs open with the side panel closed.
+    pub intruder_panel_collapsed: bool,
+    pub repeater_scrolling_tabs: bool,
+    /// "Sync views in new Comparer results windows".
+    pub comparer_sync_views: bool,
+    pub browser_store_data: bool,
+    /// Empty: the default folder.
+    pub browser_data_folder: String,
+    pub browser_log: bool,
+    /// Empty: the default folder.
+    pub browser_log_folder: String,
+}
+
+impl ToolPrefs {
+    /// Whether interception is on when WebProbe starts.
+    pub fn intercepts_at_start(&self) -> bool {
+        match self.intercept_at_start {
+            InterceptAtStart::Restore => self.last_intercept,
+            InterceptAtStart::Enable => true,
+            InterceptAtStart::Disable => false,
+        }
+    }
+}
+
 /// Every customization, as saved.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -684,6 +806,7 @@ pub struct UiPrefs {
     /// The folder a save or export last went to (#1702): where the next
     /// one starts. Absolute; see `save_dir`.
     pub last_save_dir: Option<String>,
+    pub tools: ToolPrefs,
 }
 
 impl Default for UiPrefs {
@@ -715,6 +838,7 @@ impl Default for UiPrefs {
             suite: Suite::default(),
             tables: Tables::default(),
             last_save_dir: None,
+            tools: ToolPrefs::default(),
         }
     }
 }

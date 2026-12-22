@@ -39,6 +39,7 @@ pub enum SettingsPane {
     Repeater,
     Sequencer,
     Comparer,
+    Browser,
     Scope,
     Collaborator,
     Tasks,

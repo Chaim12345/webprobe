@@ -189,14 +189,6 @@ fn burp_summary_window(app: &mut App, ctx: &egui::Context) {
     }
 }
 
-/// New-tab behaviour and automatic-position mode chosen in the Intruder menu
-/// (kept in egui memory: they are preferences of this session's UI).
-#[derive(Clone, Copy, PartialEq, Default)]
-struct IntruderPrefs {
-    new_tab: u8,
-    append: bool,
-}
-
 pub fn intruder_menu(app: &mut App, ui: &mut Ui) {
     let has_request = !app.intr.req.trim().is_empty();
     if ui
@@ -272,40 +264,50 @@ pub fn intruder_menu(app: &mut App, ui: &mut Ui) {
         }
     });
     ui.separator();
-    let prefs_id = egui::Id::unique("intruder_menu_prefs");
-    let mut prefs: IntruderPrefs = ui.data_mut(|d| d.get_temp(prefs_id)).unwrap_or_default();
+    // The same user settings as Settings > Tools > Intruder.
+    let before = crate::ui_prefs::with(|p| p.tools.clone());
+    let mut prefs = before.clone();
     ui.menu_button("New tab behavior", |ui| {
-        for (i, label) in [
-            "Use default attack configuration",
-            "Copy configuration from first tab",
-            "Copy configuration from last tab",
-        ]
-        .iter()
-        .enumerate()
-        {
-            if ui.radio(prefs.new_tab == i as u8, *label).clicked() {
-                prefs.new_tab = i as u8;
+        use crate::ui_prefs::NewIntruderTab;
+        for (value, label) in [
+            (NewIntruderTab::Default, "Use default attack configuration"),
+            (NewIntruderTab::CopyFirst, "Copy configuration from first tab"),
+            (NewIntruderTab::CopyLast, "Copy configuration from last tab"),
+        ] {
+            if ui
+                .radio(prefs.intruder_new_tab == value, label)
+                .clicked()
+            {
+                prefs.intruder_new_tab = value;
                 ui.close();
             }
         }
     });
     ui.menu_button("Automatic payload positions", |ui| {
         if ui
-            .radio(!prefs.append, "Replace base parameter value")
+            .radio(
+                !prefs.intruder_append_payloads,
+                "Replace base parameter value",
+            )
             .clicked()
         {
-            prefs.append = false;
+            prefs.intruder_append_payloads = false;
             ui.close();
         }
         if ui
-            .radio(prefs.append, "Append to base parameter value")
+            .radio(
+                prefs.intruder_append_payloads,
+                "Append to base parameter value",
+            )
             .clicked()
         {
-            prefs.append = true;
+            prefs.intruder_append_payloads = true;
             ui.close();
         }
     });
-    ui.data_mut(|d| d.insert_temp(prefs_id, prefs));
+    if prefs != before {
+        crate::ui_prefs::update(|p| p.tools = prefs);
+    }
     // Both are Settings > Tools > Intruder: the custom payload-list
     // directory and "Behavior when closing result windows".
     for label in [

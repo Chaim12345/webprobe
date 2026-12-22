@@ -66,13 +66,17 @@ impl DetailView {
 }
 
 impl DetailView {
-    /// #942 review: the Original / Auto-modified switches start at
-    /// Auto-modified for each history item; picking another item resets them.
+    /// #942 review: the Original / Auto-modified switches start where
+    /// "Default Proxy history message display" says (Auto-modified unless
+    /// changed) for each history item; picking another item resets them.
     pub fn follow_original_selection(&mut self, sel: Option<u64>) {
         if self.original_for != sel {
             self.original_for = sel;
-            self.req_original = false;
-            self.resp_original = false;
+            let (request, response) = crate::ui_prefs::with(|p| {
+                (p.tools.original_requests, p.tools.original_responses)
+            });
+            self.req_original = request;
+            self.resp_original = response;
         }
     }
 }

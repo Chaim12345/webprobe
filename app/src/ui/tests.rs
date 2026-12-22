@@ -3013,7 +3013,7 @@ mod site_map_bambda_and_misc_ui_tests {
         for label in [
             "Use HTTP/1.0 in requests to server",
             "Use HTTP/1.0 in responses to client",
-            "Set \"Connection: close\" on responses",
+            "Set response header \"Connection: close\"",
             "Use HTTP/1 keep-alive",
         ] {
             assert!(texts.iter().any(|t| t == label), "{label}: {texts:?}");

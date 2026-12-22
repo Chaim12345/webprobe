@@ -234,7 +234,13 @@ pub fn enqueue_with(
     kind: TaskKind,
     settings: TaskScanSettings,
 ) -> u64 {
-    enqueue_as(shared, name, kind, settings, TaskState::Queued, None)
+    // New task auto-start: "Pause tasks" holds it until it is resumed.
+    let state = if crate::tool_settings::get(shared).pause_new_tasks {
+        TaskState::Paused
+    } else {
+        TaskState::Queued
+    };
+    enqueue_as(shared, name, kind, settings, state, None)
 }
 
 /// [`enqueue_with`] for a task that must not start yet: it enters the queue
@@ -973,6 +979,33 @@ mod tests {
         );
         assert!(!shared.scan.run().paused.load(Ordering::SeqCst));
         assert_eq!(state_and_done(&shared), (TaskState::Paused, 0));
+    }
+
+    /// New task auto-start, "Pause tasks": a task enters the queue paused.
+    #[test]
+    fn a_new_task_waits_when_new_tasks_start_paused() {
+        let shared = Shared::in_memory();
+        crate::tool_settings::set(
+            &shared,
+            crate::tool_settings::ToolSettings {
+                pause_new_tasks: true,
+                ..Default::default()
+            },
+        );
+        let id = enqueue(
+            &shared,
+            "held",
+            TaskKind::Crawl {
+                urls: vec!["http://127.0.0.1:9/".into()],
+            },
+        );
+        let state = shared
+            .tasks
+            .lock()
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.state);
+        assert_eq!(state, Some(TaskState::Paused));
     }
 
     /// #1027: a queued task keeps its excluded prefixes through a project

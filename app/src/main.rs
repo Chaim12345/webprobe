@@ -125,6 +125,7 @@ mod target_analysis_ui;
 mod team_ui;
 mod theme;
 use webprobe_core::tls;
+mod tool_pages;
 mod tool_state;
 mod tools;
 mod ui;
@@ -1419,6 +1420,8 @@ fn main() {
         sel: 0,
     };
     let mut app = App::new(shared);
+    // Interception state at start, tab view and Intruder panel (user settings).
+    tool_pages::apply_start(&mut app);
     if let Some(p) = std::env::var("WEBPROBE_COLLAB_PORT")
         .ok()
         .and_then(|v| v.trim().parse::<u16>().ok())

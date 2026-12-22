@@ -233,6 +233,9 @@ if row.clicked() {
                             unit,
                         ));
                         app.comparer.window = Some((a, b, bytes));
+                        // "Sync views in new Comparer results windows".
+                        app.comparer.sync =
+                            crate::ui_prefs::with(|p| p.tools.comparer_sync_views);
                         app.comparer.hex = bytes;
                         app.comparer.scroll = egui::Vec2::ZERO;
                     }

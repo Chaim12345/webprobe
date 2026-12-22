@@ -230,7 +230,10 @@ const MIN_PROJECT_VERSION: u32 = 1;
 /// crawl-and-audit tasks and audits the site when the task resumes.
 /// Floor 15: the API client's collections and environments. An older build
 /// drops them on save.
-pub const PROJECT_VERSION_FLOOR: u32 = 15;
+/// Floor 16: the tool settings (Sequencer live capture, embedded browser,
+/// Collaborator polling, new task auto-start, default Repeater tab group). An
+/// older build drops them on save, and each goes back to its default.
+pub const PROJECT_VERSION_FLOOR: u32 = 16;
 
 fn is_zero_floor(value: &u32) -> bool {
     *value == 0
@@ -2444,6 +2447,10 @@ pub struct ProjectSequencer {
     pub field: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub custom: String,
+    /// "Ignore tokens whose length deviates by ..." switched off. Older
+    /// files carry none: tokens of a deviating length are ignored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_abnormal_length: bool,
 }
 
 /// Editor buffers not covered by the Repeater / Intruder / Decoder sections.
@@ -2552,6 +2559,12 @@ pub struct ProjectRepeaterOptions {
     /// carry none: off.
     #[serde(default)]
     pub enforce_protocol_in_redirections: bool,
+    /// "HTTP/1 connection reuse". Older files carry none: off.
+    #[serde(default)]
+    pub reuse_h1: bool,
+    /// "HTTP/2 connection reuse". Older files carry none: on.
+    #[serde(default = "yes")]
+    pub reuse_h2: bool,
 }
 
 fn default_normalize_line_endings() -> bool {
@@ -3042,6 +3055,13 @@ pub struct ProjectData {
     /// files, and not written while there are none.
     #[serde(default, skip_serializing_if = "ProjectApiClient::is_empty")]
     pub api_client: ProjectApiClient,
+    /// Sequencer live capture, embedded browser, Collaborator polling, new
+    /// task auto-start and the default Repeater tab group.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::tool_settings::ToolSettings::is_default"
+    )]
+    pub tool_settings: crate::tool_settings::ToolSettings,
 }
 
 fn default_listener_port() -> u16 {
@@ -3122,6 +3142,7 @@ impl Default for ProjectData {
             organizer_view: ProjectOrganizerView::default(),
             comparer_view: ProjectComparerView::default(),
             api_client: ProjectApiClient::default(),
+            tool_settings: Default::default(),
         }
     }
 }
@@ -3355,6 +3376,7 @@ pub fn apply_settings(current: &ProjectData, settings: &ProjectData) -> ProjectD
         scanner: settings.scanner.clone(),
         proxy: settings.proxy.clone(),
         tasks: settings.tasks.clone(),
+        tool_settings: settings.tool_settings.clone(),
         repeater_options: settings.repeater_options,
         intruder_close: settings.intruder_close,
         ..current.clone()
@@ -3428,9 +3450,12 @@ pub fn with_section_defaults(current: &ProjectData, section: SettingsSection) ->
             out.collaborator.server = None;
             out.collaborator.poll_secs = None;
             out.collaborator.retention_secs = None;
+            out.tool_settings.collaborator_poll_http = d.tool_settings.collaborator_poll_http;
+            out.tool_settings.collaborator_off = d.tool_settings.collaborator_off;
         }
         SettingsSection::Tasks => {
             out.scanner = d.scanner;
+            out.tool_settings.pause_new_tasks = d.tool_settings.pause_new_tasks;
             out.tasks = ProjectTasks {
                 scans: current.tasks.scans.clone(),
                 // Restoring the task settings keeps the tasks themselves.
@@ -3500,6 +3525,13 @@ pub fn with_project_reset(current: &ProjectData, reset: ProjectReset) -> Project
     }
     if reset.covers(ProjectReset::Repeater) {
         out.repeater_options = None;
+        out.tool_settings.default_tab_group = String::new();
+    }
+    if reset.covers(ProjectReset::Sequencer) {
+        let d = crate::tool_settings::ToolSettings::default();
+        out.tool_settings.capture_threads = d.capture_threads;
+        out.tool_settings.capture_throttle_ms = d.capture_throttle_ms;
+        out.tool_settings.max_length_deviation = d.max_length_deviation;
     }
     if reset.covers(ProjectReset::Other) {
         for section in [
@@ -3519,6 +3551,8 @@ pub fn with_project_reset(current: &ProjectData, reset: ProjectReset) -> Project
         out.out_of_scope_requests = d.out_of_scope_requests;
         out.traffic_logging = d.traffic_logging;
         out.intruder_close = d.intruder_close;
+        out.tool_settings.browser_without_sandbox = false;
+        out.tool_settings.browser_disable_gpu = false;
     }
     out
 }
@@ -3843,6 +3877,7 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
             &shared.session.cookie_jar.lock(),
         )),
         api_client: (*crate::api_client::current(shared)).clone(),
+        tool_settings: crate::tool_settings::get(shared),
         ..Default::default()
     }
 }
@@ -3882,6 +3917,13 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
     out.tls_negotiation = (!negotiation.is_default()).then_some(negotiation);
     let network = crate::net::network_options(shared);
     out.network = (!network.is_default()).then_some(network);
+    // The tool settings in force: `--config-file` may have set them.
+    out.tool_settings = now.tool_settings;
+    // Hosts the run added to TLS pass through after a client refused the
+    // certificate are kept, as the desktop keeps them.
+    if crate::net::incoming_request_edits(shared).tls_pass_through_auto_add {
+        out.proxy.tls_pass_through = shared.egress.tls_bypass.lock().clone();
+    }
     // #1666: whether the run listed its scanner and crawler requests in
     // history (`--scanner-history` over the project's setting), so the
     // file's switch agrees with the rows it holds.
@@ -4045,6 +4087,7 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
         .store(data.proxy.strip_sec_websocket_extensions, Ordering::SeqCst);
     crate::net::set_response_modification(shared, data.proxy.response_modification);
     crate::net::set_incoming_request_edits(shared, data.proxy.incoming_request_edits);
+    crate::tool_settings::set(shared, data.tool_settings.clone());
     crate::net::set_redirections(shared, data.proxy.redirections);
     *shared.egress.tls_bypass.lock() = data.proxy.tls_pass_through.clone();
     shared
@@ -4919,6 +4962,28 @@ mod tests {
         );
     }
 
+    #[test]
+    fn tool_settings_are_kept_by_a_project_file_and_put_in_force() {
+        let shared = crate::net::Shared::in_memory();
+        let want = crate::tool_settings::ToolSettings {
+            capture_threads: 2,
+            capture_throttle_ms: 100,
+            max_length_deviation: 1,
+            collaborator_poll_http: true,
+            default_tab_group: "Login".into(),
+            ..Default::default()
+        };
+        crate::tool_settings::set(&shared, want.clone());
+        let data = capture_engine(&shared);
+        let loaded = import_json(&export_json(&data).unwrap()).unwrap();
+        assert_eq!(loaded.tool_settings, want);
+        assert_eq!(settings_only(&loaded).tool_settings, want);
+        assert!(with_default_settings(&loaded).tool_settings.is_default());
+        let fresh = crate::net::Shared::in_memory();
+        apply_engine_settings(&fresh, &loaded);
+        assert_eq!(crate::tool_settings::get(&fresh), want);
+    }
+
     fn sample() -> ProjectData {
         ProjectData {
             out_of_scope_requests: None,
@@ -5314,6 +5379,8 @@ mod tests {
                     update_response_length: false,
                     disable_web_interface: true,
                     tool_requests_in_history: false,
+                    set_connection_header_on_requests: false,
+                    tls_pass_through_auto_add: true,
                 },
                 response_modification: webprobe_analysis::response_mod::ResponseModification {
                     unhide_hidden_form_fields: true,
@@ -5370,6 +5437,8 @@ mod tests {
                 h2_alpn_override: true,
                 normalize_line_endings: false,
                 enforce_protocol_in_redirections: true,
+                reuse_h1: true,
+                reuse_h2: false,
             }),
             history_filter: ProjectHistoryFilter {
                 text: "admin".into(),
@@ -5433,6 +5502,7 @@ mod tests {
                 window_open: true,
             },
             api_client: ProjectApiClient::default(),
+            tool_settings: Default::default(),
         }
     }
 
@@ -7522,6 +7592,8 @@ mod project_reset_tests {
                 h2_alpn_override: true,
                 normalize_line_endings: false,
                 enforce_protocol_in_redirections: true,
+                reuse_h1: true,
+                reuse_h2: false,
             }),
             ..ProjectData::default()
         };

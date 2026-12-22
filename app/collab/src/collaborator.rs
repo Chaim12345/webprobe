@@ -654,6 +654,9 @@ pub struct CollaboratorState {
     pub remote_choice: String,
     /// Auth token for a private server that requires one (empty: none).
     pub remote_token: String,
+    /// "Poll over unencrypted HTTP": the next registration talks to the
+    /// server in clear.
+    pub poll_http: bool,
     /// Seconds between polls of the server; read by the engine task each
     /// round, so a change applies to a running session.
     poll_secs: Arc<AtomicU64>,
@@ -762,6 +765,7 @@ impl CollaboratorState {
             registering: None,
             remote_choice: crate::interactsh::DEFAULT_SERVERS[0].to_string(),
             remote_token: String::new(),
+            poll_http: false,
             poll_secs: Arc::new(AtomicU64::new(DEFAULT_POLL_SECS)),
             ui_started: false,
             ui_settings: false,
@@ -836,7 +840,12 @@ impl CollaboratorState {
     ) -> Result<String, crate::interactsh::RegisterError> {
         self.stop_remote();
         let token = self.remote_token.clone();
-        let session = crate::interactsh::Session::register_with(server, Some(&token), route)?;
+        let session = crate::interactsh::Session::register_over(
+            server,
+            Some(&token),
+            route,
+            self.poll_http,
+        )?;
         Ok(self.attach_session(session))
     }
 
@@ -854,10 +863,11 @@ impl CollaboratorState {
         self.stop_remote();
         let (tx, rx) = std::sync::mpsc::channel();
         let (server, token) = (server.to_string(), self.remote_token.clone());
+        let plain = self.poll_http;
         webprobe_rt::rt::engine().spawn(async move {
             let _ = tokio::task::spawn_blocking(move || {
                 let outcome =
-                    crate::interactsh::Session::register_with(&server, Some(&token), &route)
+                    crate::interactsh::Session::register_over(&server, Some(&token), &route, plain)
                         .map(|session| RegisteredSession(Some(session)));
                 let _ = tx.send(outcome);
             })

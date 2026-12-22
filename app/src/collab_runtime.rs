@@ -92,11 +92,22 @@ fn run(shared: Arc<Shared>, state: Arc<Mutex<CollaboratorState>>, stop: Arc<Atom
     // Match once immediately, then on each tick, so an interaction that
     // arrived before the thread started is not stuck behind the first wait.
     let mut next_match = Instant::now();
+    let mut was_off = false;
     loop {
         if stop.load(Ordering::SeqCst) {
             break;
         }
-        if shared.oob.is_wanted() {
+        // "Don't use Burp Collaborator": no payloads for scans, and any
+        // server session is ended.
+        let off = webprobe_core::tool_settings::get(&shared).collaborator_off;
+        if off != was_off {
+            was_off = off;
+            shared.oob.set_supplier(!off);
+            if off {
+                state.lock().stop_remote();
+            }
+        }
+        if !off && shared.oob.is_wanted() {
             {
                 // Mail reaches a payload through a Collaborator server or
                 // the local SMTP listener (F-05, #1299).
@@ -156,6 +167,23 @@ fn refill(shared: &Shared, state: &Mutex<CollaboratorState>, stop: &AtomicBool) 
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+
+    /// With "Don't use Burp Collaborator" a scan is given no payloads and
+    /// does not wait for any.
+    #[test]
+    fn a_collaborator_that_is_not_used_stocks_no_payloads() {
+        let shared = Shared::in_memory();
+        webprobe_core::tool_settings::set(
+            &shared,
+            webprobe_core::tool_settings::ToolSettings {
+                collaborator_off: true,
+                ..Default::default()
+            },
+        );
+        let _pump = SharedCollaborator::start(Arc::clone(&shared));
+        shared.oob.want(true);
+        assert!(shared.oob.take(1, Duration::from_millis(500)).is_empty());
+    }
 
     /// The pump, not `App::ui`, stocks the pool and raises interaction issues.
     /// This never draws a frame.
