@@ -113,14 +113,14 @@ edited token.
 Guesses hidden parameters, headers and cookies, including unkeyed inputs behind web cache
 poisoning.
 
-- **Exists:** `engine/src/param_discovery.rs` (query, form, JSON and header names; cache buster;
-  names mined from the page), "Guess parameters" on the site map (`src/engagement.rs`
-  `guess_params`), `webprobe-headless params --location`, the `discover_params` agent tool and a
-  crawl option. Tests `finds_a_switch_and_a_reflected_name_in_few_requests` and
-  `discover_params_finds_a_hidden_switch`. Cache poisoning is a scan check
+- **Exists:** `engine/src/param_discovery.rs` (query, form, JSON, header and cookie names; cache
+  buster; names mined from the page), "Guess parameters" on the site map and, with a choice of
+  location and word list, on a request in Proxy history and Repeater (`src/param_guess_ui.rs`),
+  findings recorded as issues (`engine/src/param_issues.rs`), `webprobe-headless params`, the
+  `discover_params` agent tool and a crawl option. Cache poisoning is a scan check
   (`engine/src/scan_checks/cache_checks.rs`).
-- **Missing:** cookie names; in the desktop, only query parameters on a site map path (no choice
-  of location or word list, no run on a chosen request); findings are a result window, not issues.
+- **Missing:** running by itself on traffic as it arrives; issues from the site-map entry and from
+  `webprobe-headless params`.
 
 ### 6. Autorize: partly
 
@@ -211,9 +211,9 @@ Converts a request body between form, JSON and XML so the same input can be trie
 parsers.
 
 - **Exists:** "Change body encoding" swaps URL-encoded and multipart in Repeater
-  (`src/repeater_ops.rs` `toggle_body_encoding`; test
-  `body_encoding_toggles_between_urlencoded_and_multipart`).
-- **Missing:** JSON and XML in either direction; a headless or agent form.
+  (`src/repeater_ops.rs`), "Convert body" converts between URL-encoded, JSON and XML in Repeater
+  and Intercept (`engine/src/body_convert.rs`), and the `request_convert_body` agent tool.
+- **Missing:** XML attributes and namespaces (such a body is refused).
 
 ### 13. Hackvertor: partly
 

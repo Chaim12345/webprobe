@@ -24,6 +24,8 @@ pub enum ParamLocation {
     Json,
     /// Request headers.
     Header,
+    /// Cookies in the Cookie header.
+    Cookie,
 }
 
 impl ParamLocation {
@@ -33,7 +35,28 @@ impl ParamLocation {
             "body" | "form" | "post" => Some(Self::Body),
             "json" => Some(Self::Json),
             "header" | "headers" => Some(Self::Header),
+            "cookie" | "cookies" => Some(Self::Cookie),
             _ => None,
+        }
+    }
+
+    /// Every location, in the order the desktop dialog shows them.
+    pub const ALL: [Self; 5] = [
+        Self::Query,
+        Self::Body,
+        Self::Json,
+        Self::Header,
+        Self::Cookie,
+    ];
+
+    /// The name a person reads.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Query => "Query",
+            Self::Body => "Body",
+            Self::Json => "JSON",
+            Self::Header => "Headers",
+            Self::Cookie => "Cookies",
         }
     }
 
@@ -43,6 +66,7 @@ impl ParamLocation {
             Self::Body => "body",
             Self::Json => "json",
             Self::Header => "header",
+            Self::Cookie => "cookie",
         }
     }
 
@@ -52,6 +76,8 @@ impl ParamLocation {
         match self {
             Self::Query | Self::Body | Self::Json => 128,
             Self::Header => 32,
+            // One header line carries them all.
+            Self::Cookie => 64,
         }
     }
 }
@@ -197,6 +223,167 @@ pub const DEFAULT_HEADER_WORDS: &[&str] = &[
     "Referer",
 ];
 
+/// Cookie names that switch behaviour on often enough to be tried before
+/// the parameter names (WebProbe's own list).
+pub const DEFAULT_COOKIE_WORDS: &[&str] = &[
+    "debug",
+    "admin",
+    "is_admin",
+    "isAdmin",
+    "role",
+    "user",
+    "user_id",
+    "uid",
+    "session",
+    "sessionid",
+    "sid",
+    "token",
+    "auth",
+    "test",
+    "beta",
+    "preview",
+    "internal",
+    "feature",
+    "features",
+    "lang",
+    "locale",
+    "theme",
+    "redirect",
+    "tenant",
+    "tracking_id",
+    "ab",
+    "experiment",
+    "staging",
+    "env",
+    "trace",
+];
+
+/// The most names one run takes from any list.
+pub const MAX_WORDS: usize = 100_000;
+/// The largest word list file that is read.
+const MAX_WORD_FILE: u64 = 4 * 1024 * 1024;
+
+/// Which names a run guesses.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum WordList {
+    /// The location's own list.
+    #[default]
+    Default,
+    /// One of `support::payload_lists`' lists, by its menu name.
+    BuiltIn(String),
+    /// A file with one name per line.
+    File(std::path::PathBuf),
+}
+
+impl WordList {
+    /// The names, bounded to [`MAX_WORDS`].
+    pub fn words(&self, loc: ParamLocation) -> Result<Vec<String>, ParamError> {
+        let own = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let mut words = match self {
+            Self::Default => match loc {
+                ParamLocation::Header => own(DEFAULT_HEADER_WORDS),
+                ParamLocation::Cookie => {
+                    let mut w = own(DEFAULT_COOKIE_WORDS);
+                    w.extend(own(default_param_words()));
+                    w
+                }
+                _ => own(default_param_words()),
+            },
+            Self::BuiltIn(name) => webprobe_support::payload_lists::built_in(name)
+                .ok_or_else(|| ParamError(format!("there is no built-in list '{name}'")))?,
+            Self::File(path) => read_word_file(path)?,
+        };
+        words.truncate(MAX_WORDS);
+        Ok(words)
+    }
+}
+
+fn read_word_file(path: &std::path::Path) -> Result<Vec<String>, ParamError> {
+    use std::io::Read as _;
+    let fail =
+        |why: String| ParamError(format!("cannot read the word list {}: {why}", path.display()));
+    let file = std::fs::File::open(path).map_err(|e| fail(e.to_string()))?;
+    // A device or a pipe would never end.
+    if !file.metadata().map_err(|e| fail(e.to_string()))?.is_file() {
+        return Err(fail("it is not a file".into()));
+    }
+    let mut text = String::new();
+    file.take(MAX_WORD_FILE + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| fail(e.to_string()))?;
+    if text.len() as u64 > MAX_WORD_FILE {
+        return Err(fail("it is larger than 4 MB".into()));
+    }
+    let words = crate::discovery::parse_wordlist(&text);
+    if words.is_empty() {
+        return Err(fail("it has no names".into()));
+    }
+    Ok(words)
+}
+
+/// The names to try on `host`: those its captured traffic already uses at
+/// this kind of place, then `words`.
+pub fn with_observed(
+    shared: &crate::net::Shared,
+    host: &str,
+    loc: ParamLocation,
+    words: Vec<String>,
+) -> Vec<String> {
+    let mut out = shared.history.with_rows(|rows| match loc {
+        ParamLocation::Header => Vec::new(),
+        ParamLocation::Cookie => observed_cookie_names(rows, host),
+        _ => observed_names(rows, host),
+    });
+    out.extend(words);
+    out
+}
+
+/// Cookie names already seen on `host` in captured requests.
+pub fn observed_cookie_names(
+    entries: &[impl std::borrow::Borrow<crate::net::HistEntry>],
+    host: &str,
+) -> Vec<String> {
+    let mut out = BTreeSet::new();
+    let entries = entries.iter().map(|e| e.borrow());
+    for e in entries.filter(|e| e.host.eq_ignore_ascii_case(host)) {
+        out.extend(existing_names(&e.req_raw, ParamLocation::Cookie));
+    }
+    out.into_iter().filter(|n| plausible_name(n)).collect()
+}
+
+/// Why names cannot be added at `loc` without destroying the body `req`
+/// already has.
+fn unsuitable(req: &[u8], loc: ParamLocation) -> Option<&'static str> {
+    let (head, body) = split_req(req);
+    if body.is_empty() {
+        return None;
+    }
+    let kind = head_lines(&head)
+        .iter()
+        .skip(1)
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.trim()
+                .eq_ignore_ascii_case("content-type")
+                .then(|| v.to_ascii_lowercase())
+        })
+        .unwrap_or_default();
+    match loc {
+        ParamLocation::Body
+            if ["json", "xml", "multipart"].iter().any(|t| kind.contains(t)) =>
+        {
+            Some("the body is not URL-encoded form data, so form parameters cannot be added to it")
+        }
+        ParamLocation::Json
+            if !serde_json::from_slice::<serde_json::Value>(&body)
+                .is_ok_and(|v| v.is_object()) =>
+        {
+            Some("the body is not a JSON object, so keys cannot be added to it")
+        }
+        _ => None,
+    }
+}
+
 /// What a response is compared on. The injected values are removed from
 /// the body first, so an echo of the request does not count as a change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -340,6 +527,17 @@ pub fn existing_names(req: &[u8], loc: ParamLocation) -> BTreeSet<String> {
                     .map(|(k, _)| k.trim().to_ascii_lowercase())
             })
             .collect(),
+        ParamLocation::Cookie => lines
+            .iter()
+            .skip(1)
+            .filter_map(|l| l.split_once(':'))
+            .filter(|(k, _)| k.trim().eq_ignore_ascii_case("cookie"))
+            .flat_map(|(_, v)| v.split(';'))
+            .filter_map(|kv| kv.split('=').next())
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .map(str::to_string)
+            .collect(),
     }
 }
 
@@ -403,6 +601,31 @@ pub fn inject(req: &[u8], loc: ParamLocation, names: &[&str], values: &[String])
         ParamLocation::Header => {
             for (n, v) in names.iter().zip(values) {
                 lines.push(format!("{n}: {v}"));
+            }
+            join(&lines, &body)
+        }
+        ParamLocation::Cookie => {
+            if !names.is_empty() {
+                let added = names
+                    .iter()
+                    .zip(values)
+                    .map(|(n, v)| format!("{n}={}", url_encode(v)))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                let cookie = lines.iter_mut().skip(1).find(|l| {
+                    l.split_once(':')
+                        .is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case("cookie"))
+                });
+                match cookie {
+                    Some(line) => {
+                        let kept = line.trim_end().trim_end_matches(';').len();
+                        line.truncate(kept);
+                        let sep = if line.ends_with(':') { " " } else { "; " };
+                        line.push_str(sep);
+                        line.push_str(&added);
+                    }
+                    None => lines.push(format!("Cookie: {added}")),
+                }
             }
             join(&lines, &body)
         }
@@ -548,7 +771,8 @@ impl Ctx<'_> {
     }
 }
 
-fn plausible_name(n: &str) -> bool {
+/// Whether `n` looks like a parameter name and not a line of something else.
+pub fn plausible_name(n: &str) -> bool {
     !n.is_empty()
         && n.len() <= 40
         && n.bytes()
@@ -633,6 +857,9 @@ pub fn run(
     send: &Sender,
     stop: &AtomicBool,
 ) -> Result<ParamRun, ParamError> {
+    if let Some(why) = unsuitable(base, cfg.location) {
+        return Err(ParamError(why.to_string()));
+    }
     let existing = existing_names(base, cfg.location);
     let mut seen = BTreeSet::new();
     let bust = |r: &[u8]| {
@@ -662,7 +889,10 @@ pub fn run(
             };
             key != CACHE_BUSTER && !existing.contains(&key) && seen.insert(key)
         })
-        .filter(|w| cfg.location != ParamLocation::Header || is_token(w))
+        // Header and cookie names go into the head as they are.
+        .filter(|w| {
+            !matches!(cfg.location, ParamLocation::Header | ParamLocation::Cookie) || is_token(w)
+        })
         .collect();
     let a = first;
     let b = send(&bust(base)).map_err(|e| ParamError(format!("baseline request failed: {e}")))?;
@@ -1015,6 +1245,86 @@ mod tests {
         let r = crlf_head(b"POST /a HTTP/1.1\nHost: h:81\n\nx=1\n");
         assert_eq!(r, b"POST /a HTTP/1.1\r\nHost: h:81\r\n\r\nx=1\n");
         assert_eq!(origin_of_request(&r, true).as_deref(), Some("https://h:81"));
+    }
+
+    #[test]
+    fn cookie_names_are_added_to_the_cookie_header() {
+        let v = vec!["v1".to_string()];
+        let had = inject(
+            b"GET / HTTP/1.1\r\nHost: h.test\r\nCookie: a=1;\r\n\r\n",
+            ParamLocation::Cookie,
+            &["debug"],
+            &v,
+        );
+        assert!(String::from_utf8_lossy(&had).contains("\r\nCookie: a=1; debug=v1\r\n"));
+        let none = inject(
+            b"GET / HTTP/1.1\r\nHost: h.test\r\n\r\n",
+            ParamLocation::Cookie,
+            &["debug"],
+            &v,
+        );
+        assert!(String::from_utf8_lossy(&none).contains("\r\nCookie: debug=v1\r\n\r\n"));
+        assert!(existing_names(&had, ParamLocation::Cookie).contains("debug"));
+        assert_eq!(ParamLocation::parse("Cookies"), Some(ParamLocation::Cookie));
+    }
+
+    #[test]
+    fn a_hidden_cookie_is_found() {
+        let send: Sender = Arc::new(|req: &[u8]| {
+            let on = existing_names(req, ParamLocation::Cookie).contains("debug");
+            Ok(page(if on {
+                "<p>shop</p><pre>debug on\nuser admin</pre>"
+            } else {
+                "<p>shop</p>"
+            }))
+        });
+        let cfg = ParamConfig {
+            location: ParamLocation::Cookie,
+            words: words(&["debug"]),
+            ..Default::default()
+        };
+        let got = run(
+            b"GET / HTTP/1.1\r\nHost: h.test\r\nCookie: a=1\r\n\r\n",
+            &cfg,
+            &send,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let names: Vec<&str> = got.hits.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(names, vec!["debug"]);
+    }
+
+    #[test]
+    fn a_body_the_names_would_destroy_is_refused_before_anything_is_sent() {
+        let (send, n) = app();
+        let base = b"POST /a HTTP/1.1\r\nHost: h.test\r\nContent-Type: application/json\r\n\r\n[1]";
+        for location in [ParamLocation::Body, ParamLocation::Json] {
+            let cfg = ParamConfig {
+                location,
+                words: words(&[]),
+                ..Default::default()
+            };
+            assert!(run(base, &cfg, &send, &AtomicBool::new(false)).is_err());
+        }
+        assert_eq!(n.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn word_lists_come_from_the_location_a_built_in_name_or_a_file() {
+        let d = WordList::Default.words(ParamLocation::Cookie).unwrap();
+        assert_eq!(d[0], "debug");
+        let built = WordList::BuiltIn("Form field names - short".into());
+        assert!(!built.words(ParamLocation::Query).unwrap().is_empty());
+        assert!(
+            WordList::BuiltIn("no such list".into())
+                .words(ParamLocation::Query)
+                .is_err()
+        );
+        let path = std::env::temp_dir().join(format!("wp-words-{}", std::process::id()));
+        std::fs::write(&path, "# c\nalpha\n\nbeta\n").unwrap();
+        let got = WordList::File(path.clone()).words(ParamLocation::Query);
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(got.unwrap(), ["alpha", "beta"]);
     }
 
     #[test]

@@ -25,4 +25,6 @@ pub mod suite;
 pub mod tools;
 
 #[cfg(test)]
+mod convert_tests;
+#[cfg(test)]
 mod tests;
