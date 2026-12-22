@@ -121,6 +121,8 @@ use serde::{Deserialize, Serialize};
 
 use webprobe_upstream::upstream::UpstreamConfig;
 
+use crate::api_client::ProjectApiClient;
+
 /// First token of the header line that identifies a WebProbe project file.
 pub const PROJECT_MAGIC: &str = "WEBPROBE PROJECT";
 
@@ -210,7 +212,9 @@ const MIN_PROJECT_VERSION: u32 = 1;
 /// drops them on save, and their requests, payloads and results are lost.
 /// Floor 14: crawl-only scan tasks (#1153). An older build reads them as
 /// crawl-and-audit tasks and audits the site when the task resumes.
-pub const PROJECT_VERSION_FLOOR: u32 = 14;
+/// Floor 15: the API client's collections and environments. An older build
+/// drops them on save.
+pub const PROJECT_VERSION_FLOOR: u32 = 15;
 
 fn is_zero_floor(value: &u32) -> bool {
     *value == 0
@@ -3004,6 +3008,10 @@ pub struct ProjectData {
     /// Comparer selection and the open comparison.
     #[serde(default)]
     pub comparer_view: ProjectComparerView,
+    /// The API client's collections and environments; absent in older
+    /// files, and not written while there are none.
+    #[serde(default, skip_serializing_if = "ProjectApiClient::is_empty")]
+    pub api_client: ProjectApiClient,
 }
 
 fn default_listener_port() -> u16 {
@@ -3083,6 +3091,7 @@ impl Default for ProjectData {
             site_filter: ProjectSiteFilter::default(),
             organizer_view: ProjectOrganizerView::default(),
             comparer_view: ProjectComparerView::default(),
+            api_client: ProjectApiClient::default(),
         }
     }
 }
@@ -3261,6 +3270,9 @@ pub fn settings_only(data: &ProjectData) -> ProjectData {
         site_filter: blank.site_filter,
         organizer_view: blank.organizer_view,
         comparer_view: blank.comparer_view,
+        // Collections and environments are project content, and may hold
+        // credentials.
+        api_client: blank.api_client,
         cookie_jar: data.cookie_jar.as_ref().map(|j| ProjectCookieJar {
             cookies: Vec::new(),
             ..j.clone()
@@ -5309,6 +5321,7 @@ mod tests {
                 bytes: true,
                 window_open: true,
             },
+            api_client: ProjectApiClient::default(),
         }
     }
 
