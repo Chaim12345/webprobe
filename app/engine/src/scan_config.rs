@@ -592,6 +592,9 @@ pub struct RunSettings {
     pub speed: u8,
     pub accuracy: u8,
     pub extra_checks: bool,
+    /// The project's HTTP/2 switch when the task started: what gates its
+    /// Hidden HTTP/2 check (the transport follows the live switch).
+    pub http2: bool,
 }
 
 crate::net::tool_slot!(
@@ -619,6 +622,7 @@ pub fn begin_run(shared: &crate::net::Shared) {
         speed: shared.scan_cfg.speed.load(Ordering::SeqCst),
         accuracy: shared.scan_cfg.accuracy.load(Ordering::SeqCst),
         extra_checks: shared.scan_cfg.extra_checks.load(Ordering::SeqCst),
+        http2: shared.conn.http2.load(Ordering::SeqCst),
     };
     let slot: RunningSettings = shared.tool_state.get_or_insert();
     slot.lock().insert(shared.scan.current_task(), run);
@@ -636,6 +640,12 @@ pub fn run_config(
     shared: &crate::net::Shared,
 ) -> std::sync::Arc<webprobe_support::sync::Mutex<ScanConfig>> {
     running(shared).map_or_else(|| shared_config(shared), |r| r.config)
+}
+
+/// The HTTP/2 switch as a scan reads it; see [`run_config`].
+pub fn run_http2(shared: &crate::net::Shared) -> bool {
+    use std::sync::atomic::Ordering;
+    running(shared).map_or_else(|| shared.conn.http2.load(Ordering::SeqCst), |r| r.http2)
 }
 
 /// Audit speed a scan reads (0 fast, 1 normal, 2 thorough); see [`run_config`].
@@ -664,7 +674,7 @@ pub fn run_extra_checks(shared: &crate::net::Shared) -> bool {
 
 /// Version of [`SettingsSnapshot`]'s shape. Bump when a field is added or
 /// repurposed; project files keep their own format version.
-pub const SETTINGS_SNAPSHOT_VERSION: u32 = 3;
+pub const SETTINGS_SNAPSHOT_VERSION: u32 = 4;
 
 /// AR-03 (F5), first slice: the settings a project save persists, captured
 /// as one value. `scan` is cloned under the `shared_config` lock and the
@@ -690,13 +700,16 @@ pub struct SettingsSnapshot {
     /// HTTP/1 keep-alive (`http.http1.enable_keep_alive`), read from its
     /// owner `net::ConnState` at capture (v3).
     pub keep_alive: bool,
+    /// The HTTP/2 switch (`http.http2.enable_http2`), read from the same
+    /// owner (v4).
+    pub http2: bool,
 }
 
 impl SettingsSnapshot {
     /// The project HTTP options this snapshot holds.
     pub fn http(&self) -> crate::burp_config::HttpOptions {
         crate::burp_config::HttpOptions {
-            http2_enabled: self.scan.http2_enabled,
+            http2_enabled: self.http2,
             keep_alive: self.keep_alive,
         }
     }
@@ -707,6 +720,7 @@ pub fn settings_snapshot(shared: &crate::net::Shared) -> SettingsSnapshot {
     use std::sync::atomic::Ordering;
     SettingsSnapshot {
         version: SETTINGS_SNAPSHOT_VERSION,
+        http2: shared.conn.http2.load(Ordering::SeqCst),
         scan: shared_config(shared).lock().clone(),
         speed: shared.scan_cfg.speed.load(Ordering::SeqCst),
         accuracy: shared.scan_cfg.accuracy.load(Ordering::SeqCst),
@@ -761,11 +775,6 @@ pub struct ScanConfig {
     /// "Issues reported" from the scan configuration library (R-11); None
     /// runs every check, as before the library existed.
     pub issues: Option<webprobe_support::scan_filter::IssueFilter>,
-    /// Burp's project option `http.http2.enable_http2` (default on): with it
-    /// off the Hidden HTTP/2 check does not run. Kept in this slot so a
-    /// running task reads its own copy (#1120). HTTP/1 keep-alive is a
-    /// connection setting, owned by `net::ConnState` (AR-03).
-    pub http2_enabled: bool,
     /// BCheck definition sources loaded in the Extensions tab (R-14);
     /// parsed and validated when a scan starts. Every request a loaded
     /// check sends is scope-gated to the audited origin, but a check's
@@ -979,7 +988,6 @@ impl Default for ScanConfig {
             disabled_insertion: BTreeSet::new(),
             crawl: CrawlLimits::default(),
             issues: None,
-            http2_enabled: true,
             bchecks: Vec::new(),
             skip_all: None,
             skip_server_side: None,
@@ -1114,7 +1122,6 @@ impl ScanConfig {
                     &serde_json::json!({"scanner": {"issues_reported": ir}}),
                 )
             }),
-            http2_enabled: true,
             bchecks: s.bchecks.clone(),
             skip_all: None,
             skip_server_side: None,
@@ -1523,10 +1530,12 @@ mod tests {
     #[test]
     fn http2_is_on_until_the_project_turns_it_off() {
         let shared = crate::net::Shared::new();
-        let http2 = |shared: &crate::net::Shared| shared_config(shared).lock().http2_enabled;
-        assert!(http2(&shared), "Burp's default is on");
-        shared_config(&shared).lock().http2_enabled = false;
-        assert!(!http2(&shared));
+        assert!(http_options(&shared).http2_enabled, "Burp's default is on");
+        let mut http = http_options(&shared);
+        http.http2_enabled = false;
+        apply_http_options(&shared, &http);
+        assert!(!http_options(&shared).http2_enabled);
+        assert!(!run_http2(&shared), "a scan outside a task reads it too");
     }
 
     /// #1027: path prefixes match on any host, URL prefixes on theirs;
@@ -1781,19 +1790,25 @@ mod concurrency_setting_tests {
     }
 }
 
-/// The HTTP options in force on `shared`: HTTP/2 from `ScanConfig`, HTTP/1
-/// keep-alive from its one owner, `net::ConnState`, which the connection
-/// pool reads without depending on this module (AR-03).
+/// The HTTP options in force on `shared`, both from their one owner,
+/// `net::ConnState`, which the connections read without depending on this
+/// module (AR-03).
 pub fn http_options(shared: &crate::net::Shared) -> crate::burp_config::HttpOptions {
     crate::burp_config::HttpOptions {
-        http2_enabled: shared_config(shared).lock().http2_enabled,
+        http2_enabled: shared
+            .conn
+            .http2
+            .load(std::sync::atomic::Ordering::SeqCst),
         keep_alive: keep_alive(shared),
     }
 }
 
 /// Put `http` in force on `shared`.
 pub fn apply_http_options(shared: &crate::net::Shared, http: &crate::burp_config::HttpOptions) {
-    shared_config(shared).lock().http2_enabled = http.http2_enabled;
+    shared
+        .conn
+        .http2
+        .store(http.http2_enabled, std::sync::atomic::Ordering::SeqCst);
     set_keep_alive(shared, http.keep_alive);
 }
 

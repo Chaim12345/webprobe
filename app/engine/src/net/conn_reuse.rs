@@ -320,7 +320,10 @@ pub fn send_inner(
             .set_read_timeout_ms(ms)
             .map_err(|e| format!("response timeout not applied: {e}"))?;
     }
-    let h2c = shared.conn.h2c_upgrade.load(Ordering::SeqCst);
+    // With the HTTP/2 switch off, only a send that asks for HTTP/2 upgrades.
+    let h2c = shared.conn.h2c_upgrade.load(Ordering::SeqCst)
+        && (shared.conn.http2.load(Ordering::SeqCst)
+            || ctx_choice(ctx).and_then(|c| c.want_h2) == Some(true));
     if h2c && !reused && config.kind == webprobe_upstream::upstream::UpstreamKind::None {
         #[cfg(test)]
         scanner_send_admission(shared)?;
@@ -586,7 +589,6 @@ pub fn send_tls_inner(
     } else {
         set_connection(&req, "close")
     };
-    let want_h2 = choice.and_then(|c| c.want_h2);
     // A forced send speaks HTTP/2 on a connection of its own (Http2Choice).
     let force_h2 = choice.is_some_and(|c| c.force_h2);
     // A custom SNI (D-12) needs its own connection, and that connection is
@@ -596,6 +598,9 @@ pub fn send_tls_inner(
     // Capture the effective TLS policy once: the pool key and any fresh
     // connection's TLS config below come from the same snapshot.
     let policy = EffectiveTlsPolicy::capture(shared, host);
+    // HTTP/1.1 for a send with no pin while the HTTP/2 switch is off: no
+    // `h2` offer, no pooled HTTP/2 connection and no HTTP/3 upgrade.
+    let want_h2 = policy.want_h2(choice);
     // #1318: Repeater's HTTP/3 entry. HTTP/3 cannot go through an upstream
     // proxy, and a failure is the send's own result: no TCP fallback.
     if choice.is_some_and(|c| c.force_h3) {
@@ -1002,7 +1007,7 @@ fn send_h3(
     if scanner_send_admission(shared).is_err() {
         return H3Send::Fallback;
     }
-    let tls = policy.config_with_choice(None);
+    let tls = policy.quic_config();
     let deadline = webprobe_support::dns::wait(webprobe_support::dns::read_timeout_ms_for(task));
     // F-27 slice 3: QUIC connections are pooled as HTTP/2 ones are, under
     // the same reuse choice (the project's keep-alive, or the sender's own).
