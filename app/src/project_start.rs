@@ -1378,7 +1378,7 @@ mod tests {
             name: "previous finding".into(),
             ..Default::default()
         });
-        app.log.logger.push(logger::LogEntry {
+        app.log.store.lock().logger.push(logger::LogEntry {
             host: "previous-project.test".into(),
             ..Default::default()
         });
@@ -1410,7 +1410,7 @@ mod tests {
             finished: None,
         });
         app.log.sel = Some(1);
-        app.log.seen = 77;
+        app.log.store.lock().seen = 77;
         app.decoder.input = "previous secret".into();
         app.hist.sel = Some(77);
         app.shared
@@ -1443,13 +1443,13 @@ mod tests {
             "new project inherited findings"
         );
         assert!(
-            app.log.logger.entries.is_empty(),
+            app.log.store.lock().logger.entries.is_empty(),
             "project inherited Logger rows"
         );
         assert!(app.shared.repeaters.lock().is_empty());
         assert!(app.shared.tasks.lock().is_empty());
         assert!(app.log.sel.is_none());
-        assert_eq!(app.log.seen, 0);
+        assert_eq!(app.log.store.lock().seen, 0);
         assert!(
             app.decoder.input.is_empty(),
             "project inherited editor contents"

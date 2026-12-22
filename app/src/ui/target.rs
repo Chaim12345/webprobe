@@ -3030,7 +3030,10 @@ mod dashboard_missing_task_tests {
 /// Inspector show them: the request in origin form, as Burp shows it.
 pub(crate) fn site_messages(
     e: Option<&net::HistEntry>,
-) -> (Option<Vec<u8>>, Option<webprobe_core::body::Body>) {
+) -> (
+    Option<std::borrow::Cow<'_, [u8]>>,
+    Option<webprobe_core::body::Body>,
+) {
     (
         e.map(|e| util::origin_form(&e.req_raw)),
         e.and_then(|e| e.resp_raw.clone()),

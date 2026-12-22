@@ -451,6 +451,44 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             collab.retention_secs(),
         )
     };
+    // Read in one go: the lock must not still be held where another field of
+    // the document below takes it.
+    let (logger_rows, logging_on, capture) = {
+        let log = app.log.store.lock();
+        let rows = log
+            .logger
+            .entries
+            .iter()
+            .map(|e| project::ProjectLoggerEntry {
+                id: e.id,
+                timestamp: e.ts,
+                tool: e.tool.clone(),
+                method: e.method.clone(),
+                host: e.host.clone(),
+                port: e.port,
+                https: e.https,
+                path: e.path.clone(),
+                status: e.status.clone(),
+                request: String::new(),
+                response: None,
+                note: (!e.note.is_empty()).then(|| e.note.clone()),
+                highlight: e.highlight,
+                req_len: e.req_len,
+                resp_len: e.resp_len,
+                mime: e.mime.clone(),
+                source: e.source.clone(),
+                hist_id: e.hist_id,
+                item_uuid: e.item_uuid.clone(),
+                task: e.task,
+            })
+            .collect();
+        let capture = &log.logger.capture;
+        (
+            rows,
+            log.on,
+            (!capture.is_default()).then(|| capture.clone()),
+        )
+    };
     project::ProjectData {
         version: project::PROJECT_VERSION,
         version_floor: project::PROJECT_VERSION_FLOOR,
@@ -503,34 +541,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
                 font_scale,
             }
         },
-        logger: app
-            .log
-            .logger
-            .entries
-            .iter()
-            .map(|e| project::ProjectLoggerEntry {
-                id: e.id,
-                timestamp: e.ts,
-                tool: e.tool.clone(),
-                method: e.method.clone(),
-                host: e.host.clone(),
-                port: e.port,
-                https: e.https,
-                path: e.path.clone(),
-                status: e.status.clone(),
-                request: String::new(),
-                response: None,
-                note: (!e.note.is_empty()).then(|| e.note.clone()),
-                highlight: e.highlight,
-                req_len: e.req_len,
-                resp_len: e.resp_len,
-                mime: e.mime.clone(),
-                source: e.source.clone(),
-                hist_id: e.hist_id,
-                item_uuid: e.item_uuid.clone(),
-                task: e.task,
-            })
-            .collect(),
+        logger: logger_rows,
         organizer: org
             .items
             .iter()
@@ -672,8 +683,8 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             tool: app.log.filter.tool.clone(),
             status_class: app.log.filter.status_class,
             mime: app.log.filter.mime.clone(),
-            logging_on: app.log.on,
-            capture: (!app.log.logger.capture.is_default()).then(|| app.log.logger.capture.clone()),
+            logging_on,
+            capture,
         },
         site_filter: project::ProjectSiteFilter {
             text: app.target.site_filter.text.clone(),
@@ -1611,7 +1622,6 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     app.log.filter.tool = data.logger_filter.tool.clone();
     app.log.filter.status_class = data.logger_filter.status_class;
     app.log.filter.mime = data.logger_filter.mime.clone();
-    app.log.on = data.logger_filter.logging_on;
     app.target.site_filter.text = data.site_filter.text.clone();
     app.target.site_filter.in_scope_only = data.site_filter.in_scope_only;
     app.target.site_filter.hide_unrequested = data.site_filter.hide_unrequested;
@@ -1620,10 +1630,12 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     // previous project survive. Reset body-retention bookkeeping as well.
     {
         // A new revision, so the Logger view rebuilds its rows.
-        let revision = app.log.logger.revision.wrapping_add(1);
-        app.log.logger = crate::logger::Logger::new(app.log.logger.cap);
-        app.log.logger.revision = revision;
-        app.log.logger.entries = data
+        let mut log = app.log.store.lock();
+        let revision = log.logger.revision.wrapping_add(1);
+        log.on = data.logger_filter.logging_on;
+        log.logger = crate::logger::Logger::new(log.logger.cap);
+        log.logger.revision = revision;
+        log.logger.entries = data
             .logger
             .iter()
             .map(|e| crate::logger::LogEntry {
@@ -1655,21 +1667,10 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
                 ..Default::default()
             })
             .collect();
-        app.log.logger.next_id = app
-            .log
-            .logger
-            .entries
-            .iter()
-            .map(|e| e.id)
-            .max()
-            .unwrap_or(0)
-            + 1;
-        app.log.logger.capture = data.logger_filter.capture.clone().unwrap_or_default();
-        app.log.seen = app
-            .shared
-            .history
-            .with_rows(|h| h.iter().map(|e| e.id).max())
-            .unwrap_or(0);
+        log.logger.next_id = log.logger.entries.iter().map(|e| e.id).max().unwrap_or(0) + 1;
+        log.logger.capture = data.logger_filter.capture.clone().unwrap_or_default();
+        log.seen = app.shared.history.max_id();
+        drop(log);
         app.log.sel = None;
     }
 }

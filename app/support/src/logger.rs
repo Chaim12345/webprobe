@@ -368,7 +368,7 @@ impl CaptureFilter {
 }
 
 /// Filter applied to the log view. All set fields must match.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LogQuery {
     /// Case-insensitive substring over host, path, method and status.
     pub text: String,
@@ -558,11 +558,12 @@ impl Logger {
             .map(|i| &self.entries[i])
     }
 
-    /// Drop every entry. Ids keep counting from where they left off.
     /// Change the annotations of row `id`. Returns false when the row is gone.
     pub fn annotate(&mut self, id: u64, change: impl FnOnce(&mut LogEntry)) -> bool {
-        match self.entries.iter_mut().find(|e| e.id == id) {
-            Some(entry) => {
+        // Ids only grow, so `entries` is sorted by id.
+        match self.entries.binary_search_by_key(&id, |e| e.id) {
+            Ok(i) => {
+                let entry = &mut self.entries[i];
                 // F-26 (#1317): a row from before the feature existed gets
                 // its stable identity on first annotation (design D1).
                 #[cfg(feature = "f26")]
@@ -573,10 +574,11 @@ impl Logger {
                 self.revision = self.revision.wrapping_add(1);
                 true
             }
-            None => false,
+            Err(_) => false,
         }
     }
 
+    /// Drop every entry. Ids keep counting from where they left off.
     pub fn clear(&mut self) {
         self.revision = self.revision.wrapping_add(1);
         self.entries.clear();

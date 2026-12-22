@@ -779,9 +779,7 @@ keep.
 
 ## Not covered yet
 
-`logger_rows` reads the tool traffic a window-less instance keeps (the last
-5000 exchanges); in the desktop app the Logger tab holds them and the tool
-returns none. `intruder_attack` runs all four attack types with up to 64 payloads a set,
+`intruder_attack` runs all four attack types with up to 64 payloads a set,
 given as literal lists or built by `payload_generators` (dates, ECB block shuffler, illegal Unicode, whole numbers, brute
 forcer, character blocks, null payloads, list, case modification, custom
 iterator, character substitution, username generator, character frobber,
@@ -840,7 +838,8 @@ optional `delay_ms` between them).
 | `list_assets` | Hosts seen in proxy history and their request counts. |
 | `list_facts` | Facts recorded by workers, newest first. |
 | `list_findings` | All confirmed findings in this task. |
-| `logger_rows` | What the tools sent (Repeater, Intruder, Scanner, extensions, the API's own sends), oldest first: the last 5000 exchanges a window-less instance keeps for the Logger. In the desktop app the Logger tab collects them, so this is empty there. tool and host filter; with messages true each row carries its request and response text. |
+| `logger_rows` | The Logger: every exchange of the proxy and the tools (Repeater, Intruder, Scanner, extensions, the API's own sends), oldest first. The desktop app and a window-less instance keep the same rows: the last 5000, the oldest without their messages past the Logger's memory limit. tool and host filter; with messages true each row carries its request and response text. |
+| `logger_control` | Turn the Logger's capture on or off (`on`), or remove its rows (`clear`). Returns the state. |
 | `node_detail` | Full detail and evidence for one graph node. |
 | `options_export` | The project settings WebProbe models, as Burp's project options JSON (proxy listener, HTTP, match and replace, scope, interception rules, response modification, sessions, timeouts, hostname resolution overrides, traffic logging files). paths narrows it, e.g. ["proxy.match_replace_rules"]. |
 | `options_import` | Apply Burp project options JSON to this session. Only the keys present change. Returns the event-log lines the import wrote, which name every setting that was applied, skipped or not modelled. |

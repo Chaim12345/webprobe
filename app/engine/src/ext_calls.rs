@@ -1382,19 +1382,19 @@ pub fn dispatch(
             let req = b64(args, "request").ok_or(CallError::NoRequest)?;
             let (target, https) = origin(args);
             let tab_name = args["tab_name"].as_str().unwrap_or_default().to_string();
-            shared.ui_events.push(crate::net::EngineEvent::ToolSend(ToolSend::Intruder {
+            shared.ui_events.push(ToolSend::Intruder {
                 request: String::from_utf8_lossy(&req).into_owned(),
                 target,
                 https,
                 tab_name,
-            }));
+            });
             shared.wake();
             Ok(Value::Null)
         }
         "comparer.send" | "decoder.send" => {
             let items: Vec<Vec<u8>> = args["items"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).filter_map(|x| util::b64_decode(x).ok()).collect()).unwrap_or_default();
             for item in items {
-                shared.ui_events.push(crate::net::EngineEvent::ToolSend(if op == "decoder.send" { ToolSend::Decoder(item) } else { ToolSend::Comparer(item) }));
+                shared.ui_events.push(if op == "decoder.send" { ToolSend::Decoder(item) } else { ToolSend::Comparer(item) });
             }
             shared.wake();
             Ok(Value::Null)
@@ -3692,21 +3692,19 @@ mod extension_crawl_tests {
         )
         .unwrap();
         let logged = || {
-            shared
-                .ui_events
-                .tool_exchanges()
-                .iter()
-                .map(|e| (e.tool, e.path.clone()))
+            crate::net::tool_rows(&shared)
+                .into_iter()
+                .map(|e| (e.tool, e.path))
                 .collect::<Vec<_>>()
         };
-        let followed = |log: &[(&str, String)]| log.iter().any(|(_, path)| path == "/next");
+        let followed = |log: &[(String, String)]| log.iter().any(|(_, path)| path == "/next");
         let t0 = std::time::Instant::now();
         while !followed(&logged()) && t0.elapsed() < std::time::Duration::from_secs(20) {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         let log = logged();
         assert!(!log.is_empty(), "the crawl's requests were not logged");
-        assert!(log.iter().all(|(tool, _)| *tool == "Scanner"), "{log:?}");
+        assert!(log.iter().all(|(tool, _)| tool == "Scanner"), "{log:?}");
         assert!(
             followed(&log),
             "the crawl stopped after its seed (a stale stop flag): {log:?}"

@@ -152,11 +152,13 @@ pub use conn_reuse::*;
 mod api_auth;
 pub mod platform_auth;
 pub use api_auth::{AuthRefresher, add_api_session, clear_api_sessions};
+mod log_store;
 mod tool_hooks;
 #[cfg(test)]
 mod tool_hooks_tests;
 mod tool_log;
 pub mod traffic_log;
+pub use log_store::*;
 pub use tool_log::*;
 mod ui_events;
 pub use ui_events::*;

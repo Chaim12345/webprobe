@@ -106,7 +106,7 @@ fn tool_log_ignores_untagged_threads_and_handles_missing_responses() {
         b"GET / HTTP/1.1\r\n\r\n",
         &up(None),
     );
-    assert!(shared.ui_events.tool_exchanges().is_empty());
+    assert!(tool_rows(&shared).is_empty());
     let _t = tool_scope("Sequencer");
     log_tool_exchange(
         &shared,
@@ -117,10 +117,10 @@ fn tool_log_ignores_untagged_threads_and_handles_missing_responses() {
         b"POST /x?y HTTP/1.1\r\n\r\nbody",
         &up(None),
     );
-    let log = shared.ui_events.tool_exchanges();
+    let log = tool_rows(&shared);
     let e = &log[0];
     assert_eq!(
-        (e.tool, e.method.as_str(), e.path.as_str()),
+        (e.tool.as_str(), e.method.as_str(), e.path.as_str()),
         ("Sequencer", "POST", "/x?y")
     );
     assert_eq!(
@@ -137,7 +137,7 @@ fn tool_log_is_a_ring_and_truncates_stored_messages() {
     let req = b"GET / HTTP/1.1\r\n\r\n";
     let big = {
         let mut r = b"HTTP/1.1 200 OK\r\nContent-Type: Text/Plain; charset=x\r\n\r\n".to_vec();
-        r.resize(TOOL_LOG_MESSAGE_MAX + 1000, b'a');
+        r.resize(webprobe_support::logger::DEFAULT_MESSAGE_CAP + 1000, b'a');
         r
     };
     log_tool_exchange(
@@ -150,17 +150,17 @@ fn tool_log_is_a_ring_and_truncates_stored_messages() {
         &up(Some(&big)),
     );
     {
-        let log = shared.ui_events.tool_exchanges();
+        let log = tool_rows(&shared);
         assert_eq!(log[0].resp_len, big.len(), "length is the real size");
         assert_eq!(
             log[0].response.as_ref().unwrap().len(),
-            TOOL_LOG_MESSAGE_MAX,
+            webprobe_support::logger::DEFAULT_MESSAGE_CAP,
             "stored copy is capped"
         );
         assert_eq!(log[0].mime, "text/plain", "parameters dropped, lowercased");
         assert_eq!(log[0].status, "200");
     }
-    for i in 0..TOOL_LOG_MAX + 10 {
+    for i in 0..webprobe_support::logger::DEFAULT_CAP + 10 {
         let path = format!("GET /{i} HTTP/1.1\r\n\r\n");
         log_tool_exchange(
             &shared,
@@ -172,9 +172,12 @@ fn tool_log_is_a_ring_and_truncates_stored_messages() {
             &up(None),
         );
     }
-    let log = shared.ui_events.tool_exchanges();
-    assert_eq!(log.len(), TOOL_LOG_MAX);
-    assert_eq!(log.last().unwrap().path, format!("/{}", TOOL_LOG_MAX + 9));
+    let log = tool_rows(&shared);
+    assert_eq!(log.len(), webprobe_support::logger::DEFAULT_CAP);
+    assert_eq!(
+        log.last().unwrap().path,
+        format!("/{}", webprobe_support::logger::DEFAULT_CAP + 9)
+    );
     assert_eq!(
         log[0].path, "/10",
         "the oldest entries were dropped, including the big one"
@@ -232,7 +235,7 @@ fn log_tool_exchange_uses_the_explicit_context_not_the_thread() {
         ctx.tool = Some("Intruder");
         log_tool_exchange(&shared, &ctx, "h", 80, false, req, &up(None));
     }
-    let log = shared.ui_events.tool_exchanges();
+    let log = tool_rows(&shared);
     assert_eq!(log.len(), 2);
     assert_eq!(
         log[0].tool, "Scanner",
@@ -315,7 +318,7 @@ fn tool_sink_buffers_normal_responses_without_logging() {
     .unwrap();
     let normal = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\n\r\n";
     assert!(matches!(sink.head(normal), BodyMode::Buffer));
-    assert!(shared.ui_events.tool_exchanges().is_empty());
+    assert!(tool_rows(&shared).is_empty());
     sink.wire(b"x").unwrap();
     sink.payload(b"x");
     sink.end(true);
@@ -361,9 +364,9 @@ fn a_scanner_exchange_records_its_task() {
         log_tool_exchange(&shared, &ctx, "h", 80, false, req, &up(None));
     }
     shared.scan.running_task.store(0, Ordering::SeqCst);
-    let log = shared.ui_events.tool_exchanges();
-    assert_eq!((log[0].tool, log[0].task), ("Scanner", 7));
-    assert_eq!((log[1].tool, log[1].task), ("Intruder", 0));
+    let log = tool_rows(&shared);
+    assert_eq!((log[0].tool.as_str(), log[0].task), ("Scanner", 7));
+    assert_eq!((log[1].tool.as_str(), log[1].task), ("Intruder", 0));
     assert_eq!(shared.scan.sends_of(7), 1);
 }
 
@@ -458,7 +461,7 @@ fn scanner_and_crawler_sends_are_listed_in_history_with_their_source() {
     assert_eq!(shared.history.get(crawled.id).unwrap().path, "/b");
     assert_eq!((shared.history.len(), shared.history.proxied_len()), (2, 0));
     // Each send is one tool exchange for the Logger.
-    assert_eq!(shared.ui_events.tool_exchanges().len(), 4);
+    assert_eq!(tool_rows(&shared).len(), 4);
 }
 
 /// #1666: with the setting off a Scanner send is logged for the Logger
@@ -479,7 +482,7 @@ fn scanner_sends_stay_out_of_history_when_the_setting_is_off() {
         .listed_as(webprobe_support::hist::HistSource::Crawler);
     log_tool_exchange(&shared, &crawl, "lab.test", 80, false, req, &up(Some(resp)));
     assert!(shared.history.is_empty());
-    assert_eq!(shared.ui_events.tool_exchanges().len(), 2);
+    assert_eq!(tool_rows(&shared).len(), 2);
     // On again, the next send is listed.
     edits.tool_requests_in_history = true;
     set_incoming_request_edits(&shared, edits);
@@ -507,5 +510,5 @@ fn a_fenced_runs_scanner_send_adds_no_history_row() {
         &up(Some(b"HTTP/1.1 200 OK\r\n\r\n")),
     );
     assert!(shared.history.is_empty());
-    assert!(shared.ui_events.tool_exchanges().is_empty());
+    assert!(tool_rows(&shared).is_empty());
 }

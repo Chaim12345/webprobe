@@ -957,38 +957,47 @@ fn organizer_task_engine_and_bcheck_tools() {
     let (ok, blank) = call("bcheck_import", json!({"script": " "}));
     assert!(ok && blank["status"] == "LOADED_WITH_ERRORS", "{blank}");
 
-    // The Logger's waiting rows are read without taking them.
+    // The Logger: the proxied exchange of the history, then the tools' sends.
     for (tool, host) in [("Scanner", "a.test"), ("Repeater", "b.test")] {
-        shared.ui_events.push(crate::net::EngineEvent::ToolExchange(
-            crate::net::ToolExchange {
-                ts: 1,
-                tool,
-                host: host.into(),
-                port: 80,
-                https: false,
-                method: "GET".into(),
-                path: "/".into(),
-                status: "200".into(),
-                req_len: 3,
-                resp_len: 2,
-                mime: String::new(),
-                request: b"req".to_vec().into(),
-                response: Some(b"ok".to_vec().into()),
-                timing: None,
-                task: 0,
+        let _tool = crate::net::tool_scope(tool);
+        crate::net::log_tool_exchange(
+            &shared,
+            &crate::net::SendContext::capture(),
+            host,
+            80,
+            false,
+            b"GET / HTTP/1.1\r\n\r\n",
+            &crate::net::Upstream {
+                resp: Some(b"HTTP/1.1 200 OK\r\n\r\nok".to_vec()),
+                ..Default::default()
             },
-        ));
+        );
     }
     let (ok, all) = call("logger_rows", json!({}));
-    assert!(
-        ok && all["total"] == 2 && all["rows"][0].get("request").is_none(),
-        "{all}"
-    );
+    let tools: Vec<&str> = all["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["tool"].as_str().unwrap())
+        .collect();
+    assert!(ok && all["rows"][0].get("request").is_none(), "{all}");
+    assert_eq!(tools, ["Proxy", "Scanner", "Repeater"], "{all}");
     let (_, one) = call("logger_rows", json!({"tool": "repeater", "messages": true}));
     assert_eq!(one["total"], 1);
     assert_eq!(one["rows"][0]["host"], "b.test");
-    assert_eq!(one["rows"][0]["request"]["text"], "req");
-    assert_eq!(shared.ui_events.tool_exchanges().len(), 2);
+    assert_eq!(one["rows"][0]["request"]["text"], "GET / HTTP/1.1\r\n\r\n");
+    let (_, proxied) = call("logger_rows", json!({"tool": "Proxy", "messages": true}));
+    let id = proxied["rows"][0]["history_id"].as_u64().unwrap();
+    assert_eq!(
+        proxied["rows"][0]["request"]["text"].as_str().unwrap(),
+        String::from_utf8_lossy(&shared.history.get(id).unwrap().req_raw),
+        "a proxied row reads its history item"
+    );
+    let (_, off) = call("logger_control", json!({"on": false, "clear": true}));
+    assert_eq!((&off["on"], &off["rows"]), (&json!(false), &json!(0)));
+    let (_, on) = call("logger_control", json!({"on": true}));
+    assert_eq!(on["on"], true);
+    assert_eq!(call("logger_rows", json!({})).1["total"], 0);
 
     let (ok, none) = call("collaborator_interactions", json!({"ids": ["nope"]}));
     assert!(ok && none == json!([]), "{none}");

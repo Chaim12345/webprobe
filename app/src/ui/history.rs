@@ -616,13 +616,11 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
                 .position(|c| *c == hl)
                 .map(|k| k as u8);
             if app.proj.team.is_some() {
-                // One op per row (phase 1 has no bulk op); the feed replaces
-                // the local copies with the server state on the next poll.
-                for e in entries {
-                    if let Some(uuid) = e.item_uuid.as_deref() {
-                        crate::team_ui::set_highlight(app, uuid, k);
-                    }
-                }
+                let uuids: Vec<&str> = entries
+                    .iter()
+                    .filter_map(|e| e.item_uuid.as_deref())
+                    .collect();
+                crate::team_ui::set_highlight(app, &uuids, k);
             } else {
                 app.shared
                     .history
@@ -1402,7 +1400,7 @@ fn proxy_history_with_browser_launcher(
                 let handled = e
                     .item_uuid
                     .as_deref()
-                    .is_some_and(|uuid| crate::team_ui::set_highlight(app, uuid, k));
+                    .is_some_and(|uuid| crate::team_ui::set_highlight(app, &[uuid], k));
                 if !handled {
                     app.shared.history.update(e.id, |h| h.highlight = k);
                     app.hist.cache_key.clear();

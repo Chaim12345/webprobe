@@ -5707,11 +5707,9 @@ fn crawl_and_audit_runs_after_a_cancelled_scan_left_the_stop_flag_set() {
             .scan
             .wait_idle(Some(std::time::Duration::from_secs(60)))
     );
-    let paths: Vec<String> = shared
-        .ui_events
-        .tool_exchanges()
-        .iter()
-        .map(|e| e.path.clone())
+    let paths: Vec<String> = crate::net::tool_rows(&shared)
+        .into_iter()
+        .map(|e| e.path)
         .collect();
     assert!(
         paths.iter().filter(|p| p.starts_with("/page")).count() > 1,

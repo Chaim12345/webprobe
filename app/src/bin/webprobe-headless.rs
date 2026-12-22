@@ -1399,9 +1399,8 @@ fn proxy(mut args: Vec<String>) {
     }
     let mut printer = BambdaPrint::new(bambda_filter.as_deref(), bambda_column.as_deref());
     let check = BambdaPrint::load(bambda_check_file.as_deref(), Kind::PassiveCheck);
-    // The rows printed so far, as `rows_since` wants them: the count and
-    // the id of the last one.
-    let (mut printed, mut printed_id) = (0usize, 0u64);
+    // How far the history has been read, and the last id printed.
+    let (mut at, mut printed) = (webprobe_core::history::Cursor::default(), 0u64);
     // AR-06: the engine's wake-up call ends the wait below as soon as there
     // is something new, instead of this loop looking every 200 ms.
     let (woken_tx, woken) = std::sync::mpsc::channel::<()>();
@@ -1409,25 +1408,24 @@ fn proxy(mut args: Vec<String>) {
         let _ = woken_tx.send(());
     }));
     loop {
-        // Only when there is something new: an idle proxy no longer copies
-        // its whole history five times a second.
-        if shared.history.len() != printed {
-            // Copy only the new rows out, and before printing: a slow pipe
-            // must not hold the history lock every proxy thread needs to
-            // record, and copying the whole history for each new row made a
-            // busy proxy slower the longer it ran. Rows removed meanwhile
-            // (nothing in a headless run does that) are not printed twice.
-            let (rows, total, last_id, resynced) = shared.history.rows_since(printed, printed_id);
-            let mut fresh: Vec<_> = if resynced {
-                rows.into_iter().skip(printed).collect()
-            } else {
-                rows
-            };
-            // #1666: the lines are the proxied exchanges, and the custom
-            // passive check runs on them; a Scanner or crawl request that
-            // is also listed in history is neither printed nor checked.
-            fresh.retain(|row| row.source.is_proxy());
-            (printed, printed_id) = (total, last_id);
+        // Copy only the new rows out, and before printing: a slow pipe must
+        // not hold the history lock every proxy thread needs to record. The
+        // lines are the proxied exchanges, and the custom passive check runs
+        // on them; a Scanner or crawl request that is also listed in history
+        // (#1666) is neither printed nor checked.
+        let last = printed;
+        let mut fresh = shared.history.read_new(&mut at, |row| {
+            printed = printed.max(row.id);
+            (row.id > last && row.source.is_proxy()).then(|| row.clone())
+        });
+        if fresh.is_none() {
+            // Rows were removed: read again, printing none twice.
+            fresh = shared.history.read_new(&mut at, |row| {
+                printed = printed.max(row.id);
+                (row.id > last && row.source.is_proxy()).then(|| row.clone())
+            });
+        }
+        if let Some(fresh) = fresh.filter(|rows| !rows.is_empty()) {
             for row in printer.render(&fresh) {
                 println!("{row}");
             }
@@ -1462,7 +1460,8 @@ fn proxy(mut args: Vec<String>) {
             Ok(()) => eprintln!(
                 "{}",
                 webprobe_core::util::plurals(format!(
-                    "saved {printed} exchange(s) and {} issue(s) to {path}",
+                    "saved {} exchange(s) and {} issue(s) to {path}",
+                    shared.history.len(),
                     issues.len()
                 ))
             ),

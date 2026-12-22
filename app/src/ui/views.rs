@@ -945,15 +945,12 @@ fn logger_filter_popup(app: &mut App, ui: &mut Ui) {
             );
             ui.add_space(4.0);
             ui.label("Tool");
-            let mut tools: Vec<String> = app
-                .log
-                .logger
-                .filter(&crate::logger::LogQuery::default())
-                .into_iter()
-                .map(|e| e.tool.clone())
-                .collect();
-            tools.sort();
-            tools.dedup();
+            let tools: std::collections::BTreeSet<String> = {
+                let entries = &app.log.store.lock().logger.entries;
+                let names: std::collections::BTreeSet<&str> =
+                    entries.iter().map(|e| e.tool.as_str()).collect();
+                names.into_iter().map(str::to_string).collect()
+            };
             ui.horizontal_wrapped(|ui| {
                 ui.set_max_width(240.0);
                 ui.selectable_value(&mut app.log.filter.tool, None, "All tools");
@@ -997,14 +994,34 @@ fn logger_filter_popup(app: &mut App, ui: &mut Ui) {
                     .color(theme::ink_dim()),
             );
             ui.add_space(4.0);
-            capture_filter_body(ui, &mut app.log.logger.capture);
+            capture_filter_body(ui, &mut app.log.store.lock().logger.capture);
         });
     });
+}
+
+/// Set the note of Logger row `id`: the team's when attached, else the row's.
+fn set_logger_note(app: &mut App, id: u64, text: String) {
+    let store = app.log.store.clone();
+    let Some((uuid, before)) = store
+        .lock()
+        .logger
+        .get(id)
+        .map(|e| (e.item_uuid.clone(), e.note.clone()))
+    else {
+        return;
+    };
+    let handled = uuid
+        .as_deref()
+        .is_some_and(|uuid| crate::team_ui::add_note(app, uuid, &text));
+    if !handled && before != text {
+        store.lock().logger.annotate(id, |e| e.note = text);
+    }
 }
 
 /// The Logger, or with `task` a scan task's own Logger on the Dashboard:
 /// only the rows that task's Scanner sent, as Burp scopes it.
 pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
+    let store = app.log.store.clone();
     // Burp's Logger (live 52685): a capture-filter bar with the "Logging on"
     // switch, then the log table and the message panes.
     ui.horizontal_wrapped(|ui| {
@@ -1014,7 +1031,7 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
         let label = format!(
             "\u{25BD}  Filter settings: {} | Capture: {}",
             logger_view_summary(&app.log.filter),
-            app.log.logger.capture_filter_text()
+            store.lock().logger.capture_filter_text()
         );
         let strip = crate::history_filter::filter_strip(
             ui,
@@ -1032,7 +1049,7 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                 .desired_width(180.0),
         );
         ui.add_space(6.0);
-        ui.add(crate::history_filter::toggle(&mut app.log.on));
+        ui.add(crate::history_filter::toggle(&mut store.lock().on));
         ui.label(
             RichText::new("Logging on")
                 .size(12.5)
@@ -1046,11 +1063,11 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
         {
             crate::confirm::open(ui.ctx(), clear_log_id);
         }
-        let logged = app.log.logger.len();
+        let logged = store.lock().logger.len();
         if crate::confirm::show(ui.ctx(), clear_log_id, || {
             crate::confirm::Confirm::remove("Clear log", logged, "log entry", "log entries")
         }) {
-            app.log.logger.clear();
+            store.lock().logger.clear();
             app.log.sel = None;
         }
         // L-04: export the rows the table shows (filtered, newest first).
@@ -1076,8 +1093,8 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                 {
                     // L-04/R-16: the export writes the rows the table shows, so a
                     // Bambda filter applies here too.
-                    let rows: Vec<crate::logger::LogEntry> = app
-                        .log
+                    let rows: Vec<crate::logger::LogEntry> = store
+                        .lock()
                         .logger
                         .filter(&app.log.filter)
                         .into_iter()
@@ -1112,10 +1129,12 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
     app.bambdas.ensure_loaded();
     {
         let shared = app.shared.clone();
-        let logger = &app.log.logger;
-        let stamp = webprobe_core::bambda_rows::Stamp {
-            rows: logger.len(),
-            last_id: logger.next_id.saturating_sub(1),
+        let stamp = {
+            let logger = &store.lock().logger;
+            webprobe_core::bambda_rows::Stamp {
+                rows: logger.len(),
+                last_id: logger.next_id.saturating_sub(1),
+            }
         };
         let crate::bambda_ui::State {
             scripts, tables, ..
@@ -1128,7 +1147,7 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
             stamp,
             || {
                 webprobe_core::bambda_rows::log_snapshot(
-                    logger,
+                    &store.lock().logger,
                     &shared.history,
                     webprobe_core::bambda::MAX_TABLE_ROWS,
                 )
@@ -1138,22 +1157,23 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
     // Filtered and sorted once per change of the log, the filter or the
     // sort, not on every frame: the copy and the per-row sort keys of a full
     // log cost several milliseconds a frame.
-    let rows_key = format!(
-        "{}|{}|{}|{:?}|{:?}|{}|{}|{}",
-        app.log.logger.revision,
-        app.log.logger.len(),
-        app.log.logger.next_id,
-        app.log.filter,
-        task,
-        app.bambdas.tables.logger.filter_version(),
-        app.log.table.sort_col,
-        app.log.table.sort_asc,
-    );
+    let rows_key = {
+        let logger = &store.lock().logger;
+        crate::log_view::RowsKey {
+            revision: logger.revision,
+            len: logger.len(),
+            next_id: logger.next_id,
+            filter: app.log.filter.clone(),
+            task,
+            bambda: app.bambdas.tables.logger.filter_version(),
+            sort: (app.log.table.sort_col, app.log.table.sort_asc),
+        }
+    };
     let rows = match &app.log.rows_cache {
         Some((key, rows)) if *key == rows_key => std::sync::Arc::clone(rows),
         _ => {
-            let mut rows: Vec<crate::logger::LogEntry> = app
-                .log
+            let mut rows: Vec<crate::logger::LogEntry> = store
+                .lock()
                 .logger
                 .filter(&app.log.filter)
                 .into_iter()
@@ -1180,7 +1200,7 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
         }
     };
     if rows.is_empty() {
-        if !app.log.logger.is_empty() {
+        if !store.lock().logger.is_empty() {
             // Filtered out, not empty: the log still holds rows.
             ui.add_space(6.0);
             ui.label(
@@ -1230,8 +1250,10 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                 let mut pick = None;
                 let mut menu: Option<(u64, &'static str)> = None;
                 // #270: annotations set from the row menu, applied after the
-                // table is drawn (the rows are a copy).
-                let mut note_set: Option<(u64, String)> = None;
+                // table is drawn (the rows are a copy). A note is set once,
+                // when its field closes, not on every key.
+                let mut draft = app.log.note_draft.take();
+                let mut drafting = false;
                 let mut highlight_set: Option<(u64, Option<u8>)> = None;
                 let sel = app.log.sel;
                 let h = ui.available_height();
@@ -1337,14 +1359,25 @@ let view = st.view();
                                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
                             )
                             .ui(ui, |ui| {
-                                let mut text = e.note.clone();
+                                if draft.as_ref().is_none_or(|(id, _)| *id != e.id) {
+                                    let note = if team_rows.is_active() {
+                                        team_rows.note_of(e.item_uuid.as_deref()).unwrap_or("")
+                                    } else {
+                                        &e.note
+                                    };
+                                    draft = Some((e.id, note.to_string()));
+                                }
+                                drafting = true;
+                                let (_, text) = draft.as_mut().expect("set above");
                                 let edit = ui.add(
-                                    egui::TextEdit::singleline(&mut text)
+                                    egui::TextEdit::singleline(text)
                                         .hint_text("Note for this row")
                                         .desired_width(240.0),
                                 );
-                                if edit.changed() {
-                                    note_set = Some((e.id, text));
+                                if edit.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                {
+                                    ui.close();
                                 }
                             });
                             ui.menu_button(RichText::new("Highlight").size(13.0), |ui| {
@@ -1382,31 +1415,24 @@ crate::table::copy_menu(ui);
                 if pick.is_some() {
                     app.log.sel = pick;
                 }
-                if let Some((id, text)) = note_set {
-                    let uuid = app.log.logger.get(id).and_then(|e| e.item_uuid.clone());
-                    let handled = uuid
-                        .as_deref()
-                        .is_some_and(|uuid| crate::team_ui::add_note(app, uuid, &text));
-                    if !handled {
-                        app.log.logger.annotate(id, |e| e.note = text);
-                    }
+                if drafting {
+                    app.log.note_draft = draft;
+                } else if let Some((id, text)) = draft {
+                    set_logger_note(app, id, text);
                 }
                 if let Some((id, k)) = highlight_set {
-                    let uuid = app.log.logger.get(id).and_then(|e| e.item_uuid.clone());
+                    let uuid = store.lock().logger.get(id).and_then(|e| e.item_uuid.clone());
                     let handled = uuid
                         .as_deref()
-                        .is_some_and(|uuid| crate::team_ui::set_highlight(app, uuid, k));
+                        .is_some_and(|uuid| crate::team_ui::set_highlight(app, &[uuid], k));
                     if !handled {
-                        app.log.logger.annotate(id, |e| e.highlight = k);
+                        store.lock().logger.annotate(id, |e| e.highlight = k);
                     }
                 }
                 if let Some((id, cmd)) = menu {
                     app.log.sel = Some(id);
-                    let entry = app
-                        .log
-                        .logger
-                        .get(id)
-                        .cloned()
+                    let row = store.lock().logger.get(id).cloned();
+                    let entry = row
                         .and_then(|r| log_row_entry(&app.shared, &r));
                     match entry {
                         Some(en) if cmd == "copy_url" => ui.ctx().copy_text(history_url(&en)),
@@ -1422,35 +1448,34 @@ crate::table::copy_menu(ui);
             col.cell(|ui| {
                 // A proxy row shows the history item it mirrors; a tool row
                 // (Repeater, Intruder, Scanner, ...) carries its own messages.
-                let row = app.log.sel.and_then(|id| app.log.logger.get(id).cloned());
+                let row = app.log.sel.and_then(|id| store.lock().logger.get(id).cloned());
+                let item = row
+                    .as_ref()
+                    .and_then(|r| r.hist_id)
+                    .and_then(|id| app.shared.history.get(id));
                 // The history response is held as the stored Body (a cheap
                 // handle), never copied: the pane previews a bounded prefix.
-                let (req, hist_resp, tool_resp) = match &row {
-                    Some(r) if r.hist_id.is_some() => {
-                        let e = r.hist_id.and_then(|id| app.shared.history.get(id));
-                        (
-                            e.as_ref().map(|e| util::origin_form(&e.req_raw)),
-                            e.and_then(|e| e.resp_raw),
-                            None,
-                        )
-                    }
-                    Some(r) => (
-                        r.request.as_ref().map(|b| b.to_vec()),
-                        None,
-                        r.response.clone(),
-                    ),
-                    None => (None, None, None),
+                let req = match (&item, &row) {
+                    (Some(e), _) => Some(util::origin_form(&e.req_raw)),
+                    (None, Some(r)) => r.request.as_deref().map(std::borrow::Cow::Borrowed),
+                    (None, None) => None,
                 };
+                let hist_resp = item.as_ref().and_then(|e| e.resp_raw.clone());
+                let tool_resp = row.as_ref().and_then(|r| r.response.clone());
                 let resp = logger_response(&hist_resp, &tool_resp);
                 // #1693: a stored history body is known without reading it.
                 app.log.resp_pane.stable = hist_resp.as_ref().and_then(|b| b.stored_identity());
                 if row.as_ref().is_some_and(|r| r.truncated) {
                     // #1206: the stored message was cut at the capture cap.
+                    let (requests, responses) = {
+                        let logger = &store.lock().logger;
+                        (logger.request_cap, logger.response_cap)
+                    };
                     ui.label(
                         RichText::new(format!(
                             "Message truncated: Logger captures requests up to {} and responses up to {}",
-                            crate::logger::size_label(app.log.logger.request_cap),
-                            crate::logger::size_label(app.log.logger.response_cap)
+                            crate::logger::size_label(requests),
+                            crate::logger::size_label(responses)
                         ))
                         .size(12.0)
                         .color(theme::ink_dim()),

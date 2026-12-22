@@ -430,10 +430,10 @@ pub fn patch_header(raw: &[u8], name: &str, value: &str) -> Vec<u8> {
 
 /// Convert an absolute-form request URI (proxy form) to origin form before
 /// sending to an origin server (HTTP/1.1 spec §5.3.2).
-pub fn origin_form(raw: &[u8]) -> Vec<u8> {
+pub fn origin_form(raw: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     let line_end = match raw.iter().position(|&b| b == b'\n') {
         Some(i) => i + 1,
-        None => return raw.to_vec(),
+        None => return raw.into(),
     };
     let line = String::from_utf8_lossy(&raw[..line_end])
         .trim_end()
@@ -443,7 +443,7 @@ pub fn origin_form(raw: &[u8]) -> Vec<u8> {
     let uri = it.next().unwrap_or("");
     let ver = it.next().unwrap_or("HTTP/1.1");
     if method.is_empty() || uri.is_empty() || method.eq_ignore_ascii_case("CONNECT") {
-        return raw.to_vec();
+        return raw.into();
     }
     let new_uri = if let Some(rest) = uri.strip_prefix("http://") {
         match rest.find('/') {
@@ -451,12 +451,12 @@ pub fn origin_form(raw: &[u8]) -> Vec<u8> {
             None => "/".to_string(),
         }
     } else {
-        return raw.to_vec();
+        return raw.into();
     };
     let mut out = Vec::with_capacity(raw.len());
     out.extend_from_slice(format!("{method} {new_uri} {ver}\r\n").as_bytes());
     out.extend_from_slice(&raw[line_end.min(raw.len())..]);
-    out
+    out.into()
 }
 
 // ---------- Hex viewer ----------
@@ -680,7 +680,7 @@ mod tests {
         assert!(text.contains("Host: example.com"));
         // origin-form input passes through untouched
         let direct = b"POST /submit HTTP/1.1\r\nHost: x\r\n\r\nbody";
-        assert_eq!(origin_form(direct).as_slice(), &direct[..]);
+        assert_eq!(&*origin_form(direct), &direct[..]);
     }
 
     #[test]
