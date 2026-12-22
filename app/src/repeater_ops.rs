@@ -2210,14 +2210,9 @@ fn menu_rows(
                         .all(|r| matches!(r, Item(_, _, Needs::Response)));
                 if !empty {
                     ui.menu_button(text(label), |ui| {
-                        if let Some(a) = menu_rows(
-                            ui,
-                            st,
-                            rows,
-                            has_selection,
-                            has_response,
-                            collaborator,
-                        ) {
+                        if let Some(a) =
+                            menu_rows(ui, st, rows, has_selection, has_response, collaborator)
+                        {
                             out = Some(a);
                         }
                     });
