@@ -191,6 +191,29 @@ def sidecar_java_lines(app):
     return n
 
 
+def history_lock_exposed(session):
+    """Ways out of the history's owner (ADR 0002, DL-5) by which other code
+    could run with the rows' lock held for as long as it likes: a public
+    method that hands out the guard or lends the whole list to a closure, or
+    the list itself made public. `session` is the session crate's src/."""
+    owner = measured_file(os.path.join(session, "history.rs"), "the history's owner")
+    parts = os.path.join(session, "history")
+    sites = 0
+    for f in [owner] + (list(rust_files(parts)) if os.path.isdir(parts) else []):
+        text = re.sub(r"//[^\n]*", "", read(f))
+        sites += len(re.findall(r"\bpub(?:\([^)]*\))?\s+rows\s*:\s*(?:Mutex|RwLock)\b", text))
+        for sig in re.findall(r"\bpub\s+fn\s+\w+[^{;]*", text):
+            lends = re.search(r"\bFn(?:Once|Mut)?\s*\(\s*&\s*(?:mut\s+)?(?:\[|Vec\s*<)", sig)
+            sites += bool("Guard<" in sig or lends)
+    return sites
+
+
+# A copy of every row of a history. `every_row` is the one meant for it; the
+# others count on the names the two histories of rows go by.
+WHOLE_COPY = (r"\.\s*every_row\s*\("
+              r"|\b(?:history|items|store)\s*\.\s*(?:rows|snapshot|proxied_rows|proxied_snapshot)\s*\(\s*\)")
+
+
 def measure(app):
     roots = crate_roots(app)
     all_src = sorted(roots.values())
@@ -205,6 +228,11 @@ def measure(app):
     if engine is None:
         die("arch-gate: no 'engine' crate in the workspace members; "
                  "net::Shared has no measured home (issue #554)")
+    session = roots.get("session")
+    if session is None:
+        die("arch-gate: no 'session' crate in the workspace members; "
+                 "the proxy history has no measured home")
+    readers = [src for src in all_src if src != session]
     desktop = roots[package_name(app)]
     return {
         "cycles": cycles,
@@ -229,6 +257,10 @@ def measure(app):
             # Rust, so its non-blank lines only go down; a new Java feature
             # (a stub the JVM must hold) raises it with --update, in review.
             "sidecar_java_lines": sidecar_java_lines(app),
+            # DL-5: readers ask the history for what they need. None of them
+            # holds its lock, and only a save or an export copies the list.
+            "history_lock_exposed": history_lock_exposed(session),
+            "history_whole_copies": count(readers, WHOLE_COPY),
         },
     }
 
