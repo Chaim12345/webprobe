@@ -216,9 +216,9 @@ type AttackRun = std::sync::Arc<webprobe_core::intruder_run::RunState>;
 impl Recorded {
     fn of(app: &App) -> Self {
         Recorded {
-            history: app.shared.history.rows(),
+            history: app.shared.history.every_row(),
             interim: net::interim::all(&app.shared),
-            crawl_items: app.shared.crawl.items.rows(),
+            crawl_items: app.shared.crawl.items.every_row(),
             websockets: app.shared.ws.history.rows(),
             ws_services: app.shared.ws.known_services(),
             issues: app.shared.issues.snapshot(),

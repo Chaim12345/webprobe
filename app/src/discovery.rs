@@ -166,7 +166,10 @@ fn start_from_ui(app: &mut crate::App) {
     let d_observed = d.observed_names;
     let origin = d.origin.clone();
     if d_observed {
-        let (f, dd) = observed_names(&crate::site_index::site_entries(&app.shared), &origin);
+        let seen = crate::site_index::site_entries(&app.shared, |e| {
+            crate::net::history_host_is(e, &origin)
+        });
+        let (f, dd) = observed_names(&seen, &origin);
         files.extend(f);
         dirs.extend(dd);
     }

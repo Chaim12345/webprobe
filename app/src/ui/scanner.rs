@@ -706,10 +706,11 @@ pub(crate) fn run_issue_action(
         if let Some(i) = issue {
             // Issues keep host and path; the scheme and port come from the
             // item they were found on.
-            let entries = crate::engagement::site_entries(&app.shared);
+            let entries = crate::engagement::site_entries(&app.shared, |e| {
+                e.host == i.host && e.path.split('?').next() == Some(i.path.as_str())
+            });
             let url = entries
-                .iter()
-                .find(|e| e.host == i.host && e.path.split('?').next() == Some(i.path.as_str()))
+                .first()
                 .map(|e| format!("{}{}", crate::engagement::origin_of(e), i.path))
                 .unwrap_or_else(|| format!("http://{}{}", i.host, i.path));
             ctx.copy_text(url);

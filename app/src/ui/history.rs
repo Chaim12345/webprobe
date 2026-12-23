@@ -4,6 +4,7 @@
 use super::*;
 use crate::dialog::WindowExt as _;
 use crate::hist_view::HistoryKey;
+use webprobe_core::history::Which;
 
 /// The history view cache key: the filter, sort and Bambda versions, plus the
 /// scope only while "in scope only" is on (#914). The scope snapshot is the
@@ -248,14 +249,9 @@ pub(crate) fn history_menu_windows(app: &mut App, ctx: &egui::Context) {
                 };
                 let history = &app.shared.history;
                 let rows = app.hist.window_rows.rows_for(stamp, || {
-                    history
-                        .rows()
-                        .into_iter()
-                        .rev()
-                        .filter(|e| {
-                            q.is_empty() || history_url(e).to_ascii_lowercase().contains(&q)
-                        })
-                        .collect()
+                    history.newest(Which::All, usize::MAX, |e| {
+                        q.is_empty() || history_url(e).to_ascii_lowercase().contains(&q)
+                    })
                 });
                 let cols = [
                     table::Column::new("#", 50.0),

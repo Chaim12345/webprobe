@@ -180,6 +180,7 @@ use std::time::{Duration, Instant};
 
 use webprobe_core::bambda::{Cell, Kind, Program, Verdict};
 use webprobe_core::decoder_ops;
+use webprobe_core::history::Which;
 use webprobe_core::logger_export;
 use webprobe_core::project::recovery_log;
 use webprobe_core::{burp_config, net, project, rest_api, scan, scan_config, scan_library};
@@ -1444,6 +1445,17 @@ const BAMBDA_BATCH: Duration = Duration::from_secs(10);
 /// (same 60 s budget as the desktop preview/tables/scan checks).
 const BAMBDA_COMPILE: Duration = Duration::from_secs(60);
 
+/// The recorded exchanges a report on `issues` looks them up in.
+fn report_rows(shared: &net::Shared, issues: &[scan::ScanIssue]) -> Vec<net::HistRow> {
+    let mut rows = report::rows_named_by(issues, &shared.crawl.items, Which::All);
+    rows.extend(report::rows_named_by(
+        issues,
+        &shared.history,
+        Which::Proxied,
+    ));
+    rows
+}
+
 /// S-03: run a passive-check Bambda over `rows` and report what it raises
 /// as "Bambda generated issue". A failed run is reported and skipped; it
 /// never stops the proxy or the scan.
@@ -2654,8 +2666,8 @@ fn scan_urls(mut args: Vec<String>) {
     if let Some(check) = BambdaPrint::load(bambda_check_file.as_deref(), Kind::PassiveCheck) {
         // The proxied rows of an opened project and the scan's items; not
         // the scan's own requests listed in history (#1666).
-        let mut seen = shared.history.proxied_rows();
-        seen.extend(shared.crawl.items.rows());
+        let mut seen = shared.history.select(Which::Proxied, |_| true);
+        seen.extend(shared.crawl.items.select(Which::All, |_| true));
         bambda_check(&shared, &check, &seen);
     }
     if let Some(pump) = pump {
@@ -2735,9 +2747,8 @@ fn scan_urls(mut args: Vec<String>) {
             format,
             ..Default::default()
         };
-        let mut known = shared.crawl.items.rows();
-        known.extend(shared.history.proxied_rows());
         let chosen = report::select_issues(&issues, &options);
+        let known = report_rows(&shared, &chosen);
         let (kb, note) = report::KnowledgeBase::discover_checked();
         if let Some(note) = note {
             eprintln!("{note}");
@@ -2775,9 +2786,8 @@ fn scan_urls(mut args: Vec<String>) {
     if let Some(path) = junit_file {
         // A fresh selection with default options: JUnit has no per-format
         // choices, and --report's options stay its own.
-        let mut known = shared.crawl.items.rows();
-        known.extend(shared.history.proxied_rows());
         let chosen = report::select_issues(&issues, &report::ReportOptions::default());
+        let known = report_rows(&shared, &chosen);
         let (kb, note) = report::KnowledgeBase::discover_checked();
         if let Some(note) = note {
             eprintln!("{note}");

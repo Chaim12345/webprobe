@@ -23,6 +23,7 @@ use crate::net::{HistEntry, HistRow, Shared};
 use crate::site_map::MapNode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use webprobe_core::history::{ProxyHistory, Which};
 
 /// Everything this area keeps between frames. One field on `App` (`eng`).
 #[derive(Default)]
@@ -108,13 +109,20 @@ impl ToolJob {
             Find::Secrets => (format!("Endpoints and secrets | {origin}"), "Finding"),
             Find::Technologies => (format!("Technologies | {origin}"), "Technology"),
         };
-        let entries = site_entries(shared);
+        let shared = shared.clone();
         let (origin, branch) = (origin.to_string(), branch.to_string());
         Self::start(
             format!("Reading the captured responses of {origin}"),
             title,
             column,
-            move |stop| find.rows(&entries, &origin, &branch, stop),
+            move |stop| {
+                // Any site's page can refer to the branch; the other searches
+                // read the site's own.
+                let entries = site_entries(&shared, |e| {
+                    find == Find::References || crate::net::history_host_is(e, &origin)
+                });
+                find.rows(&entries, &origin, &branch, stop)
+            },
         )
     }
 
@@ -132,7 +140,9 @@ impl ToolJob {
                 let host = webprobe_core::discovery::parse_origin(&origin)
                     .map(|o| o.1)
                     .unwrap_or_default();
-                let mut words = pd::observed_names(&shared.history.rows(), &host);
+                let on_host = |e: &HistEntry| e.host.eq_ignore_ascii_case(&host);
+                let seen = shared.history.select(Which::All, on_host);
+                let mut words = pd::observed_names(&seen, &host);
                 words.extend(pd::default_param_words().iter().map(|w| w.to_string()));
                 let cfg = pd::ParamConfig {
                     words,
@@ -1112,9 +1122,8 @@ pub(crate) fn run_engagement_tool(app: &mut crate::App, tool: Tool, origin: &str
             app.eng.job = Some(ToolJob::find(&app.shared, Find::References, origin, branch))
         }
         Tool::Analyze => {
-            // Handles to the rows; the worker picks the branch's.
-            let mut rows = app.shared.history.proxied_rows();
-            rows.extend(app.shared.crawl.items.rows());
+            let inside = |e: &HistEntry| webprobe_core::target_analysis::selects(e, origin, branch);
+            let rows = site_entries(&app.shared, inside);
             app.eng.analyze.open_for(origin, branch, rows);
         }
         Tool::Discover => app.eng.discovery.open_for(origin, branch),
@@ -1122,7 +1131,7 @@ pub(crate) fn run_engagement_tool(app: &mut crate::App, tool: Tool, origin: &str
         // The caller has the row's request and opens these itself.
         Tool::CsrfPoc | Tool::SmugglingProbe => {}
         Tool::GraphqlOperations => {
-            let rows = site_entries(&app.shared);
+            let rows = site_entries(&app.shared, |e| crate::net::history_host_is(e, origin));
             app.eng.graphql.open_for_branch(&rows, origin, branch);
         }
         Tool::GuessParameters => app.eng.job = ToolJob::guess_params(app.shared.clone(), url),
@@ -1200,19 +1209,12 @@ pub fn site_map_menu(
     // #1232: "Record an issue" on a site map item, for its latest message
     // with a response (Burp's Target > Site map context menu).
     // Looked up on every frame the menu is open: newest first, no copies.
-    let latest = |rows: &[crate::net::HistRow]| {
-        rows.iter()
-            .rev()
-            .find(|e| {
-                e.source.is_proxy() && e.resp_raw.is_some() && is_in_branch(e, origin, branch)
-            })
-            .cloned()
+    let latest = |store: &ProxyHistory| {
+        let answered = |e: &HistEntry| e.resp_raw.is_some() && is_in_branch(e, origin, branch);
+        store.newest(Which::Proxied, 1, answered).pop()
     };
     let latest = (!whole_host)
-        .then(|| {
-            let crawled = app.shared.crawl.items.with_rows(latest);
-            crawled.or_else(|| app.shared.history.with_rows(latest))
-        })
+        .then(|| latest(&app.shared.crawl.items).or_else(|| latest(&app.shared.history)))
         .flatten();
     if let Some(e) = latest
         && let Some(pick) = crate::manual_issue_ui::record_menu(ui, true, true)
@@ -1221,8 +1223,7 @@ pub fn site_map_menu(
     }
     ui.separator();
     let scan = |ui: &mut egui::Ui, app: &mut crate::App, prefix: &str, active: bool| {
-        let mut entries = site_entries(&app.shared);
-        entries.retain(|e| is_in_branch(e, origin, prefix));
+        let entries = site_entries(&app.shared, |e| is_in_branch(e, origin, prefix));
         let n = entries.len();
         let started = if active {
             let entries = entries.iter().map(|e| (**e).clone()).collect();
@@ -1324,7 +1325,7 @@ pub fn site_map_menu(
         ui.close();
     }
     let copy = |ui: &mut egui::Ui, app: &crate::App, prefix: &str| {
-        let entries = site_entries(&app.shared);
+        let entries = site_entries(&app.shared, |e| is_in_branch(e, origin, prefix));
         let links: Vec<(String, String)> = app.shared.crawl.links.lock().iter().cloned().collect();
         let urls = urls_in_branch(&entries, &links, origin, prefix);
         let n = urls.len();
@@ -1345,9 +1346,8 @@ pub fn site_map_menu(
     // Burp's "Copy links in this host": every link found in the responses
     // of the host's items (the branch's, for a node below the host).
     let copy_links = |ui: &mut egui::Ui, app: &crate::App, prefix: &str| {
-        let entries = site_entries(&app.shared);
-        let mut links: Vec<String> = in_branch(&entries, origin, prefix)
-            .into_iter()
+        let entries = site_entries(&app.shared, |e| is_in_branch(e, origin, prefix));
+        let mut links: Vec<String> = (entries.iter())
             .flat_map(|e| {
                 crate::reqfmt::links_in_response(e)
                     .lines()
@@ -1379,8 +1379,8 @@ pub fn site_map_menu(
     if ui.button("Save items").clicked() {
         // Numbered in order: the history and the crawl number their items
         // independently, so their ids would name two files alike.
-        let files: Vec<_> = in_branch(&site_entries(&app.shared), origin, branch)
-            .into_iter()
+        let entries = site_entries(&app.shared, |e| is_in_branch(e, origin, branch));
+        let files: Vec<_> = (entries.iter())
             .enumerate()
             .map(|(n, e)| {
                 (

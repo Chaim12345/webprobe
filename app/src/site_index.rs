@@ -3,14 +3,15 @@
 //! engagement modules can share it without depending on each other.
 
 use crate::net::{HistEntry, HistRow, Shared};
+use webprobe_core::history::Which;
 
-/// Everything the site map shows: proxy history plus crawler items, as
-/// handles (nothing is copied).
-pub fn site_entries(shared: &Shared) -> Vec<HistRow> {
+/// What the site map shows (proxy history plus crawler items) that `keep`
+/// accepts, as handles (nothing is copied).
+pub fn site_entries(shared: &Shared, mut keep: impl FnMut(&HistEntry) -> bool) -> Vec<HistRow> {
     // Proxied rows only: the Scanner's and the crawl's own requests listed
     // in history (#1666) do not add site map items; the crawl's items do.
-    let mut v = shared.history.proxied_rows();
-    v.extend(shared.crawl.items.rows());
+    let mut v = shared.history.select(Which::Proxied, &mut keep);
+    v.extend(shared.crawl.items.select(Which::All, keep));
     v
 }
 
