@@ -603,6 +603,113 @@ fn guard_render_view(app: &mut App, ctx: &egui::Context) {
         assert_eq!(pages.asked(), 0, "{what}: a page was asked for");
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+    guard_render_screens(app, ctx, page);
+}
+
+/// And for the other screens that give the Render view a page's address:
+/// with history row `page` shown, Render parses no more in a frame than
+/// Pretty does there, whatever the rest of the screen costs.
+#[cfg(debug_assertions)]
+fn guard_render_screens(app: &mut App, ctx: &egui::Context, page: u64) {
+    type Pick = fn(&mut App, &net::HistEntry);
+    type Pane = fn(&mut App) -> &mut crate::msgpane::PaneState;
+    /// The most parse_http calls of a frame, of twenty.
+    fn parsed(app: &mut App, ctx: &egui::Context) -> u64 {
+        let parses = || crate::util::PARSE_HTTP_CALLS.load(std::sync::atomic::Ordering::SeqCst);
+        frame(app, ctx);
+        let calls = (0..20).map(|_| {
+            let before = parses();
+            frame(app, ctx);
+            parses() - before
+        });
+        calls.max().unwrap_or(0)
+    }
+    let screens: [(&str, Tab, Pick, Pane); 4] = [
+        (
+            "Site map",
+            Tab::Target,
+            |a, e| {
+                a.target.node = Some((net::history_host(e), "/".into()));
+                a.target.entry = Some((false, e.id));
+            },
+            |a| &mut a.target.site_resp_pane,
+        ),
+        (
+            "Logger",
+            Tab::Logger,
+            |a, e| {
+                let row = a.log.rows_cache.iter().find(|r| r.hist_id == Some(e.id));
+                a.log.sel = Some(row.expect("the Logger mirrors the row").id);
+            },
+            |a| &mut a.log.resp_pane,
+        ),
+        (
+            "Repeater",
+            Tab::Repeater,
+            |a, e| {
+                let request = String::from_utf8_lossy(&e.req_raw).into_owned();
+                let response = e.resp_raw.as_ref().map(|r| r.to_vec());
+                let mut reps = a.shared.repeaters.lock();
+                reps.push(net::RepTab {
+                    id: 1,
+                    name: "1".into(),
+                    host: e.host.clone(),
+                    port: e.port,
+                    https: e.https,
+                    request: request.clone(),
+                    response: response.clone(),
+                    result_line: String::new(),
+                    history: vec![std::sync::Arc::new(net::RepHistoryEntry {
+                        request,
+                        response,
+                        status: String::new(),
+                        request_body: None,
+                    })],
+                    response_sources: Vec::new(),
+                    hist_pos: 0,
+                    ws: None,
+                });
+                a.repeater.sel = reps.len() - 1;
+            },
+            |a| &mut a.repeater.resp_pane,
+        ),
+        (
+            "Search",
+            Tab::Search,
+            |a, e| a.search.sel_entry = Some(e.clone()),
+            |a| &mut a.search.resp_pane,
+        ),
+    ];
+    let pages = webprobe_core::render_page::worker::Pages::of(&app.shared);
+    let entry = app.shared.history.get(page).expect("the page's row");
+    let mut failed = Vec::new();
+    for (screen, tab, pick, pane) in screens {
+        app.tab = tab;
+        settle(app, ctx);
+        pick(app, &entry);
+        pane(app).view = 0;
+        settle(app, ctx);
+        let pretty = parsed(app, ctx);
+        // As text before the view changes, so that no browser is started.
+        pane(app).render_as_text = true;
+        pane(app).view = 3;
+        settle(app, ctx);
+        let text = parsed(app, ctx);
+        assert!(!pane(app).page_is_drawn(), "{screen}: the text is shown");
+        pane(app).set_page_drawn(ctx);
+        pane(app).render_as_text = false;
+        let picture = parsed(app, ctx);
+        assert!(pane(app).page_is_drawn(), "{screen}: the picture is shown");
+        for (what, calls) in [("text", text), ("picture", picture)] {
+            if calls > pretty {
+                failed.push(format!(
+                    "{screen}, Render ({what}): {calls} parse_http calls a frame, Pretty: {pretty}"
+                ));
+            }
+        }
+        assert_eq!(pages.asked(), 0, "{screen}: a page was asked for");
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
 #[test]
