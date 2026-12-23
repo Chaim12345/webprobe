@@ -11,7 +11,7 @@
 //! ([`hand_over`]).
 
 use super::{
-    BodyHash, PARTS, ProjectError, db_error, decode_body, open_to_read, par_map, unpack_body,
+    BodyHash, Inflater, PARTS, ProjectError, db_error, open_to_read, par_map_large,
 };
 use crate::project::hold::Hold;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -34,7 +34,7 @@ const REMEMBERED: usize = 256;
 /// Connections kept for the next read.
 const IDLE: usize = 8;
 /// How much one step of a search or of the check reads.
-const SEARCH_BYTES: usize = 32 << 20;
+const SEARCH_BYTES: usize = 4 << 20;
 const CHECK_BYTES: usize = 4 << 20;
 /// How many blocks of the index one step of the check looks up.
 const CHECK_BLOCKS: usize = 4;
@@ -260,7 +260,7 @@ impl ProjectFile {
     /// Run `f` on a connection of its own.
     fn with<T>(
         &self,
-        f: impl Fn(&rusqlite::Connection) -> Result<T, rusqlite::Error>,
+        f: impl FnOnce(&rusqlite::Connection) -> Result<T, rusqlite::Error>,
     ) -> Result<T, ProjectError> {
         super::count_read();
         let idle = self.idle.lock().pop();
@@ -321,7 +321,7 @@ impl ProjectFile {
     fn message(&self, named: &Named) -> Result<Body, ProjectError> {
         let error = |reason| wrong(&self.path, named, reason);
         let packed = self.find(&named.hash, None)?.ok_or_else(|| error(None))?;
-        let bytes = decode_body(packed, BodyHash(named.hash)).map_err(|e| error(Some(e)))?;
+        let bytes = (Inflater::new().decode(packed, BodyHash(named.hash))).map_err(|e| error(Some(e)))?;
         Ok(if bytes.len() >= LARGE {
             store_slice(&bytes)
         } else {
@@ -405,8 +405,9 @@ impl ProjectFile {
                 return Ok(true);
             };
             check.after = last.to_vec();
+            let mut inflater = Inflater::new();
             for (hash, packed) in rows {
-                if let Err(reason) = decode_body(packed, BodyHash(hash)) {
+                if let Err(reason) = inflater.decode(packed, BodyHash(hash)) {
                     check.damaged.insert(hash, reason);
                 }
             }
@@ -550,43 +551,99 @@ impl Bodies for ProjectFile {
     fn matching(
         &self,
         test: &(dyn Fn(&[u8]) -> bool + Sync),
-        stopped: &dyn Fn() -> bool,
+        stopped: &(dyn Fn() -> bool + Sync),
+        progress: &(dyn Fn(f64) + Sync),
     ) -> Option<HashSet<Hash>> {
-        let mut matching = HashSet::new();
-        let mut take = |rows: Vec<Row>| {
-            // Not hashed: a damaged message is reported by who reads it, and
-            // by the check.
-            let found = par_map(
-                rows,
-                || (),
-                |(), (hash, packed)| unpack_body(packed).is_ok_and(|b| test(&b)).then_some(hash),
-            );
-            matching.extend(found.into_iter().flatten());
-        };
-        let removed: Vec<Row> = (self.removed.lock().iter())
-            .map(|(hash, (codec, raw_len, data))| {
-                let packed = Packed {
-                    codec: *codec,
-                    raw_len: *raw_len,
-                    data: data.to_vec(),
-                };
-                (*hash, packed)
+        let mut inflater = Inflater::new();
+        let mut matching: HashSet<Hash> = (self.removed.lock().iter())
+            .filter(|(_, (codec, raw_len, data))| {
+                (inflater.unpack(*codec, *raw_len, data)).is_ok_and(|bytes| test(&bytes))
             })
+            .map(|(hash, _)| *hash)
             .collect();
-        take(removed);
-        let mut after = Vec::new();
+        // Each worker reads, unpacks and tests a range of its own: the hashes
+        // are spread evenly, and nobody waits for one that only reads.
+        let workers = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(SEARCHERS);
+        let shares: Vec<AtomicUsize> = (0..workers).map(|_| AtomicUsize::new(0)).collect();
+        let search = |inflater: &mut Inflater, n: usize| {
+            let range = [n, n + 1].map(|n| n * 0x1_0000 / workers);
+            self.matching_in(range, inflater, test, stopped, &|share| {
+                shares[n].store(share, Ordering::SeqCst);
+                let sum: usize = shares.iter().map(|s| s.load(Ordering::SeqCst)).sum();
+                progress(sum as f64 / (WHOLE * workers) as f64);
+            })
+        };
+        for found in par_map_large((0..workers).collect(), Inflater::new, search) {
+            matching.extend(found?);
+        }
+        Some(matching)
+    }
+}
+
+/// How many workers a search of the file has at most, each with a connection.
+const SEARCHERS: usize = 8;
+/// The share of a range that is all of it.
+const WHOLE: usize = 1 << 16;
+
+impl ProjectFile {
+    /// The hashes of the messages `test` accepts whose hash starts (its first
+    /// two bytes) within `range`. `progress` is told how much of the range is
+    /// done, of [`WHOLE`].
+    fn matching_in(
+        &self,
+        [from, to]: [usize; 2],
+        inflater: &mut Inflater,
+        test: &(dyn Fn(&[u8]) -> bool + Sync),
+        stopped: &(dyn Fn() -> bool + Sync),
+        progress: &dyn Fn(usize),
+    ) -> Option<Vec<Hash>> {
+        let start = |n: usize| match u16::try_from(n) {
+            Ok(n) => n.to_be_bytes().to_vec(),
+            // After every hash.
+            Err(_) => vec![0xff; 33],
+        };
+        let (mut after, end) = (start(from), start(to));
+        let mut found = Vec::new();
         loop {
+            let last = self.with(|conn| {
+                let mut some = conn.prepare_cached(
+                    "SELECT hash, codec, raw_len, data FROM body
+                     WHERE hash > ?1 AND hash < ?2 ORDER BY hash",
+                )?;
+                let mut rows = some.query([&after, &end])?;
+                let (mut last, mut read) = (None, 0);
+                // A few megabytes at a time, for a save to come in between.
+                while read < SEARCH_BYTES
+                    && !stopped()
+                    && let Some(row) = rows.next()?
+                {
+                    let hash: Hash = row.get(0)?;
+                    last = Some(hash);
+                    // Not hashed: a damaged message is reported by who reads
+                    // it, and by the check.
+                    let Ok(data) = row.get_ref(3)?.as_blob() else {
+                        continue;
+                    };
+                    read += data.len();
+                    let bytes = inflater.unpack(row.get(1)?, row.get(2)?, data);
+                    if bytes.is_ok_and(|bytes| test(&bytes)) {
+                        found.push(hash);
+                    }
+                }
+                Ok(last)
+            });
             if stopped() {
                 return None;
             }
-            let rows = self
-                .with(|conn| rows_after(conn, &after, SEARCH_BYTES))
-                .ok()?;
-            match rows.last() {
-                Some((last, _)) => after = last.to_vec(),
-                None => return Some(matching),
-            }
-            take(rows);
+            let Some(last) = last.ok()? else {
+                progress(WHOLE);
+                return Some(found);
+            };
+            let at = usize::from(u16::from_be_bytes([last[0], last[1]]));
+            progress(at.saturating_sub(from) * WHOLE / (to - from));
+            after = last.to_vec();
         }
     }
 }

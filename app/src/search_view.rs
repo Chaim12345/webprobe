@@ -29,6 +29,8 @@ pub struct SearchView {
     pub summary: Option<SearchSummary>,
     /// Items searched and to search, as last read from the job.
     pub progress: (usize, usize),
+    /// How much of the project file was read, in percent, while it is.
+    pub reading_file: Option<usize>,
     /// Why the search did not start (an invalid regular expression).
     pub error: Option<String>,
     /// The literal term of the search shown and whether it matched case:
@@ -58,6 +60,7 @@ impl Default for SearchView {
             order_key: (usize::MAX, false, 0),
             summary: None,
             progress: (0, 0),
+            reading_file: None,
             error: None,
             term: None,
             sel: None,
@@ -83,6 +86,7 @@ impl SearchView {
         self.order_key = (usize::MAX, false, 0);
         self.summary = None;
         self.progress = (0, 0);
+        self.reading_file = None;
         self.error = None;
         self.term = None;
         self.sel = None;
@@ -124,6 +128,7 @@ impl SearchView {
         let outcome = job.outcome();
         self.results.extend(job.take_hits());
         self.progress = (job.progress().searched(), job.progress().total());
+        self.reading_file = job.progress().reading_file();
         if let Some(outcome) = outcome {
             match outcome {
                 Ok(summary) => self.summary = Some(summary),

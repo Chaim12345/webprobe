@@ -9,7 +9,7 @@
 //! items, more than memory holds, that was a read from the disk for each.
 
 use super::filed::{look_up, rows_after};
-use super::{BATCH_BYTES, BodyHash, Names, StoredRow, par_map, par_map_all, unpack_body};
+use super::{BATCH_BYTES, BodyHash, Names, StoredRow, Inflater, par_map, par_map_all};
 use crate::project::DerivedFields;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -98,10 +98,10 @@ impl Known {
             }
             let found = par_map(
                 rows,
-                || (),
-                |(), (hash, packed)| {
+                Inflater::new,
+                |inflater, (hash, packed)| {
                     // A damaged one tells nothing here; the check reports it.
-                    let message = Body::from(unpack_body(packed).unwrap_or_default());
+                    let message = Body::from(inflater.unpack_all(packed).unwrap_or_default());
                     let facts = if message.starts_with(b"HTTP/") {
                         Facts::Response(Box::new(OfResponse::of(message)))
                     } else {
@@ -143,7 +143,7 @@ impl Known {
     ) -> Result<(), rusqlite::Error> {
         let read = |hash: &BodyHash| -> Result<Body, rusqlite::Error> {
             let packed = look_up(conn, &hash.0)?;
-            let bytes = packed.and_then(|packed| unpack_body(packed).ok());
+            let bytes = packed.and_then(|packed| Inflater::new().unpack_all(packed).ok());
             Ok(bytes.unwrap_or_default().into())
         };
         if let Some(hash) = request

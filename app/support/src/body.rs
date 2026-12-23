@@ -85,11 +85,14 @@ pub trait Bodies: Send + Sync {
     fn at_hand(&self, hash: &BodyHash) -> Option<Option<Body>>;
     /// The hashes of the messages `test` accepts: all of them are read in
     /// the order they are stored, which for a whole history is far quicker
-    /// than one at a time. `None` when `stopped`, or when they cannot be read.
+    /// than one at a time. `progress` is told what part of them is done, from 0
+    /// to 1. `None` when `stopped`, which is asked before each message, or
+    /// when they cannot be read.
     fn matching(
         &self,
         test: &(dyn Fn(&[u8]) -> bool + Sync),
-        stopped: &dyn Fn() -> bool,
+        stopped: &(dyn Fn() -> bool + Sync),
+        progress: &(dyn Fn(f64) + Sync),
     ) -> Option<HashSet<BodyHash>>;
 }
 
@@ -774,7 +777,8 @@ mod tests {
         fn matching(
             &self,
             _: &(dyn Fn(&[u8]) -> bool + Sync),
-            _: &dyn Fn() -> bool,
+            _: &(dyn Fn() -> bool + Sync),
+            _: &(dyn Fn(f64) + Sync),
         ) -> Option<HashSet<BodyHash>> {
             None
         }

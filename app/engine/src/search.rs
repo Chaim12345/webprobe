@@ -233,6 +233,9 @@ pub struct SearchProgress {
     searched: AtomicUsize,
     total: AtomicUsize,
     cancel: AtomicBool,
+    /// One more than the percentage of the project file that was read, 0 while
+    /// it is not read.
+    file: AtomicUsize,
 }
 
 impl SearchProgress {
@@ -246,7 +249,13 @@ impl SearchProgress {
         self.total.load(Ordering::SeqCst)
     }
 
-    /// Ask the search to stop; it returns at the next item.
+    /// While the messages of an opened project are read from its file, all of
+    /// them before the next item: how much of it is done, in percent.
+    pub fn reading_file(&self) -> Option<usize> {
+        self.file.load(Ordering::SeqCst).checked_sub(1)
+    }
+
+    /// Ask the search to stop; it returns at the next item or message.
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::SeqCst);
     }
@@ -477,11 +486,21 @@ impl Run<'_> {
         if found.is_none()
             && let Some((_, bodies)) = body.filed_as()
         {
+            let (opts, matcher, progress) = (self.opts, self.matcher, self.progress);
+            let in_head = opts.in_request_headers || opts.in_response_headers;
+            let in_body = opts.in_request_body || opts.in_response_body;
             let test = |message: &[u8]| {
                 let (head, body) = split_message(message);
-                self.matcher.find(head).is_some() || self.matcher.find(body).is_some()
+                (in_head && matcher.find(head).is_some())
+                    || (in_body && matcher.find(body).is_some())
             };
-            *found = bodies.matching(&test, &|| self.progress.is_cancelled());
+            let read = |share: f64| {
+                let percent = (share * 100.0) as usize;
+                progress.file.store(1 + percent.min(100), Ordering::SeqCst);
+            };
+            read(0.0);
+            *found = bodies.matching(&test, &|| progress.is_cancelled(), &read);
+            progress.file.store(0, Ordering::SeqCst);
         }
         // Read one by one when they could not be read together.
         let Some(found) = found else { return true };
@@ -1311,6 +1330,45 @@ mod tests {
             assert_eq!(found, search_all(&shared, &opts).unwrap());
             assert_eq!(found.0.len(), hits, "{}", opts.text);
         }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A search that reads the file says how far it is, and a stop is seen
+    /// within what one worker reads at a time.
+    #[test]
+    fn reading_the_project_file_shows_progress_and_can_be_stopped() {
+        let shared = Shared::in_memory();
+        let rows = 1..=4000u64;
+        shared.history.extend(rows.map(|id| entry(id, "a.example", "/n", "x=1", "hay")));
+        let name = format!("wp-search-stop-{}-{:016x}.wpdb", std::process::id(), rand::random::<u64>());
+        let path = std::env::temp_dir().join(name);
+        crate::project::save(&path, &crate::project::capture_engine(&shared)).unwrap();
+        let data = crate::project::open(&path).unwrap();
+        let ready = crate::project::prepare_history(&data);
+        let row = ready.shot().at(0).unwrap();
+        let request = row.request();
+        let (_, bodies) = request.filed_as().expect("in the file");
+        let all = bodies.matching(&|_| true, &|| false, &|_| ()).unwrap();
+        // Every request is another one, and so is every response.
+        assert_eq!(all.len(), 8000);
+        let shares = Mutex::new(Vec::new());
+        let looked = AtomicUsize::new(0);
+        let some = |message: &[u8]| {
+            looked.fetch_add(1, Ordering::SeqCst);
+            message.starts_with(b"POST")
+        };
+        let found = bodies.matching(&some, &|| false, &|share| shares.lock().push(share));
+        assert_eq!(found.unwrap().len(), 4000);
+        assert_eq!(looked.load(Ordering::SeqCst), 8000, "each is read once");
+        // Told by several workers, so not in order; one of them ends it.
+        assert!(shares.lock().contains(&1.0));
+        assert!(shares.lock().iter().all(|share| (0.0..=1.0).contains(share)));
+
+        looked.store(0, Ordering::SeqCst);
+        let stop = || looked.load(Ordering::SeqCst) >= 100;
+        assert!(bodies.matching(&some, &stop, &|_| ()).is_none());
+        // What the workers had in hand when it was asked for.
+        assert!(looked.load(Ordering::SeqCst) < 200);
         let _ = std::fs::remove_file(&path);
     }
 

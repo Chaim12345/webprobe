@@ -549,43 +549,74 @@ fn drop_bodies(
     Ok(())
 }
 
-/// The bytes of a body row, checked against the length the row states and
-/// the hash that is its key; the error says what is wrong with it.
-fn decode_body(packed: Packed, hash: BodyHash) -> Result<Vec<u8>, &'static str> {
-    let bytes = unpack_body(packed)?;
-    if BodyHash::of(&bytes) != hash {
-        return Err("its content does not match its hash");
-    }
-    Ok(bytes)
-}
+/// Unpacks bodies one after the other. Setting a decompressor up costs more
+/// than the few kilobytes of most messages, so whoever unpacks many keeps one.
+struct Inflater(flate2::Decompress);
 
-/// [`decode_body`] without the hash.
-fn unpack_body(packed: Packed) -> Result<Vec<u8>, &'static str> {
-    let Packed {
-        codec,
-        raw_len,
-        data,
-    } = packed;
-    let raw_len = u64::try_from(raw_len).map_err(|_| "its length is negative")?;
-    let bytes = match codec {
-        CODEC_STORED => data,
-        CODEC_DEFLATE => {
-            // The stated length is not trusted with the allocation.
-            let mut out = Vec::with_capacity(raw_len.min(16 << 20) as usize);
-            // One byte past the stated length is enough to see that
-            // the row is wrong, however far it would inflate.
-            flate2::read::DeflateDecoder::new(data.as_slice())
-                .take(raw_len.saturating_add(1))
-                .read_to_end(&mut out)
-                .map_err(|_| "it does not decompress")?;
-            out
-        }
-        _ => return Err("it is compressed in a way this build does not know"),
-    };
-    if bytes.len() as u64 != raw_len {
-        return Err("its length does not match");
+impl Inflater {
+    fn new() -> Self {
+        Inflater(flate2::Decompress::new(false))
     }
-    Ok(bytes)
+
+    /// The bytes of a body row, checked against the length the row states; the
+    /// error says what is wrong with it.
+    fn unpack<'a>(
+        &mut self,
+        codec: i64,
+        raw_len: i64,
+        data: &'a [u8],
+    ) -> Result<Cow<'a, [u8]>, &'static str> {
+        const WRONG_LENGTH: &str = "its length does not match";
+        let raw_len = usize::try_from(raw_len).map_err(|_| "its length is negative")?;
+        match codec {
+            CODEC_STORED if data.len() == raw_len => Ok(Cow::Borrowed(data)),
+            CODEC_STORED => Err(WRONG_LENGTH),
+            CODEC_DEFLATE => {
+                // The stated length is not trusted with the allocation: deflate
+                // makes no more than 1,032 bytes of one. A byte past it is
+                // enough to see that the row is wrong.
+                let most = data.len().saturating_mul(1032);
+                let mut out = Vec::new();
+                out.try_reserve_exact(raw_len.min(most).saturating_add(1))
+                    .map_err(|_| WRONG_LENGTH)?;
+                self.0.reset(false);
+                let end = flate2::FlushDecompress::Finish;
+                let done = self.0.decompress_vec(data, &mut out, end);
+                if out.len() > raw_len {
+                    return Err(WRONG_LENGTH);
+                }
+                if !matches!(done, Ok(flate2::Status::StreamEnd)) {
+                    return Err("it does not decompress");
+                }
+                if out.len() != raw_len {
+                    return Err(WRONG_LENGTH);
+                }
+                Ok(Cow::Owned(out))
+            }
+            _ => Err("it is compressed in a way this build does not know"),
+        }
+    }
+
+    /// [`Self::unpack`], and checked against the hash that is the row's key.
+    fn decode(&mut self, packed: Packed, hash: BodyHash) -> Result<Vec<u8>, &'static str> {
+        let bytes = self.unpack_all(packed)?;
+        if BodyHash::of(&bytes) != hash {
+            return Err("its content does not match its hash");
+        }
+        Ok(bytes)
+    }
+
+    fn unpack_all(&mut self, packed: Packed) -> Result<Vec<u8>, &'static str> {
+        let Packed {
+            codec,
+            raw_len,
+            data,
+        } = packed;
+        if codec == CODEC_STORED && usize::try_from(raw_len) == Ok(data.len()) {
+            return Ok(data);
+        }
+        self.unpack(codec, raw_len, &data).map(Cow::into_owned)
+    }
 }
 
 /// The history items of format 3 rows, with their messages. Each body is
@@ -614,9 +645,10 @@ fn items_with_bodies(
     let mut decode = |batch: Vec<(BodyHash, Packed)>| -> Result<(), ProjectError> {
         let decoded = par_map(
             batch,
-            || (),
-            |(), (hash, packed)| {
-                let body = decode_body(packed, hash)
+            Inflater::new,
+            |inflater, (hash, packed)| {
+                let body = inflater
+                    .decode(packed, hash)
                     .map(|bytes| webprobe_support::body::spill(&bytes.into()));
                 (hash, body)
             },

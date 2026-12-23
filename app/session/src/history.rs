@@ -1021,7 +1021,8 @@ mod tests {
         fn matching(
             &self,
             _: &(dyn Fn(&[u8]) -> bool + Sync),
-            _: &dyn Fn() -> bool,
+            _: &(dyn Fn() -> bool + Sync),
+            _: &(dyn Fn(f64) + Sync),
         ) -> Option<std::collections::HashSet<[u8; 32]>> {
             None
         }

@@ -90,6 +90,11 @@ pub(crate) fn search_status(app: &App) -> String {
     if let Some(e) = &s.error {
         return e.clone();
     }
+    if s.is_running()
+        && let Some(percent) = s.reading_file
+    {
+        return format!("Searching: reading the project file, {percent} %, {results}");
+    }
     if s.is_running() {
         return format!(
             "Searching: searched {} of {} items, {results}",
