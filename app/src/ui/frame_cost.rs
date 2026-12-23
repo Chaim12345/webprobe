@@ -544,6 +544,75 @@ fn guard_screens() {
     assert_eq!(app.org.rows.len() as u64, GUARD_ROWS);
     assert!(app.detail.insp.rebuilds() > 0);
     guard_render_view(&mut app, &ctx);
+    guard_api_scripts();
+}
+
+/// The same for the API tab with the scripts and their results showing
+/// (AC-7): 2,000 requests and test lines cost a frame no parse, no rebuild
+/// of the tree, no write and no more shapes than a few dozen do.
+#[cfg(debug_assertions)]
+fn guard_api_scripts() {
+    use webprobe_core::api_client::{self as engine, HandReport, TestLine};
+    use webprobe_core::api_workbench::TestOutcome;
+    let parses = || crate::util::PARSE_HTTP_CALLS.load(std::sync::atomic::Ordering::SeqCst);
+    let shared = net::Shared::in_memory();
+    add_requests(&shared, 2_000);
+    let script = "pm.test('ok', () => {});\n".repeat(200);
+    let written = engine::update(&shared, |section| {
+        let c = &mut section.collections[0];
+        c.pre_request_script.clone_from(&script);
+        c.post_response_script.clone_from(&script);
+        Ok::<_, std::convert::Infallible>(())
+    });
+    assert!(written.is_ok());
+    let mut app = App::new(shared);
+    app.tab = Tab::Api;
+    let (collection, id) = {
+        let section = engine::current(&app.shared);
+        let c = &section.collections[0];
+        let first = engine::all_requests(c)[0].request.id.clone();
+        (c.id.clone(), first)
+    };
+    app.rops.api.open(&app.shared, &collection, &id);
+    app.rops.api.tabs[0].sub = 5;
+    let report = |n: usize| HandReport {
+        tests: (0..n)
+            .map(|i| TestLine {
+                name: format!("test {i}"),
+                outcome: TestOutcome::Passed,
+            })
+            .collect(),
+        ..HandReport::default()
+    };
+    let ctx = egui::Context::default();
+    let still = |app: &mut App, what: &str| {
+        settle(app, &ctx);
+        let built = app.rops.api.tree.builds;
+        let revision = engine::revision(&app.shared);
+        let mut shapes = 0;
+        for n in 1..=20 {
+            let parsed = parses();
+            shapes = frame(app, &ctx).2;
+            assert_eq!(parses() - parsed, 0, "{what}, frame {n}: parse_http calls");
+        }
+        assert_eq!(app.rops.api.tree.builds, built, "{what}: the tree was built");
+        assert_eq!(engine::revision(&app.shared), revision, "{what}: written");
+        assert!(app.rops.api.tree.drawn < 100, "{what}");
+        shapes
+    };
+    app.rops.api.tabs[0].send.show_report(report(100));
+    let few = still(&mut app, "Scripts and Tests");
+    app.rops.api.tabs[0].send.show_report(report(2_000));
+    let many = still(&mut app, "Scripts and 2,000 tests");
+    assert!(many <= few + 4, "{few} shapes became {many}");
+
+    app.rops.api.tree.selected = Some(crate::api_client::tree::NodeKey {
+        collection,
+        path: Vec::new(),
+    });
+    app.rops.api.levels.open = true;
+    still(&mut app, "a collection's scripts");
+    assert!(app.rops.api.levels.open);
 }
 
 /// The same for the Render view (#1707): once a response is shown, a frame

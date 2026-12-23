@@ -14,7 +14,7 @@ leaving WebProbe or copying anything between tools.
 | --- | --- | --- |
 | Import: OpenAPI/Swagger, Postman, curl, WSDL | `engine/src/api_defs.rs` | Done. Flattens everything to raw requests: folders, descriptions and body modes are lost. |
 | Variables, auth (bearer, basic, API key, JWT, cookie), bulk params and headers | `engine/src/api_workbench/` | Done |
-| Pre-request and post-response scripts | `api_workbench/scripts/` | Done (phase 3): JavaScript on QuickJS, with `pm`. Run by the runner, collection scans and API scans; not yet by a request sent by hand (AC-7). |
+| Pre-request and post-response scripts | `api_workbench/scripts/` | Done (phase 3): JavaScript on QuickJS, with `pm`. Run by the runner, collection scans, API scans and Send in the API tab, which also edits them (AC-7). |
 | Credential refresh during an audit | `api_workbench/session.rs` | Done |
 | Desktop screen | New scan > API-only scan | A set-up panel for one scan. Nothing can be sent by hand, and there are no saved requests. |
 | CLI and agent | `--api-*` options, `api_operations`, `api_scan_start` | Done for scans only |

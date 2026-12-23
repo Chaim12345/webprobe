@@ -773,6 +773,17 @@ Postman:
   when it needs more than 64 MiB of memory. It can read a response body of up
   to 10 MiB. An error nothing in the script catches ends it there. The log
   says why and at which line, and what the script had done by then stands.
+
+  **Send in the desktop's API tab** runs the same scripts in the same order
+  (collection, folders, request) while "Run scripts on Send" is on, and the
+  response view lists their tests, console lines and variables. What they
+  set goes to the active environment; with none it is kept in memory for
+  that collection until WebProbe closes. A script that changes where the
+  request or its token request goes is refused unless the project's scope
+  allows it or, with no scope, a request of the collection already goes to
+  that host and port or the host is under Script hosts. Such a variable is
+  not kept either. `api_request_send`, the agent tool that sends one request,
+  runs no scripts.
 - **Tests.** `pm.test("name", function () { ... })` runs, an `async`
   function or one that takes `done` included, and its result goes to the log
   as `PASS`, `FAIL` (with the message) or `NOT RUN` (it uses something
