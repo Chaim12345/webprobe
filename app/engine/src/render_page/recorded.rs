@@ -11,7 +11,7 @@ use std::sync::Arc;
 use webprobe_session::history::{Cursor, ProxyHistory};
 use webprobe_support::hist::HistEntry;
 
-use super::MAX_BODY;
+use super::{MAX_BODY, MAX_SIDE, Page};
 use crate::net::{Shared, history_host};
 
 /// Rows read under the history's lock at a time: proxy threads wait for it.
@@ -110,6 +110,22 @@ fn url_of(e: &HistEntry) -> String {
     }
     // A browser writes hosts in lower case.
     format!("{}{}", history_host(e).to_ascii_lowercase(), e.path)
+}
+
+impl Page {
+    /// The page a recorded exchange brought, to be drawn for a desktop
+    /// screen without its scripts; None when it has no response.
+    pub fn recorded(shared: &Arc<Shared>, e: &HistEntry) -> Option<Page> {
+        Some(Page {
+            response: e.resp_raw.as_ref()?.to_vec(),
+            url: Some(url_of(e)),
+            at: Some(e.ts),
+            history: Some(History::of(shared)),
+            scripts: false,
+            width: 1280,
+            max_side: MAX_SIDE,
+        })
+    }
 }
 
 /// Whether a page can be given this response: a plain, complete GET. The

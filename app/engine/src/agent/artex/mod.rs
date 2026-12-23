@@ -24,6 +24,7 @@ pub mod graphql;
 pub mod jwt_ops;
 pub mod model;
 pub mod ops;
+pub mod render;
 pub mod roles;
 pub mod session;
 pub mod smuggling;

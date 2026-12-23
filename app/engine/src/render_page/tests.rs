@@ -51,7 +51,7 @@ const PATIENT: Limits = Limits {
     dispose: Duration::from_secs(10),
 };
 
-fn patient() -> Setup {
+pub(super) fn patient() -> Setup {
     Setup {
         limits: PATIENT,
         ..Setup::default()
@@ -637,6 +637,33 @@ fn a_recorded_style_sheet_is_used_and_nothing_reaches_the_network() {
     drop(renderer);
     assert_eq!(net.arrivals(), 0, "the page reached the network");
     net.assert_it_can_be_reached();
+}
+
+/// The way a tool call goes: from a history item to its picture, through
+/// the worker.
+#[test]
+fn a_history_item_is_drawn_through_the_worker() {
+    let Some(_turn) = browser_turn() else {
+        return;
+    };
+    let shared = Shared::in_memory();
+    let body = "<link rel=stylesheet href=/s.css><body style='margin:0'><div id=d>x</div>";
+    let url = "http://shop.test/page";
+    shared.history.push(row(1, 5, url, "text/html", body));
+    let css = "#d { height: 1700px }";
+    shared
+        .history
+        .push(row(2, 5, "http://shop.test/s.css", "text/css", css));
+    let entry = shared.history.row(1).unwrap();
+    let page = Page::recorded(&shared, &entry).unwrap();
+    let pages = worker::Pages::patient();
+    let drawn = pages.draw(page).expect("a picture");
+    assert_eq!(
+        (drawn.picture.height, drawn.picture.recorded),
+        (1700, 1),
+        "drawn with its recorded style sheet"
+    );
+    pages.stop();
 }
 
 /// Without the DevTools guard the process alone must hold: a browser

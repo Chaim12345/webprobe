@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, PoisonError};
 use std::time::Duration;
 
@@ -163,6 +163,8 @@ struct State {
 struct Inner {
     state: Mutex<State>,
     asked: Condvar,
+    /// A page is done, for [`Pages::draw`].
+    finished: Condvar,
     stop: Arc<AtomicBool>,
 }
 
@@ -198,8 +200,25 @@ impl Pages {
                 no_sandbox: false,
             }),
             asked: Condvar::new(),
+            finished: Condvar::new(),
             stop: Arc::new(AtomicBool::new(false)),
         }))
+    }
+
+    /// With the tests' time limits.
+    #[cfg(test)]
+    pub(super) fn patient() -> Self {
+        struct Patient(Renderer);
+        impl Draw for Patient {
+            fn draw(
+                &mut self,
+                page: &Page,
+                recorded: &mut dyn Recorded,
+            ) -> Result<Picture, RenderError> {
+                self.0.draw_with(page, recorded, super::tests::patient())
+            }
+        }
+        Self::with(Arc::new(|stop| Box::new(Patient(Renderer::new(stop)))), IDLE)
     }
 
     /// Give the viewer's decoder and its wake-up call.
@@ -268,6 +287,29 @@ impl Pages {
         }
     }
 
+    /// Have `page` drawn and wait for it: for a tool call, never for a
+    /// frame. Each step has its time limit, so this ends.
+    pub fn draw(&self, page: Page) -> Result<Drawn, RenderError> {
+        static CALLS: AtomicU64 = AtomicU64::new(0);
+        let pane = format!("call-{}", CALLS.fetch_add(1, Ordering::Relaxed));
+        let ticket = self.ask(&pane, page);
+        loop {
+            match self.take(&pane, ticket) {
+                Progress::Done(outcome) => return outcome,
+                Progress::Gone => return Err(RenderError::Stopped),
+                Progress::Waiting => {}
+            }
+            // It may be done since the look above: hence the short wait.
+            let state = self.0.state.lock();
+            drop(
+                self.0
+                    .finished
+                    .wait_timeout(state, Duration::from_millis(100))
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+        }
+    }
+
     /// End the worker and its browser, for when the program exits.
     pub fn stop(&self) {
         self.0.stop.store(true, Ordering::SeqCst);
@@ -285,8 +327,9 @@ fn next_job(inner: &Inner) -> Option<Job> {
     loop {
         if inner.stop.load(Ordering::SeqCst) || (idle && state.jobs.is_empty()) {
             state.running = false;
-            // Pages nobody came back for.
+            // Pages nobody came back for, and at a stop those not begun.
             state.done.clear();
+            state.jobs.clear();
             return None;
         }
         if let Some(job) = state.jobs.pop_front() {
@@ -319,6 +362,15 @@ fn work(inner: &Inner) {
                 desk = Desk::default();
                 Err(RenderError::browser("drawing", "it stopped unexpectedly"))
             });
+        // Without a viewer this is a command that may exit as soon as it has
+        // its picture, and a browser kept for later would outlive it.
+        let last = {
+            let state = inner.state.lock();
+            state.wake.is_none() && state.jobs.is_empty()
+        };
+        if last {
+            desk.drawer = None;
+        }
         let wake = {
             let mut state = inner.state.lock();
             state.current = None;
@@ -333,6 +385,7 @@ fn work(inner: &Inner) {
             }
             state.wake.clone()
         };
+        inner.finished.notify_all();
         if let Some(wake) = wake {
             wake();
         }
@@ -618,6 +671,26 @@ mod tests {
         b.pages.ask("a", page("2"));
         b.wait();
         assert_eq!(*b.drawn.lock(), ["1", "2"]);
+    }
+
+    #[test]
+    fn a_caller_can_wait_for_its_page() {
+        let b = bench(None, LONG);
+        assert!(b.pages.draw(page("1")).is_ok());
+        assert!(b.pages.draw(page("boom")).is_err());
+        b.pages.0.stop.store(true, Ordering::SeqCst);
+        assert_eq!(b.pages.draw(page("2")).unwrap_err(), RenderError::Stopped);
+    }
+
+    /// A command that draws a page and exits leaves no browser behind.
+    #[test]
+    fn without_a_viewer_the_browser_has_ended_when_the_page_is_done() {
+        let b = bench(None, LONG);
+        b.pages.0.state.lock().wake = None;
+        for name in ["1", "2"] {
+            assert!(b.pages.draw(page(name)).is_ok());
+            assert_eq!(b.alive.load(Ordering::SeqCst), 0);
+        }
     }
 
     #[test]
