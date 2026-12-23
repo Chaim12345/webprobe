@@ -46,10 +46,9 @@ impl Traffic {
     /// A GET with `extra` header lines, answered with `size` bytes.
     fn new(extra: &str, size: usize) -> Self {
         let head = "GET /page?id=1 HTTP/1.1\r\nHost: qa.test\r\nAccept: */*\r\n";
-        let mut response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {size}\r\n\r\n"
-        )
-        .into_bytes();
+        let mut response =
+            format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {size}\r\n\r\n")
+                .into_bytes();
         response.resize(response.len() + size, b'x');
         Traffic {
             svc: HttpService::new("qa.test", 80, false),
@@ -65,24 +64,19 @@ impl Traffic {
             split_stages: true,
             ..Annotations::default()
         };
-        let passed = run_request_hooks_annotated(
-            exts,
-            &self.svc,
-            "GET",
-            "/page?id=1",
-            &mut req,
-            &mut ann,
-        ) && run_http_request_hooks(exts, "Proxy", &self.svc, &mut req, &mut ann)
-            && run_http_response_hooks(exts, "Proxy", &self.svc, &req, &mut resp, &mut ann)
-            && run_response_hooks_annotated(
-                exts,
-                &self.svc,
-                "GET",
-                "/page?id=1",
-                &req,
-                &mut resp,
-                &mut ann,
-            );
+        let passed =
+            run_request_hooks_annotated(exts, &self.svc, "GET", "/page?id=1", &mut req, &mut ann)
+                && run_http_request_hooks(exts, "Proxy", &self.svc, &mut req, &mut ann)
+                && run_http_response_hooks(exts, "Proxy", &self.svc, &req, &mut resp, &mut ann)
+                && run_response_hooks_annotated(
+                    exts,
+                    &self.svc,
+                    "GET",
+                    "/page?id=1",
+                    &req,
+                    &mut resp,
+                    &mut ann,
+                );
         assert!(passed && req == self.request && resp == self.response);
     }
 
