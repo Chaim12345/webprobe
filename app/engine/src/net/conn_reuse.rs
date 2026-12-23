@@ -689,6 +689,9 @@ pub fn send_tls_inner(
     }
     if let Some(mut conn) = h2conn {
         conn.get_mut().apply_caller_timeouts(ctx.task_timeouts);
+        // The connection is out of the pool, so this is the only send on it:
+        // a stopped scan can cut it short like a fresh one (#1765).
+        let _in_flight = super::send_abort::register(shared, ctx, conn.get_mut());
         let mut h2req = webprobe_h2::h2::request_from_raw(&req, "https")
             .ok_or("h2: request without Host header")?;
         if choice.is_some_and(|c| !c.strip_connection) {
@@ -814,6 +817,7 @@ pub fn send_tls_inner(
                 scanner_send_admission(shared)?;
                 shared.conn.opened.fetch_add(1, Ordering::SeqCst);
                 let fresh = new_tls_conn(&policy, &config, ctx, host, port)?;
+                let _in_flight = super::send_abort::register(shared, ctx, &fresh);
                 let retried = match fresh {
                     UpstreamConn::Tls(mut tls) => {
                         let _ = tls.conn.complete_io(&mut tls.sock);

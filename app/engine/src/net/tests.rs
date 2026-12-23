@@ -6972,3 +6972,146 @@ fn the_connection_header_switch_decides_what_the_server_sees() {
     assert!(run(true).contains("connection: keep-alive"));
     assert!(!run(false).contains("connection:"));
 }
+
+// ---------- #1765: a stop cuts every kind of HTTP/2 send short ----------
+
+/// What the test origin does with one HTTP/2 request.
+#[derive(Clone, Copy, PartialEq)]
+enum H2Reply {
+    /// `200` with no body.
+    Ok,
+    /// RST_STREAM REFUSED_STREAM: never processed, safe to send again.
+    Refuse,
+    /// Nothing, with the connection held open.
+    Silent,
+}
+
+/// An HTTP/2 origin that serves one connection per entry of `script`, each
+/// answering its requests in turn. `asked` hears of every request.
+fn scripted_h2_origin(
+    listener: TcpListener,
+    config: Arc<rustls::ServerConfig>,
+    script: Vec<Vec<H2Reply>>,
+    asked: std::sync::mpsc::Sender<H2Reply>,
+) {
+    let mut held = Vec::new();
+    for replies in script {
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        let mut tls = StreamOwned::new(ServerConnection::new(config.clone()).unwrap(), stream);
+        let mut preface = [0u8; 24];
+        tls.read_exact(&mut preface).unwrap();
+        tls.write_all(&h2_frame(0x4, 0, 0, &[])).unwrap();
+        let mut enc = hpack::Encoder::new();
+        for reply in replies {
+            let sid = loop {
+                let (ty, _, stream, _) = read_frame(&mut tls);
+                if ty == 0x1 {
+                    break stream;
+                }
+            };
+            match reply {
+                H2Reply::Ok => {
+                    let head = enc.encode(vec![(b":status".as_ref(), b"200".as_ref())]);
+                    tls.write_all(&h2_frame(0x1, 0x4 | 0x1, sid, &head))
+                        .unwrap();
+                }
+                H2Reply::Refuse => tls
+                    .write_all(&h2_frame(0x3, 0, sid, &7u32.to_be_bytes()))
+                    .unwrap(),
+                H2Reply::Silent => {}
+            }
+            tls.flush().unwrap();
+            asked.send(reply).unwrap();
+        }
+        held.push(tls);
+    }
+    // Hold the silent connection until the client gives it up.
+    if let Some(mut tls) = held.pop() {
+        let _ = tls.read(&mut [0u8; 64]);
+    }
+}
+
+/// Send `sends` requests as the scanner to an origin playing `script`; the
+/// last is left without an answer, and an abort must end it.
+fn abort_ends_the_last_h2_send(script: Vec<Vec<H2Reply>>, sends: usize) {
+    let mut shared = Shared::in_memory();
+    let ca = shared.mitm.ca_der();
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = client_config(ca);
+    shared
+        .conn
+        .http2
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    shared
+        .conn
+        .keep_alive
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = shared
+        .mitm
+        .server_config_with_alpn("localhost", vec![b"h2".to_vec()])
+        .unwrap();
+    let (tx, asked) = std::sync::mpsc::channel();
+    let origin = std::thread::spawn(move || scripted_h2_origin(listener, config, script, tx));
+    let sender = {
+        let shared = shared.clone();
+        std::thread::spawn(move || {
+            let _tool = crate::net::tool_scope("Scanner");
+            let ctx = crate::net::SendContext::capture();
+            let req = format!("GET / HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n");
+            (0..sends)
+                .map(|_| {
+                    crate::net::conn_reuse::send_tls_inner(
+                        &shared,
+                        &ctx,
+                        "localhost",
+                        port,
+                        req.as_bytes(),
+                        None,
+                    )
+                    .map(|answered| answered.1)
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    while asked.recv_timeout(Duration::from_secs(20)).unwrap() != H2Reply::Silent {}
+    let t0 = std::time::Instant::now();
+    assert!(
+        crate::net::send_abort::abort_scanner_sends(&shared) > 0,
+        "the send in flight is registered"
+    );
+    let results = sender.join().unwrap();
+    assert!(
+        t0.elapsed() < Duration::from_secs(5),
+        "cut short, not left to the read timeout: {:?}",
+        t0.elapsed()
+    );
+    let (last, before) = results.split_last().unwrap();
+    assert!(last.is_err(), "{last:?}");
+    assert!(
+        before.iter().all(|r| r.as_ref() == Ok(&"HTTP/2")),
+        "{before:?}"
+    );
+    assert_eq!(
+        crate::net::send_abort::abort_scanner_sends(&shared),
+        0,
+        "every send deregistered"
+    );
+    origin.join().unwrap();
+}
+
+/// The second request goes out on the pooled connection of the first.
+#[test]
+fn a_stop_cuts_a_send_on_a_pooled_h2_connection_short() {
+    abort_ends_the_last_h2_send(vec![vec![H2Reply::Ok, H2Reply::Silent]], 2);
+}
+
+/// The server refuses the first stream, so the request is sent again on a
+/// connection of its own, and that one gets no answer.
+#[test]
+fn a_stop_cuts_the_retry_of_a_refused_h2_send_short() {
+    abort_ends_the_last_h2_send(vec![vec![H2Reply::Refuse], vec![H2Reply::Silent]], 1);
+}
