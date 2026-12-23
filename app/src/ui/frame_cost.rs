@@ -543,6 +543,66 @@ fn guard_screens() {
     assert!(!app.dash.scan_rows.is_empty());
     assert_eq!(app.org.rows.len() as u64, GUARD_ROWS);
     assert!(app.detail.insp.rebuilds() > 0);
+    guard_render_view(&mut app, &ctx);
+}
+
+/// The same for the Render view (#1707): once a response is shown, a frame
+/// parses nothing and has no page drawn, whether it is no page, an image, a
+/// page's text or its picture.
+#[cfg(debug_assertions)]
+fn guard_render_view(app: &mut App, ctx: &egui::Context) {
+    let parses = || crate::util::PARSE_HTTP_CALLS.load(std::sync::atomic::Ordering::SeqCst);
+    crate::render_tab::publish(ctx, &app.shared, |_| None);
+    let pages = webprobe_core::render_page::worker::Pages::of(&app.shared);
+    let mut row = app.shared.history.get(GUARD_ROWS).expect("a row");
+    let mut add = |kind: &str, body: &[u8]| {
+        row.id += 1;
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\n\r\n");
+        row.resp_raw = Some([head.as_bytes(), body].concat().into());
+        app.shared.history.push(row.clone());
+        row.id
+    };
+    let page = add("text/html", b"<h1>Hello</h1>");
+    let image = add("image/png", b"\x89PNG\r\n\x1a\n");
+    app.tab = Tab::Proxy;
+    app.hist.proxy_sub = 1;
+    app.detail.resp_pane.view = 3;
+    // The default filter hides images, and a hidden row is not selected.
+    app.hist.filter.show_images = true;
+    settle(app, ctx);
+    let mut failed = Vec::new();
+    for (what, id, picture) in [
+        ("a JSON response", GUARD_ROWS, false),
+        ("an image", image, false),
+        ("a page's text", page, false),
+        ("a page's picture", page, true),
+    ] {
+        // As text first: the picture is put in place below, so that no
+        // browser is started for it.
+        app.detail.resp_pane.render_as_text = true;
+        app.hist.sel = Some(id);
+        settle(app, ctx);
+        assert_eq!(app.hist.sel, Some(id), "{what} is selected");
+        assert_eq!(app.detail.resp_pane.view, 3, "{what} is in Render");
+        if picture {
+            app.detail.resp_pane.set_page_drawn(ctx);
+            app.detail.resp_pane.render_as_text = false;
+        }
+        frame(app, ctx);
+        for n in 1..=20 {
+            let before = parses();
+            frame(app, ctx);
+            let parsed = parses() - before;
+            if parsed != 0 {
+                failed.push(format!(
+                    "Render, {what}, frame {n}: {parsed} parse_http calls"
+                ));
+            }
+        }
+        assert_eq!(app.detail.resp_pane.page_is_drawn(), picture, "{what}");
+        assert_eq!(pages.asked(), 0, "{what}: a page was asked for");
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
 #[test]

@@ -67,11 +67,11 @@ pub fn publish(
     ctx.data_mut(|d| d.insert_temp(store(), session));
 }
 
-/// The address a request was sent to, for the page that came back.
-pub fn url_of(https: bool, host: &str, port: u16, request: &[u8]) -> String {
-    let path = crate::util::parse_http(request).path;
+/// The address a request for `path` was sent to, for the page that came
+/// back. Asked on every frame, so it is given the path, not the request.
+pub fn url_of(https: bool, host: &str, port: u16, path: &str) -> String {
     if path.starts_with("http://") || path.starts_with("https://") {
-        return path;
+        return path.to_string();
     }
     let (scheme, default) = if https { ("https", 443) } else { ("http", 80) };
     if port == default || port == 0 {
@@ -158,6 +158,28 @@ impl Slot {
         let wanted =
             self.ticket.is_none() && self.failed.is_none() && (self.shown.is_none() || resized);
         wanted.then(|| SETTLE.saturating_sub(now.saturating_duration_since(since)))
+    }
+
+    /// As if its picture had come, at whatever width the pane has.
+    #[cfg(test)]
+    pub(crate) fn set_drawn(&mut self, ctx: &egui::Context) {
+        self.ticket = None;
+        self.failed = None;
+        // No width is far from this one, so no resize is seen.
+        self.asked = f32::NAN;
+        self.shown = Some(Shown {
+            texture: ctx.load_texture(
+                "t",
+                egui::ColorImage::example(),
+                egui::TextureOptions::LINEAR,
+            ),
+            caption: "drawn".into(),
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_drawn(&self) -> bool {
+        self.shown.is_some() && self.ticket.is_none()
     }
 
     /// Draw it anew, with the scripts switch as it is now.
@@ -465,10 +487,9 @@ mod tests {
 
     #[test]
     fn the_address_of_a_request_is_put_together() {
-        let request = b"GET /a?b HTTP/1.1\r\nHost: x\r\n\r\n";
-        assert_eq!(url_of(true, "h.test", 443, request), "https://h.test/a?b");
-        assert_eq!(url_of(false, "h.test", 81, request), "http://h.test:81/a?b");
-        let absolute = b"GET http://o.test/c HTTP/1.1\r\n\r\n";
+        assert_eq!(url_of(true, "h.test", 443, "/a?b"), "https://h.test/a?b");
+        assert_eq!(url_of(false, "h.test", 81, "/a?b"), "http://h.test:81/a?b");
+        let absolute = "http://o.test/c";
         assert_eq!(url_of(true, "h.test", 443, absolute), "http://o.test/c");
     }
 }

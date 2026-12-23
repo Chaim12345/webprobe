@@ -305,6 +305,11 @@ impl Pages {
         }
     }
 
+    /// How many pages have been asked for so far.
+    pub fn asked(&self) -> u64 {
+        self.0.state.lock().last_ticket
+    }
+
     /// End the worker and its browser, for when the program exits.
     pub fn stop(&self) {
         self.0.stop.store(true, Ordering::SeqCst);
