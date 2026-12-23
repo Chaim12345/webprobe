@@ -921,7 +921,7 @@ pub const MONTOYA_BRIDGE_SOURCES: [(&str, &str); 24] = [
     ),
     ("Ranking.java", include_str!("../../sidecar/Ranking.java")),
     ("Shell.java", include_str!("../../sidecar/Shell.java")),
-    ("WsClient.java", include_str!("../../sidecar/WsClient.java")),
+    ("WsSocket.java", include_str!("../../sidecar/WsSocket.java")),
     ("Bytes.java", include_str!("../../sidecar/Bytes.java")),
 ];
 const DEMO_EXT_JAR: &[u8] = include_bytes!("../../sidecar/demo-ext/demo-ext.jar");
