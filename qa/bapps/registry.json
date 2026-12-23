@@ -51,9 +51,9 @@
       "key": "mcpserver",
       "name": "MCP Server",
       "uuid": "9952290f04ed4f628e624d0aa9dccebc",
-      "serial": 12,
-      "screen_version": "1.4.0",
-      "sha256": "fe7b40d5b5ed13ab6e40907bddef5df4f4a0685de13cff13f416acac8e4c045d",
+      "serial": 17,
+      "screen_version": "1.4.1",
+      "sha256": "a89c0a02dbe0edbf94eb998eb17d628054834d7c7dca3388f35e2af4bcbe16c3",
       "verified": true,
       "baseline": {
         "status": "loaded",
@@ -93,9 +93,9 @@
       "key": "hackvertor",
       "name": "Hackvertor",
       "uuid": "65033cbd2c344fbabe57ac060b5dd100",
-      "serial": 68,
-      "screen_version": "2.2.69",
-      "sha256": "8229c65831eb11ffb732b5f1f0fb6f759cdbef17127983a3f36de0b9eadaf3e6",
+      "serial": 70,
+      "screen_version": "2.2.71",
+      "sha256": "9ebfb62d97b0ef279434cca0164b67185ca90d62987ad2e3710789d31b52cec8",
       "baseline": {
         "status": "loaded",
         "unsupported": [
@@ -135,9 +135,9 @@
       "key": "stepper",
       "name": "Stepper",
       "uuid": "065d156ecefd480fa3efa36e05d55f77",
-      "serial": 10,
-      "screen_version": "2.3.4",
-      "sha256": "6ed797417d9b73b63825adaa61e44a982f21c52f4d5315dbd519e9147857aa72",
+      "serial": 11,
+      "screen_version": "2.4.1",
+      "sha256": "8db27858715bf58e1336949223410f2c4f87840a373760dd2f3194503332ad6b",
       "baseline": {
         "status": "loaded",
         "unsupported": [],
