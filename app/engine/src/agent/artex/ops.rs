@@ -318,7 +318,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ).destroys(),
         ToolSpec::new(
             "burp_project_export",
-            "Write what this session has and a Burp project has not into a copy of that project: Proxy history with its site map entries, changed notes and highlights, Repeater tabs, issues and Organizer items. out must not exist; base defaults to the .burp the project was imported from. Without an import, base is required and everything is written. An earlier export can be the base: only what is new since is added.",
+            "Write what this session has and a Burp project has not into a copy of that project: Proxy history with its site map entries, changed notes and highlights, Repeater tabs, issues and Organizer items. out must not exist; base defaults to the .burp the project was imported from. Without an import and a base, a new Burp project with everything is written. An earlier export can be the base: only what is new since is added.",
             schema(
                 json!({
                     "out": str_prop("new .burp file to write"),

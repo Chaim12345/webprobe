@@ -124,9 +124,9 @@ webprobe-headless proxy --burp-project base.burp --export-burp continued.burp --
 * `--export-burp OUT` writes, when the run ends, a copy of the base with what
   is new added: Proxy history and its site map entries, changed notes and
   highlights of imported items, Repeater tabs, issues and Organizer items.
-  `OUT` must not exist. `--burp-base BASE` names the base for a session that
-  was not imported from a `.burp`, or an earlier `OUT`, which then gets only
-  what is new since.
+  `OUT` must not exist. With nothing imported, `OUT` is a new Burp project
+  with everything in it. `--burp-base BASE` names another base, such as an
+  earlier `OUT`, which then gets only what is new since.
 * `scan --burp-project FILE` instead audits the file's history items.
 * The same two steps are the tools `burp_project_import` (`path`, `into`:
   `new` or `current`) and `burp_project_export` (`out`, `base`).

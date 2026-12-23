@@ -26,6 +26,7 @@ use crate::burp_origin::digest;
 use crate::project::{ProjectOrganizerItem, ProjectRepeater};
 
 mod annotate;
+mod fresh;
 mod issue;
 mod organizer;
 mod repeater;
@@ -111,9 +112,13 @@ impl Content<'_> {
 #[derive(Debug, thiserror::Error)]
 pub enum BurpExportError {
     #[error(
-        "no base Burp project: this WebProbe project was not imported from one, so name the .burp file to append to (writing a Burp project from nothing is not supported yet)"
+        "no base Burp project: this WebProbe project was imported from {}, which cannot be read ({source}), so name the .burp file to append to (a new project would lack what only that file holds)",
+        .path.display()
     )]
-    NoBase,
+    NoBase {
+        path: PathBuf,
+        source: std::io::Error,
+    },
     #[error("{} already exists; an export never overwrites a file", .path.display())]
     OutExists { path: PathBuf },
     #[error("{} is not a Burp project file of a known container format", .path.display())]
@@ -136,6 +141,7 @@ pub enum BurpExportError {
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct ExportReport {
+    /// Empty when the project was made from nothing.
     pub base: String,
     pub out: String,
     pub items: u64,
@@ -173,10 +179,17 @@ impl ExportReport {
 
     /// The report as the lines a person reads.
     pub fn lines(&self) -> Vec<String> {
-        let mut out = vec![format!(
-            "Wrote {}: {} item(s) appended to a copy of {}, {} bytes added",
-            self.out, self.items, self.base, self.bytes_added
-        )];
+        let mut out = vec![if self.base.is_empty() {
+            format!(
+                "Wrote {}: {} item(s) in a new Burp project, {} bytes",
+                self.out, self.items, self.bytes_added
+            )
+        } else {
+            format!(
+                "Wrote {}: {} item(s) appended to a copy of {}, {} bytes added",
+                self.out, self.items, self.base, self.bytes_added
+            )
+        }];
         if self.items > 0 {
             out.push(format!(
                 "Numbered {} to {} in Burp",
@@ -225,10 +238,7 @@ pub fn pending<'a>(
     origin: Option<&ProjectBurpOrigin>,
     base: Option<&Path>,
 ) -> Vec<&'a HistEntry> {
-    let from_origin = origin.and_then(|o| match base {
-        Some(base) => record_of(o, base),
-        None => is_origin_file(o, Path::new(&o.path)).then_some(o),
-    });
+    let from_origin = held_by(origin, base);
     let mut items: Vec<&HistEntry> = history
         .iter()
         .filter(|e| from_origin.is_none_or(|o| !is_imported(o, e)))
@@ -266,10 +276,7 @@ pub fn pending_tools(
     origin: Option<&ProjectBurpOrigin>,
     base: Option<&Path>,
 ) -> usize {
-    let held = origin.and_then(|o| match base {
-        Some(base) => record_of(o, base),
-        None => is_origin_file(o, Path::new(&o.path)).then_some(o),
-    });
+    let held = held_by(origin, base);
     let none = BurpTools::default();
     let tools = match held.map(|o| &o.tools) {
         Some(None) => return 0,
@@ -294,6 +301,20 @@ pub fn pending_tools(
             .iter()
             .filter(|item| organizer::is_writable_item(item))
             .count()
+}
+
+/// What the base of an export holds. No base named means the origin's file,
+/// and with none imported a new project, which holds nothing.
+fn held_by<'a>(
+    origin: Option<&'a ProjectBurpOrigin>,
+    base: Option<&Path>,
+) -> Option<&'a ProjectBurpOrigin> {
+    let origin = origin?;
+    match base {
+        Some(base) => record_of(origin, base),
+        None if origin.path.is_empty() => None,
+        None => is_origin_file(origin, Path::new(&origin.path)).then_some(origin),
+    }
 }
 
 /// What `base` holds of this project: the imported file's record, or that of
@@ -362,6 +383,28 @@ fn header_of(path: &Path) -> Result<Header, BurpExportError> {
     })
 }
 
+/// The header of a base this writer can extend.
+fn writable_header(path: &Path) -> Result<Header, BurpExportError> {
+    let header = header_of(path)?;
+    let path = path.to_path_buf();
+    if !WRITABLE_SCHEMAS.contains(&header.schema) {
+        return Err(BurpExportError::Schema {
+            path,
+            version: header.schema,
+        });
+    }
+    if header.split {
+        return Err(BurpExportError::Split { path });
+    }
+    if header.next_free < HEADER_LEN as u64 || header.next_free > header.length {
+        return Err(BurpExportError::Damaged {
+            path,
+            what: "the next-free address is outside the file",
+        });
+    }
+    Ok(header)
+}
+
 /// Removes the temporary file however the export ends.
 struct Temporary(PathBuf);
 
@@ -386,18 +429,24 @@ pub fn export(
 }
 
 /// Copy `base` (or the file the project was imported from) to `out` and add
-/// what `base` does not hold. `base` is never written and `out` must not
-/// exist.
+/// what `base` does not hold. With neither, `out` is a new project with
+/// everything in it. `base` is never written and `out` must not exist.
 pub fn export_content(
     content: &Content<'_>,
     origin: Option<&ProjectBurpOrigin>,
     base: Option<&Path>,
     out: &Path,
 ) -> Result<ExportReport, BurpExportError> {
-    let base_path = match (base, origin) {
-        (Some(base), _) => base.to_path_buf(),
-        (None, Some(origin)) if !origin.path.is_empty() => PathBuf::from(&origin.path),
-        (None, _) => return Err(BurpExportError::NoBase),
+    let copied = match (base, origin) {
+        (Some(base), _) => Some(base.to_path_buf()),
+        (None, Some(origin)) if !origin.path.is_empty() => {
+            let path = PathBuf::from(&origin.path);
+            if let Err(source) = File::open(&path) {
+                return Err(BurpExportError::NoBase { path, source });
+            }
+            Some(path)
+        }
+        (None, _) => None,
     };
     let exists = || BurpExportError::OutExists {
         path: out.to_path_buf(),
@@ -405,38 +454,30 @@ pub fn export_content(
     if out.symlink_metadata().is_ok() {
         return Err(exists());
     }
-    let header = header_of(&base_path)?;
-    if !WRITABLE_SCHEMAS.contains(&header.schema) {
-        return Err(BurpExportError::Schema {
-            path: base_path,
-            version: header.schema,
-        });
-    }
-    if header.split {
-        return Err(BurpExportError::Split { path: base_path });
-    }
-    let damaged = |what| BurpExportError::Damaged {
-        path: base_path.clone(),
-        what,
+    let header = match &copied {
+        Some(path) => Some(writable_header(path)?),
+        None => None,
     };
-    if header.next_free < HEADER_LEN as u64 || header.next_free > header.length {
-        return Err(damaged("the next-free address is outside the file"));
-    }
+    // What damage is reported against.
+    let base_path = copied.clone().unwrap_or_else(|| out.to_path_buf());
 
     let mut report = ExportReport {
-        base: base_path.display().to_string(),
+        base: copied
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default(),
         out: out.display().to_string(),
         ..Default::default()
     };
-    let held = origin.and_then(|o| record_of(o, &base_path));
-    match held.or(origin) {
-        Some(o) if held.is_none() && !o.path.is_empty() => {
+    let held = held_by(origin, copied.as_deref());
+    match held.or(origin).zip(header.as_ref()) {
+        Some((o, _)) if held.is_none() && !o.path.is_empty() => {
             report.notes.push(
                 "The base is not the imported file, or was replaced since: every history item was appended"
                     .to_string(),
             );
         }
-        Some(o)
+        Some((o, header))
             if held.is_some() && (header.length != o.length || header.next_free != o.next_free) =>
         {
             report.notes.push(
@@ -444,9 +485,14 @@ pub fn export_content(
                     .to_string(),
             );
         }
-        _ => {}
+        Some(_) => {}
+        None if header.is_none() => report.notes.push(
+            "A new project: Burp starts it with its default project options, may ask whether to trust a project from another installation, and shows no live task until one is added"
+                .to_string(),
+        ),
+        None => {}
     }
-    let items = pending(content.history, origin, Some(&base_path));
+    let items = pending(content.history, origin, copied.as_deref());
 
     let io = |source| BurpExportError::Io {
         path: out.to_path_buf(),
@@ -468,25 +514,37 @@ pub fn export_content(
     // Only now is the file this export's own to remove: when it was already
     // there, another export is writing it.
     let temporary = Temporary(temporary);
-    let mut source = File::open(&base_path).map_err(io)?;
-    let length = std::io::copy(&mut source, &mut file).map_err(io)?;
-    // Burp may have the base open. A copy made while it wrote is no state the
-    // project was ever in, and an old next-free address would put the new
-    // items over Burp's.
-    if length != header.length
-        || header_of(&temporary.0)? != header
-        || header_of(&base_path)? != header
-    {
-        return Err(damaged(
-            "it changed while it was being copied (close it in Burp first)",
-        ));
-    }
+    let before = header.as_ref().map_or(0, |h| h.next_free);
+    let header = match header {
+        Some(header) => {
+            let mut source = File::open(&base_path).map_err(io)?;
+            let length = std::io::copy(&mut source, &mut file).map_err(io)?;
+            // Burp may have the base open. A copy made while it wrote is no
+            // state the project was ever in, and an old next-free address
+            // would put the new items over Burp's.
+            if length != header.length
+                || header_of(&temporary.0)? != header
+                || header_of(&base_path)? != header
+            {
+                return Err(BurpExportError::Damaged {
+                    path: base_path,
+                    what: "it changed while it was being copied (close it in Burp first)",
+                });
+            }
+            header
+        }
+        None => {
+            let name = out.file_name().unwrap_or_default().to_string_lossy();
+            file.write_all(&fresh::image(&name)).map_err(io)?;
+            header_of(&temporary.0)?
+        }
+    };
 
     let mut target = Target {
         file,
         path: out,
         base: &base_path,
-        length,
+        length: header.length,
         next_free: header.next_free,
     };
     let mut context = target.context()?;
@@ -543,7 +601,7 @@ pub fn export_content(
         None => {}
     }
     target.put(56, &target.next_free.to_be_bytes())?;
-    report.bytes_added = target.next_free - header.next_free;
+    report.bytes_added = target.next_free - before;
     target.file.sync_all().map_err(io)?;
     let mut record = held.cloned().unwrap_or_default();
     record.copies = Vec::new();
@@ -1075,7 +1133,7 @@ impl Target<'_> {
             let last_number = self.field(&last, 0)?;
             number = number.max(self.i32(last_number)?);
             self.learn(history, context)?;
-        } else {
+        } else if !report.base.is_empty() {
             report.notes.push(
                 "The base has no Proxy history to compare with: the written records are less certain"
                     .to_string(),

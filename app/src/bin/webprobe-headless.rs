@@ -1074,7 +1074,7 @@ fn issue_json(i: &scan::ScanIssue) -> String {
 
 /// `--export-burp OUT [--burp-base BASE]`: after the run, write its history
 /// into a copy of a Burp project. The base is the one named, else the file the
-/// opened project was imported from.
+/// opened project was imported from, else none: a new Burp project.
 fn take_burp_export(args: &mut Vec<String>) -> (Option<String>, Option<String>) {
     let out = take_opt(args, "--export-burp");
     let base = take_opt(args, "--burp-base");

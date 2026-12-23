@@ -720,10 +720,17 @@ fn refused_and_failed_exports_leave_nothing() {
         Err(BurpExportError::Damaged { .. })
     ));
 
-    assert!(matches!(
-        export(&history, None, None, &out),
-        Err(BurpExportError::NoBase)
-    ));
+    // The imported file is gone: a new project would lack what it held.
+    let origin = ProjectBurpOrigin {
+        path: dir.file("gone.burp").display().to_string(),
+        ..Default::default()
+    };
+    let result = export(&history, Some(&origin), None, &out);
+    assert!(
+        matches!(&result, Err(BurpExportError::NoBase { path, .. }) if path.ends_with("gone.burp")),
+        "{result:?}"
+    );
+    assert_eq!(dir.names(), ["base.burp"]);
     std::fs::write(&out, b"mine").unwrap();
     std::fs::write(&from, &base).unwrap();
     assert!(matches!(
@@ -1731,7 +1738,7 @@ fn an_export_onto_an_export_adds_only_what_is_new() {
         ]
     );
     // A project that was not imported remembers its exports too, and still
-    // has no base of its own.
+    // has no base of its own: without one named, everything is new.
     let report = export(
         &history[1..],
         None,
@@ -1742,8 +1749,11 @@ fn an_export_onto_an_export_adds_only_what_is_new() {
     let origin = report.origin;
     let onto =
         |base: Option<&Path>| export(&history[1..], Some(&origin), base, &dir.file("fourth.burp"));
-    assert!(matches!(onto(None), Err(BurpExportError::NoBase)));
     assert_eq!(onto(Some(&dir.file("third.burp"))).unwrap().items, 0);
+    std::fs::remove_file(dir.file("fourth.burp")).unwrap();
+    assert_eq!(pending(&history[1..], Some(&origin), None).len(), 2);
+    assert_eq!(onto(None).unwrap().items, 2);
+    assert_eq!(read(&dir.file("fourth.burp")).unwrap().history.len(), 2);
 }
 
 /// Burp puts the chunks of a deleted comment into the pool every comment
@@ -2505,4 +2515,215 @@ fn distinct(mut ids: Vec<u64>) {
     ids.sort_unstable();
     ids.dedup();
     assert_eq!(ids.len(), all);
+}
+
+// A project with no base.
+
+/// The record at the end of a path of field ids from the root.
+fn at_path(image: &[u8], path: &[u8]) -> usize {
+    path.iter().fold(word_in(image, 64), |record, id| {
+        word_in(image, field_in(image, record, *id))
+    })
+}
+
+#[test]
+fn a_new_project_is_empty_and_whole() {
+    let dir = Scratch::new("new", b"");
+    let out = dir.file("fresh.burp");
+    let report = export_content(&Content::default(), None, None, &out).unwrap();
+    assert_eq!((report.base.as_str(), report.items), ("", 0));
+    assert!(report.left_out.is_empty(), "{report:?}");
+    assert!(report.notes[0].starts_with("A new project"), "{report:?}");
+    assert_eq!(dir.names(), ["base.burp", "fresh.burp"]);
+
+    let image = std::fs::read(&out).unwrap();
+    assert_eq!(
+        image[4..16],
+        [0, 0, 0, 1, 0x80, 0x52, 0x79, 0x74, 0, 231, 0, 231]
+    );
+    assert_ne!(image[16..20], [0; 4]);
+    assert_eq!(image.len(), 128 << 10);
+    assert_eq!(report.bytes_added as usize, word_in(&image, 56));
+    let burp = read(&out).unwrap();
+    assert_eq!(burp.report.schema_version, 231);
+    assert!(burp.report.skipped.is_empty(), "{:?}", burp.report);
+    assert!(burp.history.is_empty() && burp.site_map.is_empty() && burp.repeater.is_empty());
+    assert!(burp.issues.is_empty() && burp.organizer.is_empty() && burp.websockets.is_empty());
+    assert_eq!(checked_indexes(&out).0, [0; 4]);
+    // What Burp's own check asks for, and what it opens without a test.
+    for path in [
+        &[1, 0][..],
+        &[1, 1],
+        &[1, 2],
+        &[1, 3],
+        &[2, 1],
+        &[2, 4],
+        &[2, 5, 0],
+        &[3, 4],
+        &[5],
+        &[6],
+        &[7, 1],
+        &[7, 2],
+        &[7, 3],
+        &[7, 4],
+        &[8],
+        &[9],
+        &[10, 0],
+        &[10, 3],
+        &[11, 1, 0],
+        &[11, 2, 0],
+        &[12, 1, 1],
+        &[12, 1, 2],
+        &[12, 2, 1, 0],
+        &[12, 2, 2],
+        &[12, 3],
+        &[12, 4],
+        &[12, 6],
+        &[13, 1],
+        &[13, 2],
+        &[13, 4, 40],
+        &[15],
+        &[16, 0, 0],
+        &[16, 3, 0],
+    ] {
+        assert_ne!(at_path(&image, path), 0, "{path:?}");
+    }
+    // Left to Burp: whose project it is, and the project options.
+    let root = word_in(&image, 64);
+    assert_eq!(image[root + 2], 7);
+    for id in [0, 4] {
+        assert_eq!(word_in(&image, field_in(&image, root, id)), 0);
+    }
+}
+
+/// Every kind in one new project, and then only what is new onto it.
+#[test]
+fn a_new_project_takes_every_kind() {
+    let dir = Scratch::new("new-all", b"");
+    let mut noted = row(1, "shop.test", "/a?b=1");
+    (noted.note, noted.highlight) = (Some("seen".into()), Some(3));
+    let mut history = vec![noted, row(2, "shop.test", "/c")];
+    let tabs = [tab("one", "GET /t HTTP/1.1\r\n\r\n", None)];
+    let issues = [issue("Mine", "/c", 0)];
+    let items = [organizer_item("GET /o HTTP/1.1\r\n\r\n")];
+    let run = |history: &[HistEntry], origin: Option<&ProjectBurpOrigin>, base, out: &Path| {
+        let content = Content {
+            history,
+            repeaters: &tabs,
+            issues: &issues,
+            organizer: &items,
+            ..Default::default()
+        };
+        let report = export_content(&content, origin, base, out).unwrap();
+        (report, read(out).unwrap())
+    };
+    let (first, second) = (dir.file("first.burp"), dir.file("second.burp"));
+    let (report, burp) = run(&history, None, None, &first);
+    let written = |r: &ExportReport| [r.items, r.site_map, r.repeater_tabs, r.issues, r.organizer];
+    assert_eq!(written(&report), [2, 2, 1, 1, 1], "{report:?}");
+    assert!(burp.report.skipped.is_empty(), "{:?}", burp.report);
+    let rows: Vec<(u32, &[u8], Option<&str>, Option<u8>)> = burp
+        .history
+        .iter()
+        .map(|h| {
+            let request = h.request.received.as_deref().unwrap();
+            (h.number, request, h.comment.as_deref(), h.highlight)
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (1, &history[0].req_raw[..], Some("seen"), Some(3)),
+            (2, &history[1].req_raw[..], None, None),
+        ]
+    );
+    assert_eq!(&burp.repeater[0].request[..], tabs[0].request.as_bytes());
+    assert_eq!(burp.issues[0].name.as_deref(), Some("Mine"));
+    assert_eq!(&burp.organizer[0].request[..], items[0].request.as_bytes());
+    assert_eq!(burp.site_map.len(), 2);
+    assert_eq!(checked_indexes(&first).0, [1, 0, 2, 4]);
+
+    history.push(row(3, "other.test", "/d"));
+    history[1].note = Some("later".into());
+    let (report, burp) = run(&history, Some(&report.origin), Some(&first), &second);
+    assert_eq!(written(&report), [1, 1, 0, 0, 0], "{report:?}");
+    assert_eq!((report.annotated, report.first_number), (1, 3));
+    assert_eq!(burp.history[1].comment.as_deref(), Some("later"));
+}
+
+/// Whatever a session holds, what the writer makes of it is read back whole.
+#[test]
+fn what_the_writer_makes_the_reader_accepts() {
+    let mut rng = Rng(0x5eed_b0b2);
+    let dir = Scratch::new("new-fuzz", b"");
+    let words = ["a", "B", "%2e", "é", "漢", " ", ".", "", "x.php", "~"];
+    let methods = ["GET", "POST", "PUT", "OPTIONS"];
+    let texts = ["", "note", "<b>é漢</b>", "🦀 "];
+    let mut base: Option<PathBuf> = None;
+    let mut origin = None;
+    let mut history = Vec::new();
+    for round in 0..40 {
+        for _ in 0..rng.below(12) {
+            let mut path = String::new();
+            for _ in 0..rng.below(5) {
+                path.push('/');
+                path.push_str(words[rng.below(words.len())]);
+            }
+            if path.is_empty() {
+                path.push('/');
+            }
+            if rng.below(3) == 0 {
+                path.push_str(&format!("?q={}", words[rng.below(words.len())]));
+            }
+            let host = format!("h{}.test", rng.below(6));
+            let mut entry = row(history.len() as u64 + 1, &host, &path);
+            entry.method = methods[rng.below(methods.len())].into();
+            let mut request =
+                format!("{} {path} HTTP/1.1\r\nHost: {host}\r\n\r\n", entry.method).into_bytes();
+            request.extend((0..rng.below(4) * 50).map(|_| rng.next() as u8));
+            entry.req_raw = request.into();
+            entry.title = texts[rng.below(texts.len())].into();
+            let note = texts[rng.below(texts.len())].repeat(rng.below(80));
+            entry.note = (!note.is_empty()).then_some(note);
+            entry.highlight = [None, Some(rng.below(9) as u8)][rng.below(2)];
+            if rng.below(5) == 0 {
+                entry.resp_raw = None;
+            }
+            history.push(entry);
+        }
+        let issues: Vec<_> = history
+            .iter()
+            .filter(|e| e.id % 5 == 0)
+            .map(|e| {
+                let mut found = issue(texts[1], &e.path, [0, 0x0010_0200][rng.below(2)]);
+                found.host.clone_from(&e.host);
+                found
+            })
+            .collect();
+        let content = Content {
+            history: &history,
+            issues: &issues,
+            ..Default::default()
+        };
+        let out = dir.file(&format!("round{round}.burp"));
+        let report = export_content(&content, origin.as_ref(), base.as_deref(), &out).unwrap();
+        let burp = read(&out).unwrap();
+        assert!(burp.report.skipped.is_empty(), "{:?}", burp.report);
+        assert_eq!(burp.history.len(), history.len(), "{report:?}");
+        for (ours, theirs) in history.iter().zip(&burp.history) {
+            assert_eq!(theirs.request.received.as_deref(), Some(&ours.req_raw[..]));
+            assert_eq!(
+                theirs.response.received.as_deref(),
+                ours.resp_raw.as_deref()
+            );
+            assert_eq!((&theirs.path, &theirs.comment), (&ours.path, &ours.note));
+            assert_eq!(theirs.highlight, ours.highlight);
+        }
+        checked_indexes(&out);
+        // Every other round starts from nothing again.
+        (base, origin) = match round % 2 {
+            0 => (Some(out), Some(report.origin)),
+            _ => (None, None),
+        };
+    }
 }

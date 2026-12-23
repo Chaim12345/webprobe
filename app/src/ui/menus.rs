@@ -203,7 +203,7 @@ pub fn burp_export_window(app: &mut App, ctx: &egui::Context) {
     crate::dialog::window("Export as Burp project").default_pos(crate::theme::window_pos(ctx)).resizable(false).show_dialog(ctx, &mut open, |ui| {
         ui.label(RichText::new("Adds what Burp does not have to a copy of a Burp project: history, site map entries, changed notes and highlights, Repeater tabs, issues and Organizer items. The base file is only read.").size(12.5).color(theme::ink_dim()));
         ui.add_space(4.0);
-        ui.label("Base project");
+        ui.label("Base project (when empty: the imported file, or a new project if none was imported)");
         crate::file_chooser::path_field(ui, "burp_export_base", &mut base, "/path/to/project.burp", 420.0, crate::file_chooser::Mode::Open);
         ui.label("New file");
         crate::file_chooser::path_field(ui, "burp_export_out", &mut out, "/path/to/continued.burp", 420.0, crate::file_chooser::Mode::Save);
@@ -222,23 +222,23 @@ pub fn burp_export_window(app: &mut App, ctx: &egui::Context) {
             }
         };
         ui.label(webprobe_core::util::plurals(format!("{count} item(s) will be written")));
-        let ready = !key.0.is_empty() && !out.trim().is_empty() && app.proj.burp_export.is_none();
+        let ready = !out.trim().is_empty() && app.proj.burp_export.is_none();
         start = ui.add_enabled(ready, egui::Button::new("Export")).clicked();
     });
     if start {
         let shared = app.shared.clone();
         let (from, to) = (
-            std::path::PathBuf::from(base.trim()),
+            (!base.trim().is_empty()).then(|| std::path::PathBuf::from(base.trim())),
             std::path::PathBuf::from(out.trim()),
         );
         let slot = std::sync::Arc::new(webprobe_core::sync::Mutex::new(None));
         let report = slot.clone();
         let spawned = webprobe_core::util::try_spawn_named("burp-export", move || {
-            let lines = match webprobe_core::burp_project::export_session(&shared, Some(&from), &to)
-            {
-                Ok(done) => done.lines(),
-                Err(e) => vec![format!("Export failed: {e}")],
-            };
+            let lines =
+                match webprobe_core::burp_project::export_session(&shared, from.as_deref(), &to) {
+                    Ok(done) => done.lines(),
+                    Err(e) => vec![format!("Export failed: {e}")],
+                };
             *report.lock() = Some(lines);
         });
         match spawned {
