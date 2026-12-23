@@ -1,73 +1,162 @@
 use super::*;
+use crate::ext_send_pool::Limits;
 use crate::net::Shared;
 use crate::resource_pool::{
     NewPool, PoolOptions, assign_task, create_pool, named_pool, scan_permits,
 };
+use std::sync::Condvar;
+use std::time::Instant;
 
 const WAIT: Duration = Duration::from_secs(20);
 
-struct Project(Arc<Shared>);
+/// WebProbe for a test: requests are their own names, and an answer comes
+/// when the test releases it (at once for "now", never a byte for "none").
+struct Fake {
+    shared: Arc<Shared>,
+    /// (requests sent, requests released)
+    seen: Mutex<(Vec<String>, Vec<String>)>,
+    changed: Condvar,
+}
 
-impl Host for Project {
+impl Host for Fake {
     fn pool(&self, name: &str) -> Option<NamedPool> {
-        named_pool(&self.0, name)
+        named_pool(&self.shared, name)
+    }
+
+    fn send(&self, _: &HttpService, raw: &[u8], _: Duration) -> Answer {
+        let name = String::from_utf8(raw.to_vec()).unwrap();
+        let mut seen = self.seen.lock();
+        seen.0.push(name.clone());
+        self.changed.notify_all();
+        while !name.starts_with("now") && !name.starts_with("none") && !seen.1.contains(&name) {
+            seen = self.changed.wait(seen).unwrap();
+        }
+        if name.starts_with("none") {
+            return Answer::failed("no answer");
+        }
+        Answer {
+            reply: json!({"raw": "eA=="}),
+            head: b"x".to_vec(),
+        }
     }
 }
 
-fn ask(engines: &Engines, op: &str, pool: u64, lease: u64, wait_ms: u64) -> bool {
-    let (tx, rx) = mpsc::channel();
-    let args = json!({"pool": pool, "lease": lease, "waitMs": wait_ms});
-    engines.call(&json!({"sid": 9, "op": op, "args": args}), tx);
-    let reply: Value = serde_json::from_str(&rx.recv_timeout(WAIT).unwrap()).unwrap();
-    assert_eq!(reply["sid"], 9);
-    reply["result"].as_bool().unwrap()
+struct Rig {
+    engines: Engines,
+    host: Arc<Fake>,
+    lines: mpsc::Receiver<String>,
 }
 
-fn acquire(engines: &Engines, pool: u64, lease: u64) -> bool {
-    ask(engines, "engine.acquire", pool, lease, 50)
-}
-
-fn release(engines: &Engines, lease: u64) {
-    engines.frame("engine.release", &json!({"lease": lease}));
-}
-
-#[test]
-fn the_default_pool_gives_four_places() {
-    let engines = Engines::new(None);
-    for lease in 1..=4 {
-        assert!(acquire(&engines, 0, lease));
+impl Rig {
+    fn new() -> Self {
+        Self::with(Shared::in_memory())
     }
-    assert!(!acquire(&engines, 0, 5));
-    release(&engines, 2);
-    assert!(acquire(&engines, 0, 5));
+
+    fn with(shared: Arc<Shared>) -> Self {
+        let host = Arc::new(Fake {
+            shared,
+            seen: Mutex::default(),
+            changed: Condvar::new(),
+        });
+        let (tx, lines) = mpsc::channel();
+        let sends = SendPool::new(Limits::default(), |_: &str| {});
+        Rig {
+            engines: Engines::new(Some(host.clone()), sends, tx),
+            host,
+            lines,
+        }
+    }
+
+    fn line(&self) -> Value {
+        serde_json::from_str(&self.lines.recv_timeout(WAIT).expect("a line")).unwrap()
+    }
+
+    /// The next line, which must be of this kind.
+    fn expect(&self, kind: &str) -> Value {
+        let line = self.line();
+        assert_eq!(line["type"], kind, "{line}");
+        line
+    }
+
+    /// Make a call and take its answer; lines before it are kept in `before`.
+    fn call(&self, op: &str, args: Value, before: &mut Vec<Value>) -> Value {
+        self.engines.call(&json!({"sid": 9, "op": op, "args": args}));
+        loop {
+            let line = self.line();
+            if line["type"] == "sent" {
+                assert_eq!(line["sid"], 9);
+                return line["result"].clone();
+            }
+            before.push(line);
+        }
+    }
+
+    fn control(&self, run: u64, what: &str) -> Vec<Value> {
+        let mut before = Vec::new();
+        let args = json!({"run": run, "do": what});
+        self.call("engine.control", args, &mut before);
+        before
+    }
+
+    /// The numbers without the time.
+    fn stats(&self, run: u64) -> [u64; 5] {
+        numbers(&self.call("engine.stats", json!({"run": run}), &mut Vec::new()))
+    }
+
+    /// Start a run of these requests, numbered from 0, with `more` settings.
+    fn start(&self, run: u64, names: &[&str], more: Value) {
+        let mut msg = json!({"run": run, "pool": 0});
+        for (key, value) in more.as_object().unwrap() {
+            msg[key] = value.clone();
+        }
+        self.engines.frame("engine.run", &msg);
+        self.engines
+            .frame("engine.add", &json!({"run": run, "items": items(0, names)}));
+        self.engines.frame("engine.start", &json!({"run": run}));
+    }
+
+    fn release(&self, names: &[&str]) {
+        let mut seen = self.host.seen.lock();
+        seen.1.extend(names.iter().map(ToString::to_string));
+        self.host.changed.notify_all();
+    }
+
+    fn sent(&self) -> Vec<String> {
+        self.host.seen.lock().0.clone()
+    }
+
+    /// Wait until this many requests went out, then a little for one too many.
+    fn sent_exactly(&self, n: usize) -> Vec<String> {
+        let until = Instant::now() + WAIT;
+        let mut seen = self.host.seen.lock();
+        while seen.0.len() < n {
+            assert!(Instant::now() < until, "sent {:?}", seen.0);
+            seen = self
+                .host
+                .changed
+                .wait_timeout(seen, Duration::from_millis(50))
+                .unwrap()
+                .0;
+        }
+        drop(seen);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(self.sent().len(), n, "{:?}", self.sent());
+        self.sent()
+    }
 }
 
-#[test]
-fn pools_made_from_one_limit_share_its_places_and_not_its_clock() {
-    let engines = Engines::new(None);
-    engines.frame("engine.pool", &json!({"pool": 1, "places": 7, "limit": 1}));
-    let hour = 3_600_000_000_000u64;
-    let slow = json!({"pool": 2, "places": 7, "limit": 1, "throttleNanos": hour});
-    engines.frame("engine.pool", &slow);
-    assert!(acquire(&engines, 1, 1));
-    assert!(!acquire(&engines, 2, 2), "the one place is taken");
-    assert!(
-        ask(&engines, "engine.turn", 2, 0, 50),
-        "the first turn is free"
-    );
-    assert!(
-        !ask(&engines, "engine.turn", 2, 0, 50),
-        "the next is an hour away"
-    );
-    assert!(
-        ask(&engines, "engine.turn", 1, 0, 0),
-        "no throttle, no wait"
-    );
-    // Without a limit there is always a place.
-    engines.frame("engine.pool", &json!({"pool": 3}));
-    for lease in 10..30 {
-        assert!(acquire(&engines, 3, lease));
-    }
+fn items(from: usize, names: &[&str]) -> Vec<Value> {
+    let item = |(i, name): (usize, &&str)| {
+        json!({"i": from + i, "raw": webprobe_support::util::b64_encode(name.as_bytes()),
+            "host": "127.0.0.1", "port": 1, "secure": false})
+    };
+    names.iter().enumerate().map(item).collect()
+}
+
+/// [requested, completed, failed, inFlight, pending]
+fn numbers(v: &Value) -> [u64; 5] {
+    ["requested", "completed", "failed", "inFlight", "pending"]
+        .map(|key| v[key].as_u64().unwrap_or_else(|| panic!("{key} in {v}")))
 }
 
 fn project_with(name: &str, limit: usize) -> Arc<Shared> {
@@ -88,17 +177,226 @@ fn project_with(name: &str, limit: usize) -> Arc<Shared> {
     shared
 }
 
-/// The project's pool is one pool for the Scanner and for extensions, and a
-/// sidecar that dies with a place in it gives the place back.
+#[test]
+fn four_go_out_at_a_time_in_order_and_the_end_has_the_numbers() {
+    let rig = Rig::new();
+    rig.start(1, &["a", "b", "c", "d", "e", "f"], json!({}));
+    let mut first = rig.sent_exactly(4);
+    first.sort();
+    assert_eq!(first, ["a", "b", "c", "d"]);
+    assert_eq!(rig.stats(1), [6, 0, 0, 4, 2]);
+    rig.release(&["c"]);
+    assert_eq!(rig.expect("engine.result")["i"], 2);
+    assert_eq!(rig.sent_exactly(5)[4], "e");
+    rig.release(&["a", "b", "d", "e", "f"]);
+    for _ in 0..5 {
+        rig.expect("engine.result");
+    }
+    let done = rig.expect("engine.done");
+    assert_eq!(numbers(&done["stats"]), [6, 6, 0, 0, 0]);
+    assert_eq!(done["cancelled"], false);
+    // It is forgotten: the bridge has its end.
+    let stats = rig.call("engine.stats", json!({"run": 1}), &mut Vec::new());
+    assert!(stats.is_null());
+    let late = json!({"run": 1, "items": items(6, &["g"])});
+    assert_eq!(rig.call("engine.queue", late, &mut Vec::new()), false);
+}
+
+#[test]
+fn a_paused_run_starts_nothing_and_a_cancelled_one_drops_the_rest() {
+    let rig = Rig::new();
+    rig.engines
+        .frame("engine.pool", &json!({"pool": 1, "limit": 2}));
+    rig.start(1, &["a", "b", "c", "d", "e"], json!({"pool": 1}));
+    rig.sent_exactly(2);
+    rig.control(1, "pause");
+    rig.release(&["a", "b"]);
+    rig.expect("engine.result");
+    rig.expect("engine.result");
+    rig.sent_exactly(2);
+    assert_eq!(rig.stats(1), [5, 2, 0, 0, 3]);
+    rig.control(1, "resume");
+    rig.sent_exactly(4);
+    let before = rig.control(1, "cancel");
+    assert_eq!(before[0]["type"], "engine.unsent");
+    assert_eq!(before[0]["status"], "DROPPED");
+    assert_eq!(before[0]["items"], json!([4]));
+    assert_eq!(rig.stats(1), [5, 2, 1, 2, 0]);
+    // One more is taken and dropped at once.
+    let args = json!({"run": 1, "items": items(5, &["f"])});
+    let mut before = Vec::new();
+    assert_eq!(rig.call("engine.queue", args, &mut before), true);
+    assert_eq!(before[0]["items"], json!([5]));
+    rig.release(&["c", "d"]);
+    rig.expect("engine.result");
+    rig.expect("engine.result");
+    let done = rig.expect("engine.done");
+    assert_eq!(done["cancelled"], true);
+    assert_eq!(numbers(&done["stats"]), [6, 4, 2, 0, 0]);
+    rig.sent_exactly(4);
+}
+
+#[test]
+fn the_deadline_ends_what_has_not_started_while_every_worker_waits() {
+    let rig = Rig::new();
+    let names = ["a", "b", "c", "d", "e", "f"];
+    rig.start(1, &names, json!({"deadlineNanos": 1_000_000_000u64}));
+    rig.sent_exactly(4);
+    let unsent = rig.expect("engine.unsent");
+    assert_eq!(unsent["status"], "TIMED_OUT");
+    assert_eq!(unsent["items"], json!([4, 5]));
+    rig.release(&names);
+    for _ in 0..4 {
+        rig.expect("engine.result");
+    }
+    let done = rig.expect("engine.done");
+    assert_eq!(numbers(&done["stats"]), [6, 4, 2, 0, 0]);
+    assert_eq!(done["cancelled"], false);
+}
+
+#[test]
+fn a_response_handler_holds_its_worker_but_not_the_pool() {
+    let rig = Rig::new();
+    rig.engines
+        .frame("engine.pool", &json!({"pool": 1, "limit": 1}));
+    let with_handler = json!({"pool": 1, "handler": true});
+    rig.start(1, &["now 1", "now 2"], with_handler);
+    assert_eq!(rig.expect("engine.result")["i"], 0);
+    rig.sent_exactly(1);
+    assert_eq!(rig.stats(1), [2, 0, 0, 1, 1]);
+    // Another engine on the pool may send meanwhile.
+    rig.start(2, &["now other"], json!({"pool": 1}));
+    assert_eq!(rig.expect("engine.result")["run"], 2);
+    assert_eq!(rig.expect("engine.done")["run"], 2);
+    rig.engines.frame("engine.ack", &json!({"run": 1, "i": 0}));
+    assert_eq!(rig.expect("engine.result")["i"], 1);
+    rig.engines.frame("engine.ack", &json!({"run": 1, "i": 1}));
+    let done = rig.expect("engine.done");
+    assert_eq!(numbers(&done["stats"]), [2, 2, 0, 0, 0]);
+}
+
+/// The bridge takes nothing in: sending stops at the window (two for each
+/// worker, and what the workers had started) and goes on as it catches up.
+#[test]
+fn a_bridge_that_falls_behind_stops_the_sending() {
+    let rig = Rig::new();
+    let names: Vec<String> = (0..40).map(|i| format!("now {i}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    rig.start(1, &names, json!({}));
+    let mut taken = Vec::new();
+    while let Ok(line) = rig.lines.recv_timeout(Duration::from_millis(500)) {
+        taken.push(serde_json::from_str::<Value>(&line).unwrap());
+    }
+    assert!((8..=12).contains(&taken.len()), "{}", taken.len());
+    let mut results = 0;
+    while results < 40 {
+        let line = taken.pop().unwrap_or_else(|| rig.expect("engine.result"));
+        let ack = json!({"run": 1, "i": line["i"]});
+        rig.engines.frame("engine.ack", &ack);
+        results += 1;
+    }
+    rig.expect("engine.done");
+}
+
+#[test]
+fn a_request_without_an_answer_is_tried_again_and_told_once() {
+    let rig = Rig::new();
+    rig.start(1, &["none"], json!({"retries": 2}));
+    let result = rig.expect("engine.result");
+    assert_eq!(result["error"], "no answer");
+    let done = rig.expect("engine.done");
+    assert_eq!(numbers(&done["stats"]), [1, 0, 1, 0, 0]);
+    assert_eq!(rig.sent().len(), 3);
+    // One that names no service fails without being sent.
+    rig.engines.frame("engine.run", &json!({"run": 2}));
+    let nowhere = json!({"run": 2, "items": [{"i": 0, "raw": "eA=="}]});
+    rig.engines.frame("engine.add", &nowhere);
+    rig.engines.frame("engine.start", &json!({"run": 2}));
+    assert!(rig.expect("engine.result")["error"].is_string());
+    rig.expect("engine.done");
+    assert_eq!(rig.sent().len(), 3);
+}
+
+#[test]
+fn a_source_is_asked_for_one_request_when_a_worker_is_free() {
+    let rig = Rig::new();
+    rig.engines
+        .frame("engine.pool", &json!({"pool": 1, "limit": 1}));
+    let more = json!({"pool": 1, "source": true});
+    rig.start(1, &["queued"], more);
+    rig.sent_exactly(1);
+    assert!(rig.lines.try_recv().is_err(), "the queue goes first");
+    rig.release(&["queued"]);
+    rig.expect("engine.result");
+    rig.expect("engine.next");
+    // Held on the bridge's side: it is asked again.
+    let later = json!({"run": 1, "later": true});
+    rig.engines.frame("engine.item", &later);
+    rig.expect("engine.next");
+    let item = json!({"run": 1, "items": items(1, &["sourced"])});
+    rig.engines.frame("engine.item", &item);
+    rig.sent_exactly(2);
+    rig.control(1, "pause");
+    rig.release(&["sourced"]);
+    rig.expect("engine.result");
+    assert!(
+        rig.lines.recv_timeout(Duration::from_millis(300)).is_err(),
+        "a paused run asks for nothing"
+    );
+    rig.control(1, "resume");
+    rig.expect("engine.next");
+    let nothing = json!({"run": 1, "items": []});
+    rig.engines.frame("engine.item", &nothing);
+    let done = rig.expect("engine.done");
+    assert_eq!(numbers(&done["stats"]), [2, 2, 0, 0, 0]);
+}
+
+#[test]
+fn a_cancel_ends_the_wait_for_a_turn() {
+    let rig = Rig::new();
+    let slow = json!({"pool": 1, "limit": 2, "throttleNanos": 3_600_000_000_000u64});
+    rig.engines.frame("engine.pool", &slow);
+    rig.start(1, &["now 1", "now 2", "now 3"], json!({"pool": 1}));
+    rig.expect("engine.result");
+    let before = Instant::now();
+    let told = rig.control(1, "cancel");
+    if !told.iter().any(|line| line["type"] == "engine.done") {
+        while rig.line()["type"] != "engine.done" {}
+    }
+    assert!(before.elapsed() < WAIT, "not the hour");
+    assert_eq!(rig.sent().len(), 1);
+}
+
+#[test]
+fn a_run_that_starts_while_unloading_sends_nothing() {
+    let rig = Rig::new();
+    rig.start(1, &["a"], json!({}));
+    rig.sent_exactly(1);
+    rig.call("engine.stop-all", json!({}), &mut Vec::new());
+    rig.start(2, &["b"], json!({}));
+    assert_eq!(rig.expect("engine.unsent")["run"], 2);
+    let done = rig.expect("engine.done");
+    assert_eq!((&done["run"], &done["cancelled"]), (&json!(2), &json!(true)));
+    rig.release(&["a"]);
+    assert_eq!(rig.expect("engine.result")["run"], 1);
+    assert_eq!(rig.expect("engine.done")["cancelled"], true);
+    rig.sent_exactly(1);
+}
+
+/// The project's pool is one pool for the Scanner and for extensions. A
+/// sidecar that dies stops its runs, and the place its request held is the
+/// Scanner's once that request is answered.
 #[test]
 fn a_dead_sidecar_gives_the_scanner_its_places_back() {
     let shared = project_with("Slow", 1);
-    let engines = Engines::new(Some(Arc::new(Project(shared.clone()))));
-    engines.frame("engine.pool", &json!({"pool": 1, "name": "Slow"}));
-    assert!(acquire(&engines, 1, 1));
+    let rig = Rig::with(shared.clone());
+    rig.engines
+        .frame("engine.pool", &json!({"pool": 1, "name": "Slow"}));
+    let more = json!({"pool": 1, "handler": true});
+    rig.start(1, &["held", "never"], more);
+    rig.sent_exactly(1);
     let places = || named_pool(&shared, "Slow").unwrap().permits.in_flight();
     assert_eq!(places(), 1);
-    // The Scanner's task in that pool waits for the extension's request.
     assign_task(&shared, shared.scan.run().id, Some("Slow"));
     let (tx, rx) = mpsc::channel();
     let scanner = {
@@ -109,22 +407,74 @@ fn a_dead_sidecar_gives_the_scanner_its_places_back() {
         })
     };
     assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
-    engines.close();
+    rig.engines.close();
+    rig.release(&["held"]);
     rx.recv_timeout(WAIT).expect("the Scanner may send again");
     scanner.join().unwrap();
     assert_eq!(places(), 0);
-    // An answer to an ask that was still under way keeps nothing.
-    assert!(!acquire(&engines, 1, 2));
-    assert_eq!(places(), 0);
+    assert_eq!(rig.sent_exactly(1), ["held"]);
+    // The run ended without an ack for its answer, and no new one opens.
+    assert!(rig.engines.state.lock().runs.is_empty());
+    rig.start(2, &["now"], json!({}));
+    rig.sent_exactly(1);
+}
+
+/// Requests at once in `runs` of three on these pools.
+fn at_once(rig: &Rig, pools: &[u64]) {
+    for (run, pool) in pools.iter().enumerate() {
+        let names: Vec<String> = (0..3).map(|i| format!("{run} {i}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        rig.start(run as u64, &names, json!({"pool": pool}));
+    }
+}
+
+#[test]
+fn pools_made_from_one_limit_share_its_places() {
+    let rig = Rig::new();
+    let pool = |pool: u64, throttle: u64| {
+        json!({"pool": pool, "places": 7, "limit": 2, "throttleNanos": throttle})
+    };
+    rig.engines.frame("engine.pool", &pool(1, 0));
+    rig.engines.frame("engine.pool", &pool(2, 1));
+    at_once(&rig, &[1, 2]);
+    rig.sent_exactly(2);
+    // The default pool has four of its own for all who name none.
+    let rig = Rig::new();
+    at_once(&rig, &[0, 0]);
+    rig.sent_exactly(4);
 }
 
 #[test]
 fn a_named_pool_that_is_deleted_limits_nothing() {
     let shared = project_with("Gone", 1);
-    let engines = Engines::new(Some(Arc::new(Project(shared.clone()))));
-    engines.frame("engine.pool", &json!({"pool": 1, "name": "Gone"}));
-    assert!(acquire(&engines, 1, 1));
-    assert!(!acquire(&engines, 1, 2));
+    let rig = Rig::with(shared.clone());
+    rig.engines
+        .frame("engine.pool", &json!({"pool": 1, "name": "Gone"}));
+    at_once(&rig, &[1]);
+    rig.sent_exactly(1);
     crate::resource_pool::remove_pool(&shared, "Gone");
-    assert!(acquire(&engines, 1, 2));
+    rig.release(&["0 0"]);
+    rig.sent_exactly(3);
+}
+
+/// The scheduler that is still in the bridge holds places by lease.
+#[test]
+fn a_dead_sidecar_gives_leased_places_back() {
+    let shared = project_with("Leased", 1);
+    let rig = Rig::with(shared.clone());
+    rig.engines
+        .frame("engine.pool", &json!({"pool": 1, "name": "Leased"}));
+    let ask = |lease: u64| {
+        let args = json!({"pool": 1, "lease": lease, "waitMs": 50});
+        rig.call("engine.acquire", args, &mut Vec::new())
+    };
+    assert_eq!(ask(1), true);
+    assert_eq!(ask(2), false);
+    rig.engines.frame("engine.release", &json!({"lease": 1}));
+    assert_eq!(ask(3), true);
+    rig.engines.close();
+    let places = named_pool(&shared, "Leased").unwrap().permits;
+    assert_eq!(places.in_flight(), 0);
+    assert_eq!(ask(4), false);
+    assert_eq!(places.in_flight(), 0);
 }
