@@ -379,6 +379,46 @@ impl crate::ext_engine::Host for HostLink {
     fn pool(&self, name: &str) -> Option<crate::resource_pool::NamedPool> {
         (self.pool)(name)
     }
+
+    fn send(
+        &self,
+        svc: &HttpService,
+        raw: &[u8],
+        timeout: std::time::Duration,
+    ) -> crate::ext_engine::Answer {
+        let opts = SendOpts {
+            timeout_ms: u64::try_from(timeout.as_millis()).ok(),
+            ..SendOpts::default()
+        };
+        match (self.send)(svc, raw, Some(&opts)) {
+            Ok(sent) => {
+                let head = sent.response[..sent.response.len().min(64)].to_vec();
+                let unchanged = sent.handled.as_ref().is_some_and(|h| h.request == raw);
+                let mut reply = sent_reply(&sent);
+                if unchanged && let Some(reply) = reply.as_object_mut() {
+                    // The bridge has the request.
+                    reply.remove("request");
+                }
+                crate::ext_engine::Answer { reply, head }
+            }
+            Err(e) => crate::ext_engine::Answer::failed(&e),
+        }
+    }
+}
+
+/// What the bridge is told of a send that was answered.
+fn sent_reply(sent: &Sent) -> serde_json::Value {
+    let mut v = serde_json::json!({"raw": webprobe_support::util::b64_encode(&sent.response)});
+    if let Some(t) = sent.timing {
+        v["timing"] =
+            serde_json::json!({ "sent": t.sent_ms, "start": t.start_nanos, "end": t.end_nanos });
+    }
+    if let Some(h) = &sent.handled {
+        v["request"] = webprobe_support::util::b64_encode(&h.request).into();
+        v["notes"] = h.annotations.notes.clone().into();
+        v["highlight"] = serde_json::json!(h.annotations.colour_name());
+    }
+    v
 }
 
 impl crate::ext_ws::Host for HostLink {
@@ -814,6 +854,8 @@ impl JavaSidecar {
                 let sockets = crate::ext_ws::ExtSockets::default();
                 let engines = crate::ext_engine::Engines::new(
                     link.clone().map(|l| l as Arc<dyn crate::ext_engine::Host>),
+                    sends.clone(),
+                    back.clone(),
                 );
                 for line in webprobe_support::util::capped_lines(stdout, MAX_BRIDGE_LINE) {
                     let msg: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
@@ -838,7 +880,7 @@ impl JavaSidecar {
                                 msg["op"].as_str().unwrap_or(""),
                             ) =>
                         {
-                            engines.call(&msg, back.clone())
+                            engines.call(&msg)
                         }
                         Some(t) if t.starts_with("engine.") => engines.frame(t, &msg),
                         // Calls a scan check makes are answered on the scan's
@@ -1518,15 +1560,9 @@ fn serve_send(
         };
         let reply = match result {
             Ok(sent) => {
-                let mut v = serde_json::json!({"type": "sent", "sid": sid, "raw": webprobe_support::util::b64_encode(&sent.response)});
-                if let Some(t) = sent.timing {
-                    v["timing"] = serde_json::json!({ "sent": t.sent_ms, "start": t.start_nanos, "end": t.end_nanos });
-                }
-                if let Some(h) = sent.handled {
-                    v["request"] = serde_json::Value::String(webprobe_support::util::b64_encode(&h.request));
-                    v["notes"] = serde_json::Value::String(h.annotations.notes.clone());
-                    v["highlight"] = serde_json::json!(h.annotations.colour_name());
-                }
+                let mut v = sent_reply(&sent);
+                v["type"] = "sent".into();
+                v["sid"] = sid.into();
                 v
             }
             Err(e) => serde_json::json!({"type": "sent", "sid": sid, "error": e}),

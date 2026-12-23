@@ -76,6 +76,28 @@ impl Pool {
         }
     }
 
+    /// Requests at once under the pool's limit, None when it sets none.
+    pub fn limit(&self, host: Option<&dyn Host>) -> Option<usize> {
+        match &self.places {
+            Places::Own(_, limit) => Some(*limit),
+            Places::Free => None,
+            Places::Named(name) => {
+                let pool = host.and_then(|h| h.pool(name))?;
+                let limited = pool.state.options().concurrent_request_limit_enabled;
+                limited.then_some(pool.limit)
+            }
+        }
+    }
+
+    /// An answer came: its status may make a pool of the project back off.
+    pub fn answered(&self, host: Option<&dyn Host>, head: &[u8]) {
+        if let Places::Named(name) = &self.places
+            && let Some(pool) = host.and_then(|h| h.pool(name))
+        {
+            pool.state.observe(head);
+        }
+    }
+
     /// Wait until the pool lets the next request start. A wait that was
     /// given up takes no turn.
     pub fn turn(&self, host: Option<&dyn Host>, gave_up: impl Fn() -> bool) -> Result<(), GaveUp> {
