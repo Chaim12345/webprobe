@@ -331,6 +331,9 @@ fn the_history_pane_names_interim_responses_and_opens_to_their_heads() {
 fn the_logger_names_the_interim_responses_of_a_proxied_row() {
     let mut app = app_with_an_interim_response();
     let ctx = egui::Context::default();
+    // The app's frame loop brings the Logger up to date with the history;
+    // a test that draws only the view does it itself.
+    net::sync_logger(&app.shared);
     draw(&ctx, &mut |ui| crate::ui::logger_view(&mut app, ui));
     let row = (net::log_store(&app.shared).lock().logger.entries.iter())
         .find(|e| e.hist_id == Some(1))
