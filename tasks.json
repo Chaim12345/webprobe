@@ -2517,7 +2517,7 @@
       "acceptance": "A million-row .wpdb project saved by this version holds under 250 MB of heap with HTTP history open, after opening and after a save, not counting the site map tree (DL-10), message bytes in mapped files, or the project's other lists. On a quiet machine its history table is usable within a second of opening. JSON projects get the same memory layout and no open-time target; a large one is offered conversion to a database project.",
       "effort": "L",
       "status": "todo",
-      "notes": "After DL-4 and DL-5. #1696. 2026-12-23, design agreed (acceptance reworded by the main session; it was: a million-row project holds under 250 MB of heap and opens in under a second). A 64-byte index row in chunks of 1,024; the full row in the session store or the project file; a save writes the index for the next open. Decided: bodies are checked in the background after an open, and when an item is read, not during the open; the diff count remembers the latest 100,000 locations; the UI thread never reads the project file (frame guard); if the index loads in more than about 0.7 s on a quiet machine, the newest rows are shown first. Measured with proj_bench N DIR build / open."
+      "notes": "After DL-4 and DL-5. #1696. 2026-12-23, design agreed (acceptance reworded by the main session; it was: a million-row project holds under 250 MB of heap and opens in under a second). A 64-byte index row in chunks of 1,024; the full row in the session store or the project file; a save writes the index for the next open. Decided: bodies are checked in the background after an open, and when an item is read, not during the open; the diff count remembers the latest 100,000 locations; the UI thread never reads the project file (frame guard); if the index loads in more than about 0.7 s on a quiet machine, the newest rows are shown first. Measured with proj_bench N DIR build / open. 2026-12-23: commits 1 to 4 merged and verified (the save keeps 16 bytes a row instead of 152 and no longer rewrites every row after an open; the diff tracker is bounded; each save writes an index in blocks of 1,024 rows). Measured, release, real disk: at a million rows today the file is 3,548 MB, open takes 62 s (load 28, to_entry 28, replace_all 6), about 1,250 MB resident afterwards and 4,795 MB at peak; the first save after an open fell from 3.7 s to 0.08 s at 100,000 rows and from 12 s to 0.2 s at 250,000; the saved index reads in 8 ms at 100,000 and 23 to 38 ms at 250,000 and adds 2.9% to the file. Open: commits 5 to 10 (rows as an index in memory, saves that stream, opening from the index)."
     },
     {
       "id": "DL-7",
@@ -2546,8 +2546,8 @@
       "title": "WebSocket history readers go through one owned API",
       "acceptance": "No reader outside WsHistory runs under its lock or copies the whole list except to save; arch gate enforces it.",
       "effort": "S",
-      "status": "todo",
-      "notes": "Same leak as DL-5, left out of it. WsHistory (app/session/src/ws_history.rs) keeps at most 100,000 rows (MAX_WS_HISTORY_ROWS), so the cost is bounded. The 9 with_rows readers: core/src/bambda_rows.rs websocket_snapshot; core/src/ws_repeater.rs from_history; engine/src/ext_calls.rs proxy.ws-history; engine/src/project.rs recount_ids; engine/src/agent/artex/suite.rs websocket_list; src/ext_menu.rs ws_menu_context; src/repeater_ops.rs, three in the WebSockets history view (row ids for the keyboard, the handshake, the subscription's other messages), which run in frames."
+      "status": "done",
+      "notes": "Same leak as DL-5, left out of it. WsHistory (app/session/src/ws_history.rs) keeps at most 100,000 rows (MAX_WS_HISTORY_ROWS), so the cost is bounded. The 9 with_rows readers: core/src/bambda_rows.rs websocket_snapshot; core/src/ws_repeater.rs from_history; engine/src/ext_calls.rs proxy.ws-history; engine/src/project.rs recount_ids; engine/src/agent/artex/suite.rs websocket_list; src/ext_menu.rs ws_menu_context; src/repeater_ops.rs, three in the WebSockets history view (row ids for the keyboard, the handshake, the subscription's other messages), which run in frames. 2026-12-23, done: the WebSocket history has the same reader methods as the proxy history (the batched walk is shared code in session/src/rows.rs), its nine callers moved, with_rows, rows, get, rows_at and positions are gone, and the arch gate's lock check covers it. Verified by the main session on the merged tree: clippy clean, 1,114 of 1,114 tests in the filters covering it."
     },
     {
       "id": "DL-10",
@@ -2626,8 +2626,8 @@
       "title": "Scripts on a request sent by hand, and a script editor in the API tab",
       "acceptance": "Send in the API tab runs the collection's, folders' and request's scripts as the runner does, with their tests, notes and console beside the response; pre-request and post-response scripts can be edited on a collection, a folder and a request, and survive save, export and import.",
       "effort": "M",
-      "status": "todo",
-      "notes": "After AC-3. Found while designing it: only the runner, collection scans and API scans run scripts, and the API tab has no place to see or edit them. pm.sendRequest needs a place to allow hosts there too (the Runner's Script hosts)."
+      "status": "done",
+      "notes": "After AC-3. Found while designing it: only the runner, collection scans and API scans run scripts, and the API tab has no place to see or edit them. pm.sendRequest needs a place to allow hosts there too (the Runner's Script hosts). 2026-12-23, done: a request sent by hand in the API tab runs its collection, folder and request scripts through the runner's own step, off the UI thread; Scripts and Tests sections, a Run scripts on Send switch, script editors for collections and folders; what a script sets with no environment chosen is kept for the session only; a script that moves the request or a later one to a host and port the collection does not use is refused. Verified by the main session: clippy clean, 1,114 of 1,114 tests in the filters covering it, the API screen in the frame-cost guard. Not looked at in a running window yet."
     },
     {
       "id": "MX-1",
@@ -2706,8 +2706,8 @@
       "title": "Repin the BApp registry after store updates",
       "acceptance": "The nightly job is green; #1508, #1628 and #1748 are closed.",
       "effort": "S",
-      "status": "todo",
-      "notes": "Check each new bundle before pinning. 2026-12-23: MCP Server 1.4.1 (serial 17), Hackvertor 2.2.71 (70) and Stepper 2.4.1 (11) repinned; the registry workflow on the branch passed every survey job (run 51337933265). Pull request #1779; done when it is merged and #1508, #1628 and #1748 close."
+      "status": "done",
+      "notes": "Check each new bundle before pinning. 2026-12-23: MCP Server 1.4.1 (serial 17), Hackvertor 2.2.71 (70) and Stepper 2.4.1 (11) repinned; the registry workflow on the branch passed every survey job (run 51337933265). Pull request #1779; done when it is merged and #1508, #1628 and #1748 close. 2026-12-23, done: pull request #1779 merged after every check passed; #1508, #1628 and #1748 closed with it."
     },
     {
       "id": "CI-4",
