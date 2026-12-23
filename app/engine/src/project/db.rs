@@ -38,6 +38,7 @@ use std::io::Read as _;
 use std::ops::{ControlFlow, Range};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 use webprobe_session::history::Shot;
 use webprobe_session::history::index::{self, Chunk, Strings, Types};
 use webprobe_support::body::Body;
@@ -1130,6 +1131,45 @@ fn keys(ids: &[u64]) -> Vec<i64> {
     }
 }
 
+/// Where the time of a save went, for the benchmark and the log.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SaveTimes {
+    /// Working out what changed, and writing the history rows.
+    pub rows: Duration,
+    pub bodies: Duration,
+    pub index: Duration,
+    /// Finding and removing bodies that are not used any more.
+    pub unused: Duration,
+    /// The order, the other lists and the settings.
+    pub rest: Duration,
+    /// SQLite's commit: it waits until the disk has everything.
+    pub commit: Duration,
+    /// How long the rollback journal was before the commit: a copy of every
+    /// page of the file that the save changes.
+    pub journal_bytes: u64,
+}
+
+static LAST_SAVE: Mutex<Option<SaveTimes>> = Mutex::new(None);
+
+/// The [`SaveTimes`] of the last save to a database that ended.
+pub fn last_save() -> Option<SaveTimes> {
+    *LAST_SAVE.lock()
+}
+
+/// The time since the last call, or since `since` at first.
+fn lap(since: &mut Instant) -> Duration {
+    let now = Instant::now();
+    now - std::mem::replace(since, now)
+}
+
+/// The rollback journal SQLite keeps beside the database at `path` while it
+/// writes.
+fn journal_of(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push("-journal");
+    name.into()
+}
+
 /// Save `data` to the database at `path`. With `new_only`, an existing
 /// path is an error.
 pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), ProjectError> {
@@ -1173,6 +1213,8 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
     drop(shell);
 
     let err = db_error(path);
+    let mut times = SaveTimes::default();
+    let mut clock = Instant::now();
     let mut conn = rusqlite::Connection::open(path).map_err(&err)?;
     if !exists {
         // A new project is private from its first save: it holds captured
@@ -1309,7 +1351,9 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
                 }
             }
         }
+        times.rows = lap(&mut clock);
         bodies.add_all(source, wanted).map_err(&err)?;
+        times.bodies = lap(&mut clock);
         if !moved.is_empty() {
             let kept: HashSet<i64> = keys.iter().copied().collect();
             let mut drop_row = tx
@@ -1327,6 +1371,7 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
         } else {
             write_index(&tx, path, Source::Items(&[]), &[], &[], (&[], &[]))?
         };
+        times.index = lap(&mut clock);
         // Bodies no row names any more. A file this process does not know
         // (every row was just written again) is always swept, unless it had
         // none.
@@ -1335,6 +1380,7 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
         } else if !bodies.starts_empty {
             sweep_bodies(&tx, path)?;
         }
+        times.unused = lap(&mut clock);
         // The order: appended to when the old one is a prefix of the new one
         // (the usual case: items are added at the end), else rewritten. A
         // save of a long history that adds a few items then writes a few
@@ -1394,7 +1440,12 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
                 .map_err(&err)?;
         }
     }
+    times.rest = lap(&mut clock);
+    times.journal_bytes = std::fs::metadata(journal_of(path)).map_or(0, |m| m.len());
     tx.commit().map_err(&err)?;
+    times.commit = lap(&mut clock);
+    tracing::debug!(target: "webprobe", event_code = "project.save.times", ?times, "Project database saved");
+    *LAST_SAVE.lock() = Some(times);
     written().lock().insert(
         path.to_path_buf(),
         Written {

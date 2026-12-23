@@ -17,6 +17,7 @@
 //! - `-- N DIR open` opens it as the app does, searches the response bodies
 //!   and saves it again, with the time and the resident memory of each step.
 //!   Run it in a process of its own. The file is as it was at the end.
+//! - `-- N DIR open settle` lets the disk catch up (`sync`) before the saves.
 //! - `-- N DIR open heap` counts the heap too: what is held after a step and
 //!   the most that was held during it. Counting costs time, so take the
 //!   times from a run without it.
@@ -347,10 +348,27 @@ fn disk() -> Option<[u64; 3]> {
     ])
 }
 
+/// What the whole machine has yet to write to its disks. A save that waits for
+/// the disk may have to wait for this too, whoever wrote it.
+fn waiting() -> String {
+    let info = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let mb = |name: &str| -> Option<f64> {
+        let line = info.lines().find_map(|l| l.strip_prefix(name))?;
+        Some(line.split_whitespace().next()?.parse::<f64>().ok()? / 1e3)
+    };
+    match (mb("Dirty:"), mb("Writeback:")) {
+        (Some(dirty), Some(writing)) => {
+            format!(" unwritten_before={dirty:.0}MB being_written_before={writing:.0}MB")
+        }
+        _ => String::new(),
+    }
+}
+
 /// Run one step and print what it took and what is held after it.
 fn step<T>(what: &str, run: impl FnOnce() -> T) -> T {
     PEAK.store(LIVE.load(Ordering::Relaxed), Ordering::Relaxed);
     let before = disk();
+    let waiting = waiting();
     let start = Instant::now();
     let out = run();
     let took = start.elapsed();
@@ -369,7 +387,7 @@ fn step<T>(what: &str, run: impl FnOnce() -> T) -> T {
             written as f64 / 1e6
         )
     });
-    println!("  {what}: {took:?}{heap}{}{used}", resident());
+    println!("  {what}: {took:?}{heap}{}{used}{waiting}", resident());
     out
 }
 
@@ -393,7 +411,7 @@ fn build_bench(n: u64, path: &Path) {
 }
 
 /// The `open` mode: see the top of the file.
-fn open_bench(n: u64, path: &Path) {
+fn open_bench(n: u64, path: &Path, settle: bool) {
     println!("n={n} open");
     let index = step("read the index alone", || {
         project::db::read_index(path).unwrap()
@@ -452,7 +470,27 @@ fn open_bench(n: u64, path: &Path) {
         // A block that is written gets the next number.
         let (blocks, newest) = index.unwrap();
         println!("    index: {blocks} blocks, the newest is number {newest}");
+        if let Some(t) = project::db::last_save() {
+            println!(
+                "    rows={:?} bodies={:?} index={:?} unused={:?} rest={:?} commit={:?} journal={:.1}MB",
+                t.rows,
+                t.bodies,
+                t.index,
+                t.unused,
+                t.rest,
+                t.commit,
+                t.journal_bytes as f64 / 1e6
+            );
+        }
     };
+    if settle {
+        // The disk is given what is waiting for it first. When the saves are
+        // quick after this and slow without it, they waited behind the copies
+        // of the messages that opening the project wrote.
+        step("sync", || {
+            std::process::Command::new("sync").status().unwrap();
+        });
+    }
     save("first save, nothing changed");
     save("second save, nothing changed");
     let new = (n..n + 100).map(|i| item(i).to_entry());
@@ -488,7 +526,7 @@ fn main() {
         let path = Path::new(&dir).join("bench-large.wpdb");
         return match mode.as_str() {
             "build" => build_bench(n, &path),
-            "open" => open_bench(n, &path),
+            "open" => open_bench(n, &path, words.iter().any(|w| w == "settle")),
             _ => panic!("the modes are build and open, not {mode}"),
         };
     }
