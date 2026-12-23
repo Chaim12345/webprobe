@@ -26,6 +26,7 @@ pub mod worker;
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use webprobe_codec::codec;
 use webprobe_support::browser_sandbox::{self, Off};
@@ -270,11 +271,39 @@ fn without_reports(value: &str) -> String {
         .join(", ")
 }
 
+/// How long each part of a drawing may take. Running out of any but the
+/// last two means no picture.
+#[derive(Clone, Copy, Debug)]
+struct Limits {
+    /// For the browser to start.
+    start: Duration,
+    /// For one page, from the first command to its picture.
+    page: Duration,
+    /// For the load event. Nothing comes from a network, so a page that has
+    /// not loaded by then is drawn as far as it got.
+    load: Duration,
+    /// For the browser to clear up after a page. One that takes longer is
+    /// ended; the picture is there already.
+    dispose: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            start: Duration::from_secs(15),
+            page: Duration::from_secs(8),
+            load: Duration::from_secs(3),
+            dispose: Duration::from_secs(1),
+        }
+    }
+}
+
 /// How a page is drawn. Only tests change it.
 #[derive(Clone, Copy, Debug)]
 struct Setup {
     /// Tell the page's network stack it is offline, as a further layer.
     offline: bool,
+    limits: Limits,
     /// Tests of what a script can reach run where the browser has no
     /// sandbox too (CI and root): the page is the test's own.
     #[cfg(test)]
@@ -285,6 +314,7 @@ impl Default for Setup {
     fn default() -> Self {
         Self {
             offline: true,
+            limits: Limits::default(),
             #[cfg(test)]
             trust_scripts: false,
         }
@@ -349,13 +379,13 @@ impl Renderer {
         }
         let browser = match &mut self.browser {
             Some(browser) => browser,
-            none => none.insert(Browser::start(&bin, off, &self.stop)?),
+            none => none.insert(Browser::start(&bin, off, setup.limits.start, &self.stop)?),
         };
         let drawn = browser.draw(page, &document, setup, &self.stop);
-        if drawn.is_err() {
+        if !matches!(&drawn, Ok(drawn) if drawn.cleared) {
             // Whatever state it is in, the next page does not inherit it.
             self.browser = None;
         }
-        drawn
+        drawn.map(|drawn| drawn.picture)
     }
 }

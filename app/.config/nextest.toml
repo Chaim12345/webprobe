@@ -12,8 +12,16 @@ failure-output = "final"
 # (montoya_scanner_matches_burp waits up to 7 minutes by design).
 [test-groups]
 jvm = { max-threads = 3 }
+# The page renderer's tests each start a Chromium: one at a time, since
+# five at once ran each other out of time.
+browser = { max-threads = 1 }
 
 [[profile.default.overrides]]
 filter = 'test(/montoya|sidecar|jython|java|ext_host::|staged/) | binary(headless_extensions)'
 test-group = "jvm"
 slow-timeout = { period = "60s", terminate-after = 8 }
+
+[[profile.default.overrides]]
+filter = 'test(/render_page::tests::/)'
+test-group = "browser"
+slow-timeout = { period = "60s", terminate-after = 4 }
