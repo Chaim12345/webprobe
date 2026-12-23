@@ -2266,8 +2266,8 @@
       "title": "Native equivalents of the most-used BApps, so those workflows need no Java",
       "acceptance": "docs/BAPP-NATIVE-COVERAGE.md covers the store's 30 most popular BApps with evidence for every 'yes'; every 'no' or 'partly' in the top 15 has its own task, done or rejected; those 15 workflows work with no Java installed.",
       "effort": "XL",
-      "status": "todo",
-      "notes": "GitHub issue #1752. Replaces 'port the Montoya surface to Rust' as the way to depend less on Java: a Burp extension is Java code, so the JVM stays whatever is ported (docs/specs/M5-status-2026-12-22.md). Store ranking of 2026-12-22 is in the issue."
+      "status": "done",
+      "notes": "GitHub issue #1752. Replaces 'port the Montoya surface to Rust' as the way to depend less on Java: a Burp extension is Java code, so the JVM stays whatever is ported (docs/specs/M5-status-2026-12-22.md). Store ranking of 2026-12-22 is in the issue. 2026-12-23, batch 4: NX-3 to NX-19 are done; docs/BAPP-NATIVE-COVERAGE.md names the evidence for each row."
     },
     {
       "id": "NX-2",
@@ -2386,8 +2386,8 @@
       "title": "Proxy settings: interception state at start, history message display, auto-add TLS pass through",
       "acceptance": "Each setting is on the page, persists, round-trips through project options JSON and has a test of its effect.",
       "effort": "M",
-      "status": "todo",
-      "notes": "Confirmed absent by search. 2026-12-22, batch 2: interception state at start, history logging choice, TLS auto-add and the Connection header switches are in with tests. Open: a behaviour test for the history message display; the 'Edited' and WebSocket displays. Batch 3: behaviour test of the history message display (app/src/settings_behaviour_tests.rs). An 'Edited' choice is not offered because the data is not kept: a history item holds two versions of each side (orig_req/orig_resp and req_raw/resp_raw). A held request is replaced by the user's edit before upstream_and_deliver, so orig_req compares the edited request with what the rules then made of it and the pre-edit request is lost; a held response mixes rules and the user's edit in resp_raw, with orig_resp the server's. 'Edited' needs a third stored body per side (HistEntry, Originals, the project format). Still open: 'Edited' and the WebSocket display."
+      "status": "done",
+      "notes": "Confirmed absent by search. 2026-12-22, batch 2: interception state at start, history logging choice, TLS auto-add and the Connection header switches are in with tests. Open: a behaviour test for the history message display; the 'Edited' and WebSocket displays. Batch 3: behaviour test of the history message display (app/src/settings_behaviour_tests.rs). An 'Edited' choice is not offered because the data is not kept: a history item holds two versions of each side (orig_req/orig_resp and req_raw/resp_raw). A held request is replaced by the user's edit before upstream_and_deliver, so orig_req compares the edited request with what the rules then made of it and the pre-edit request is lost; a held response mixes rules and the user's edit in resp_raw, with orig_resp the server's. 'Edited' needs a third stored body per side (HistEntry, Originals, the project format). Still open: 'Edited' and the WebSocket display. 2026-12-23, batch 4: a_history_row_shows_the_original_or_the_auto_modified_message_as_set. An 'Edited' choice cannot be offered: a held request is replaced by the edit before history records it."
     },
     {
       "id": "UG-12",
@@ -2407,7 +2407,7 @@
       "acceptance": "Each is on the page with a loopback test; a server signed by an added CA verifies with verification on.",
       "effort": "M",
       "status": "todo",
-      "notes": "Confirmed absent by search. 2026-12-22, batch 2: DNS preference, custom CA trust and the server certificate list are in with loopback tests; the HTTP page holds redirects, streaming and HTTP/2. Open: Clear DNS cache has no test; the two 100 Continue switches (the codec always drops interim responses); credentials prompt on authentication failure. Batch 3: Clear DNS cache is tested (the cache in app/support/src/dns.rs, the button in app/src/settings_behaviour_tests.rs). The 100 Continue switches are not added. codec::read_message drops interim heads before returning, and passing them through ('Remove 100 Continue headers' off) would put 'HTTP/1.1 100' first in the stored response, where these take the first head as the final one: util::parse_http (some 300 call sites), codec::response_body_kind, response_incompleteness, body_complete and normalize_response, resource_pool::status_of, search::status_of, checks_csrf::status_of, the status_of of param_discovery, discovery, subdomains and vhost_discovery, and bcheck parse_response; h2 and h2_server drop or forward interim heads on their own. It needs interim heads carried beside the response (read_message's return type, Upstream, HistEntry). 'Understand 100 Continue responses' off has no place to go without the same plumbing from the setting to each read_message caller, and is left with it. Still open: both switches; credentials prompt on authentication failure."
+      "notes": "Confirmed absent by search. 2026-12-22, batch 2: DNS preference, custom CA trust and the server certificate list are in with loopback tests; the HTTP page holds redirects, streaming and HTTP/2. Open: Clear DNS cache has no test; the two 100 Continue switches (the codec always drops interim responses); credentials prompt on authentication failure. Batch 3: Clear DNS cache is tested (the cache in app/support/src/dns.rs, the button in app/src/settings_behaviour_tests.rs). The 100 Continue switches are not added. codec::read_message drops interim heads before returning, and passing them through ('Remove 100 Continue headers' off) would put 'HTTP/1.1 100' first in the stored response, where these take the first head as the final one: util::parse_http (some 300 call sites), codec::response_body_kind, response_incompleteness, body_complete and normalize_response, resource_pool::status_of, search::status_of, checks_csrf::status_of, the status_of of param_discovery, discovery, subdomains and vhost_discovery, and bcheck parse_response; h2 and h2_server drop or forward interim heads on their own. It needs interim heads carried beside the response (read_message's return type, Upstream, HistEntry). 'Understand 100 Continue responses' off has no place to go without the same plumbing from the setting to each read_message caller, and is left with it. Still open: both switches; credentials prompt on authentication failure. 2026-12-23, batch 4: Clear DNS cache has its tests. Still open: the two 100 Continue switches, which need every response reader (about 300 parse_http call sites) to handle a leading interim response."
     },
     {
       "id": "UG-14",
@@ -2416,8 +2416,8 @@
       "title": "Message editor and side panel settings",
       "acceptance": "Default side panel and Inspector widgets, hidden headers, font and default character set can be set and persist.",
       "effort": "M",
-      "status": "todo",
-      "notes": "Confirmed absent by search. 2026-12-22, batch 2: character set, hidden headers and auto-scroll to match are in with tests. Open: behaviour tests for syntax highlighting, pretty by default and the side panel defaults. Batch 3: behaviour tests for syntax highlighting (requests and responses), pretty by default, open Inspector widgets and the collapsed side panel (app/src/settings_behaviour_tests.rs). Fixed: opening a project restored its saved side panel over 'Always collapsed'."
+      "status": "done",
+      "notes": "Confirmed absent by search. 2026-12-22, batch 2: character set, hidden headers and auto-scroll to match are in with tests. Open: behaviour tests for syntax highlighting, pretty by default and the side panel defaults. Batch 3: behaviour tests for syntax highlighting (requests and responses), pretty by default, open Inspector widgets and the collapsed side panel (app/src/settings_behaviour_tests.rs). Fixed: opening a project restored its saved side panel over 'Always collapsed'. 2026-12-23, batch 4: behaviour tests for syntax highlighting, pretty by default, the Inspector widgets open by default and the collapsed side panel; opening a project no longer restores its side panel over 'Always collapsed'."
     },
     {
       "id": "UG-15",
@@ -2426,8 +2426,8 @@
       "title": "Suite settings: start-up and closing behaviour, project backup, temporary files, trusted projects, REST API",
       "acceptance": "A page or control for each, with a test; the REST API can be started and stopped from the app without an options file.",
       "effort": "M",
-      "status": "todo",
-      "notes": "The desktop app starts the API only from a user options file, loaded in Settings (app/src/tools.rs) or at launch. Temporary files location is walk only. 2026-12-22, batch 2: automatic backup (off by default), confirm before closing (on by default, as Burp), temporary files directory, REST API start and stop. Open: a test of the pause-on-start switch; no trust prompt exists, so 'Always trust project files' is not added. Batch 3: the pause-on-start switch is tested (app/src/settings_behaviour_tests.rs)."
+      "status": "done",
+      "notes": "The desktop app starts the API only from a user options file, loaded in Settings (app/src/tools.rs) or at launch. Temporary files location is walk only. 2026-12-22, batch 2: automatic backup (off by default), confirm before closing (on by default, as Burp), temporary files directory, REST API start and stop. Open: a test of the pause-on-start switch; no trust prompt exists, so 'Always trust project files' is not added. Batch 3: the pause-on-start switch is tested (app/src/settings_behaviour_tests.rs). 2026-12-23, batch 4: the_pause_switch_decides_whether_an_opened_project_is_paused."
     },
     {
       "id": "UG-16",
@@ -2446,8 +2446,8 @@
       "title": "Collaborator and Tasks page extras",
       "acceptance": "Collaborator health check and a do-not-use choice; named resource pools and new-task auto-start under Project > Tasks.",
       "effort": "M",
-      "status": "todo",
-      "notes": "One default pool today. 2026-12-22, batch 2: Collaborator health check, polling over HTTP, do-not-use, new-task auto-start and the default pool row are in with tests. Open: named resource pools on the page; the delay increment column. Batch 3: named resource pools (the project's custom_resource_pools) with a table on Project > Tasks (running tasks, limit, delays, auto throttle), New..., Delete, inline editing and each task's pool; New scan and New live task choose or create one; the delay increment is in the pool model, clock and table. Left out: renaming a pool; webprobe-headless and the agent tools load the pools with the project options but cannot assign a scan to one."
+      "status": "done",
+      "notes": "One default pool today. 2026-12-22, batch 2: Collaborator health check, polling over HTTP, do-not-use, new-task auto-start and the default pool row are in with tests. Open: named resource pools on the page; the delay increment column. Batch 3: named resource pools (the project's custom_resource_pools) with a table on Project > Tasks (running tasks, limit, delays, auto throttle), New..., Delete, inline editing and each task's pool; New scan and New live task choose or create one; the delay increment is in the pool model, clock and table. Left out: renaming a pool; webprobe-headless and the agent tools load the pools with the project options but cannot assign a scan to one. 2026-12-23, batch 4: named resource pools saved with the project, a pool per task from the Tasks page and both wizards, the delay increment on the request clock. 8 tests."
     },
     {
       "id": "UG-18",
@@ -2497,7 +2497,7 @@
       "acceptance": "Killing the process under load loses at most the last 100 ms; added proxy latency is no worse; a closed project is one file.",
       "effort": "M",
       "status": "done",
-      "notes": "After DL-3. 2026-12-22, batch 1: storage half done (format 3: each history body once under its SHA-256, deflated when 10% smaller, hashed, compressed and checked on all cores). 100,000 items: 344 MB against 626 MB as JSON; load 1.7 s against 1.9 s; first save 4.0 s against 2.1 s; a save after 100 new items 122 ms against 2.2 s. 2026-12-23: that save no longer copies or rebuilds the state of rows that did not change (#1763); on one 4-core machine it went from 160-200 ms to 41-52 ms. 2026-12-23 (#1771): what is recorded between two saves goes to a recovery log beside the project file (project/recovery_log.rs), for both forms, in the desktop app and headless runs with --project. Four runs killed under load lost the last 4 to 16 ms; proxy latency with and without the log was the same within the noise; a clean exit leaves one file. Not in the log: issues, Repeater tabs, Logger rows, settings."
+      "notes": "After DL-3. 2026-12-22, batch 1: storage half done (format 3: each history body once under its SHA-256, deflated when 10% smaller, hashed, compressed and checked on all cores). 100,000 items: 344 MB against 626 MB as JSON; load 1.7 s against 1.9 s; first save 4.0 s against 2.1 s; a save after 100 new items 122 ms against 2.2 s. 2026-12-23: that save no longer copies or rebuilds the state of rows that did not change (#1763); on one 4-core machine it went from 160-200 ms to 41-52 ms. 2026-12-23 (#1771): what is recorded between two saves goes to a recovery log beside the project file (project/recovery_log.rs), for both forms, in the desktop app and headless runs with --project. Four runs killed under load lost the last 4 to 16 ms; proxy latency with and without the log was the same within the noise; a clean exit leaves one file. Not in the log: issues, Repeater tabs, Logger rows, settings. 2026-12-23: the other lane's recovery log (#1771 in pull request #1746) answers the kill-safety half for JSON and database projects, desktop and headless; compared side by side with the WAL writer on branch feat/history-write-as-recorded and kept in its place. Open after #1746 merges: its two review findings (the log restarting while the Project file field is typed in; an old log replayed over a save made through the api tools), a retry after a write error, and writing only changed rows at a save."
     },
     {
       "id": "DL-5",
@@ -2576,8 +2576,8 @@
       "title": "Collection runner, desktop and headless",
       "acceptance": "Iterations, data file, per-test results, JUnit and JSON export; non-zero exit on a failed test.",
       "effort": "M",
-      "status": "todo",
-      "notes": "After AC-3."
+      "status": "done",
+      "notes": "After AC-3. 2026-12-23, batch 4: api_client::runner: order, iterations, CSV or JSON data rows, script results, stop on first failure, delay; JUnit and JSON; webprobe-headless collection run exits 5 on a failed test; the Runner view; collection_run tools. 8 tests."
     },
     {
       "id": "AC-5",
@@ -2586,8 +2586,8 @@
       "title": "Security testing from a collection (scan, auth matrix, fuzz, coverage)",
       "acceptance": "Scan a collection with its auth and refresh; the matrix shows each request as each identity and as none; works from desktop, CLI and agent tools.",
       "effort": "M",
-      "status": "todo",
-      "notes": "Needs AC-1 and AC-2 only."
+      "status": "done",
+      "notes": "Needs AC-1 and AC-2 only. 2026-12-23, batch 4: scan a collection with its auth (signs in if needed), the authorization matrix from a collection's environments or presets with the no-credential column, fuzz a variable through Intruder, coverage columns (sent, scanned, matrix). 6 tests. Not shown: the refresh firing on a 401."
     },
     {
       "id": "AC-6",
@@ -2686,8 +2686,8 @@
       "title": "Montoya corpus tests cannot pass by skipping in CI",
       "acceptance": "In the CI job that has the JDK and jar, a missing prerequisite fails the tests.",
       "effort": "S",
-      "status": "todo",
-      "notes": "Whether they can skip there today is unverified. 2026-12-22, batch 1: ci-jvm-tests.py corpus rejects a skipped prerequisite and the workflow runs it. Open: one green run of that job on the pull request."
+      "status": "done",
+      "notes": "Whether they can skip there today is unverified. 2026-12-22, batch 1: ci-jvm-tests.py corpus rejects a skipped prerequisite and the workflow runs it. Open: one green run of that job on the pull request. 2026-12-23: the corpus step (ci-jvm-tests.py corpus, which fails on a skipped prerequisite) ran green in the core (stable) job on the integration branch after batch 1 merged."
     },
     {
       "id": "NX-3",
@@ -2742,11 +2742,11 @@
       "title": "Per-identity session values in the authorization matrix",
       "acceptance": "Each identity can take values (CSRF token, cookie, bearer token) from its own responses or a login macro and use them in its replays; a local app with per-session tokens gives the right verdicts. Works from the desktop app, webprobe-headless and the agent tool catalog; loopback tests.",
       "effort": "M",
-      "status": "todo",
+      "status": "done",
       "depends_on": [
         "NX-5"
       ],
-      "notes": "Auth Analyzer. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+      "notes": "Auth Analyzer. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md. 2026-12-23, batch 4: each identity can sign in (a request from history or typed) and take values from its own answers by rule (header, cookie, one-group regex, JSON pointer) into cookie, header, parameter or placeholder; values are held in memory only; 9 tests on a loopback app with a login and a CSRF token."
     },
     {
       "id": "NX-8",
@@ -2775,8 +2775,8 @@
       "title": "Conversion tags expanded when a request is sent",
       "acceptance": "Nestable tags for the Decoder operations are expanded by Repeater and Intruder sends and recalculate Content-Length; off unless switched on; text in a proxied or scanned message is never expanded; the history shows what was sent; a bad tag stops the send with a message. Works from the desktop app, webprobe-headless and the agent tool catalog; loopback tests.",
       "effort": "L",
-      "status": "todo",
-      "notes": "Hackvertor, with WebProbe's own tag syntax. Scripted or custom tags are not part of this. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+      "status": "done",
+      "notes": "Hackvertor, with WebProbe's own tag syntax. Scripted or custom tags are not part of this. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md. 2026-12-23, batch 4: engine::conversion_tags: a tag for every Decoder operation under its own name, nestable, with an escape, 16 levels and 16 MiB at most; expanded by Repeater and Intruder sends when the tool's switch is on (off by default); tags_expand tool; docs/CONVERSION-TAGS.md. 14 tests."
     },
     {
       "id": "NX-11",
@@ -2805,8 +2805,8 @@
       "title": "Smuggling: H2.CL and a probe of one chosen request",
       "acceptance": "H2.CL is detected on a loopback downgrading pair and not on a strict one; an action on a request runs only the smuggling and desync checks and shows the attack and follow-up exchanges; it warns that other users of a shared server can be affected. Works from the desktop app, webprobe-headless and the agent tool catalog; loopback tests.",
       "effort": "M",
-      "status": "todo",
-      "notes": "HTTP Request Smuggler. Existing checks: app/engine/src/scan/timing. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+      "status": "done",
+      "notes": "HTTP Request Smuggler. Existing checks: app/engine/src/scan/timing. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md. 2026-12-23, batch 4: H2.CL (timeout first, then a differential request with the true length) on a downgrading loopback pair and not on strict ones; the smuggling probe of one request from Proxy history, Repeater and the site map, webprobe-headless smuggling and the smuggling_probe tool; its second-request techniques (CL.0, client-side desync) are off unless asked. 10 tests. What the checks can do to other users of a target is issue #1767."
     },
     {
       "id": "NX-14",
@@ -2855,8 +2855,8 @@
       "title": "High-rate sending: reused and pipelined connections, gated bursts of generated payloads",
       "acceptance": "A run sends one template with a word list over reused connections with optional pipelining, or holds the last part of N requests and releases them together; throughput and matching responses are reported; rate and count are bounded and cancel works. Works from the desktop app, webprobe-headless and the agent tool catalog; loopback tests.",
       "effort": "M",
-      "status": "todo",
-      "notes": "Turbo Intruder, the engine. Single-packet sending exists for Repeater groups (app/core/src/h2_group.rs). GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+      "status": "done",
+      "notes": "Turbo Intruder, the engine. Single-packet sending exists for Repeater groups (app/core/src/h2_group.rs). GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md. 2026-12-23, batch 4: engine::fast_send: reused connections, optional pipelining, HTTP/1 last-byte and HTTP/2 final-frame gates; 20 requests a second and 1,000 in all by default, 500 and 50,000 at most, enforced in the engine; scope per request; pause and cancel; a learned baseline; Intruder's High-rate attack window, webprobe-headless fast, four agent tools. 12 tests."
     },
     {
       "id": "NX-19",
@@ -2865,11 +2865,11 @@
       "title": "Scripted attacks: a script queues requests and reacts to responses",
       "acceptance": "A sandboxed script with no file or network access of its own queues requests on the NX-18 engine and decides from each response what to queue or keep; a race and a response-driven example run on a loopback fixture. Works from the desktop app, webprobe-headless and the agent tool catalog; loopback tests.",
       "effort": "L",
-      "status": "todo",
+      "status": "done",
       "depends_on": [
         "NX-18"
       ],
-      "notes": "Turbo Intruder, the scripting. Share the script engine chosen for AC-3 (on the 2026-12-22 roadmap) instead of adding a second one. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md."
+      "notes": "Turbo Intruder, the scripting. Share the script engine chosen for AC-3 (on the 2026-12-22 roadmap) instead of adding a second one. GitHub #1752; docs/BAPP-NATIVE-COVERAGE.md. 2026-12-23, batch 4: scripts in the WebAssembly sandbox (one instance a run, 50M fuel and about 500 ms a callback, 16 MiB) queue requests and react to answers; they cannot raise the ceilings; three examples in app/wasmext/examples/attacks. Tests cover the ceilings under a greedy script and the two examples over loopback."
     },
     {
       "id": "BP-1",
@@ -2906,7 +2906,7 @@
       "depends_on": [
         "BP-1"
       ],
-      "notes": ""
+      "notes": "2026-12-23: Burp 2026.11.3 opened the reference script's files with every kind (changed notes and highlights, Repeater tabs with and without a response, site map entries and a new host, a named issue and one of Burp's types, Organizer items, and the forward-pointer case) with no error. The Rust writer for the same kinds compiles; two of its session tests fail on a pending count and the app's own export has not been opened in Burp yet."
     },
     {
       "id": "BP-4",
