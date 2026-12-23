@@ -58,9 +58,20 @@ pub const DEFAULT_TIME: Duration = Duration::from_secs(5);
 /// requests wait for that.
 pub const REFRESH_TIME: Duration = Duration::from_secs(2);
 
-/// What the scripts of one run are held to.
+/// What `pm.info` tells a script about its request.
+#[derive(Clone, Debug, Default)]
+pub struct About {
+    pub request_name: String,
+    pub request_id: String,
+    /// From 0, as in Postman.
+    pub iteration: usize,
+    pub iterations: usize,
+}
+
+/// What the scripts of one run are told and held to.
 #[derive(Clone, Debug)]
 pub struct ScriptRules {
+    pub about: About,
     /// How long each may run, not counting the requests it asks for.
     pub time: Duration,
     /// Set when the user stops the run: the script going on then stops too.
@@ -69,7 +80,18 @@ pub struct ScriptRules {
 
 impl ScriptRules {
     pub fn within(time: Duration) -> ScriptRules {
-        ScriptRules { time, stop: None }
+        ScriptRules {
+            about: About::default(),
+            time,
+            stop: None,
+        }
+    }
+
+    /// The same for the scripts of the request with this name.
+    pub fn named(mut self, request_name: &str) -> ScriptRules {
+        self.about.request_name = request_name.to_string();
+        self.about.iterations = 1;
+        self
     }
 }
 
@@ -141,6 +163,15 @@ impl Effect {
     }
 }
 
+/// Where a script wants the run to go on (`pm.execution.setNextRequest`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Next {
+    /// With the request of this name or id.
+    Request(String),
+    /// With no other request of this iteration.
+    End,
+}
+
 /// What a script did and how it went.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScriptOutcome {
@@ -151,6 +182,9 @@ pub struct ScriptOutcome {
     pub notes: Vec<String>,
     /// What the script printed, a line each.
     pub console: Vec<String>,
+    pub next: Option<Next>,
+    /// The request is not to be sent (`pm.execution.skipRequest`).
+    pub skip: bool,
     /// Why the script ended before its last statement, if it did. What it
     /// had done by then stands.
     pub ended: Option<String>,
@@ -165,12 +199,15 @@ impl ScriptOutcome {
         }
     }
 
-    /// What to tell the user beside the tests: what was skipped and what the
-    /// script printed.
+    /// What to tell the user of an API scan beside the tests: what was
+    /// skipped and what the script printed.
     pub fn take_remarks(&mut self) -> Vec<String> {
         let mut out = std::mem::take(&mut self.notes);
         let console = std::mem::take(&mut self.console);
         out.extend(console.into_iter().map(|line| format!("console: {line}")));
+        if self.next.is_some() || self.skip {
+            out.push("an API scan sends each request in order: pm.execution has no effect".into());
+        }
         out
     }
 

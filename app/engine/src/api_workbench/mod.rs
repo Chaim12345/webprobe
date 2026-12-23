@@ -969,10 +969,10 @@ pub fn run_operations(
 ) -> ApiRun {
     let mut vars = Vars::from_workspace(ws);
     let hosts = sending::script_hosts(shared, ops, ws, &vars);
-    let rules = ScriptRules::default();
     let mut out = ApiRun::default();
     for op in enabled(ops, ws) {
         let mut notes = Vec::new();
+        let rules = ScriptRules::default().named(&op.name);
         let raw = sending::with_port(shared, &hosts, TOOL, |port| {
             prepare_within(op, ws, &mut vars, &rules, port, &mut notes)
         });

@@ -55,6 +55,7 @@ fn stopping_the_run_stops_the_script() {
         rules: ScriptRules {
             time: Duration::from_secs(600),
             stop: Some(Arc::new(AtomicBool::new(true))),
+            ..ScriptRules::default()
         },
         ..ScriptInput::default()
     };

@@ -135,6 +135,21 @@ fn hashes_and_encodings() {
 }
 
 #[test]
+fn a_script_can_skip_its_request_only_before_it_is_sent() {
+    let mut before = host(None);
+    call(&mut before, "skip", &[]).unwrap();
+    call(&mut before, "next", &["b"]).unwrap();
+    let out = before.finish(None);
+    assert!(out.skip);
+    assert_eq!(out.next, Some(Next::Request("b".into())));
+
+    let mut after = host(Some(b"HTTP/1.1 200 OK\r\n\r\n"));
+    assert!(call(&mut after, "skip", &[]).is_err());
+    after.call("next", &[Value::Null]).unwrap();
+    assert_eq!(after.finish(None).next, Some(Next::End));
+}
+
+#[test]
 fn an_answer_crosses_as_json() {
     let mut h = host(None);
     assert_eq!(h.call_json("var.get", r#"["none"]"#), r#"{"ok":null}"#);

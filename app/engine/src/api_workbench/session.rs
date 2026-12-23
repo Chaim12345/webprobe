@@ -283,8 +283,8 @@ impl ApiSession {
         let mut vars = self.state.lock().vars.clone();
         // Logged as session handling, and not refreshed itself.
         let _session = crate::net::tool_scope("Session");
-        let rules = ScriptRules::within(REFRESH_TIME);
         for op in &self.login {
+            let rules = ScriptRules::within(REFRESH_TIME).named(&op.name);
             let mut notes = Vec::new();
             let raw = with_port(&shared, &self.script_hosts, "Session", |port| {
                 prepare_within(op, &self.ws, &mut vars, &rules, port, &mut notes)

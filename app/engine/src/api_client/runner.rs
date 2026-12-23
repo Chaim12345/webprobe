@@ -25,8 +25,8 @@ use super::{
     raw_template, send_with, variables,
 };
 use crate::api_workbench::scripts::{
-    Answer, DEFAULT_TIME, GuardedPort, Outgoing, ScriptErr, ScriptHosts, ScriptPort, ScriptRules,
-    run_script,
+    About, Answer, DEFAULT_TIME, GuardedPort, Next, Outgoing, ScriptErr, ScriptHosts, ScriptPort,
+    ScriptRules, run_script,
 };
 use crate::api_workbench::{TestOutcome, Vars};
 use crate::net::{Shared, tool_slot};
@@ -333,6 +333,8 @@ pub struct RunRow {
     pub notes: Vec<String>,
     /// What the scripts printed, a line each.
     pub console: Vec<String>,
+    /// Where a script wants the run to go on.
+    pub next: Option<Next>,
     /// The bytes sent; empty when nothing was.
     pub request: Vec<u8>,
     pub response: Vec<u8>,
@@ -408,6 +410,8 @@ fn status_of(response: &[u8]) -> u16 {
         .unwrap_or(0)
 }
 
+/// Run the scripts of one phase. False when one of them skips the request:
+/// those after it do not run.
 fn run_scripts(
     list: &[&str],
     vars: &mut Vars,
@@ -416,7 +420,7 @@ fn run_scripts(
     rules: &ScriptRules,
     port: &mut dyn ScriptPort,
     row: &mut RunRow,
-) {
+) -> bool {
     for script in list {
         let mut out = run_script(script, vars, request, response, rules, port);
         if response.is_none() {
@@ -431,12 +435,20 @@ fn run_scripts(
         );
         row.notes.extend(out.notes);
         row.console.extend(out.console);
+        if out.next.is_some() {
+            row.next = out.next;
+        }
+        if out.skip {
+            return false;
+        }
     }
+    true
 }
 
 /// What the scripts of a request are held to, and how what they send goes
 /// out: past the run's `gate` like any request, but not as a result of it.
 pub struct Scripting<'a> {
+    /// `about` is filled in for each request, but for the iteration.
     pub rules: ScriptRules,
     pub hosts: ScriptHosts,
     pub send: &'a dyn Fn(&Prepared) -> Reply,
@@ -497,7 +509,14 @@ pub fn run_request(
         }
     };
     let mut port = GuardedPort::new(&scripting.hosts, &refuse, &wire);
-    let rules = &scripting.rules;
+    let rules = &ScriptRules {
+        about: About {
+            request_name: s.request.name.clone(),
+            request_id: s.request.id.clone(),
+            ..scripting.rules.about
+        },
+        ..scripting.rules.clone()
+    };
     let mut row = RunRow {
         iteration: 1,
         request_id: s.request.id.clone(),
@@ -515,7 +534,10 @@ pub fn run_request(
         let before = vars.clone();
         let template = raw_template(&draft, &before, read_file).unwrap_or_default();
         let mut edited = template.clone();
-        run_scripts(&pre, vars, &mut edited, None, rules, &mut port, &mut row);
+        if !run_scripts(&pre, vars, &mut edited, None, rules, &mut port, &mut row) {
+            row.skipped = Some("skipped by its script".to_string());
+            return row;
+        }
         if edited != template && !template.is_empty() {
             draft = apply_raw_edit(
                 &draft,
@@ -862,6 +884,15 @@ fn publish(shared: &Shared, change: impl FnOnce(&mut RunReport)) {
     shared.wake();
 }
 
+/// The request a script names: by id, else by name, else by its path of
+/// folders.
+fn position(selected: &[Selected<'_>], wanted: &str) -> Option<usize> {
+    let by = |is: &dyn Fn(&Selected<'_>) -> bool| selected.iter().position(is);
+    by(&|s| s.request.id == wanted)
+        .or_else(|| by(&|s| s.request.name == wanted))
+        .or_else(|| by(&|s| s.name == wanted))
+}
+
 /// Run `job` here and now, publishing each row as it comes. `gate` says why
 /// a request is not sent; `interrupted` is the caller's own reason to end.
 pub fn run_collection(
@@ -907,8 +938,12 @@ pub fn run_collection(
     };
     let mut vars = variables(c, job.environment.as_ref());
     let send = |p: &Prepared| network_reply(shared, p, gate);
-    let scripting = Scripting {
+    let mut scripting = Scripting {
         rules: ScriptRules {
+            about: About {
+                iterations: job.options.iteration_count(),
+                ..About::default()
+            },
             time: job.options.script_time.unwrap_or(DEFAULT_TIME),
             stop: Some(state.stop.flag()),
         },
@@ -930,7 +965,9 @@ pub fn run_collection(
             before.push((name.clone(), vars.get(name).map(str::to_string)));
             vars.set(name, value);
         }
-        for s in &selected {
+        scripting.rules.about.iteration = iteration;
+        let mut at = 0;
+        while let Some(s) = selected.get(at) {
             let delay = if count == 0 {
                 Duration::ZERO
             } else {
@@ -956,6 +993,18 @@ pub fn run_collection(
             if !row.request.is_empty() {
                 sent.insert(row.request_id.clone());
             }
+            at = match row.next.take() {
+                None => at + 1,
+                Some(Next::End) => selected.len(),
+                Some(Next::Request(name)) => match position(&selected, &name) {
+                    Some(next) => next,
+                    None => {
+                        row.notes
+                            .push(format!("setNextRequest: the run has no request {name}"));
+                        at + 1
+                    }
+                },
+            };
             let failed = row.failed();
             publish(shared, |report| {
                 for secret in hidden {

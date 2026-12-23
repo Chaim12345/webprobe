@@ -174,7 +174,7 @@ fn fetch(
         hosts: hosts.clone(),
         send: &send,
     };
-    let row = run_request(
+    let mut row = run_request(
         c,
         s,
         vars,
@@ -183,6 +183,10 @@ fn fetch(
         &mut sender,
         &scripting,
     );
+    if row.next.take().is_some() {
+        row.notes
+            .push("each request is sent in order here: setNextRequest has no effect".into());
+    }
     (row, entry)
 }
 

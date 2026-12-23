@@ -750,6 +750,12 @@ Postman:
     promise. The request (`url`, `method`, `header`, a `raw` or
     `urlencoded` body) is sent when the script's own code has run, and a
     script can send 50;
+  - `pm.info` (`.requestName`, `.requestId`, `.eventName`,
+    `.iteration`, `.iterationCount`). In a collection run also
+    `pm.execution.setNextRequest(name or id)`, with `null` to end the
+    iteration, and `pm.execution.skipRequest()` before the request is sent.
+    An API scan sends every request in order and says so if a script asks
+    for something else;
   - `console.log` and its kin: the lines go to the log, and into the results
     of a collection run.
 

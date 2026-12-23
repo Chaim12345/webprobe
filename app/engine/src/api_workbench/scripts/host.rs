@@ -7,7 +7,7 @@
 use super::super::{Vars, guid, resolve, sign_jwt};
 use super::send::header_list;
 use super::{
-    Answer, Effect, ScriptErr, ScriptInput, ScriptOutcome, ScriptRequest, TestOutcome,
+    About, Answer, Effect, Next, ScriptErr, ScriptInput, ScriptOutcome, ScriptRequest, TestOutcome,
 };
 use serde_json::{Map, Value, json};
 use std::collections::VecDeque;
@@ -30,6 +30,7 @@ pub struct Host {
     vars: Vars,
     request: Vec<u8>,
     response: Option<Answer>,
+    about: About,
     out: ScriptOutcome,
     held: usize,
     console_bytes: usize,
@@ -44,6 +45,7 @@ impl Host {
             vars: input.vars,
             request: input.request,
             response: input.response,
+            about: input.rules.about,
             out: ScriptOutcome::default(),
             held: 0,
             console_bytes: 0,
@@ -119,6 +121,27 @@ impl Host {
             "hmac" => hmac(text(0), &bytes(text(1))?, &bytes(text(2))?).map(Value::from),
             "jwt.sign" => sign_jwt(text(0), text(1).as_bytes(), text(2)).map(Value::from),
             "uuid" => Ok(guid().into()),
+            "info" => Ok(json!({
+                "eventName": if self.response.is_some() { "test" } else { "prerequest" },
+                "iteration": self.about.iteration,
+                "iterationCount": self.about.iterations,
+                "requestName": self.about.request_name,
+                "requestId": self.about.request_id,
+            })),
+            "next" => {
+                self.out.next = Some(match args.first() {
+                    Some(Value::String(name)) => Next::Request(name.clone()),
+                    _ => Next::End,
+                });
+                Ok(Value::Null)
+            }
+            "skip" => {
+                if self.response.is_some() {
+                    return Err("the request has been sent and cannot be skipped".into());
+                }
+                self.out.skip = true;
+                Ok(Value::Null)
+            }
             _ => Err(format!("there is no host call {op}").into()),
         }
     }

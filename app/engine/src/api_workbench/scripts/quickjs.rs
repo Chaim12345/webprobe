@@ -236,6 +236,8 @@ impl Failure {
                 }
                 None
             }
+            // pm.execution.skipRequest() ends the script; the host knows why.
+            "SkipRequest" => None,
             // Its message names what is missing.
             "" | "NotOffered" => Some(format!("{place}{}", self.message)),
             name => Some(format!("{place}{name}: {}", self.message)),

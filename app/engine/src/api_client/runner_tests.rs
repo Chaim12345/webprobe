@@ -372,3 +372,77 @@ fn a_script_sends_to_the_collections_hosts_and_to_others_only_when_allowed() {
     assert_eq!(sent, ["GET /a?t=none HTTP/1.1"]);
     assert!(notes[0].ends_with("out of scope"), "{notes:?}");
 }
+
+#[test]
+fn a_script_can_choose_the_next_request_or_skip_its_own() {
+    let (origin, seen) = serve(|_| ("200 OK", "{}".into()));
+    let url = |path: &str| format!("{origin}/{path}?n={{{{n}}}}");
+    let mut c = collection(vec![
+        item(
+            "first",
+            "GET",
+            &url("first"),
+            &[
+                "const n = Number(pm.variables.get('n') || 0) + 1;",
+                "pm.variables.set('n', n);",
+                "pm.test(pm.info.requestName + ' ' + pm.info.eventName, () => {});",
+                "pm.execution.setNextRequest(n < 3 ? 'first' : 'third');",
+            ],
+        ),
+        item("second", "GET", &url("second"), &[]),
+        item("third", "GET", &url("third"), &[]),
+        item("fourth", "GET", &url("fourth"), &["postman.setNextRequest(null);"]),
+        item("fifth", "GET", &url("fifth"), &[]),
+    ]);
+    if let Item::Request(third) = &mut c.items[2] {
+        third.pre_request_script =
+            "pm.execution.skipRequest();\npm.variables.set('n', 'not reached');".into();
+    }
+    let shared = Shared::in_memory();
+    let report = run(
+        &shared,
+        &Job {
+            collection: c,
+            ..Job::default()
+        },
+    );
+    assert_eq!(
+        lines(&seen)[1..],
+        [
+            "GET /first?n=1 HTTP/1.1",
+            "GET /first?n=2 HTTP/1.1",
+            "GET /fourth?n=3 HTTP/1.1"
+        ]
+    );
+    let names: Vec<&str> = report.rows.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["first", "first", "first", "third", "fourth"]);
+    assert_eq!(report.rows[0].tests[0].name, "first test");
+    assert_eq!(report.rows[3].skipped.as_deref(), Some("skipped by its script"));
+    assert!(report.rows.iter().all(|r| r.notes.len() <= 1), "{names:?}");
+}
+
+#[test]
+fn an_unknown_next_request_is_noted_and_the_run_goes_on_in_order() {
+    let (origin, seen) = serve(|_| ("200 OK", "{}".into()));
+    let c = collection(vec![
+        item(
+            "a",
+            "GET",
+            &format!("{origin}/a"),
+            &["pm.execution.setNextRequest('nowhere');"],
+        ),
+        item("b", "GET", &format!("{origin}/b"), &[]),
+    ]);
+    let report = run(
+        &Shared::in_memory(),
+        &Job {
+            collection: c,
+            ..Job::default()
+        },
+    );
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    assert_eq!(
+        report.rows[0].notes,
+        ["setNextRequest: the run has no request nowhere"]
+    );
+}

@@ -18,6 +18,8 @@ const AssertionError = named("AssertionError");
 // Something Postman has and WebProbe does not: a test that meets it is
 // reported as not run rather than as failed.
 const NotOffered = named("NotOffered");
+// Ends a script that has called pm.execution.skipRequest.
+const SkipRequest = named("SkipRequest");
 const notOffered = (what) => { throw new NotOffered(what + " is not supported"); };
 
 // An object whose unknown members are an error with a name, not undefined.
@@ -393,6 +395,11 @@ for (const name of ["MD5", "SHA1", "SHA256", "SHA384", "SHA512"]) {
 }
 const CryptoJS = offer("CryptoJS", cryptoJs);
 
+const setNextRequest = (name) => { host("next", name === null || name === undefined ? null : text(name)); };
+const execution = offer("pm.execution", {
+  setNextRequest,
+  skipRequest: () => { host("skip"); throw new SkipRequest("the script skips the request"); },
+});
 const uuid = () => host("uuid");
 const pm = offer("pm", {
   environment: scope("pm.environment"),
@@ -400,7 +407,8 @@ const pm = offer("pm", {
   collectionVariables: scope("pm.collectionVariables"),
   globals: scope("pm.globals"),
   iterationData: scope("pm.iterationData"),
-  request, sendRequest, test, expect,
+  request, sendRequest, test, expect, execution,
+  get info() { return offer("pm.info", host("info")); },
   get response() { answer(); return response; },
   crypto: crypt, jwt: token, uuid,
   // Nothing here draws a script's page; that is no reason to end the script.
@@ -421,7 +429,7 @@ Object.assign(globalThis, {
   crypto: offer("crypto", { randomUUID: uuid }),
   console: { log: say(""), info: say("info"), warn: say("warn"), error: say("error"), debug: say("debug") },
   postman: offer("postman", {
-    setEnvironmentVariable: set, setGlobalVariable: set, getEnvironmentVariable: get, getGlobalVariable: get,
+    setNextRequest, setEnvironmentVariable: set, setGlobalVariable: set, getEnvironmentVariable: get, getGlobalVariable: get,
     clearEnvironmentVariable: unset, clearGlobalVariable: unset, getResponseHeader: (name) => response.headers.get(name),
   }),
   require: (name) => (Object.hasOwn(modules, name) ? modules[name]() : notOffered('require("' + name + '")')),
