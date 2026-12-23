@@ -30,3 +30,6 @@ conversation-*.txt
 opencode.json
 # A CA written by a local run: holds a private key's certificate, per machine.
 webprobe-ca.pem
+
+# A project save that was interrupted (a killed test run leaves one).
+.webprobe-project-*.tmp
