@@ -25,6 +25,8 @@
 //! Everything here is pure, so the generators are tested against fixture
 //! issues; the options window is in the desktop app (`src/report.rs`).
 
+mod issue_texts;
+
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
@@ -299,7 +301,7 @@ impl KnowledgeBase {
     /// WebProbe's own texts, for every issue it can report (#1776).
     pub fn built_in() -> Self {
         let mut kb = Self::default();
-        for entry in crate::issue_texts::entries() {
+        for entry in issue_texts::entries() {
             kb.add(entry);
         }
         kb

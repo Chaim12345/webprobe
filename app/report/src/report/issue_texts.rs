@@ -3,10 +3,10 @@
 
 use std::collections::HashMap;
 
-use crate::report::{EXTENSION_TYPE, KbEntry};
+use super::{EXTENSION_TYPE, KbEntry};
 use webprobe_core::util::html_encode;
 
-const TEXTS: &str = include_str!("../data/issue_texts.txt");
+const TEXTS: &str = include_str!("../../data/issue_texts.txt");
 
 /// Every definition, one for each issue name.
 pub(crate) fn entries() -> Vec<KbEntry> {
@@ -129,7 +129,7 @@ fn list(items: impl Iterator<Item = String>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use crate::report::{KnowledgeBase, ReportFormat, ReportOptions, build_report_issues};
+    use super::super::{KnowledgeBase, ReportFormat, ReportOptions, build_report_issues};
     use webprobe_core::scan::{KB_ISSUE_TYPES, ScanIssue};
 
     /// Issues made without a check of the catalogue: parameter guessing,
