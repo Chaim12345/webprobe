@@ -171,8 +171,21 @@ and may not save over it: its autosave skips the file, and Save is refused with
 the reason. That lasts until it opens the project again, also when the other
 one was closed meanwhile, because what it read is then an old state. Save as
 under another name works. The lock ends with the process; after a crash the
-empty file may stay, and is used again. On a file system without locks nothing
-is refused.
+empty file may stay, and is used again.
+
+A headless run that would save to such a project (`proxy`, `scan`,
+`collection run` and `authz` with `--project`) stops at the start with the
+reason and status 1, before it sends anything. A run that only reads it goes on:
+`scan --baseline`, `fast --project` and `api --project`, where the
+`project_save` tool is refused.
+
+Not covered, so the last save wins there as before:
+
+- a build from before the lock, on either side;
+- a file system without locks, or a directory that cannot be written;
+- a session with `WEBPROBE_NO_AUTOSAVE` set, or `api --project`, unless it
+  opened a database from its index: it keeps no recovery log, and does not take
+  the lock.
 
 Only proxy history uses the body table. Crawl items are the same kind of
 item but are kept in `section_rows` with their messages inside, as before,

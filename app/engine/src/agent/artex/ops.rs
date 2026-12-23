@@ -1460,7 +1460,7 @@ fn project_open(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let Some(path) = as_str(args.get("path")) else {
         return ToolOutcome::err("project_open needs a path".into());
     };
-    match crate::project::load(std::path::Path::new(path)) {
+    match crate::project::open(std::path::Path::new(path)) {
         Ok(data) => {
             // #1482: the outgoing project's scans report nothing into this
             // one, as in the desktop app.
@@ -1473,16 +1473,17 @@ fn project_open(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             }
             let _ = crate::project::apply_engine_settings(ctx.shared.as_ref(), &data);
             crate::project::apply_engine_content(ctx.shared.as_ref(), &data);
-            ToolOutcome::ok(
-                json!({
-                    "opened": path,
-                    "history": ctx.shared.history.len(),
-                    "issues": ctx.shared.issues.lock().len(),
-                    "repeaters": data.repeaters.len(),
-                    "organizer": data.organizer.len(),
-                })
-                .to_string(),
-            )
+            let mut opened = json!({
+                "opened": path,
+                "history": ctx.shared.history.len(),
+                "issues": ctx.shared.issues.lock().len(),
+                "repeaters": data.repeaters.len(),
+                "organizer": data.organizer.len(),
+            });
+            if crate::project::hold::is_refused(std::path::Path::new(path)) {
+                opened["note"] = "Another WebProbe has this project open: project_save to this path is refused. Save to another path.".into();
+            }
+            ToolOutcome::ok(opened.to_string())
         }
         Err(e) => ToolOutcome::err(format!("project_open: {e}")),
     }

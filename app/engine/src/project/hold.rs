@@ -10,7 +10,8 @@
 //!
 //! The lock ends with the process, however that ends; the empty file may stay
 //! after a crash and is used again. Where a file system has no locks, or the
-//! directory cannot be written, nobody is refused.
+//! directory cannot be written, nobody is refused. A build that does not know
+//! the lock neither takes it nor asks for it.
 
 use super::ProjectError;
 use std::collections::{HashMap, HashSet};
@@ -172,7 +173,7 @@ pub(super) fn may_open(path: &Path) -> bool {
 
 /// An error when a save to `path` would go over a project that another process
 /// has open, or had when this one read it.
-pub(super) fn check_save(path: &Path) -> Result<(), ProjectError> {
+pub fn check_save(path: &Path) -> Result<(), ProjectError> {
     let project = key(path);
     let mut state = STATE.lock();
     let state = state.get_or_insert_default();
