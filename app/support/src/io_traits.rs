@@ -131,6 +131,15 @@ pub fn set_stdin_nonblocking(stdin: &std::process::ChildStdin, on: bool) -> std:
     }
 }
 
+/// Let the pipe to a child's stdin hold up to `bytes`, where the system lets us
+/// (Linux, within the user's limits); it stays as it is elsewhere.
+pub fn enlarge_stdin(stdin: &std::process::ChildStdin, bytes: usize) {
+    #[cfg(target_os = "linux")]
+    let _ = rustix::pipe::fcntl_setpipe_size(stdin, bytes);
+    #[cfg(not(target_os = "linux"))]
+    let _ = (stdin, bytes);
+}
+
 /// Block until `socket` can take more bytes (or has an error) or `timeout`
 /// passes. A writer whose peer's window is full waits here instead of
 /// sleeping and retrying (AR-06).
@@ -311,6 +320,26 @@ mod tests {
     use super::*;
     use std::io::Write;
     use std::net::{Shutdown, TcpListener};
+
+    /// A child that reads nothing: what its stdin takes is what the pipe holds.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_enlarged_pipe_takes_a_large_message_at_once() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        enlarge_stdin(&stdin, 1 << 20);
+        set_stdin_nonblocking(&stdin, true).unwrap();
+        let holds = rustix::pipe::fcntl_getpipe_size(&stdin).unwrap();
+        let taken = stdin.write(&vec![b'x'; 200_000]).unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        // Where the user's limit refused it the pipe is as it was.
+        assert_eq!(taken, holds.min(200_000));
+    }
 
     fn pair() -> (TcpStream, TcpStream) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

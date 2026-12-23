@@ -693,6 +693,9 @@ fn line_with(msg: &serde_json::Value, bodies: &[(&str, &[u8])]) -> String {
 
 /// Longest stderr line kept from an extension's JVM.
 const MAX_STDERR_LINE: usize = 64 * 1024;
+/// What the pipe to the bridge holds, where the system allows: the most Linux
+/// gives an ordinary user. Its memory is taken only as it fills.
+const BRIDGE_PIPE: usize = 1024 * 1024;
 /// Longest protocol line from the bridge: a message carries base64 bodies
 /// up to `codec::MAX_BODY`.
 const MAX_BRIDGE_LINE: usize = webprobe_codec::codec::MAX_BODY / 3 * 4 + 1024 * 1024;
@@ -889,6 +892,9 @@ impl JavaSidecar {
         }
         let stdin = child.stdin.take().ok_or(SidecarError::StdinUnavailable)?;
         let stdout = BufReader::new(child.stdout.take().ok_or(SidecarError::StdoutUnavailable)?);
+        // A page of 100 KB is a line of 137 KB, and a pipe holds 64 KB: the rest
+        // would wait for the writer thread.
+        webprobe_support::io_traits::enlarge_stdin(&stdin, BRIDGE_PIPE);
         let to_bridge = BridgeLink::new(stdin);
         let router = Arc::new(Mutex::new(Router::default()));
         let ui = Arc::new(Mutex::new(ExtUi {
