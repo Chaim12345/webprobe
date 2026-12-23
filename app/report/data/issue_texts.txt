@@ -1,0 +1,1035 @@
+% What each issue means and how to fix it, written for WebProbe.
+% `# name | name`: the issues a text is for; `(*DOM-based)` stands for the
+% DOM-based, reflected DOM-based and stored DOM-based forms.
+% `@ severity cwe ref ...`: the typical severity, CWE numbers and links
+% (`cs:` an OWASP cheat sheet, `hdr:` an MDN header page, `mdn:` another MDN
+% page, `rfc:` an RFC, or `title=url` with `_` for a space).
+% Then the background; lines starting with `>` are the remediation. A blank
+% line starts a paragraph and backticks mark code.
+
+% The name of each CWE used below.
+cwe 11 ASP.NET Misconfiguration: Creating Debug Binary
+cwe 16 Configuration
+cwe 20 Improper Input Validation
+cwe 22 Improper Limitation of a Pathname to a Restricted Directory
+cwe 73 External Control of File Name or Path
+cwe 74 Improper Neutralization of Special Elements in Output Used by a Downstream Component
+cwe 78 Improper Neutralization of Special Elements used in an OS Command
+cwe 79 Improper Neutralization of Input During Web Page Generation
+cwe 88 Improper Neutralization of Argument Delimiters in a Command
+cwe 89 Improper Neutralization of Special Elements used in an SQL Command
+cwe 90 Improper Neutralization of Special Elements used in an LDAP Query
+cwe 91 XML Injection
+cwe 93 Improper Neutralization of CRLF Sequences
+cwe 94 Improper Control of Generation of Code
+cwe 95 Improper Neutralization of Directives in Dynamically Evaluated Code
+cwe 97 Improper Neutralization of Server-Side Includes (SSI) Within a Web Page
+cwe 113 Improper Neutralization of CRLF Sequences in HTTP Headers
+cwe 116 Improper Encoding or Escaping of Output
+cwe 183 Permissive List of Allowed Inputs
+cwe 200 Exposure of Sensitive Information to an Unauthorized Actor
+cwe 204 Observable Response Discrepancy
+cwe 209 Generation of Error Message Containing Sensitive Information
+cwe 213 Exposure of Sensitive Information Due to Incompatible Policies
+cwe 215 Insertion of Sensitive Information Into Debugging Code
+cwe 235 Improper Handling of Extra Parameters
+cwe 256 Plaintext Storage of a Password
+cwe 284 Improper Access Control
+cwe 290 Authentication Bypass by Spoofing
+cwe 295 Improper Certificate Validation
+cwe 306 Missing Authentication for Critical Functionality
+cwe 307 Improper Restriction of Excessive Authentication Attempts
+cwe 311 Missing Encryption of Sensitive Data
+cwe 312 Cleartext Storage of Sensitive Information
+cwe 319 Cleartext Transmission of Sensitive Information
+cwe 321 Use of Hard-coded Cryptographic Key
+cwe 326 Inadequate Encryption Strength
+cwe 327 Use of a Broken or Risky Cryptographic Algorithm
+cwe 328 Use of Weak Hash
+cwe 330 Use of Insufficiently Random Values
+cwe 331 Insufficient Entropy
+cwe 340 Generation of Predictable Numbers or Identifiers
+cwe 345 Insufficient Verification of Data Authenticity
+cwe 346 Origin Validation Error
+cwe 347 Improper Verification of Cryptographic Signature
+cwe 348 Use of Less Trusted Source
+cwe 349 Acceptance of Extraneous Untrusted Data With Trusted Data
+cwe 352 Cross-Site Request Forgery
+cwe 359 Exposure of Private Personal Information to an Unauthorized Actor
+cwe 362 Concurrent Execution using Shared Resource with Improper Synchronization
+cwe 367 Time-of-check Time-of-use (TOCTOU) Race Condition
+cwe 384 Session Fixation
+cwe 400 Uncontrolled Resource Consumption
+cwe 406 Insufficient Control of Network Message Volume (Network Amplification)
+cwe 427 Uncontrolled Search Path Element
+cwe 434 Unrestricted Upload of File with Dangerous Type
+cwe 436 Interpretation Conflict
+cwe 444 Inconsistent Interpretation of HTTP Requests
+cwe 502 Deserialization of Untrusted Data
+cwe 522 Insufficiently Protected Credentials
+cwe 523 Unprotected Transport of Credentials
+cwe 524 Use of Cache Containing Sensitive Information
+cwe 525 Use of Web Browser Cache Containing Sensitive Information
+cwe 527 Exposure of Version-Control Repository to an Unauthorized Control Sphere
+cwe 530 Exposure of Backup File to an Unauthorized Control Sphere
+cwe 538 Insertion of Sensitive Information into Externally-Accessible File or Directory
+cwe 540 Inclusion of Sensitive Information in Source Code
+cwe 548 Exposure of Information Through Directory Listing
+cwe 565 Reliance on Cookies without Validation and Integrity Checking
+cwe 598 Use of HTTP Request With Sensitive Query String
+cwe 601 URL Redirection to Untrusted Site
+cwe 610 Externally Controlled Reference to a Resource in Another Sphere
+cwe 611 Improper Restriction of XML External Entity Reference
+cwe 614 Sensitive Cookie in HTTPS Session Without 'Secure' Attribute
+cwe 615 Inclusion of Sensitive Information in Source Code Comments
+cwe 639 Authorization Bypass Through User-Controlled Key
+cwe 640 Weak Password Recovery Mechanism for Forgotten Password
+cwe 642 External Control of Critical State Data
+cwe 643 Improper Neutralization of Data within XPath Expressions
+cwe 644 Improper Neutralization of HTTP Headers for Scripting Syntax
+cwe 650 Trusting HTTP Permission Methods on the Server Side
+cwe 693 Protection Mechanism Failure
+cwe 698 Execution After Redirect (EAR)
+cwe 770 Allocation of Resources Without Limits or Throttling
+cwe 776 Improper Restriction of Recursive Entity References in DTDs
+cwe 798 Use of Hard-coded Credentials
+cwe 799 Improper Control of Interaction Frequency
+cwe 829 Inclusion of Functionality from Untrusted Control Sphere
+cwe 912 Hidden Functionality
+cwe 915 Improperly Controlled Modification of Dynamically-Determined Object Attributes
+cwe 916 Use of Password Hash With Insufficient Computational Effort
+cwe 917 Improper Neutralization of Special Elements used in an Expression Language Statement
+cwe 918 Server-Side Request Forgery
+cwe 922 Insecure Storage of Sensitive Information
+cwe 942 Permissive Cross-domain Security Policy with Untrusted Domains
+cwe 943 Improper Neutralization of Special Elements in Data Query Logic
+cwe 1004 Sensitive Cookie Without 'HttpOnly' Flag
+cwe 1021 Improper Restriction of Rendered UI Layers or Frames
+cwe 1059 Insufficient Technical Documentation
+cwe 1275 Sensitive Cookie with Improper SameSite Attribute
+cwe 1321 Improperly Controlled Modification of Object Prototype Attributes
+cwe 1336 Improper Neutralization of Special Elements Used in a Template Engine
+cwe 1385 Missing Origin Validation in WebSockets
+cwe 1391 Use of Weak Credentials
+cwe 1395 Dependency on Vulnerable Third-Party Component
+cwe 1427 Improper Neutralization of Input Used for LLM Prompting
+cwe 1464 Improper Session Invalidation
+
+# SQL injection
+@ High 89 cs:SQL_Injection_Prevention cs:Query_Parameterization
+Request data becomes part of the text of a database query, so whoever sends the request can change what the query does. Depending on the database account, that means reading or changing any record, getting past a login, and sometimes reading files or running commands on the database server.
+> Send every value to the database as a bound parameter of a prepared statement, including values that come from cookies, headers or the database itself. Names that cannot be bound, such as a sort column, should be picked from a fixed list. Escaping quotes by hand is not a substitute. Give the application's database account only the rights it needs.
+
+# SQL injection (second order)
+@ High 89 cs:SQL_Injection_Prevention cs:Query_Parameterization
+A value from an earlier request was stored and later placed in the text of a database query without being bound. The request that stores it looks harmless; the damage happens when another feature uses the stored value. The effect is that of any SQL injection: the attacker controls the query.
+> Bind values as parameters in every query, wherever they come from. Data read back from the application's own database is no safer than data in a request.
+
+# SQL statement in request parameter
+@ Medium 89 cs:SQL_Injection_Prevention
+The request carries something that reads as a complete SQL statement. If the server runs it, anyone who can send the request can run statements of their own, with the rights of the application's database account.
+> Keep queries on the server and let the client send only the values they need, bound as parameters. If users must write queries, run them under a separate read-only account that sees only the data they may see.
+
+# NoSQL injection
+@ High 943 cs:Injection_Prevention cs:NoSQL_Security
+Request data reaches a NoSQL query as an operator or as code instead of as a plain value. A parameter sent as an object, such as `{"$ne": null}`, can make a login or lookup match records it should not, and where the database evaluates scripts it can run the attacker's.
+> Check that each value has the type the query expects before using it, and turn it into a string or number explicitly. Reject keys that start with an operator character, and switch off server-side script evaluation in the database.
+
+# OS command injection
+@ High 78 cs:OS_Command_Injection_Defense
+Request data becomes part of a command line that a shell runs. Shell characters in the value start further commands, which run with the rights of the web application: usually enough to read its data, change its files and reach other systems on its network.
+> Use a library function instead of a command where there is one. Otherwise start the program directly with an argument list and no shell, accept only values that match a strict pattern, and make sure a value cannot be read as an option.
+
+# Shellshock command injection
+@ High 78 CVE-2014-6271=https://www.cve.org/CVERecord?id=CVE-2014-6271
+The server passes request headers to an old version of the Bash shell as environment variables. That version runs commands that follow a function definition in a variable, so a header is enough to run commands on the server.
+> Update Bash to a version with the fixes for CVE-2014-6271 and the related issues that followed it. Replace CGI scripts written in shell where possible.
+
+# Log4Shell remote code execution
+@ High 502,917 CVE-2021-44228=https://www.cve.org/CVERecord?id=CVE-2021-44228 Apache_Log4j_security=https://logging.apache.org/security.html
+The application logs request data with a version of Log4j 2 that looks up expressions found in messages. An expression that names a remote server makes the application contact it and, on affected versions, load and run code from it.
+> Update Log4j to a current release. Look for copies inside other libraries and products too. As a second barrier, stop application servers from opening outbound connections they do not need.
+
+# Struts Content-Type header remote code execution
+@ High 20,917 CVE-2017-5638=https://www.cve.org/CVERecord?id=CVE-2017-5638
+The server runs a version of Apache Struts that evaluates an expression in a malformed `Content-Type` header while building an error message. One request without a login is enough to run commands on the server.
+> Update Struts to a supported release. Treat a server that was exposed while vulnerable as possibly compromised and examine it.
+
+# React Server Components remote code execution (React2Shell)
+@ High 502 CVE-2025-55182=https://www.cve.org/CVERecord?id=CVE-2025-55182
+The server uses a version of React Server Components that rebuilds objects from a request in an unsafe way. A crafted request without a login can run code on the server.
+> Update React's server packages, and the framework that bundles them, to a fixed release, then rebuild and redeploy the application.
+
+# PHP code injection | Perl code injection | Python code injection | Ruby code injection | Server-side JavaScript code injection | Unidentified code injection
+@ High 94,95 cs:Injection_Prevention
+Request data is evaluated as program code on the server. The sender can run code of their choice with the rights of the application, which gives them its data, its secrets and often the machine.
+> Remove the evaluation of dynamic code; there is almost always a function or a data structure that does the same job. Where a choice of behaviour is needed, map the request's value to one of a fixed set of functions. Filtering characters is not reliable.
+
+# Expression Language injection
+@ High 917 cs:Injection_Prevention
+Request data is evaluated by the application framework's expression language. Expressions can read objects of the application and in many frameworks can call methods, which leads to running code on the server.
+> Do not place request data in expressions or in attributes the framework evaluates twice. Update the framework, since newer releases limit what expressions can reach.
+
+# Server-side template injection
+@ High 1336 cs:Injection_Prevention
+Request data is part of a template's source, not of the data given to it. The template engine then evaluates what the user wrote. Most engines offer enough to read secrets of the application, and many to run code on the server.
+> Keep templates fixed and pass user data to them only as values. If users must write templates, use an engine without logic, or run the rendering in an isolated environment with no secrets in it.
+
+# SSI injection
+@ High 97 cs:Injection_Prevention
+Request data ends up in a page that the web server parses for server-side include directives. A directive in the data can read files, show environment variables and, where the server allows it, run commands.
+> Encode `<`, `>`, `#` and quotes in user data before it is written to such pages. Turn server-side includes off where they are not used, and disable their `exec` directive.
+
+# LDAP injection
+@ High 90 cs:LDAP_Injection_Prevention
+Request data becomes part of an LDAP filter without being escaped. Characters such as `*` and `)` change what the filter matches, which can reveal directory entries or get past a login that relies on the filter.
+> Escape each value with the LDAP library's own function for filters, and the separate one for distinguished names. Accept only the characters the value needs.
+
+# XPath injection
+@ High 643 cs:XML_Security
+Request data becomes part of an XPath query without being escaped, so the sender can change what it selects. XPath has no access rights of its own: a changed query can usually read the whole document.
+> Use an XPath library that takes variables and pass request data only through them. Without one, accept only letters and digits in such values.
+
+# XML injection
+@ Medium 91 cs:XML_Security
+Request data is placed in an XML document without being escaped. The sender can add elements or attributes, and so change the meaning of the document for whatever reads it next.
+> Build XML with a library that escapes values instead of joining strings. Check the finished document against a schema where one exists.
+
+# XML external entity injection
+@ High 611 cs:XML_External_Entity_Prevention
+The XML parser resolves external entities that the sender defines in the document. They can point to files on the server or to addresses on its network, so the sender can read local files, make the server send requests and sometimes stop it.
+> Turn off document type definitions in the XML parser. If they are needed, turn off external entities, external parameter entities and external DTD loading. Check each parser the application uses, including those inside libraries.
+
+# XML entity expansion
+@ Medium 776 cs:XML_External_Entity_Prevention
+The XML parser expands entities that the sender defines in the document. Entities that refer to each other several times grow a small document to gigabytes, which uses up the server's memory or processor.
+> Turn off document type definitions in the XML parser, or set its limits on the number and total size of expanded entities.
+
+# SMTP header injection
+@ Medium 93 cs:Injection_Prevention
+Request data reaches the headers of an e-mail with its line breaks intact. The sender can add recipients, change the subject or replace the message, and so use the application to send mail that comes from a trusted address.
+> Reject line breaks in every value used in a mail header, and check addresses against a strict pattern. Use a mail library that sets headers through its interface instead of building the message as text.
+
+# HTTP response header injection
+@ High 113 cs:Unvalidated_Redirects_and_Forwards
+Request data is copied into a response header with its line breaks intact. The sender can add headers and even a body, which allows cross-site scripting, setting cookies and storing false content in caches.
+> Remove or reject carriage returns, line feeds and other control characters in any value written to a header. Current web frameworks do this for you when headers are set through their interface.
+
+# HTTP request smuggling
+@ High 444 rfc:9112
+Two servers in the chain, such as a proxy and the application server, disagree about where a request ends. An attacker can leave part of a request behind that is joined to the next user's request, and so get past access rules, take over other users' requests or poison a cache.
+> Use HTTP/2 from end to end where possible. Otherwise make every server refuse a request that has both `Content-Length` and `Transfer-Encoding`, or a malformed form of either, and close the connection afterwards. Keep proxies and servers up to date.
+
+# Client-side desync
+@ High 444 rfc:9112
+The server ignores the body of some requests and leaves it on the connection, where it is read as the start of the next request. A page the victim visits can use this to make the victim's own browser send a request the attacker wrote, without any proxy being involved.
+> Read or discard the whole body of every request, on every path and for every method, or close the connection when it is not read. Update the server software, and prefer HTTP/2.
+
+# Hidden HTTP 2
+@ Information 444 rfc:9113
+The server accepts HTTP/2 although it does not announce it when the connection is set up. Such support is often there by accident and may take a different path through the infrastructure, one that nobody tested.
+> Announce HTTP/2 when it is meant to be available and switch it off when it is not.
+
+# File path traversal
+@ High 22 cs:Input_Validation
+Request data is used in the name of a file the server opens, and sequences such as `../` leave the intended folder. The sender can read files of the application and the system, for example source code and passwords, and sometimes write them.
+> Do not use request data in file names: let the client send an identifier that the server maps to a file. If a name is needed, resolve the full path and check that it is still inside the intended folder before opening it.
+
+# File path manipulation
+@ High 73,22 cs:Input_Validation
+Request data becomes part of a file path that the server uses. The sender can choose which file is read or written, within or outside the folder that was intended.
+> Map identifiers to files on the server instead of accepting names. If a name must be accepted, allow only simple names from a fixed set of characters, and check the resolved path against the intended folder.
+
+# File upload functionality
+@ Information 434 cs:File_Upload
+The page accepts file uploads. That is not a weakness by itself, but uploads are a common source of serious ones: a stored script that runs on the server, a page that runs script in other users' browsers, or files large enough to fill the disk.
+> Check the type of a file by its content as well as its name, accept only the types that are needed, and limit the size. Store uploads under generated names outside the web root, and serve them from a separate host with `Content-Disposition: attachment`.
+
+# HTTP PUT method is enabled
+@ High 650 mdn:Web/HTTP/Reference/Methods/PUT
+The server stored a file that was sent to it with the `PUT` method. Anyone who can do that can place content on the site, and a script placed where the server runs scripts gives control of the server.
+> Turn the method off for the affected paths, or require a login with the right to upload. Remove the file the scan left behind if it is still there.
+
+# HTTP TRACE method is enabled | Active probe: TRACE method enabled (cross-site tracing)
+@ Low 16 mdn:Web/HTTP/Reference/Methods/TRACE
+The server answers a `TRACE` request with a copy of that request, including headers that proxies added on the way. This can reveal internal addresses and authentication headers. Browsers no longer send `TRACE`, so its use against other users is limited.
+> Turn the `TRACE` method off in the web server and in any proxy in front of it.
+
+# Active probe: permissive HTTP methods advertised via OPTIONS
+@ Information 650 mdn:Web/HTTP/Reference/Methods/OPTIONS
+The server's answer to `OPTIONS` names methods that can change data, such as `PUT` or `DELETE`. The list says what the server claims to accept, not that the methods work or lack access control.
+> Check whether the named methods are needed. Turn off those that are not, and make sure the others require the right login.
+
+# ASP.NET debugging enabled | ASP.NET tracing enabled
+@ Medium 11,215 Microsoft:_trace_element=https://learn.microsoft.com/en-us/previous-versions/dotnet/netframework-4.0/6915t83k(v=vs.100)
+A diagnostic feature of ASP.NET is on in a deployed application. Debugging gives detailed errors and lets a debugger connect; tracing shows recent requests with their headers, form values and session state, including those of other users.
+> In `web.config`, set `<compilation debug="false">` and `<trace enabled="false">`. Setting `<deployment retail="true">` in `machine.config` switches both off for every application on the server.
+
+# ASP.NET ViewState without MAC enabled
+@ Low 642 Microsoft:_EnableViewStateMac=https://learn.microsoft.com/en-us/dotnet/api/system.web.ui.page.enableviewstatemac
+The page's ViewState carries no message authentication code, so the server cannot tell whether a client changed it. Changed ViewState can alter what the page shows and does, and on unpatched servers can run code.
+> Leave `EnableViewStateMac` at its default of `true` and update the .NET Framework, which since 2014 ignores attempts to turn it off.
+
+# Server-side request forgery (in-band)
+@ High 918 cs:Server_Side_Request_Forgery_Prevention
+The server fetches an address taken from the request and returns what it gets. The sender can use the server to read services that only it can reach, such as internal applications and the credentials that cloud platforms offer on a link-local address.
+> Accept only destinations from a fixed list, compared after the address is parsed. If any address must be allowed, resolve the name, refuse private, loopback and link-local addresses, connect to the address that was checked, and do not follow redirects unchecked. Limit the server's outbound connections in the network as well.
+
+# External service interaction (DNS)
+@ Information 918 cs:Server_Side_Request_Forgery_Prevention
+A name that was sent in the request was looked up in DNS by the server or something behind it. A lookup alone reveals little, but shows that the value is used in a way that might lead to further connections. Some lookups come from monitoring or security products, not from the application.
+> Find out which component makes the lookup and why. If the application does not need to contact addresses from this value, stop using it; if it does, allow only the destinations it needs.
+
+# External service interaction (HTTP)
+@ High 918 cs:Server_Side_Request_Forgery_Prevention
+The server sent an HTTP request to an address taken from the request. It can be used to reach systems on the server's own network, or to attack others from the server's address. How serious it is depends on what the server can reach and how much of the answer comes back.
+> If the feature is meant to contact other systems, allow only the destinations it needs and block access to internal addresses in the network. If it is not, stop using the value as an address.
+
+# External service interaction (SMTP)
+@ Information 406 cs:Server_Side_Request_Forgery_Prevention
+The application sent an e-mail to an address taken from the request. Often that is what the feature is for. Without limits it can be used to send unwanted mail in the application's name.
+> If mail is meant to be sent, limit how often and check that the content cannot be chosen freely. If it is not, find out why the address was used.
+
+# Out-of-band resource load (HTTP)
+@ High 610,918 cs:Server_Side_Request_Forgery_Prevention
+The application fetched content from an address in the request and included it in its own response. Besides reaching systems only the server can reach, an attacker can make the site show content of their choice, including script that runs as part of the site.
+> Allow only the destinations the feature needs, and treat fetched content as untrusted: check its type and encode it before it is shown.
+
+# Server-side parameter pollution (REST path) | Server-side parameter pollution (query string) | Server-side parameter pollution (structured data)
+@ High 235,88 cs:REST_Security cs:Input_Validation
+The application puts request data into a request of its own to another service without encoding it. The sender can add or replace parameters, path segments or fields of that inner request, and so reach data or functions the application did not mean to offer.
+> Encode every value for the place it is put in: a path segment, a query value or a JSON string. Build JSON and XML with a library. Check values against what the inner service expects before sending them.
+
+# Server-side prototype pollution
+@ High 1321 cs:Prototype_Pollution_Prevention
+The server copies properties from request data into objects without leaving out names such as `__proto__`. That adds properties to every object in the program, which can change access decisions, crash the server and in some cases run code.
+> Leave out `__proto__`, `constructor` and `prototype` when merging request data, or update the library that merges it. Use `Map` or `Object.create(null)` for data with names chosen by users, and check input against a schema.
+
+# Insecure deserialization | Serialized object in HTTP message
+@ High 502 cs:Deserialization
+The application exchanges serialized objects of its programming language with the client. Turning such data back into objects can call code of the classes involved, so a client that can change it may be able to run code on the server.
+> Exchange plain data formats such as JSON and build the objects from checked values. If serialized objects cannot be avoided, sign them and check the signature before reading them, and allow only the classes that are expected.
+
+# Broken access control
+@ High 284 cs:Authorization
+A request succeeded for a user who should not have been allowed to make it. The application hides the function or checks the right in one place only, and does not check it where the work is done.
+> Check on the server, for every request, that the user may do this to this object. Deny by default, and keep the check in one shared place that new functions cannot skip.
+
+# Insecure direct object reference
+@ High 639 cs:Insecure_Direct_Object_Reference_Prevention cs:Authorization
+The request names an object by an identifier, and changing the identifier returned an object of someone else. The application checks that the user is logged in but not that the object belongs to them.
+> For each request, check on the server that the user may see or change the named object, for example by including the owner in the database query. Identifiers that are hard to guess help, but do not replace the check.
+
+# Access control bypass via spoofed client IP header | Spoofable client IP address
+@ High 290,348 hdr:X-Forwarded-For
+The application takes the client's address from a request header such as `X-Forwarded-For`, which any client can set. Rules that rely on the address, such as an allowed network, a limit on attempts or a log, can be got around.
+> Use the address of the connection. If a trusted proxy sits in front, let it overwrite the header, and accept the header only from that proxy. Do not use an address as the only proof of identity.
+
+# Privilege escalation via forged client-side state
+@ High 565,642 cs:Session_Management cs:Authorization
+The application trusts a role, user name or similar value that is kept in a cookie or parameter, and accepted a changed one. Any user can give themselves the rights of another.
+> Keep such state on the server, tied to the session. If it must be with the client, sign it with a secret key and check the signature before using it.
+
+# API authentication not enforced
+@ High 306 cs:REST_Security cs:Authentication
+The API's own description says this operation needs a login, but it answered a request without one. Data or functions meant for known users are open to everyone.
+> Require the login for the operation on the server, in a shared layer that applies to every operation unless one is marked as public. Compare the description with the behaviour in an automated test.
+
+# Older API version still served
+@ Medium 1059 cs:REST_Security OWASP_API_Security:_Improper_Inventory_Management=https://owasp.org/API-Security/editions/2023/en/0xa9-improper-inventory-management/
+An earlier version of the API still answers beside the current one. Old versions often lack later fixes and checks, so an attacker can use them to get around protection added since.
+> Remove versions nobody needs. Those that must stay should get the same security fixes, logins and limits as the current one, and have a date on which they end.
+
+# Mass assignment
+@ High 915 cs:Mass_Assignment
+The application copies fields of the request onto an object without choosing which, and accepted a field the client was not meant to set. That can change a role, an owner, a price or a state.
+> List the fields a client may set for each operation and ignore or reject the rest. Use separate types for input and for storage.
+
+# Race condition (single-packet)
+@ High 362,367 cs:Transaction_Authorization
+Several requests sent at the same moment succeeded where only one should have. The application checks a condition and acts on it in two steps, and the other requests fit in between. A voucher can be used twice or a limit exceeded.
+> Make the check and the change one atomic step: a database constraint, a conditional update or a lock on the record. Give operations with an effect a one-time key so that a repeat is recognised.
+
+# Denial of service (*DOM-based)
+@ Information 400 mdn:Web/JavaScript/Guide/Regular_expressions
+Script on the page passes data that others can influence to a function that can take very long or use much memory, such as building a regular expression. A crafted link can make the page hang in the visitor's browser.
+> Do not build regular expressions or sizes from such data. Where it is needed, limit its length and escape characters with a special meaning.
+
+# LLM prompt injection
+@ High 1427 cs:LLM_Prompt_Injection_Prevention
+The application gives text from the request to a language model, and the model followed instructions in that text instead of those of the application. It can reveal its instructions and data, or misuse the functions it may call.
+> Treat the model's output as untrusted: encode it before showing it, and check what it asks for. Give it only the data and functions the current user may use, and ask the user before anything with an effect. Instructions to the model lower the risk but cannot remove it.
+
+# Host header injection
+@ Medium 644 hdr:Host
+The application uses the `Host` header, or a header that replaces it, when it builds addresses or decides what to serve. The client chooses that header. Links in mails, redirects and cached pages can be made to point to an attacker's site.
+> Take the site's own address from configuration. Refuse requests whose host is not one of the site's names, and ignore `X-Forwarded-Host` unless a trusted proxy sets it.
+
+# Active probe: attacker-set header value reflected (header manipulation)
+@ Low 113 cs:Input_Validation
+The value of a request header comes back in a response header. If the response is cached or the value can hold line breaks, others may receive a header an attacker chose.
+> Do not copy request headers to the response. Where that is needed, accept only known values and name the request header in `Vary`.
+# Cross-site scripting (reflected)
+@ High 79 cs:Cross_Site_Scripting_Prevention cs:Content_Security_Policy
+Data from the request is written into the page without the encoding its place needs, so a link or form can carry script that runs in the visitor's browser as part of the site. The script can act as the visitor, read what they see and take their session where cookies allow it.
+> Encode data where it is written, for the place it is written to: HTML text, an attribute, a script or an address each need their own encoding. Use templates that do this by default. A content security policy without `unsafe-inline` limits the damage of a mistake.
+
+# Cross-site scripting (stored) | Active probe: value of parameter appears stored
+@ High 79 cs:Cross_Site_Scripting_Prevention cs:Content_Security_Policy
+Data one user sent is stored and later written into a page without the encoding its place needs. Script in it runs for everyone who opens the page, without their having to follow a link, and can act as them. If an administrator opens it, the whole application may be lost.
+> Encode data where it is written, for the place it is written to, also when it comes from the database. Where users may write formatted text, clean it with a maintained HTML sanitizer. Add a content security policy without `unsafe-inline`.
+
+# Cross-site scripting (*DOM-based) | Active probe: DOM-based cross-site scripting (reflected)
+@ High 79 cs:DOM_based_XSS_Prevention cs:Cross_Site_Scripting_Prevention
+Script on the page takes data others can influence, such as the address of the page, and writes it to a place where the browser runs it as HTML or script. A crafted link can then run an attacker's script as part of the site, often without the server seeing anything.
+> Write data with `textContent` or `setAttribute` for safe attributes, not with `innerHTML`, `document.write` or `eval`. Where HTML is needed, clean it with a maintained sanitizer. Trusted Types can make the browser refuse the unsafe ways.
+
+# JavaScript injection (*DOM-based)
+@ High 95 cs:DOM_based_XSS_Prevention
+Script on the page runs data others can influence as JavaScript, for example with `eval`, `setTimeout` with a string, or `new Function`. A crafted link can run an attacker's script as part of the site.
+> Do not turn strings into code. Pass functions to timers, read data with `JSON.parse`, and leave `unsafe-eval` out of the content security policy.
+
+# Client-side template injection
+@ High 79,1336 cs:Cross_Site_Scripting_Prevention
+Request data is written into a part of the page that a client-side framework treats as a template. Expressions in the data are evaluated in the visitor's browser, which allows cross-site scripting even where HTML is encoded correctly.
+> Do not write user data into template areas on the server. Pass it to the framework as data, or mark the element so that the framework does not compile it.
+
+# Client-side prototype pollution
+@ Low 1321 cs:Prototype_Pollution_Prevention
+Script on the page copies properties from data others can influence, such as the query string, without leaving out `__proto__`. That adds properties to every object on the page. Together with code that reads such a property, it can lead to cross-site scripting.
+> Update the library that parses or merges the data, and leave out `__proto__`, `constructor` and `prototype`. Use `Map` or `Object.create(null)` for data with free names.
+
+# Ajax request header manipulation (*DOM-based)
+@ Low 116 cs:DOM_based_XSS_Prevention
+Script on the page puts data others can influence into a header of a request it sends. A crafted link can make the visitor's browser send a request with a header the attacker chose, which may change how the server treats it.
+> Do not take header values from the address or other data outside the application's control. Where that is needed, accept only values from a fixed list.
+
+# Client-side JSON injection (*DOM-based)
+@ Low 116 cs:DOM_based_XSS_Prevention
+Script on the page parses text that contains data others can influence as JSON. A crafted link can change fields of the result and so what the page does with it.
+> Build JSON with `JSON.stringify` from checked values instead of joining strings, and check the parsed object before using it.
+
+# Client-side SQL injection (*DOM-based)
+@ High 89 cs:DOM_based_XSS_Prevention
+Script on the page places data others can influence in a query of a database in the browser. A crafted link can read or change the data the site keeps there for the visitor.
+> Pass values as parameters of `executeSql`. Better, move to IndexedDB, since browsers have removed Web SQL.
+
+# Client-side XPath injection (*DOM-based)
+@ Low 643 cs:DOM_based_XSS_Prevention
+Script on the page places data others can influence in an XPath query over the document. A crafted link can change which part of the document the script uses.
+> Do not build XPath queries from such data. Select with fixed queries and compare values in script.
+
+# Cookie manipulation (*DOM-based)
+@ Low 565 cs:DOM_based_XSS_Prevention
+Script on the page writes data others can influence to a cookie. A crafted link can set a value the site later trusts, for example to fix a session or change a setting.
+> Do not write such data to cookies. Where it is needed, accept only values of the expected form, and let the server treat every cookie as untrusted.
+
+# DOM data manipulation (*DOM-based)
+@ Information 116 cs:DOM_based_XSS_Prevention
+Script on the page writes data others can influence to a field of the document that the page shows or uses, such as the title or an attribute. A crafted link can change what the visitor sees or what later script reads.
+> Write only values that were checked against what the field may hold.
+
+# Document domain manipulation (*DOM-based)
+@ Medium 346 mdn:Web/API/Document/domain
+Script on the page sets `document.domain` from data others can influence. That loosens the separation between sites under a shared parent domain, so a weaker site there could read and change this page.
+> Do not set `document.domain`; browsers are removing it. Let pages on different hosts talk with `postMessage` and check the origin of each message.
+
+# HTML5 storage manipulation (*DOM-based)
+@ Information 922 cs:HTML5_Security
+Script on the page writes data others can influence to the browser's storage. It is not harmful alone, but other script may trust the stored value later and use it in an unsafe way.
+> Store only checked values, and treat what is read from storage as untrusted.
+
+# HTML5 web message manipulation (*DOM-based)
+@ Low 346 cs:HTML5_Security mdn:Web/API/Window/postMessage
+Script on the page sends data others can influence to another window with `postMessage`. If the receiver trusts messages from this page, an attacker can use the page to pass on theirs.
+> Check the data before it is sent and name the exact origin of the receiver. The receiver should check both the sender's origin and the content.
+
+# Link manipulation (*DOM-based) | Link manipulation (reflected) | Link manipulation (stored)
+@ Low 601 cs:Unvalidated_Redirects_and_Forwards
+Data others can influence decides where a link, a form or a resource on the page points. A crafted page can send visitors or their form data to an attacker's site from a place they trust.
+> Build addresses from fixed parts and use the data only as an encoded path segment or query value. Where a whole address is needed, compare its origin with a list.
+
+# Local file path manipulation (*DOM-based)
+@ High 73 cs:DOM_based_XSS_Prevention
+Script on the page passes data others can influence to a function that opens files on the visitor's device. A crafted link may make the page open a file the attacker chose.
+> Do not take file names from such data. Let the visitor choose the file.
+
+# Open redirection (*DOM-based) | Open redirection (reflected) | Open redirection (stored)
+@ Low 601 cs:Unvalidated_Redirects_and_Forwards
+The address the visitor is sent to can be set by someone else. A link that starts at the trusted site can lead to an imitation of it, which makes deception easier. Where script does the redirect, a `javascript:` address can also run code.
+> Use identifiers for known destinations. If addresses must be accepted, allow only paths on the same site: parse the address and compare its scheme and host, and refuse values that start with `//` or a backslash.
+
+# WebSocket URL poisoning (*DOM-based)
+@ Medium 346 cs:HTML5_Security
+Script on the page opens a WebSocket to an address others can influence. A crafted link can connect the page to an attacker's server, which then receives what the page sends and controls what it gets.
+> Use a fixed address for the connection. If part of it must vary, choose it from a list.
+
+# CSS injection (reflected) | CSS injection (stored)
+@ Medium 74 cs:Cross_Site_Scripting_Prevention
+User data is written into a style sheet or style attribute without being checked. The styles can read parts of the page, such as a token in a form field, by loading a different address for each value, and can disguise the page.
+> Do not write user data into styles. Where a value is needed, such as a colour, accept only its exact form.
+
+# Form action hijacking (reflected) | Form action hijacking (stored)
+@ Medium 73 cs:Unvalidated_Redirects_and_Forwards hdr:Content-Security-Policy/form-action
+User data decides the address a form on the page is sent to. A crafted link can make visitors send what they type, including passwords and tokens, to an attacker's server.
+> Use a fixed address in the form. Add the `form-action` directive to the content security policy so that the browser refuses other destinations.
+
+# Client-side HTTP parameter pollution (reflected) | Client-side HTTP parameter pollution (stored)
+@ Low 235 cs:Cross_Site_Scripting_Prevention
+User data is written into the query of a link or form without being encoded, so it can add parameters or replace those that are there. A crafted page can change what the visitor's next click does.
+> Encode the value for use in a query, so that `&`, `=` and `#` in it have no meaning, and then for the HTML it is written to.
+
+# Path-relative style sheet import
+@ Low 16 mdn:Web/HTML/Reference/Elements/base
+The page loads a style sheet by a path relative to its own address, and the server also answers when more path is added. A changed address makes the browser load the page itself as the style sheet, so text a user controls may be read as styles.
+> Load style sheets by a path that starts with `/`. Send `X-Content-Type-Options: nosniff` and a modern document type, so that the browser refuses a page as a style sheet.
+
+# Input returned in response (reflected) | Input returned in response (stored)
+@ Information 20,116 cs:Cross_Site_Scripting_Prevention
+Data that was sent to the application appears in one of its responses. That is often intended, but it shows where to look for weaknesses such as cross-site scripting.
+> Make sure the data is encoded for the place it is written to. If there is no reason to return it, leave it out.
+
+# Suspicious input transformation (reflected) | Suspicious input transformation (stored)
+@ Information 20 cs:Input_Validation
+The application changes input in a way that hints at how it is processed, for example by decoding it twice or evaluating part of it. This can be a sign of an injection weakness, or a way around a filter.
+> Find the step that changes the value and check that it is intended. Decode input once, before it is checked.
+
+# Cross-site request forgery | CSRF token missing on form with password field
+@ Medium 352 cs:Cross-Site_Request_Forgery_Prevention
+A request that changes something can be made by another site in the visitor's browser, because nothing in it proves that it came from the application. While the visitor is logged in, an attacker's page can act in their name.
+> Require a token in each such request that is tied to the session and cannot be guessed, or use the framework's own protection. Set `SameSite` on session cookies as a second layer, and do not change state on `GET` requests.
+
+# Cross-site WebSocket hijacking
+@ High 1385,346 cs:WebSocket_Security
+The server opens a WebSocket for a page of another site and accepts the visitor's cookies for it. That page can then send and read messages as the visitor.
+> Compare the `Origin` header with a list of the application's own origins when the connection is opened, and require a token that another site cannot know.
+
+# Cross-domain POST
+@ Information 16 cs:Cross-Site_Request_Forgery_Prevention
+A form on the page sends its data to another domain. That may be intended, for example for a payment provider, but the other domain receives everything the visitor enters.
+> Check that the destination is right and trusted with this data, and that it is reached over HTTPS.
+
+# Cross-domain Referer leakage
+@ Information 200 hdr:Referrer-Policy
+A page whose address has a query loads content from other domains. The browser may send the whole address to them in the `Referer` header, so anything private in the query is passed on. Current browsers send only the origin by default.
+> Keep private data out of addresses. Set `Referrer-Policy: strict-origin-when-cross-origin` or a stricter value.
+
+# Cross-domain script include
+@ Information 829 cs:Third_Party_Javascript_Management mdn:Web/Security/Subresource_Integrity
+The page runs script from another domain. That script has full access to the page and what the visitor does there, so whoever controls that domain, or breaks into it, controls the page.
+> Host the script yourself where possible. Otherwise fix its version and add an `integrity` attribute, so that the browser refuses a changed file, and load only from providers you trust.
+
+# Cross-origin resource sharing
+@ Information 942 mdn:Web/HTTP/Guides/CORS
+The response allows other sites to read it through cross-origin resource sharing. That is right for public data, but opens private data to those sites.
+> Send these headers only where another site needs the data, and name the exact origins that may read it.
+
+# Cross-origin resource sharing: arbitrary origin trusted | CORS misconfiguration: arbitrary origin reflected | CORS misconfiguration: reflected origin with credentials | CORS misconfiguration: null origin allowed
+@ High 942 mdn:Web/HTTP/Guides/CORS
+The server allows any site, or the `null` origin that any site can obtain, to read its responses. If it also allows credentials, an attacker's page can read private data and make requests as the logged-in visitor.
+> Compare the `Origin` header with a fixed list of whole origins and send the headers only for those. Do not allow `null`, and do not copy the header into the answer.
+
+# CORS misconfiguration: wildcard origin | CORS misconfiguration: wildcard origin with credentials
+@ Low 942 mdn:Web/HTTP/Guides/CORS
+The response has `Access-Control-Allow-Origin: *`, so any site can read it when it is requested without cookies. Browsers refuse the combination of `*` with credentials, but data protected only by the network it is on can still be read.
+> Keep `*` for data that is public. For the rest, name the origins that may read it.
+
+# Cross-origin resource sharing: all subdomains trusted
+@ Low 942 mdn:Web/HTTP/Guides/CORS
+The server allows every subdomain to read its responses. A weakness in any of them, such as cross-site scripting or a name that points to an abandoned service, then opens this application's data.
+> Allow only the subdomains that need access.
+
+# Cross-origin resource sharing: unencrypted origin trusted
+@ Low 942,319 mdn:Web/HTTP/Guides/CORS
+The server allows a site loaded over plain HTTP to read its responses. Someone on the visitor's network can change that site's pages and use them to read data that HTTPS was meant to protect.
+> Allow only `https` origins.
+
+# Frameable response (potential Clickjacking)
+@ Information 1021 cs:Clickjacking_Defense
+Other sites can show this page in a frame. An attacker's page can lay it, invisible, over something harmless, and the visitor's clicks go to the application instead.
+> Send a content security policy with `frame-ancestors 'none'`, `'self'` or the sites that need to frame the page. `X-Frame-Options` does the same for old browsers.
+
+# Content security policy: not enforced | Content security policy (CSP) header not set
+@ Information 693 cs:Content_Security_Policy
+The response has no content security policy, or only one that reports without blocking. Such a policy limits what script can run and what a page can load, and so softens the effect of cross-site scripting and similar mistakes.
+> Start with a policy in report-only mode, remove inline script or give it a nonce, then enforce the policy.
+
+# Content security policy: allows untrusted script execution
+@ Information 693 cs:Content_Security_Policy
+The policy lets script run that an attacker may supply, for example through `unsafe-inline`, a wildcard, or a missing `script-src`. It then gives little protection against cross-site scripting.
+> Allow script by a nonce or hash with `strict-dynamic`, and remove `unsafe-inline`, `unsafe-eval` and broad sources. Set `object-src 'none'` and `base-uri 'none'`.
+
+# Content security policy: allows untrusted style execution
+@ Information 693 cs:Content_Security_Policy
+The policy lets styles apply that an attacker may supply, for example through `unsafe-inline` or a wildcard. Styles can disguise a page and read some of its content.
+> Move styles to files of the site, or allow the inline ones by nonce or hash, and remove `unsafe-inline` from `style-src`.
+
+# Content security policy: allowlisted script resources
+@ Information 693 cs:Content_Security_Policy
+The policy allows script from hosts that offer files useful to an attacker, such as old library versions or callbacks that echo their parameters. Script injected into the page can load one of these and get around the policy.
+> Allow script by a nonce or hash with `strict-dynamic` instead of by host.
+
+# Content security policy: allows clickjacking
+@ Information 693,1021 cs:Content_Security_Policy cs:Clickjacking_Defense
+The policy has no `frame-ancestors` directive, or one that is too wide, so other sites can show the page in a frame and direct the visitor's clicks to it.
+> Add `frame-ancestors 'none'`, `'self'` or the exact sites that need to frame the page.
+
+# Content security policy: allows form hijacking
+@ Information 693 cs:Content_Security_Policy hdr:Content-Security-Policy/form-action
+The policy has no `form-action` directive, or one that is too wide. If an attacker can add HTML to the page, they can send what visitors type in a form to their own server. `default-src` does not cover forms.
+> Add `form-action 'self'`, or the exact sites that forms are sent to.
+
+# Content security policy: malformed syntax
+@ Information 693 cs:Content_Security_Policy
+Part of the policy is not valid, for example a misspelled directive or a keyword without quotes. Browsers ignore such a part, so the protection may be weaker than intended.
+> Correct the policy and check it in a browser, whose console names the parts it ignored.
+
+# Cookie without HttpOnly flag set
+@ Low 1004 cs:Session_Management hdr:Set-Cookie
+Script on the page can read this cookie. If it holds a session, cross-site scripting can take it and use it elsewhere.
+> Set `HttpOnly` on every cookie that script does not need, and always on session cookies.
+
+# TLS cookie without secure flag set
+@ Medium 614 cs:Session_Management hdr:Set-Cookie
+A cookie set over HTTPS is also sent over plain HTTP. One unencrypted request to the site is enough for someone on the network to read it.
+> Set `Secure` on every cookie of an HTTPS site, and send `Strict-Transport-Security`.
+
+# Cookie without SameSite attribute | Session cookie without SameSite protection
+@ Low 1275 cs:Cross-Site_Request_Forgery_Prevention hdr:Set-Cookie
+The cookie does not say whether other sites may cause it to be sent. Browsers differ in what they do then, so requests made by another site may carry it, which helps cross-site request forgery.
+> Set `SameSite=Lax`, or `Strict` where links from other sites need no login. Keep tokens against request forgery as well.
+
+# SameSite=None cookie without Secure attribute
+@ Low 614,1275 hdr:Set-Cookie
+The cookie has `SameSite=None` but not `Secure`. Current browsers refuse such a cookie, and older ones send it over plain HTTP.
+> Add `Secure`, or choose `Lax` or `Strict` if other sites do not need the cookie.
+
+# Cookie prefix requirements not met
+@ Low 16 hdr:Set-Cookie
+The cookie's name starts with `__Host-` or `__Secure-`, but its attributes do not meet the rules for that prefix. Browsers refuse the cookie, so the feature that needs it may not work.
+> For `__Secure-`, set `Secure` over HTTPS. For `__Host-`, also set `Path=/` and leave out `Domain`.
+
+# Cookie scoped to parent domain
+@ Low 16 cs:Session_Management hdr:Set-Cookie
+The cookie is sent to every host under a parent domain. A weaker site there receives it, and can use it if it holds a session.
+> Leave out the `Domain` attribute so that the cookie stays with the host that set it.
+
+# Duplicate cookies set
+@ Information 16 hdr:Set-Cookie
+The response sets the same cookie more than once. Browsers keep the last one, other clients may not, so the value and attributes in force can differ from what was meant.
+> Set each cookie once for each response.
+
+# Strict transport security not enforced
+@ Low 523 cs:HTTP_Strict_Transport_Security hdr:Strict-Transport-Security
+The site does not tell browsers to use HTTPS only. A visitor's first request may go over plain HTTP, and someone on the network can keep the connection unencrypted and read or change it.
+> Send `Strict-Transport-Security: max-age=31536000; includeSubDomains` over HTTPS once every subdomain supports it. Start with a short time.
+
+# X-Content-Type-Options header missing
+@ Information 693 hdr:X-Content-Type-Options
+Without `nosniff`, a browser may guess the type of a response from its content. A file uploaded by a user may then be treated as script or HTML.
+> Send `X-Content-Type-Options: nosniff` on every response, with a correct `Content-Type`.
+
+# Referrer-Policy header not set
+@ Information 200 hdr:Referrer-Policy
+The response does not say how much of the page's address is passed on when the visitor follows a link or the page loads content. Current browsers limit it by default, older ones do not.
+> Send `Referrer-Policy: strict-origin-when-cross-origin`, or `no-referrer` for pages with private addresses.
+
+# Permissions policy header not set
+@ Information 693 hdr:Permissions-Policy
+The response does not limit browser features such as the camera, microphone or location. Script or frames added to the page could ask for them in the site's name.
+> Send `Permissions-Policy` and turn off the features the site does not use, for example `camera=(), microphone=(), geolocation=()`.
+
+# Browser cross-site scripting filter disabled
+@ Information 16 hdr:X-XSS-Protection
+The response turns off the filter against cross-site scripting that older browsers had. Current browsers no longer have it, and it caused problems of its own, so turning it off is usually right.
+> No change is needed if output is encoded and a content security policy is in place.
+
+# Server header discloses version | X-Powered-By header discloses technology | ASP.NET version disclosure
+@ Information 200 cs:HTTP_Headers
+A response header names the software on the server, sometimes with its version. It is no weakness itself but tells an attacker which known weaknesses to try.
+> Remove the header or its version in the server's configuration. Keeping the software up to date matters more.
+
+# Content type incorrectly stated | Content type is not specified | Multiple content types specified
+@ Information 436 cs:HTTP_Headers hdr:Content-Type
+The response's declared type is missing, given more than once or does not match its content. Browsers may then guess, and could treat data that a user controls as HTML or script.
+> Send one `Content-Type` that matches the content, with a character set for text, and `X-Content-Type-Options: nosniff`.
+
+# HTML does not specify charset | HTML uses unrecognized charset
+@ Information 16,436 mdn:Web/HTML/Reference/Elements/meta
+The page does not name a character set that browsers know. A browser may guess a different one from what the application had in mind, and in rare cases that lets text through that was meant to be harmless.
+> Send `Content-Type: text/html; charset=utf-8`.
+
+# Mixed content
+@ Information 319 mdn:Web/Security/Mixed_content
+A page loaded over HTTPS refers to content over plain HTTP. Someone on the network can read or replace that content; browsers block the riskiest kinds, which can break the page.
+> Load everything over HTTPS. `upgrade-insecure-requests` in the content security policy helps while links are being changed.
+
+# Unencrypted communications
+@ Low 319 cs:Transport_Layer_Security
+The application can be used over plain HTTP. Anyone on the way between the visitor and the server can read and change what is sent, including logins and sessions.
+> Serve the whole site over HTTPS, redirect HTTP to it, and send `Strict-Transport-Security`.
+
+# TLS certificate
+@ Medium 295 cs:Transport_Layer_Security
+The server's certificate is not one a browser accepts without question: it may have expired, name another host, or come from an unknown issuer. Users who learn to ignore the warning can no longer tell a real server from a false one.
+> Install a certificate for the right names from a recognised issuer and renew it automatically. The issue detail says what is wrong with this one.
+
+# Deprecated TLS protocol version supported
+@ Low 326,327 cs:Transport_Layer_Security rfc:8996
+The server accepts TLS 1.0 or 1.1, or an older protocol. These versions rely on outdated cryptography and are formally deprecated; security standards no longer permit them.
+> Allow only TLS 1.2 and 1.3. If old clients still need the older versions, serve them from a separate host.
+
+# Cacheable HTTPS response
+@ Information 524,525 hdr:Cache-Control
+A response with possibly private content may be stored by the browser. Someone who uses the same computer later could read it.
+> Send `Cache-Control: no-store` with responses that hold private data.
+
+# Web cache poisoning
+@ High 349,444 OWASP:_Cache_Poisoning=https://owasp.org/www-community/attacks/Cache_Poisoning
+Part of a request that is not in the cache's key changes the response, and the changed response is stored. An attacker sends one such request, and everyone who asks for the page afterwards gets the attacker's version.
+> Do not let headers or parameters outside the cache key change a response. Remove them at the edge, or add them to the key with `Vary`. Do not cache what depends on them.
+
+# Web cache deception
+@ High 524 hdr:Cache-Control
+A private page is also served at an address that looks like a static file, and the cache stores it. An attacker who gets a visitor to open such an address can then read the visitor's page from the cache.
+> Decide what to cache by the response's `Cache-Control`, not by how the address ends. Send `no-store` with private pages, and answer unknown extra path with an error.
+
+# Request URL override
+@ Information 436 cs:Authorization
+The server takes the path to serve from a header such as `X-Original-URL` instead of the request line. Rules in a proxy that go by the address can be got around, and caches can store one page under the address of another.
+> Turn off support for these headers in the framework, or remove them in the proxy.
+
+# Referer-dependent response | User agent-dependent response
+@ Information 16,213 cs:Authorization
+The response changes with a request header that names where the visitor came from or what browser they use. That can be harmless, but such a header is sometimes used as a check, and any client can set it.
+> Do not base access on these headers. If the content differs on purpose, name the header in `Vary` so that caches keep the versions apart.
+
+# Cleartext submission of password
+@ High 319 cs:Transport_Layer_Security cs:Authentication
+A password is sent over plain HTTP. Anyone on the way between the visitor and the server can read it and use it here and wherever else it is used.
+> Serve the login form and its target over HTTPS, redirect HTTP to HTTPS and send `Strict-Transport-Security`.
+
+# Password submitted using GET method | Password returned in URL query string
+@ Low 598 cs:Authentication
+A password is part of an address. Addresses are kept in the browser's history, in the logs of servers and proxies, and may be passed on to other sites.
+> Send passwords only in the body of a `POST` request over HTTPS.
+
+# Password returned in later response
+@ Medium 200,522 cs:Password_Storage
+A password that was sent earlier appears in a later response. The application keeps it in a form it can read back, and shows it to whoever can open that page, including script that got into it.
+> Never send a password back. Store only a salted hash made with a function meant for passwords.
+
+# Password value set in cookie
+@ Medium 312,522 cs:Session_Management
+A cookie holds the user's password. It is sent with every request and stays on the computer, so there are many chances to read it.
+> Keep a random session identifier in the cookie instead. For a lasting login, use a separate random token that can be revoked.
+
+# Password field with autocomplete enabled
+@ Low 522 mdn:Web/HTML/Reference/Attributes/autocomplete
+The browser may store the password entered in this field. On a shared computer, others could use it. Most browsers ignore attempts to prevent this, and a password manager usually makes logins safer.
+> Leave it as it is for most sites. Where a policy forbids storing, use `autocomplete="off"` or `"new-password"` and do not rely on it.
+
+# Password stored in plaintext
+@ High 256 cs:Password_Storage
+The application's answer shows that it stores passwords as they are. Anyone who gets a copy of the data, including staff, has every user's password.
+> Store passwords only as salted hashes made with Argon2id, scrypt or bcrypt. Replace the stored ones and ask users to choose new passwords.
+
+# Password hash with insufficient computational effort
+@ Medium 916 cs:Password_Storage
+Passwords are stored with a hash that is quick to compute. Someone with a copy of the data can try billions of guesses a second and recover most of them.
+> Use Argon2id, scrypt or bcrypt with current settings and a salt for each user. Convert the existing hashes when users next log in.
+
+# Weak hash algorithm applied to input
+@ Low 328,327 cs:Cryptographic_Storage
+The application uses MD5 or SHA-1 on data from the request. Different inputs with the same hash can be made for both, so they cannot prove that data is unchanged or who it came from.
+> Use SHA-256 or newer, an HMAC where a key is involved, and a function meant for passwords for those.
+
+# Block cipher in ECB mode applied to input
+@ Medium 327 cs:Cryptographic_Storage
+Data is encrypted block by block without anything to link the blocks. Equal blocks look equal, which reveals patterns, and an attacker can move, repeat or replace blocks, or recover text next to their own.
+> Use an authenticated mode such as AES-GCM with a new nonce for each message, through a library that handles it.
+
+# Vulnerable JavaScript dependency
+@ Low 1395 cs:Vulnerable_Dependency_Management Retire.js=https://retirejs.github.io/retire.js/
+The page loads a version of a script library with known weaknesses. Whether they can be used depends on which parts of the library the site uses.
+> Update the library, or remove it if it is no longer needed. Check dependencies for known weaknesses as part of the build.
+
+# Username enumeration
+@ Low 204 cs:Authentication
+The application answers differently for a user name that exists and one that does not. An attacker can build a list of accounts and then guess passwords only for those.
+> Give the same answer, status and timing in both cases, for login, registration and password reset. Limit the number of attempts.
+
+# Authentication attempts not rate limited
+@ Medium 307 cs:Authentication cs:Credential_Stuffing_Prevention
+Many failed logins in a row were all processed, with no delay, lock or challenge. An attacker can keep guessing passwords, or try those leaked from other sites.
+> Slow down or challenge repeated failures, counted by account and by address. Offer a second factor, and refuse passwords known to be leaked.
+
+# Password reset requests not rate limited
+@ Low 799 cs:Forgot_Password
+Any number of password resets can be requested in a short time. That can flood a user's mailbox, and makes guessing short reset codes easier.
+> Limit requests by account and by address, without telling the client whether the account exists.
+
+# Password reset poisoning
+@ High 640 cs:Forgot_Password
+The link in a password reset mail is built from a header of the request. An attacker can request a reset for someone else and have the link in the mail point to a server of theirs, which receives the token when the link is opened.
+> Take the site's address from configuration when building the link. Refuse requests with a host that is not the site's own.
+
+# Password reset token disclosed in response
+@ High 640,200 cs:Forgot_Password
+The answer to a password reset request contains the token that was meant to go only to the user's mailbox. Anyone can take over any account by requesting a reset for it.
+> Send the token only by the agreed separate way, and return the same neutral message each time.
+
+# Password reset token leaked via Referer
+@ Medium 640,200 cs:Forgot_Password hdr:Referrer-Policy
+The page opened with a reset token in its address loads content from other sites. The browser may pass on the address, and with it the token.
+> Load nothing from other sites on that page and send `Referrer-Policy: no-referrer`. Take the token out of the address with a redirect after reading it once.
+
+# Password reset token with insufficient entropy | Predictable password reset token
+@ High 640,331,340 cs:Forgot_Password
+Password reset tokens are short or follow a pattern, so an attacker can guess a valid one and set a new password for someone else's account.
+> Make tokens from at least 128 bits of a cryptographic random generator. Keep them valid for a short time and for one use.
+
+# Password reset token without expiry
+@ Medium 640 cs:Forgot_Password
+A password reset token still works long after it was made. A token in an old mail, a log or a browser's history can be used to take over the account.
+> Let tokens expire, for example after an hour, and cancel older ones when a new one is made or the password changes.
+
+# Reusable password reset token
+@ Medium 640 cs:Forgot_Password
+A password reset token works more than once. Whoever finds it after it was used can change the password again.
+> Delete the token as soon as it has been used, and end the account's other sessions.
+
+# Password reset link over unencrypted HTTP
+@ Medium 319,640 cs:Forgot_Password
+The link sent for a password reset uses plain HTTP. Someone on the network can read the token when the link is opened and use it first.
+> Use an `https` address in the link and serve that page only over HTTPS.
+
+# Session fixation
+@ High 384 cs:Session_Management
+The session identifier stays the same when a user logs in. An attacker who can set it in the victim's browser beforehand shares the session afterwards.
+> Create a new session identifier at each login and each change of rights, and cancel the old one. Accept only identifiers the server made.
+
+# Session not invalidated after logout
+@ Medium 1464 cs:Session_Management
+The session still works after the user logged out. Someone who has a copy of the identifier can go on using it.
+> End the session on the server at logout, not only by deleting the cookie. For signed tokens, keep them short-lived and hold a list of cancelled ones.
+
+# Predictable session token
+@ High 330,340 cs:Session_Management
+Session identifiers follow a pattern. From a few of their own, an attacker can work out those of others and use their sessions.
+> Use the session handling of the framework, or at least 128 bits from a cryptographic random generator.
+
+# Session token in URL
+@ Medium 598 cs:Session_Management
+A session identifier is part of an address. Addresses are kept in browser history and logs, passed on to other sites and shared by users, and whoever has this one can use the session.
+> Keep the session in a cookie with `Secure`, `HttpOnly` and `SameSite`.
+
+# Session cookie sent on cross-host redirect
+@ Low 200 cs:Session_Management
+The response sets a session cookie while it redirects to another host. The session may reach a host that should not have it, depending on the cookie's scope.
+> Set the session cookie only on the host that uses it, without a `Domain` attribute, and set it after the redirect.
+
+# JWT signature not verified | JWT none algorithm supported | JWT signature truncated at null byte
+@ High 347 cs:JSON_Web_Token_for_Java rfc:8725
+The application accepted a JSON web token whose signature was changed, missing or only partly checked. Anyone can write a token with the user name and rights they want.
+> Verify every token with a maintained library, name the one algorithm that is allowed, and refuse `none`. Do not use a function that only decodes the token.
+
+# JWT weak HMAC secret
+@ High 1391,326 cs:JSON_Web_Token_for_Java rfc:8725
+Tokens are signed with a secret that is short or well known. Anyone who guesses it, which can be done offline from a single token, can sign their own.
+> Use at least 256 bits from a random generator as the secret, keep it out of the source code, and replace the current one.
+
+# JWT arbitrary jku header supported | JWT arbitrary x5u header supported | JWT self-signed JWK header supported
+@ High 347 rfc:8725
+The application takes the key for checking a token from the token itself, or from an address the token names. An attacker can sign a token with their own key and supply that key.
+> Use only keys the application is configured with. Ignore `jwk`, `jku` and `x5u` in tokens, or compare them with a fixed list.
+
+# JWT private key disclosed | Private key disclosed
+@ High 321,200 cs:Key_Management
+A response contains a private key. Whoever has it can sign tokens, imitate a server or read what was encrypted for it, depending on what the key is for.
+> Remove the key from the response and treat it as known to others: make a new one, replace certificates and tokens that relied on it, and check logs for misuse.
+
+# Json Web Key Set disclosed
+@ Information 200 rfc:7517
+The application publishes the keys that check its tokens. That is normal for public keys, which others need for that purpose. It would be serious if the set held private or symmetric keys.
+> Check that the set holds only public parts: no `d`, `p`, `q` or `k` members.
+
+# JWT credential insufficiently protected
+@ Medium 522,200 rfc:8725 cs:JSON_Web_Token_for_Java
+A token is kept or sent in a way that lets others get at it, or its readable part holds private data. The content of such a token is encoded, not encrypted.
+> Keep tokens in `HttpOnly`, `Secure` cookies, send them only over HTTPS, and leave private data out of them.
+
+# OAuth redirect_uri validation bypass
+@ High 601,183 cs:OAuth2 rfc:9700
+The authorization server accepts a return address other than the one the client registered. An attacker can start a login for the victim and have the code or token sent to an address of theirs.
+> Compare the whole return address with the registered ones, character by character. Do not allow patterns or added path.
+
+# OAuth state parameter missing
+@ Medium 352 cs:OAuth2 rfc:9700
+The login through another provider starts without a `state` value, or finishes without checking it. An attacker can make the victim finish a login the attacker started, and so link their account to the victim's session.
+> Send a random `state` tied to the session, check it on return, and use PKCE.
+
+# OAuth PKCE absent or downgraded
+@ Medium 345 cs:OAuth2 rfc:7636
+The authorization server gives a code without a proof key, or accepts the plain form. An intercepted code can then be exchanged for a token by someone else.
+> Require PKCE with the `S256` method from every client, and refuse a request that leaves it out.
+
+# OAuth implicit flow
+@ Medium 598 cs:OAuth2 rfc:9700
+The authorization server returns access tokens in the address of a page. There they can end up in the browser's history or be read by script, and nothing ties them to the client that asked.
+> Use the authorization code flow with PKCE, also for applications that run in the browser, and turn the implicit flow off.
+
+# GraphQL introspection enabled
+@ Low 200 cs:GraphQL
+The GraphQL endpoint describes its whole schema to anyone who asks. This is useful during development, and shows an attacker every query, change and field, including those the application does not use openly.
+> Turn introspection off in production unless the API is public. Check access rights for each field all the same.
+
+# GraphQL suggestions enabled
+@ Low 200 cs:GraphQL
+The GraphQL endpoint answers a misspelled name with names that do exist. Someone can work out much of the schema from this even when introspection is off.
+> Turn suggestions off in production, in the server's settings or by replacing its error messages.
+
+# GraphQL content type not validated
+@ Low 352 cs:GraphQL cs:Cross-Site_Request_Forgery_Prevention
+The GraphQL endpoint accepts requests in a form that a page on another site can send without asking the browser first. If it relies on cookies, that page can make changes as the logged-in visitor.
+> Accept only `POST` with `Content-Type: application/json`, or require a header that another site cannot set.
+
+# GraphQL endpoint discovered | GraphQL endpoint found
+@ Information 200 cs:GraphQL
+The site has a GraphQL endpoint. That is no weakness, but one address gives access to many functions, so it is worth testing with care.
+> Make sure that access rights are checked for each field, and that depth, cost and number of queries are limited.
+
+# GraphQL query batching enabled
+@ Low 799,770 cs:GraphQL
+The GraphQL endpoint runs many operations from one request. Limits that count requests, for example on login attempts, can be got around this way.
+> Limit the number of operations and aliases in a request, and count operations instead of requests.
+
+# GraphQL query depth not limited
+@ Low 770,400 cs:GraphQL
+The GraphQL endpoint runs deeply nested queries. A short query can ask for a very large amount of work and slow the server down for everyone.
+> Set a limit on depth and on the calculated cost of a query, and a time limit for running it.
+
+# GraphQL debug information disclosed
+@ Low 209 cs:GraphQL cs:Error_Handling
+Errors from the GraphQL endpoint include details such as stack traces or file names. They help an attacker to understand the application.
+> Turn debug mode off in production and return a general message; keep the details in the server's log.
+
+# OpenAPI definition found (active scan check) | OpenAPI definition found (passive scan check)
+@ Information 200 cs:REST_Security
+The site publishes a description of its API. That is right for a public API. For an internal one it shows every operation, including those that are not linked anywhere.
+> Publish the description only if the API is meant for the public. Check access rights for each operation all the same.
+
+# Sensitive fields in API response
+@ Low 213,200 cs:REST_Security OWASP_API_Security:_Broken_Object_Property_Level_Authorization=https://owasp.org/API-Security/editions/2023/en/0xa3-broken-object-property-level-authorization/
+The API returns fields whose names suggest private data, such as hashes, tokens or internal notes. The application may hide them on the page, but anyone can read the response.
+> Return only the fields the client needs, chosen on the server for each operation.
+
+# Hidden parameter | Hidden request header | Hidden cookie
+@ Information 912 cs:Input_Validation
+The application reacts to an input that none of its pages mention. It may be left over from development, or lead to code that has been tested less.
+> Find out what the input does. Remove it if it is not needed; otherwise check it like any other input.
+
+# Backup file
+@ Information 530 cs:File_Upload
+The server returns what looks like an old or temporary copy of a file. Such copies can show source code or passwords, since the server does not run them as it would the original.
+> Remove the file. Deploy from a clean build that contains only what is needed, and refuse endings such as `.bak`, `.old` and `~`.
+
+# Exposed .git directory
+@ High 527 cs:Secrets_Management
+The server gives access to the files of a Git repository. The full source code and its history can be rebuilt from them, including passwords that were removed later.
+> Refuse access to `.git`, deploy without it, and change every secret the history contains.
+
+# Exposed .env file
+@ High 538,522 cs:Secrets_Management
+The server returns a configuration file with environment variables. These files usually hold passwords for databases and keys for other services.
+> Move the file out of the web root and refuse names that start with a dot. Change every secret in the file.
+
+# Directory listing
+@ Information 548 cs:Attack_Surface_Analysis
+The server lists the files in a folder. Files that were meant to stay unnoticed, such as backups or exports, are easy to find.
+> Turn listings off in the server's configuration, and remove files that should not be public.
+
+# Source code disclosure
+@ Low 540 cs:Secrets_Management
+A response contains source code that should have run on the server. It can show how the application works, where its weaknesses are, and secrets written into it.
+> Find out why the code was returned: often a missing handler for the file type, or a copy with another ending. Change any secret it shows.
+
+# Source map referenced by script
+@ Information 540 mdn:Web/HTTP/Reference/Headers/SourceMap
+A script names a source map. If the map can be downloaded, the original source of the page's script can be rebuilt, with its comments and file names.
+> Do not publish source maps for production, or limit who can load them.
+
+# Error message or stack trace in response (WebProbe)
+@ Low 209 cs:Error_Handling
+The response shows an error message from inside the application. Such messages can reveal file paths, queries, versions and the structure of the code.
+> Return a general message with a reference number, and keep the details in the server's log. Turn debug mode off in production.
+
+# Secret in script | Secret reference in HTML comment (WebProbe)
+@ Medium 615,798 cs:Secrets_Management
+Something that looks like a key, token or password is in content sent to every visitor. If it is real, anyone can use it.
+> Check whether it is meant to be public, as some keys for use in browsers are. If not, cancel it, make a new one and keep that on the server.
+
+# Endpoints named in script | Subdomains named in script | Cloud storage and API addresses in script
+@ Information 200 cs:Attack_Surface_Analysis
+Script on the site names addresses that the scan did not find through links. They are no weakness themselves, but show more of the application to test.
+> Check that each address needs to be public and has its own access checks. Remove those of test systems.
+
+# npm packages named in script
+@ Information 427 cs:Vulnerable_Dependency_Management cs:NPM_Security
+Script on the site names packages it was built from. If one of them is private and its name is free in the public registry, someone else can publish a package under that name, and a build that looks there first may use theirs.
+> Reserve the names of private packages in the public registry or give them a scope that belongs to you. Tie each scope to one registry in the build's settings, and install from a lock file.
+
+# Database connection string disclosed
+@ Medium 200,522 cs:Secrets_Management cs:Database_Security
+The response contains the details of a database connection, possibly with a user name and password.
+> Remove it from the response, change the password, and allow connections to the database only from the application's servers.
+
+# Email addresses disclosed
+@ Information 200 cs:User_Privacy_Protection
+The response contains e-mail addresses. That may be intended, but they can be collected for unwanted mail or as user names to try.
+> Remove personal addresses that need not be public, and use a general one or a contact form.
+
+# Private IP addresses disclosed
+@ Information 200 cs:Error_Handling
+The response contains an address from a private network. It gives an outsider a small piece of knowledge about the network behind the server.
+> Remove it from the page, header or error message it appears in.
+
+# Credit card numbers disclosed
+@ Information 200,359 cs:User_Privacy_Protection
+The response contains numbers that have the form of a credit card number and a correct check digit. They may be examples or other numbers that happen to match.
+> If the numbers are real, show at most the last four digits, and check who can open the page. Rules for payment data apply to storing them.
+
+# Social security numbers disclosed
+@ Information 200,359 cs:User_Privacy_Protection
+The response contains numbers that have the form of a social security number. They may be real or only look like one.
+> If they are real, remove or mask them, and check who can open the page.
+
+# Base64-encoded data in parameter
+@ Information 311 cs:Input_Validation
+A parameter holds Base64 data. It is encoding, not protection: anyone can read it, change it and encode it again.
+> Decode the value and see what it holds. Encrypt or sign it if it must be private or unchanged, and check it like any other input.
+
+# Long redirection response
+@ Information 698 cs:Unvalidated_Redirects_and_Forwards
+A redirect also has a long body, which the browser does not show. The page may have been produced before a check decided to send the visitor elsewhere, and so may hold data they should not see.
+> Stop processing as soon as the redirect is decided, and send no page content with it.
+
+# Robots.txt file
+@ Information 200 RFC_9309:_Robots_Exclusion_Protocol=https://www.rfc-editor.org/rfc/rfc9309
+The site has a `robots.txt` file. It asks search engines to leave out certain paths and so names them to everyone.
+> Do not rely on the file to hide anything. Protect private paths with a login.
+
+# Flash cross-domain policy | Silverlight cross-domain policy
+@ Low 942 cs:Cross-Site_Request_Forgery_Prevention
+The site publishes a policy file that lets Flash or Silverlight content from other sites read its responses. Browsers no longer run either, so the file matters only to old software.
+> Remove the file, or limit it to the exact domains that still need it.
+
+# Extension generated issue | BCheck generated issue | Bambda generated issue
+@ Information -
+This issue was reported by an extension or a custom check, not by WebProbe's own scanner. The issue detail holds what it found.
+> See the issue detail, and the documentation of the extension or check.
+
+# Manually generated issue
+@ Information -
+A tester added this issue by hand. The issue detail holds what they found.
+> See the issue detail.

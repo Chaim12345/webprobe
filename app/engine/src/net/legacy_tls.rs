@@ -98,20 +98,6 @@ pub fn connect(
     )))
 }
 
-/// The protocol and cipher suite a legacy connection agreed on, as
-/// "TLSv1 AES128-SHA".
-#[cfg(feature = "legacy-tls")]
-pub fn negotiated(conn: &UpstreamConn) -> Option<String> {
-    match conn {
-        UpstreamConn::Legacy(s) => Some(format!(
-            "{} {}",
-            s.ssl().version_str(),
-            s.ssl().current_cipher().map_or("", |c| c.name())
-        )),
-        _ => None,
-    }
-}
-
 /// A local HTTPS server that accepts TLS 1.0 only, for this crate's tests
 /// and the tests of crates that build on it: it answers `connections`
 /// connections with a small page and records the protocol of each. Returns
@@ -222,6 +208,59 @@ mod tests {
 
     /// A WebSocket through the proxy to a listed legacy host: the upgrade
     /// and the server's frame reach the client.
+    /// WebSocket Repeater's own connection (and the other callers of
+    /// `ws_client_connect`): refused with a pointer to the setting until the
+    /// host is listed, then usable both ways.
+    #[cfg(feature = "legacy-tls")]
+    #[test]
+    fn an_own_websocket_to_a_listed_legacy_host_works_both_ways() {
+        let (port, versions) = tls10_only_server_with(2, |tls| {
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                if tls.read(&mut byte).unwrap_or(0) == 0 {
+                    return;
+                }
+                head.push(byte[0]);
+            }
+            let _ = tls.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: x\r\n\r\n");
+            let mut frame = [0u8; 8];
+            if tls.read_exact(&mut frame).is_ok() {
+                let _ = tls.write_all(&frame);
+            }
+            let _ = tls.read(&mut byte);
+        });
+        let shared = Shared::in_memory();
+        let hs = format!(
+            "GET /ws HTTP/1.1\r\nHost: localhost:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        );
+        let connect = || ws_client_connect(&shared, "localhost", port, true, hs.as_bytes());
+        let error = connect().err().expect("not listed");
+        assert!(error.contains("Legacy TLS hosts"), "{error}");
+        set_tls_negotiation(
+            &shared,
+            webprobe_support::tls::TlsNegotiation {
+                legacy_tls_hosts: vec!["localhost".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (mut conn, head) = connect().unwrap();
+        assert!(head.starts_with(b"HTTP/1.1 101"));
+        conn.set_nonblocking(true).unwrap();
+        // A masked text frame, "hi", sent and echoed.
+        let frame = ws_frame(0x81, b"hi", true);
+        assert_eq!(frame.len(), 8);
+        conn.write_frame(&frame).unwrap();
+        conn.set_nonblocking(false).unwrap();
+        let mut back = [0u8; 8];
+        conn.read_exact(&mut back).unwrap();
+        assert_eq!(back.as_slice(), frame.as_slice());
+        assert_eq!(versions.lock().as_slice(), ["TLSv1"]);
+        let agreed = tls_seen::last(&shared, "localhost", port).unwrap_or_default();
+        assert!(agreed.starts_with("TLS 1.0, "), "{agreed}");
+    }
+
     #[cfg(feature = "legacy-tls")]
     #[test]
     fn a_websocket_to_a_listed_legacy_host_is_relayed() {
@@ -311,6 +350,9 @@ mod tests {
             .unwrap_or_else(|| panic!("no response: {:?}", up.error));
         assert!(resp.ends_with(b"ok"), "{}", String::from_utf8_lossy(&resp));
         assert_eq!(up.protocol, "HTTP/1.1");
+        let agreed = tls_seen::last(&shared, "LOCALHOST", port).unwrap_or_default();
+        assert!(agreed.starts_with("TLS 1.0, "), "{agreed}");
+        assert!(agreed.len() > "TLS 1.0, ".len(), "{agreed}");
         assert_eq!(versions.lock().as_slice(), ["TLSv1"]);
         // With certificate checking on, a legacy host is refused, not
         // connected to unchecked.

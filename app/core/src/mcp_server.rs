@@ -21,7 +21,7 @@ use crate::net::Shared;
 
 /// Where an MCP session's tools run.
 pub trait Backend {
-    /// The catalog: `{"tools": [{name, description, parameters}]}`.
+    /// The catalog: `{"tools": [{name, description, parameters, annotations}]}`.
     fn list(&self) -> Value;
     /// One call's outcome: `{"ok": bool, "content": String, ...}`.
     fn call(&self, name: &str, arguments: Value, origins: &[String], project: &str) -> Value;
@@ -77,93 +77,6 @@ fn negotiated_version(request: &Value) -> &'static str {
             .find(|known| *known == v)
             .unwrap_or(PROTOCOL_VERSIONS[0]),
     }
-}
-
-/// Annotations for a tool, from what its name says it does.
-pub fn annotations(name: &str) -> Value {
-    const SENDS: [&str; 26] = [
-        "api_request_send",
-        "authz_run",
-        "graphql_operations",
-        "graphql_build_request",
-        "scan_start",
-        "crawl_start",
-        "api_scan_start",
-        "send_one",
-        "repeater_send",
-        "intruder_attack",
-        "fuzz",
-        "discover_content",
-        "discover_params",
-        "discover_vhosts",
-        "recon",
-        "scan_ports",
-        "enumerate_subdomains",
-        "js_recon",
-        "identify_technologies",
-        "bypass_forbidden",
-        "websocket_send",
-        "collaborator_payload",
-        "collaborator_interactions",
-        "sequencer_analyze",
-        "proxy_start",
-        "scan_resume",
-    ];
-    const DESTRUCTIVE: [&str; 11] = [
-        "api_collection_delete",
-        "cookie_jar_clear",
-        "organizer_remove",
-        "repeater_delete",
-        "scope_remove",
-        "scan_remove",
-        "scan_cancel",
-        "extension_unload",
-        "project_open",
-        "options_import",
-        "burp_project_import",
-    ];
-    const READ_PARTS: [&str; 12] = [
-        "_list",
-        "_read",
-        "_rows",
-        "_status",
-        "_info",
-        "_search",
-        "_overview",
-        "_detail",
-        "list_",
-        "get_",
-        "options_export",
-        "ca_certificate",
-    ];
-    // The JWT tools only compute: nothing is stored or sent.
-    const READ_NAMES: [&str; 15] = [
-        "jwt_decode",
-        "jwt_sign",
-        "jwt_attack",
-        "authz_results",
-        "api_collection_get",
-        "api_request_get",
-        "sitemap",
-        "target_analyze",
-        "decode",
-        "encode",
-        "compare",
-        "tasks_list",
-        "target_scope_list",
-        "settings_get",
-        "api_operations",
-    ];
-    let sends = SENDS.contains(&name);
-    let destructive = DESTRUCTIVE.contains(&name);
-    let read_only = !sends
-        && !destructive
-        && (READ_NAMES.contains(&name) || READ_PARTS.iter().any(|p| name.contains(p)));
-    json!({
-        "readOnlyHint": read_only,
-        "destructiveHint": destructive,
-        "openWorldHint": sends,
-    })
 }
 
 /// The workflows offered as prompts: name, description, text.
@@ -255,28 +168,34 @@ pub fn handle_with(backend: &dyn Backend, request: &Value) -> Option<Value> {
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({
-            "tools": backend
-                .list()
-                .get("tools")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default()
-                .iter()
-                .map(|tool| {
-                    let name = tool.get("name").and_then(Value::as_str).unwrap_or_default();
-                    json!({
-                        "name": name,
-                        "description": tool.get("description").cloned().unwrap_or(Value::Null),
-                        "inputSchema": tool
-                            .get("parameters")
-                            .or_else(|| tool.get("inputSchema"))
-                            .cloned()
-                            .unwrap_or_else(|| json!({"type": "object"})),
-                        "annotations": annotations(name),
-                    })
-                })
-                .collect::<Vec<_>>(),
-        })),
+                    "tools": backend
+                        .list()
+                        .get("tools")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|tool| {
+                            let name = tool.get("name").and_then(Value::as_str).unwrap_or_default();
+                            json!({
+                                "name": name,
+                                "description": tool.get("description").cloned().unwrap_or(Value::Null),
+                                "inputSchema": tool
+                                    .get("parameters")
+                                    .or_else(|| tool.get("inputSchema"))
+                                    .cloned()
+                                    .unwrap_or_else(|| json!({"type": "object"})),
+                                // A WebProbe too old to declare them says nothing.
+                                "annotations": tool
+                                    .get("annotations")
+                                    .cloned()
+                                    .unwrap_or_else(|| {
+        crate::agent::artex::catalog::annotations(None)
+        }),
+                            })
+                        })
+                        .collect::<Vec<_>>(),
+                })),
         "tools/call" => call_tool(backend, request.get("params")),
         "prompts/list" => Ok(json!({
             "prompts": PROMPTS
@@ -518,28 +437,6 @@ mod agent_surface_tests {
 
     #[test]
     fn tools_carry_annotations_and_answers_come_parsed() {
-        assert_eq!(annotations("issues_list")["readOnlyHint"], true);
-        assert_eq!(annotations("scan_start")["openWorldHint"], true);
-        assert_eq!(annotations("scan_start")["readOnlyHint"], false);
-        assert_eq!(annotations("cookie_jar_clear")["destructiveHint"], true);
-        assert_eq!(annotations("cookie_jar_set")["readOnlyHint"], false);
-        for (name, read_only, destructive, open_world) in [
-            ("api_collections_list", true, false, false),
-            ("api_collection_import", false, false, false),
-            ("api_collection_get", true, false, false),
-            ("api_request_get", true, false, false),
-            ("api_collection_export", false, false, false),
-            ("api_collection_delete", false, true, false),
-            ("api_environment_set", false, false, false),
-            ("api_request_send", false, false, true),
-            ("graphql_operations", false, false, true),
-            ("graphql_build_request", false, false, true),
-        ] {
-            let hints = annotations(name);
-            assert_eq!(hints["readOnlyHint"], read_only, "{name}");
-            assert_eq!(hints["destructiveHint"], destructive, "{name}");
-            assert_eq!(hints["openWorldHint"], open_world, "{name}");
-        }
         let shared = Shared::in_memory();
         let listed = handle(
             &shared,
@@ -547,11 +444,30 @@ mod agent_surface_tests {
         )
         .expect("tools/list");
         let tools = listed["result"]["tools"].as_array().unwrap();
-        assert!(
-            tools
-                .iter()
-                .all(|t| t["annotations"]["readOnlyHint"].is_boolean())
-        );
+        for (name, read_only, destructive, open_world) in [
+            ("issues_list", true, false, false),
+            ("scan_start", false, false, true),
+            ("cookie_jar_clear", false, true, false),
+            ("cookie_jar_set", false, false, false),
+            ("api_collections_list", true, false, false),
+            ("api_collection_import", false, false, false),
+            ("api_collection_export", false, false, false),
+            ("api_collection_delete", false, true, false),
+            ("api_request_send", false, false, true),
+            ("graphql_operations", false, false, true),
+            // Writes over the file at its path.
+            ("project_save", false, true, false),
+            ("settings_set", false, false, false),
+            // What was held goes on to the server.
+            ("intercept_release", false, false, true),
+            ("bcheck_import", false, false, false),
+        ] {
+            let tool = tools.iter().find(|t| t["name"] == name).expect(name);
+            let hints = &tool["annotations"];
+            assert_eq!(hints["readOnlyHint"], read_only, "{name}");
+            assert_eq!(hints["destructiveHint"], destructive, "{name}");
+            assert_eq!(hints["openWorldHint"], open_world, "{name}");
+        }
         assert!(tools.iter().all(|t| t["inputSchema"].is_object()));
         let called = handle(
             &shared,
@@ -580,6 +496,9 @@ mod agent_surface_tests {
         )
         .expect("tools/list");
         assert_eq!(listed["result"]["tools"][0]["name"], "remote_only");
+        let hints = &listed["result"]["tools"][0]["annotations"];
+        assert_eq!(hints["readOnlyHint"], false, "undeclared: ask first");
+        assert_eq!(hints["destructiveHint"], true);
         let called = handle_with(
             &Fixed,
             &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",

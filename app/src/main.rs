@@ -135,6 +135,7 @@ use webprobe_core::tls;
 mod tool_pages;
 mod tool_state;
 mod tools;
+mod traffic_counts;
 mod ui;
 mod ui_prefs;
 mod ui_prefs_ui;
@@ -321,6 +322,11 @@ impl eframe::App for App {
         );
         let saved = should_save_on_exit(autosave_enabled(), self)
             && project_io::save_project(self, true).is_ok();
+        if saved {
+            webprobe_core::project::recovery_log::finish(&self.shared);
+        } else {
+            webprobe_core::project::recovery_log::stop(&self.shared);
+        }
         backup::on_exit(self, saved);
         // #881: extensions unload while the app is still up (after the save
         // above, which collects their data), so their unloading handlers
@@ -358,6 +364,7 @@ impl eframe::App for App {
         }
         // Montoya project(): the extension bridge learns which file is open.
         webprobe_core::ext_calls::set_open_project(&self.shared, &self.proj.path);
+        project_io::keep_recovery_log(self);
         // #1702: saves and exports default to the project's folder.
         save_dir::set_project(&self.proj.path);
         // Autosave once a minute when the project changed.
@@ -804,7 +811,8 @@ fn main() {
     // #1191: Script-mode match and replace rules run through the sidecar.
     webprobe_core::mr_script::install();
     // Environment mutation precedes diagnostics, signal setup and worker/window libraries.
-    gl_env::apply();
+    // Child processes get the user's own values back (#1682).
+    webprobe_core::child_env::remember(gl_env::apply());
     webprobe_core::diagnostics::init_stderr();
     // Panic policy "contain and continue" (issue #32): worker panics are
     // contained per thread (catch_unwind at spawn boundaries, poison-tolerant
@@ -1139,10 +1147,9 @@ fn main() {
     // explicit source). A disabled listener only notes itself: the desktop
     // listener toggle is the UI for it.
     if !config_files.is_empty() {
-        shared
-            .listen
-            .proxy_port
-            .store(listener.port, Ordering::SeqCst);
+        if let Err(e) = listener.apply(&shared) {
+            eprintln!("--config-file: proxy listeners: {e}");
+        }
         webprobe_core::scan_config::apply_http_options(&shared, &http);
         if let Some(scope) = config_scope.clone() {
             *shared.scope.lock() = scope;
@@ -1179,7 +1186,7 @@ fn main() {
             std::process::exit(1);
         }
         if !listener.running {
-            eprintln!("note: proxy listener disabled by configuration");
+            eprintln!("note: the main proxy listener is switched off by configuration");
         }
     }
     if !scan_configs.is_empty() {

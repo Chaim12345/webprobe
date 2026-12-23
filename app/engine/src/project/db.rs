@@ -512,12 +512,12 @@ struct RowState {
 }
 
 /// What this process last wrote to a database: the generation it left in
-/// the file and each history row's state by key.
+/// the file and each history row's state.
 struct Written {
     generation: String,
-    /// None when the history was keyed by position (duplicate ids): such a
-    /// history is rewritten whole.
-    rows: Option<HashMap<i64, RowState>>,
+    /// Each history row's state, in `order`. None when the history was keyed
+    /// by position (duplicate ids): such a history is rewritten whole.
+    rows: Option<Vec<RowState>>,
     /// The history row keys, in order.
     order: Vec<i64>,
     /// Each section's row hashes, in order.
@@ -662,7 +662,7 @@ fn signature(e: &ProjectHistory) -> u64 {
     (e.id, e.timestamp, &e.method, &e.host, e.port, e.https).hash(&mut h);
     (&e.path, &e.status, &e.note, e.highlight, &e.item_uuid).hash(&mut h);
     (e.edited, &e.ip, e.listener_port, e.source).hash(&mut h);
-    format!("{:?}", e.timing).hash(&mut h);
+    e.timing.hash(&mut h);
     hash_body(&mut h, &e.request);
     for body in [&e.response, &e.original_request, &e.original_response] {
         match body {
@@ -678,8 +678,12 @@ fn signature(e: &ProjectHistory) -> u64 {
 
 /// Row keys: the item ids when they are unique, else positions.
 fn keys(history: &[ProjectHistory]) -> Vec<i64> {
-    let mut seen = std::collections::HashSet::with_capacity(history.len());
-    if history.iter().all(|e| seen.insert(e.id)) {
+    let unique = || {
+        let mut seen = std::collections::HashSet::with_capacity(history.len());
+        history.iter().all(|e| seen.insert(e.id))
+    };
+    // Recorded items are in the order of their ids, which a glance shows.
+    if history.is_sorted_by(|a, b| a.id < b.id) || unique() {
         history.iter().map(|e| e.id.cast_signed()).collect()
     } else {
         (0..history.len() as i64).collect()
@@ -765,24 +769,39 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
         .first()
         .is_none_or(|first| keys[0] == first.id.cast_signed());
     // Rows this process wrote and nobody has changed since can be kept.
-    let previous = written()
+    let mut previous = written()
         .lock()
         .remove(path)
         .filter(|w| on_disk.as_deref() == Some(w.generation.as_str()));
-    let mut rows: HashMap<i64, RowState> = HashMap::with_capacity(history.len());
+    let mut rows: Vec<RowState>;
     {
         let known = previous
-            .as_ref()
-            .and_then(|w| w.rows.as_ref())
+            .as_mut()
+            .and_then(|w| w.rows.take())
             .filter(|_| by_id);
-        if known.is_none() {
+        let fresh = known.is_none();
+        if fresh {
             tx.execute("DELETE FROM history", []).map_err(&err)?;
         }
+        let old_order = previous.as_ref().map_or(&[][..], |w| &w.order);
+        // The usual save only adds items at the end: the old rows then keep
+        // their places, and nothing is looked up or rebuilt for them.
+        let appended = previous.is_some() && keys.starts_with(old_order);
+        let mut moved: HashMap<i64, RowState> = HashMap::new();
+        rows = match known {
+            Some(known) if appended => known,
+            Some(known) => {
+                moved = old_order.iter().copied().zip(known).collect();
+                Vec::with_capacity(history.len())
+            }
+            None => Vec::with_capacity(history.len()),
+        };
         let mut put = tx
             .prepare("INSERT OR REPLACE INTO history(key, row) VALUES (?1, ?2)")
             .map_err(&err)?;
         let mut bodies = BodyWriter::new(&tx).map_err(&err)?;
-        // The bodies named by rows that this save replaces or deletes.
+        // The bodies that a row replaced or deleted by this save named and
+        // the row in its place does not.
         let mut dropped: Vec<BodyHash> = Vec::new();
         // What each row is now, worked out on all cores: on a save that
         // writes little, this is most of the work.
@@ -795,52 +814,73 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
         } else {
             vec![0; history.len()]
         };
+        let old_row = |rows: &[RowState], at: usize| {
+            if moved.is_empty() {
+                rows.get(at).copied()
+            } else {
+                moved.get(&keys[at]).copied()
+            }
+        };
+        let changed: Vec<bool> = (0..history.len())
+            .map(|at| old_row(&rows, at).is_none_or(|old| old.signature != signatures[at]))
+            .collect();
         // The bodies of the rows this save writes go in first, hashed and
         // compressed on all cores; `row` then finds each one there.
         let mut to_put: Vec<&[u8]> = Vec::new();
-        for ((entry, key), signature) in history.iter().zip(&keys).zip(&signatures) {
-            if known
-                .and_then(|k| k.get(key))
-                .is_none_or(|old| old.signature != *signature)
-            {
-                to_put.push(&entry.request);
-                let others = [
-                    &entry.response,
-                    &entry.original_request,
-                    &entry.original_response,
-                ];
-                to_put.extend(others.into_iter().filter_map(|body| body.as_deref()));
-            }
+        for (entry, _) in history
+            .iter()
+            .zip(&changed)
+            .filter(|(_, changed)| **changed)
+        {
+            to_put.push(&entry.request);
+            let others = [
+                &entry.response,
+                &entry.original_request,
+                &entry.original_response,
+            ];
+            to_put.extend(others.into_iter().filter_map(|body| body.as_deref()));
         }
         bodies.add_all(to_put).map_err(&err)?;
-        for ((entry, key), signature) in history.iter().zip(&keys).zip(signatures) {
-            let old = known.and_then(|k| k.get(key));
-            let named = match old {
-                Some(old) if old.signature == signature => old.bodies,
+        for (at, entry) in history.iter().enumerate() {
+            if appended && !changed[at] {
+                // Its state is in its place already.
+                continue;
+            }
+            let old = old_row(&rows, at);
+            let state = match old {
+                Some(old) if !changed[at] => old,
                 _ => {
                     let stored = bodies.row(entry).map_err(&err)?;
                     let row = serde_json::to_vec(&stored)
                         .map_err(|source| ProjectError::Serialize { source })?;
-                    put.execute(rusqlite::params![key, row]).map_err(&err)?;
+                    put.execute(rusqlite::params![keys[at], row])
+                        .map_err(&err)?;
+                    let now = stored.hashes();
                     if let Some(old) = old {
-                        dropped.extend(old.bodies.iter().flatten());
+                        dropped.extend(
+                            old.bodies
+                                .iter()
+                                .flatten()
+                                .filter(|h| !now.iter().flatten().any(|kept| kept == *h)),
+                        );
                     }
-                    stored.hashes()
+                    RowState {
+                        signature: signatures[at],
+                        bodies: now,
+                    }
                 }
             };
-            rows.insert(
-                *key,
-                RowState {
-                    signature,
-                    bodies: named,
-                },
-            );
+            match rows.get_mut(at) {
+                Some(row) => *row = state,
+                None => rows.push(state),
+            }
         }
-        if let Some(known) = known {
+        if !moved.is_empty() {
+            let kept: HashSet<i64> = keys.iter().copied().collect();
             let mut drop_row = tx
                 .prepare("DELETE FROM history WHERE key = ?1")
                 .map_err(&err)?;
-            for (key, old) in known.iter().filter(|(k, _)| !rows.contains_key(k)) {
+            for (key, old) in moved.iter().filter(|(k, _)| !kept.contains(k)) {
                 drop_row.execute([key]).map_err(&err)?;
                 dropped.extend(old.bodies.iter().flatten());
             }
@@ -850,13 +890,13 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
         // only when a replaced or deleted row named a body that no kept
         // row does, so editing a note does not rewrite the whole list of
         // hashes into the temporary table.
-        if known.is_none() || !dropped.is_empty() {
+        if fresh || !dropped.is_empty() {
             let live: HashSet<BodyHash> = rows
-                .values()
+                .iter()
                 .flat_map(|r| r.bodies.into_iter().flatten())
                 .collect();
             let empty = BodyHash::of(&[]);
-            if known.is_none() || dropped.iter().any(|h| *h != empty && !live.contains(h)) {
+            if fresh || dropped.iter().any(|h| *h != empty && !live.contains(h)) {
                 sweep_bodies(&tx, &live).map_err(&err)?;
             }
         }
@@ -864,12 +904,11 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
         // (the usual case: items are added at the end), else rewritten. A
         // save of a long history that adds a few items then writes a few
         // rows here, not one for every item.
-        let from = match previous.as_ref().map(|w| &w.order) {
-            Some(old) if keys.len() >= old.len() && keys[..old.len()] == old[..] => old.len(),
-            _ => {
-                tx.execute("DELETE FROM history_order", []).map_err(&err)?;
-                0
-            }
+        let from = if appended {
+            old_order.len()
+        } else {
+            tx.execute("DELETE FROM history_order", []).map_err(&err)?;
+            0
         };
         let mut order = tx
             .prepare("INSERT INTO history_order(seq, key) VALUES (?1, ?2)")
@@ -974,7 +1013,7 @@ pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
         }
     }
     if with_bodies {
-        data.history = items_with_bodies(&conn, path, stored)?;
+        data.history = items_with_bodies(&conn, path, stored)?.into();
     }
     if with_sections {
         macro_rules! read_section {
@@ -1071,7 +1110,7 @@ mod tests {
         let before = written()
             .lock()
             .get(&path)
-            .and_then(|w| w.rows.as_ref().map(HashMap::len));
+            .and_then(|w| w.rows.as_ref().map(Vec::len));
         assert_eq!(before, Some(50));
         super::super::save(&path, &data).unwrap();
         assert_eq!(row_count(&path), 50);
@@ -1127,7 +1166,7 @@ mod tests {
         let dir = TestDir::new();
         let path = dir.0.join("p.wpdb");
         let data = ProjectData {
-            history: vec![entry(3, "a"), entry(3, "b"), entry(1, "c")],
+            history: vec![entry(3, "a"), entry(3, "b"), entry(1, "c")].into(),
             ..Default::default()
         };
         super::super::save(&path, &data).unwrap();
@@ -1253,7 +1292,7 @@ mod tests {
         let path = dir.0.join("old.wpdb");
         let data = ProjectData {
             issues: vec![issue(1), issue(2)],
-            history: vec![entry(1, "")],
+            history: vec![entry(1, "")].into(),
             ..Default::default()
         };
         // Format 1 by hand: everything but the history in the document.
@@ -1338,7 +1377,7 @@ mod tests {
         bare.request = Body::default();
         bare.response = None;
         let data = ProjectData {
-            history: vec![full.clone(), bare],
+            history: vec![full.clone(), bare].into(),
             ..Default::default()
         };
         save(&path, &data, false).unwrap();
@@ -1360,7 +1399,7 @@ mod tests {
         let dir = TestDir::new();
         let path = dir.0.join("p.wpdb");
         let mut data = ProjectData {
-            history: vec![entry(1, ""), entry(2, "")],
+            history: vec![entry(1, ""), entry(2, "")].into(),
             ..Default::default()
         };
         for e in &mut data.history {
@@ -1387,7 +1426,7 @@ mod tests {
         e.response = Some(page().into());
         e.original_response = Some(noise.clone().into());
         let data = ProjectData {
-            history: vec![e],
+            history: vec![e].into(),
             ..Default::default()
         };
         save(&path, &data, false).unwrap();
@@ -1495,7 +1534,7 @@ mod tests {
         let dir = TestDir::new();
         let path = dir.0.join("p.wpdb");
         let mut data = ProjectData {
-            history: vec![entry(1, ""), entry(2, ""), entry(3, "")],
+            history: vec![entry(1, ""), entry(2, ""), entry(3, "")].into(),
             ..Default::default()
         };
         for e in &mut data.history[..2] {
@@ -1593,7 +1632,7 @@ mod tests {
         let mut e = entry(42, "");
         e.response = Some(page().into());
         let data = ProjectData {
-            history: vec![e],
+            history: vec![e].into(),
             ..Default::default()
         };
         let key = BodyHash::of(&page()).0;

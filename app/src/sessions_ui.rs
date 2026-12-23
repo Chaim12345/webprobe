@@ -6,6 +6,7 @@ use crate::App;
 use crate::net;
 use crate::theme::{self};
 use crate::tools::hint;
+use crate::widgets::{RowAct, RowMenu};
 
 /// The macro editor: the name being edited and the request text.
 pub struct MacroEditor {
@@ -99,6 +100,7 @@ fn cookie_jar_panel(app: &mut App, ui: &mut Ui) {
     });
     let mut remove = None;
     if !jar.cookies.is_empty() {
+        let mut menu = RowMenu::new("cookie_jar");
         egui::ScrollArea::vertical()
             .id_salt("cookie_jar_rows")
             .max_height(180.0)
@@ -167,10 +169,14 @@ fn cookie_jar_panel(app: &mut App, ui: &mut Ui) {
                             if ui.small_button("Remove").clicked() {
                                 remove = Some(i);
                             }
+                            menu.row(ui, i, || format!("{}={}", cookie.name, cookie.value));
                             ui.end_row();
                         }
                     });
             });
+        if let Some(chosen) = menu.show(ui, jar.cookies.len(), RowAct::PLAIN) {
+            remove = Some(chosen.row);
+        }
     }
     if let Some(i) = remove {
         jar.cookies.remove(i);
@@ -233,6 +239,209 @@ fn cookie_jar_panel(app: &mut App, ui: &mut Ui) {
 
 // ================= Sessions and macros =================
 
+/// A session rule's URL and parameter scope, and which cookies and
+/// parameters its action updates.
+fn rule_scope(ui: &mut Ui, rule: &mut net::SessionRule) {
+    use net::UrlScope;
+    let small = |ui: &mut Ui, text: &str| {
+        ui.label(RichText::new(text).size(12.0).color(theme::ink_faint()));
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.add_space(24.0);
+        small(ui, "URL scope:");
+        let shown = match &rule.urls {
+            UrlScope::All => 0,
+            UrlScope::Target => 1,
+            UrlScope::Own(_) => 2,
+        };
+        let names = ["All URLs", "Target scope", "Custom scope"];
+        let mut chosen = shown;
+        egui::ComboBox::from_id_salt("url_scope")
+            .selected_text(names[shown])
+            .width(120.0)
+            .show_ui(ui, |ui| {
+                for (i, name) in names.iter().enumerate() {
+                    ui.selectable_value(&mut chosen, i, *name);
+                }
+            });
+        if chosen != shown {
+            rule.urls = match chosen {
+                0 => UrlScope::All,
+                1 => UrlScope::Target,
+                _ => UrlScope::Own(net::ScopeRules::default()),
+            };
+        }
+        small(ui, "Only with parameters:");
+        name_list(ui, "named_params", "any", &mut rule.named_params);
+        let takes_params = matches!(rule.action.as_str(), "run macro" | "check session");
+        if takes_params || rule.action == "use cookie jar" {
+            small(ui, "Update cookies:");
+            name_filter(ui, "cookies", &mut rule.cookies);
+        }
+        if takes_params {
+            small(ui, "Update parameters:");
+            name_filter(ui, "params", &mut rule.params);
+        }
+    });
+    if let UrlScope::Own(scope) = &mut rule.urls {
+        ui.horizontal(|ui| {
+            ui.add_space(24.0);
+            ui.vertical(|ui| own_scope(ui, scope));
+        });
+    }
+}
+
+/// A comma-separated list of names, kept as typed while it has the focus.
+fn name_list(ui: &mut Ui, id: &str, hint: &str, names: &mut Vec<String>) {
+    let id = ui.make_persistent_id(id);
+    let mut text = ui
+        .data(|d| d.get_temp::<String>(id))
+        .unwrap_or_else(|| names.join(", "));
+    let edit = egui::TextEdit::singleline(&mut text)
+        .desired_width(130.0)
+        .hint_text(hint);
+    let shown = ui.add(edit);
+    if shown.changed() {
+        *names = text
+            .split(',')
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string)
+            .collect();
+    }
+    if shown.has_focus() {
+        ui.data_mut(|d| d.insert_temp(id, text));
+    } else {
+        ui.data_mut(|d| d.remove_temp::<String>(id));
+    }
+}
+
+fn name_filter(ui: &mut Ui, id: &str, filter: &mut net::NameFilter) {
+    ui.push_id(id, |ui| {
+        egui::ComboBox::from_id_salt("which")
+            .selected_text(if filter.only { "Only" } else { "All except" })
+            .width(80.0)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut filter.only, false, "All except");
+                ui.selectable_value(&mut filter.only, true, "Only");
+            });
+        name_list(ui, "names", "none", &mut filter.names);
+    });
+}
+
+/// The editor of a rule's custom scope: URL prefixes, or with advanced scope
+/// control a protocol and an expression each for host, port and file.
+fn own_scope(ui: &mut Ui, scope: &mut net::ScopeRules) {
+    use webprobe_core::burp_config::{burp_prefix_of, prefix_pattern};
+    let mut advanced_mode = scope.advanced_mode();
+    let mut simple = scope.rules().to_vec();
+    let mut advanced = scope.advanced_rules().to_vec();
+    let mut changed = ui
+        .checkbox(&mut advanced_mode, "Use advanced scope control")
+        .changed();
+    let mut remove = None;
+    let sense = |ui: &mut Ui, enabled: &mut bool, include: &mut bool| {
+        let mut changed = ui.checkbox(enabled, "").changed();
+        let word = if *include { "Include" } else { "Exclude" };
+        if ui
+            .button(word)
+            .on_hover_text("Switch between include and exclude")
+            .clicked()
+        {
+            *include = !*include;
+            changed = true;
+        }
+        changed
+    };
+    let field = |ui: &mut Ui, text: &mut String, hint: &str, width: f32| {
+        ui.add(
+            egui::TextEdit::singleline(text)
+                .desired_width(width)
+                .hint_text(hint)
+                .font(egui::TextStyle::Monospace),
+        )
+        .changed()
+    };
+    let removed = |ui: &mut Ui| ui.button("x").on_hover_text("Remove").clicked();
+    if advanced_mode {
+        for (i, rule) in advanced.iter_mut().enumerate() {
+            ui.push_id(i, |ui| {
+                ui.horizontal(|ui| {
+                    changed |= sense(ui, &mut rule.enabled, &mut rule.include);
+                    let before = rule.protocol;
+                    egui::ComboBox::from_id_salt("protocol")
+                        .selected_text(before.label())
+                        .width(70.0)
+                        .show_ui(ui, |ui| {
+                            for p in net::ScopeProtocol::ALL {
+                                ui.selectable_value(&mut rule.protocol, p, p.label());
+                            }
+                        });
+                    changed |= rule.protocol != before;
+                    changed |= field(ui, &mut rule.host, "host", 190.0);
+                    changed |= field(ui, &mut rule.port, "port", 60.0);
+                    changed |= field(ui, &mut rule.file, "file", 190.0);
+                    if removed(ui) {
+                        remove = Some(i);
+                    }
+                });
+            });
+        }
+    } else {
+        for (i, rule) in simple.iter_mut().enumerate() {
+            ui.push_id(i, |ui| {
+                ui.horizontal(|ui| {
+                    changed |= sense(ui, &mut rule.enabled, &mut rule.include);
+                    let (mut prefix, mut subdomains) =
+                        burp_prefix_of(rule).unwrap_or_else(|| (rule.pattern.clone(), false));
+                    let mut edited = field(ui, &mut prefix, "https://example.com/path", 330.0);
+                    edited |= ui.checkbox(&mut subdomains, "Subdomains").changed();
+                    if edited {
+                        changed = true;
+                        // A prefix that is not a URL yet is kept as typed.
+                        rule.is_regex =
+                            prefix.starts_with("http://") || prefix.starts_with("https://");
+                        rule.pattern = if rule.is_regex {
+                            prefix_pattern(&prefix, subdomains)
+                        } else {
+                            prefix
+                        };
+                    }
+                    if removed(ui) {
+                        remove = Some(i);
+                    }
+                });
+            });
+        }
+    }
+    if let Some(i) = remove {
+        changed = true;
+        if advanced_mode {
+            advanced.remove(i);
+        } else {
+            simple.remove(i);
+        }
+    }
+    if ui.button("Add URL").clicked() {
+        changed = true;
+        if advanced_mode {
+            advanced.push(net::AdvancedScopeRule {
+                enabled: true,
+                include: true,
+                protocol: net::ScopeProtocol::Any,
+                host: String::new(),
+                port: String::new(),
+                file: String::new(),
+            });
+        } else {
+            simple.push(net::ScopeRule::include("", false));
+        }
+    }
+    if changed {
+        *scope = net::ScopeRules::with_advanced(simple, advanced, advanced_mode);
+    }
+}
+
 pub fn sessions(app: &mut App, ui: &mut Ui) {
     ui.heading(
         RichText::new("Session handling")
@@ -242,7 +451,7 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
     ui.add_space(4.0);
     hint(
         ui,
-        "Each rule applies to the ticked tools, on hosts matching its pattern, in order. A macro's cookies go to the cookie jar and from there onto the request. In a header or cookie value, {name} is replaced by that value from the last macro response, e.g. Authorization: Bearer {token}.",
+        "Each rule applies to the ticked tools, on hosts and URLs in its scope, in order. A macro's cookies go to the cookie jar and from there onto the request; the request's parameters take the values of the same name in the macro's last response. In a header or cookie value, {name} is replaced by that value from the last macro response, e.g. Authorization: Bearer {token}.",
     );
     let mut rules = app.shared.session.rules.lock().clone();
     let macro_names: Vec<String> = app
@@ -338,7 +547,7 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                 } else if rule.action != "use cookie jar" {
                     let hint_text = match rule.action.as_str() {
                         "set header" => "Name: value",
-                        "set cookie" => "name=value",
+                        "set cookie" | "set parameter" => "name=value",
                         _ => "cookie name",
                     };
                     ui.add(
@@ -394,6 +603,7 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                     }
                 }
             });
+            rule_scope(ui, rule);
             if rule.action == "check session" {
                 ui.horizontal_wrapped(|ui| {
                     ui.add_space(24.0);
@@ -451,6 +661,7 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
             .strong(),
     );
     let macros = app.shared.session.macros.lock().clone();
+    let mut menu = RowMenu::new("macros");
     egui::Grid::new("macros")
         .striped(crate::ui_prefs::striped())
         .num_columns(4)
@@ -489,9 +700,13 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                 if ui.button("x").clicked() {
                     app.shared.session.macros.lock().remove(i);
                 }
+                menu.row(ui, i, || m.name.clone());
                 ui.end_row();
             }
         });
+    if let Some(chosen) = menu.show(ui, macros.len(), RowAct::PLAIN) {
+        chosen.apply(&mut app.shared.session.macros.lock(), |_| {});
+    }
     ui.horizontal(|ui| {
         ui.add(
             egui::TextEdit::singleline(&mut app.shell.macro_ed.name)

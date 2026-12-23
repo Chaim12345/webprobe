@@ -67,6 +67,9 @@ pub struct DashView {
     pub sub: usize,
     pub search: String,
     pub items_table: table::TableState,
+    /// The proxied traffic counted so far, for the Dashboard and the
+    /// first-steps list.
+    pub traffic: std::cell::RefCell<crate::traffic_counts::TrafficCounts>,
     /// The Audit items rows as last filtered and sorted, with their key.
     pub items_rows: RowCache<ItemsKey, Vec<crate::net::HistRow>>,
     /// #1031: the Audit items row whose base request, base response and
@@ -86,9 +89,6 @@ pub struct DashView {
     /// Whether the card had any rows before the severity filter, when
     /// `audit_rows` was built.
     pub audit_any: bool,
-    /// Proxied items, audited ones and those without a response, by (history
-    /// row count, newest id, edits): counting walks the whole history.
-    pub proxy_counts: RowCache<(usize, u64, u64), (usize, usize, usize)>,
     pub audit_sel: Option<u64>,
     pub audit_sev: [bool; 4],
     /// The selected task's Event log tab (#1336 items 1 and 2).
@@ -100,6 +100,8 @@ pub struct DashView {
     /// New scan > Application login (#1154): username and password.
     pub new_scan_login_user: String,
     pub new_scan_login_pass: String,
+    /// New scan > Session cookies, "name=value; other=value" (#1665).
+    pub new_scan_cookies: String,
     /// New scan type: 0 Crawl and audit (Burp's default), 1 Audit selected
     /// items, 2 Crawl (#1153), 3 API-only scan (R-16).
     pub new_scan_type: usize,
@@ -158,6 +160,7 @@ impl Default for DashView {
             sub: 0,
             search: String::new(),
             items_table: table::TableState::sorted(),
+            traffic: Default::default(),
             items_rows: Default::default(),
             items_sel: None,
             rename: None,
@@ -165,7 +168,6 @@ impl Default for DashView {
             audit_table: table::TableState::sorted(),
             audit_rows: Default::default(),
             audit_any: false,
-            proxy_counts: Default::default(),
             audit_sel: None,
             audit_sev: [true; 4],
             events: crate::event_log_view::EventLogView::default(),
@@ -174,6 +176,7 @@ impl Default for DashView {
             new_scan_exclude: String::new(),
             new_scan_login_user: String::new(),
             new_scan_login_pass: String::new(),
+            new_scan_cookies: String::new(),
             new_scan_type: 0,
             new_scan_api_path: String::new(),
             new_scan_api_base: String::new(),

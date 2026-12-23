@@ -90,6 +90,12 @@ pub fn event_log_rows(shared: &Shared) -> Vec<EventRecord> {
     slot.lock().rows.iter().cloned().collect()
 }
 
+/// Changes with every event, for a view kept between frames.
+pub fn event_log_version(shared: &Shared) -> u64 {
+    let slot: EventLog = shared.tool_state.get_or_insert();
+    slot.lock().next
+}
+
 /// Record one event. A Scanner event with no task given, raised while a
 /// scan runs, belongs to that scan (as its issues do).
 pub(super) fn push_event(

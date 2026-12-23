@@ -50,8 +50,9 @@ pub fn new_window_args(project: Option<&str>) -> Vec<String> {
 /// the arguments `new_window_args` builds.
 pub fn open_in_new_window(project: Option<&str>) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot find this executable: {e}"))?;
-    std::process::Command::new(exe)
-        .args(new_window_args(project))
+    let mut cmd = std::process::Command::new(exe);
+    webprobe_core::child_env::restore(&mut cmd);
+    cmd.args(new_window_args(project))
         .spawn()
         .map(|_| ())
         .map_err(|e| format!("could not start a new window: {e}"))

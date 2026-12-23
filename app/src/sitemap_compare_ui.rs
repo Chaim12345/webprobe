@@ -175,7 +175,7 @@ impl CompareUi {
         }
     }
 
-    fn start(&mut self, app_shared: &Arc<webprobe_core::net::Shared>, current: Vec<HistEntry>) {
+    fn start(&mut self, app_shared: &Arc<webprobe_core::net::Shared>) {
         if self.src[0] == Source::Rerequest {
             return;
         }
@@ -195,12 +195,14 @@ impl CompareUi {
         let (m, r) = (self.match_options(), self.response_options());
         let (src, path) = (self.src, self.path.clone());
         let (items, origin, branch) = (self.items, self.origin.clone(), self.branch.clone());
+        // The site map as it is now, whatever comes in during the run.
+        let current = crate::site_index::site_entries(app_shared);
         // Reading a project file can take a second or more: it is done on
         // the worker, with the comparison, not on the UI thread.
         crate::util::try_spawn_named("sitemap-compare", move || {
             let side = |i: usize| -> Result<Option<Vec<HistEntry>>, String> {
                 let map = match src[i] {
-                    Source::Current => current.clone(),
+                    Source::Current => current.iter().map(|e| (**e).clone()).collect(),
                     Source::Project => project_site_map(&path[i])?,
                     Source::Rerequest => return Ok(None),
                 };
@@ -305,7 +307,6 @@ pub fn window(app: &mut crate::App, ctx: &egui::Context) {
     if !app.eng.compare.open {
         return;
     }
-    let current = crate::site_index::site_entries(app);
     let shared = app.shared.clone();
     let st = &mut app.eng.compare;
     // Pick up a finished job.
@@ -428,7 +429,7 @@ pub fn window(app: &mut crate::App, ctx: &egui::Context) {
                         st.step = 1;
                     }
                     if ui.button("Compare").clicked() {
-                        st.start(&shared, current.clone());
+                        st.start(&shared);
                     }
                 });
             }

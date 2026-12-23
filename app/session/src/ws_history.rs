@@ -8,6 +8,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use webprobe_support::sync::RwLock;
 
+use crate::follow::{Change, Followed, Follower};
+
 use webprobe_support::body::Body;
 
 /// One WebSocket message (or the upgrade handshake) seen by the Proxy.
@@ -28,6 +30,9 @@ pub struct WsEntry {
     pub socket: u64,
 }
 
+/// A message of the history, shared with whoever looks at it.
+pub type WsRow = std::sync::Arc<WsEntry>;
+
 impl WsEntry {
     /// The payload as text (lossy for binary data; display only).
     pub fn text(&self) -> std::borrow::Cow<'_, str> {
@@ -46,10 +51,11 @@ const EVICT_BATCH: usize = 1024;
 
 #[derive(Default)]
 pub struct WsHistory {
-    rows: RwLock<Vec<WsEntry>>,
+    rows: RwLock<Vec<WsRow>>,
     stamp: AtomicU64,
     /// Payload bytes kept in memory (not in the body store), for the bound.
     inline_bytes: AtomicU64,
+    follower: Followed<WsEntry>,
 }
 
 fn inline_len(b: &Body) -> u64 {
@@ -58,7 +64,7 @@ fn inline_len(b: &Body) -> u64 {
 
 /// Drop the oldest batch when the bound is exceeded, returning their inline
 /// byte count so the memory accounting stays exact.
-fn bound_rows(rows: &mut Vec<WsEntry>) -> u64 {
+fn bound_rows(rows: &mut Vec<WsRow>) -> u64 {
     if rows.len() <= MAX_WS_HISTORY_ROWS + EVICT_BATCH {
         return 0;
     }
@@ -77,12 +83,23 @@ impl WsHistory {
         Self::default()
     }
 
+    /// Tell `follower` of every change from now on, and first of the rows
+    /// after the first `known`; `None` ends that. Rows dropped for the
+    /// bound are not told.
+    pub fn follow(&self, known: usize, follower: Option<Follower<WsEntry>>) {
+        let rows = self.rows.write();
+        self.follower
+            .set(follower, rows.get(known..).unwrap_or_default());
+    }
+
     /// Add a message; its payload moves to the body store when large.
     pub fn push(&self, mut e: WsEntry) {
         e.payload = webprobe_support::body::spill(&e.payload);
         self.inline_bytes
             .fetch_add(inline_len(&e.payload), Ordering::Relaxed);
         let mut rows = self.rows.write();
+        let e: WsRow = e.into();
+        self.follower.tell(|| Change::Put(e.clone()));
         rows.push(e);
         let released = bound_rows(&mut rows);
         drop(rows);
@@ -92,11 +109,11 @@ impl WsHistory {
 
     /// Replace everything (a project was loaded).
     pub fn set_all(&self, rows: Vec<WsEntry>) {
-        let rows: Vec<WsEntry> = rows
+        let rows: Vec<WsRow> = rows
             .into_iter()
             .map(|mut e| {
                 e.payload = webprobe_support::body::spill(&e.payload);
-                e
+                e.into()
             })
             .collect();
         let mut rows = rows;
@@ -105,7 +122,10 @@ impl WsHistory {
             rows.iter().map(|e| inline_len(&e.payload)).sum(),
             Ordering::Relaxed,
         );
-        *self.rows.write() = rows;
+        let mut held = self.rows.write();
+        self.follower.tell(|| Change::Replaced(rows.clone()));
+        *held = rows;
+        drop(held);
         self.stamp.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -132,17 +152,23 @@ impl WsHistory {
     }
 
     /// Borrow the rows (oldest first) without copying them.
-    pub fn with_rows<R>(&self, f: impl FnOnce(&[WsEntry]) -> R) -> R {
+    pub fn with_rows<R>(&self, f: impl FnOnce(&[WsRow]) -> R) -> R {
         f(&self.rows.read())
     }
 
+    /// Every message, oldest first, for a reader that takes its time: new
+    /// messages do not wait for it.
+    pub fn rows(&self) -> Vec<WsRow> {
+        self.rows.read().clone()
+    }
+
     /// One message by id (payload handles are cheap to copy).
-    pub fn get(&self, id: u64) -> Option<WsEntry> {
+    pub fn get(&self, id: u64) -> Option<WsRow> {
         self.with_rows(|rows| rows.iter().find(|e| e.id == id).cloned())
     }
 
     /// The messages at these positions (a view's visible window).
-    pub fn rows_at(&self, at: &[usize]) -> Vec<WsEntry> {
+    pub fn rows_at(&self, at: &[usize]) -> Vec<WsRow> {
         self.with_rows(|rows| at.iter().filter_map(|&i| rows.get(i).cloned()).collect())
     }
 

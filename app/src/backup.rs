@@ -190,7 +190,7 @@ mod tests {
             })
         };
         let mut data = ProjectData {
-            history: vec![item("api.test"), item("h.test")],
+            history: vec![item("api.test"), item("h.test")].into(),
             ..Default::default()
         };
         let scope = ScopeRules::new(vec![ScopeRule::include("api.test", false)]);

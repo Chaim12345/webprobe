@@ -25,6 +25,8 @@
 //! Everything here is pure, so the generators are tested against fixture
 //! issues; the options window is in the desktop app (`src/report.rs`).
 
+mod issue_texts;
+
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
@@ -290,25 +292,46 @@ impl KnowledgeBase {
             .ok()
             .and_then(|t| Self::parse_entry(&t))
             {
-                kb.entries.insert(entry.name.to_lowercase(), entry);
+                kb.add(entry);
             }
         }
         kb
     }
 
-    /// Burp's KnowledgeBase from wherever `paths::knowledge_base` finds it
-    /// (an override, an extracted Burp `resources/` directory, or
-    /// `~/.config/webprobe/KnowledgeBase/Issues`). Nothing is bundled: the
-    /// texts are PortSwigger's. Without one, reports omit those sections
-    /// (as Burp does for an issue with none) and the caller shows why.
-    pub fn discover_checked() -> Result<Self, webprobe_core::paths::Missing> {
-        let dir = webprobe_core::paths::knowledge_base()?;
-        Ok(Self::load_dir(&dir))
+    /// WebProbe's own texts, for every issue it can report (#1776).
+    pub fn built_in() -> Self {
+        let mut kb = Self::default();
+        for entry in issue_texts::entries() {
+            kb.add(entry);
+        }
+        kb
     }
 
-    /// [`KnowledgeBase::discover_checked`], empty when there is none.
+    /// Add a definition, in place of the one of that name.
+    pub fn add(&mut self, entry: KbEntry) {
+        self.entries.insert(entry.name.to_lowercase(), entry);
+    }
+
+    /// WebProbe's own texts, with those of the user's set in their place:
+    /// JSON files in Burp's form, wherever `paths::knowledge_base` finds
+    /// them. The note says that a set the user named was not found.
+    pub fn discover_checked() -> (Self, Option<String>) {
+        let mut kb = Self::built_in();
+        match webprobe_core::paths::knowledge_base() {
+            Ok(dir) => {
+                kb.entries.extend(Self::load_dir(&dir).entries);
+                (kb, None)
+            }
+            Err(missing) => {
+                let named = std::env::var_os("WEBPROBE_KB_DIR").is_some();
+                (kb, named.then(|| missing.to_string()))
+            }
+        }
+    }
+
+    /// [`KnowledgeBase::discover_checked`] without its note.
     pub fn discover() -> Self {
-        Self::discover_checked().unwrap_or_default()
+        Self::discover_checked().0
     }
 
     /// The entries as R-15 REST API issue definitions (core carries them
@@ -449,7 +472,7 @@ fn origin_with_port(host: &str, port: Option<u16>) -> String {
 /// Origin and IP still come from that history entry.
 pub fn build_report_issues(
     issues: &[ScanIssue],
-    history: &[webprobe_core::net::HistEntry],
+    history: &[webprobe_core::net::HistRow],
     kb: &KnowledgeBase,
 ) -> Vec<ReportIssue> {
     issues
@@ -460,7 +483,7 @@ pub fn build_report_issues(
             // The evidence request's Host header carries the port: match it
             // first, and fall back to the host alone.
             let want_port = evidence_port(i);
-            let same_path = |e: &&webprobe_core::net::HistEntry| {
+            let same_path = |e: &&webprobe_core::net::HistRow| {
                 e.host == i.host && e.path.split('?').next().unwrap_or("") == i.path
             };
             let ev = want_port
@@ -495,11 +518,14 @@ pub fn build_report_issues(
                     // issues carry the check's display name under the
                     // BCheck generated type) instead of misclassifying
                     // the export as an extension issue.
-                    k.map(|k| k.type_index).unwrap_or(if i.type_id != 0 {
-                        i.type_id
-                    } else {
-                        EXTENSION_TYPE
-                    })
+                    // So does a check of WebProbe's own that is not Burp's.
+                    k.map(|k| k.type_index)
+                        .filter(|t| *t != EXTENSION_TYPE)
+                        .unwrap_or(if i.type_id != 0 {
+                            i.type_id
+                        } else {
+                            EXTENSION_TYPE
+                        })
                 },
                 name: i.name.clone(),
                 origin,
@@ -1387,7 +1413,7 @@ mod tests {
         let without = issue(Vec::new());
         let r = build_report_issues(
             &[with, without],
-            std::slice::from_ref(&e),
+            &[e.clone().into()],
             &KnowledgeBase::default(),
         );
         assert_eq!(r[0].evidence.len(), 1);
@@ -1409,7 +1435,7 @@ mod tests {
             ..Default::default()
         };
         // The later entry is on the other listener.
-        let history = [entry(1, 45637), entry(2, 44435)];
+        let history = [entry(1, 45637).into(), entry(2, 44435).into()];
         let issue = |req: &[u8]| ScanIssue {
             sev: "high".into(),
             name: "HTTP request smuggling".into(),
@@ -1744,7 +1770,7 @@ mod tests {
             "shop.local",
             "/login",
         )];
-        let r = build_report_issues(&issues, &[b, a], &KnowledgeBase::default());
+        let r = build_report_issues(&issues, &[b.into(), a.into()], &KnowledgeBase::default());
         assert_eq!(r[0].origin, "https://shop.local:8443");
         assert_eq!(r[0].ip, "10.0.0.2");
         assert_eq!(r[0].evidence[0].method, "POST");

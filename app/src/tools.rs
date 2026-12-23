@@ -3,6 +3,7 @@
 // local Collaborator, project persistence, and the extension blocker.
 
 use crate::dialog::WindowExt as _;
+use crate::widgets::{RowAct, RowMenu};
 use std::sync::atomic::Ordering;
 
 use eframe::egui::{self, RichText, Ui};
@@ -404,6 +405,7 @@ fn scope_table(
                     .font(egui::TextStyle::Monospace),
             );
         };
+        let mut menu = RowMenu::new(("scope_adv", include));
         egui::Grid::new(("scope_adv_grid", include))
             .striped(crate::ui_prefs::striped())
             .num_columns(6)
@@ -429,6 +431,9 @@ fn scope_table(
                     field(ui, &mut rule.host, 170.0, "regex or 10.0.0.0/24");
                     field(ui, &mut rule.port, 60.0, "regex");
                     field(ui, &mut rule.file, 150.0, "regex");
+                    menu.row(ui, i, || {
+                        [rule.protocol.label(), &rule.host, &rule.port, &rule.file].join("\t")
+                    });
                     ui.end_row();
                 }
                 if rows.is_empty() {
@@ -441,6 +446,13 @@ fn scope_table(
                     ui.end_row();
                 }
             });
+        if let Some(chosen) = menu.show(ui, rules.len(), RowAct::SWITCHED) {
+            chosen.apply(rules, |r| r.enabled = !r.enabled);
+            if chosen.act != RowAct::Toggle {
+                st.picked = [None, None];
+                st.editing = None;
+            }
+        }
     });
     if let Some(i) = remove {
         rules.remove(i);
@@ -574,6 +586,7 @@ fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
     let saved = app.shared.scope.lock().rules().to_vec();
     let mut rules = saved.clone();
     let mut remove = None;
+    let mut menu = RowMenu::new("scope");
     egui::Grid::new("scope_grid")
         .striped(crate::ui_prefs::striped())
         .num_columns(5)
@@ -612,11 +625,15 @@ fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
                 if ui.button("x").clicked() {
                     remove = Some(i);
                 }
+                menu.row(ui, i, || rule.pattern.clone());
                 ui.end_row();
             }
         });
     if let Some(i) = remove {
         rules.remove(i);
+    }
+    if let Some(chosen) = menu.show(ui, rules.len(), RowAct::SWITCHED) {
+        chosen.apply(&mut rules, |r| r.enabled = !r.enabled);
     }
     // A blank rule selects nothing and an invalid regex never matches: say
     // so, or the rule silently does nothing.
@@ -695,6 +712,7 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
     let rules = app.shared.egress.client_certs.lock().clone();
     let mut remove = None;
     if !rules.is_empty() {
+        let mut menu = RowMenu::new("client_certs");
         egui::Grid::new("client_certs")
             .num_columns(4)
             .striped(crate::ui_prefs::striped())
@@ -707,6 +725,7 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
                 for (i, r) in rules.iter().enumerate() {
                     let (name, fingerprint) = crate::tls::describe_certificate(&r.cert_pem)
                         .unwrap_or_else(|| ("(unreadable certificate)".into(), String::new()));
+                    let text = format!("{}\t{name}\t{fingerprint}", r.host_pattern);
                     ui.label(&r.host_pattern);
                     ui.label(name);
                     ui.label(
@@ -718,9 +737,13 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
                     if ui.small_button("Remove").clicked() {
                         remove = Some(i);
                     }
+                    menu.row(ui, i, || text);
                     ui.end_row();
                 }
             });
+        if let Some(chosen) = menu.show(ui, rules.len(), RowAct::PLAIN) {
+            remove = Some(chosen.row);
+        }
     }
     if let Some(i) = remove {
         let mut certs = app.shared.egress.client_certs.lock();
@@ -1065,8 +1088,9 @@ pub fn platform_authentication(app: &mut App, ui: &mut Ui) {
         ui,
         "When a server answers 401 and asks for Basic or digest authentication, a request to a \
          matching host (exact, * or *.example.com) is sent again with the row's credential, and \
-         later requests to that server carry it from the start. NTLM rows are kept and not \
-         used. Passwords are saved in the project file.",
+         later requests to that server carry it from the start. NTLM logs a connection in, \
+         which later requests to that server share; the domain and the name of this computer \
+         are for NTLM. Passwords are saved in the project file.",
     );
     let before = platform_auth::settings(&app.shared);
     let mut now = before.clone();
@@ -1075,8 +1099,9 @@ pub fn platform_authentication(app: &mut App, ui: &mut Ui) {
         "Do platform authentication",
     );
     let mut remove = None;
+    let mut menu = RowMenu::new("platform_authentication");
     egui::Grid::new("platform_authentication")
-        .num_columns(6)
+        .num_columns(8)
         .spacing([8.0, 4.0])
         .show(ui, |ui| {
             for (i, row) in now.credentials.iter_mut().enumerate() {
@@ -1106,14 +1131,33 @@ pub fn platform_authentication(app: &mut App, ui: &mut Ui) {
                         .password(true)
                         .desired_width(120.0),
                 );
+                let ntlm = row.auth_type.to_ascii_uppercase().starts_with("NTLM");
+                for (text, hint) in [
+                    (&mut row.domain, "domain"),
+                    (&mut row.domain_hostname, "computer name"),
+                ] {
+                    ui.add_enabled(
+                        ntlm,
+                        egui::TextEdit::singleline(text)
+                            .hint_text(hint)
+                            .desired_width(100.0),
+                    );
+                }
                 if ui.small_button("Remove").clicked() {
                     remove = Some(i);
                 }
+                // Without the password.
+                menu.row(ui, i, || {
+                    [&*row.destination_host, &row.auth_type, &row.username].join("\t")
+                });
                 ui.end_row();
             }
         });
     if let Some(i) = remove {
         now.credentials.remove(i);
+    }
+    if let Some(chosen) = menu.show(ui, now.credentials.len(), RowAct::SWITCHED) {
+        chosen.apply(&mut now.credentials, |r| r.enabled = !r.enabled);
     }
     if ui.button("Add").clicked() {
         now.credentials.push(platform_auth::Credential::default());
@@ -1202,6 +1246,7 @@ pub fn hostname_resolution(ui: &mut Ui) {
     let before = dns::hostname_overrides();
     let mut rows = before.clone();
     let mut remove = None;
+    let mut menu = RowMenu::new("hostname_resolution");
     egui::Grid::new("hostname_resolution")
         .num_columns(4)
         .spacing([8.0, 4.0])
@@ -1241,11 +1286,15 @@ pub fn hostname_resolution(ui: &mut Ui) {
                 if ui.small_button("Remove").clicked() {
                     remove = Some(i);
                 }
+                menu.row(ui, i, || format!("{}\t{}", row.hostname, row.ip_address));
                 ui.end_row();
             }
         });
     if let Some(i) = remove {
         rows.remove(i);
+    }
+    if let Some(chosen) = menu.show(ui, rows.len(), RowAct::SWITCHED) {
+        chosen.apply(&mut rows, |r| r.enabled = !r.enabled);
     }
     if ui.button("Add").clicked() {
         rows.push(dns::HostnameOverride {
@@ -1353,6 +1402,7 @@ pub fn upstream_options(app: &mut App, ui: &mut Ui) {
     let mut rules = app.shared.egress.rules.lock().clone();
     let mut remove = None;
     let mut swap = None;
+    let mut menu = RowMenu::new("upstream_rules");
     egui::Grid::new("upstream_rules")
         .num_columns(9)
         .spacing([8.0, 4.0])
@@ -1415,6 +1465,11 @@ pub fn upstream_options(app: &mut App, ui: &mut Ui) {
                 if ui.small_button("Remove").clicked() {
                     remove = Some(i);
                 }
+                // Without the password.
+                menu.row(ui, i, || {
+                    let c = &r.config;
+                    [&*r.destination, &c.host, &c.port, &c.username].join("\t")
+                });
                 ui.end_row();
             }
         });
@@ -1423,6 +1478,9 @@ pub fn upstream_options(app: &mut App, ui: &mut Ui) {
     }
     if let Some(i) = remove {
         rules.remove(i);
+    }
+    if let Some(chosen) = menu.show(ui, rules.len(), RowAct::RULES) {
+        chosen.apply(&mut rules, |r| r.enabled = !r.enabled);
     }
     if ui.small_button("Add rule").clicked() {
         rules.push(crate::upstream::UpstreamRule {
@@ -1598,14 +1656,10 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
 /// Settings page and by Project > Project settings.
 pub(crate) fn save_project_options(app: &mut App, path: &str) {
     use crate::feedback::{Level, toast};
-    let listener = webprobe_core::burp_config::ProxyListener {
-        port: app.shared.listen.proxy_port.load(Ordering::SeqCst),
-        running: app.shared.listen.running.load(Ordering::SeqCst),
-        ..Default::default()
-    };
+    let listener = webprobe_core::burp_config::ProxyListener::of(&app.shared);
     let http = webprobe_core::scan_config::http_options(&app.shared);
     let mut json = webprobe_core::burp_config::export_project_options(&listener, &http);
-    let scope_notes = {
+    let mut scope_notes = {
         let scope = app.shared.scope.lock();
         webprobe_core::burp_config::add_scope_options(&mut json, &scope);
         webprobe_core::burp_config::scope_export_notes(&scope)
@@ -1667,7 +1721,7 @@ pub(crate) fn save_project_options(app: &mut App, path: &str) {
     );
     webprobe_core::burp_config::add_response_intercept_options(
         &mut json,
-        app.shared.intercept.response_rules.lock().rules(),
+        &app.shared.intercept.response_rules.lock().rules(),
     );
     webprobe_core::burp_config::add_intercept_edit_switches(
         &mut json,
@@ -1726,12 +1780,19 @@ pub(crate) fn save_project_options(app: &mut App, path: &str) {
         let macros = app.shared.session.macros.lock().clone();
         let mut sessions =
             serde_json::json!({ "macros": webprobe_core::burp_config::export_macros(&macros) });
-        // The cookie jar's tools, in Burp's two shapes.
+        // The cookie jar's tools, in Burp's two shapes, and the session rules.
         let mut jar = serde_json::json!({});
         {
+            use webprobe_core::burp_config::session_rules;
+            scope_notes.extend(session_rules::macro_export_notes(&macros));
+            let rules = app.shared.session.rules.lock().clone();
             let j = app.shared.session.cookie_jar.lock();
             webprobe_core::burp_config::add_cookie_jar_options(&mut jar, &j.update_from);
-            webprobe_core::burp_config::add_cookie_jar_use_rule(&mut jar, &j.apply_to);
+            scope_notes.extend(session_rules::add_session_rules(
+                &mut jar,
+                &j.apply_to,
+                &rules,
+            ));
         }
         if let (Some(s), Some(serde_json::Value::Object(j))) = (
             sessions.as_object_mut(),
@@ -1807,7 +1868,7 @@ pub(crate) fn load_project_options(app: &mut App, path: &str) {
         });
     match loaded {
         Ok((text, json)) => {
-            let mut listener = webprobe_core::burp_config::ProxyListener::default();
+            let mut listener = webprobe_core::burp_config::ProxyListener::of(&app.shared);
             let mut http = webprobe_core::burp_config::HttpOptions::default();
             let mut notes = Vec::new();
             webprobe_core::burp_config::apply_project_options(
@@ -1816,10 +1877,9 @@ pub(crate) fn load_project_options(app: &mut App, path: &str) {
                 &mut http,
                 &mut notes,
             );
-            app.shared
-                .listen
-                .proxy_port
-                .store(listener.port, Ordering::SeqCst);
+            if let Err(e) = listener.apply(&app.shared) {
+                notes.push(format!("proxy listeners not applied: {e}"));
+            }
             webprobe_core::scan_config::apply_http_options(&app.shared, &http);
             if let Some(scope) = webprobe_core::burp_config::scope_from_options(&json, &mut notes) {
                 *app.shared.scope.lock() = scope;
@@ -2559,13 +2619,15 @@ mod save_restore_tests {
                     response: Some(b"HTTP/1.1 200\r\n\r\n".to_vec()),
                     status: "200".into(),
                     request_body: None,
-                },
+                }
+                .into(),
                 net::RepHistoryEntry {
                     request: "GET /2 HTTP/1.1\r\n\r\n".into(),
                     response: None,
                     status: "000".into(),
                     request_body: None,
-                },
+                }
+                .into(),
             ],
             hist_pos: 2,
             response_sources: Vec::new(),
@@ -2794,12 +2856,15 @@ mod save_restore_tests {
             request: "GET /live HTTP/1.1\r\nHost: h.test\r\n\r\n".into(),
             response: None,
             result_line: String::new(),
-            history: vec![net::RepHistoryEntry {
-                request: text.clone(),
-                response: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec()),
-                status: "200".into(),
-                request_body: None,
-            }],
+            history: vec![
+                net::RepHistoryEntry {
+                    request: text.clone(),
+                    response: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec()),
+                    status: "200".into(),
+                    request_body: None,
+                }
+                .into(),
+            ],
             hist_pos: 1,
             response_sources: Vec::new(),
             ws: None,
@@ -2871,13 +2936,15 @@ mod save_restore_tests {
                     response: None,
                     status: "200".into(),
                     request_body: Some(raw1[head.len()..].to_vec()),
-                },
+                }
+                .into(),
                 net::RepHistoryEntry {
                     request: text.clone(),
                     response: None,
                     status: "201".into(),
                     request_body: Some(raw2[head.len()..].to_vec()),
-                },
+                }
+                .into(),
             ],
             hist_pos: 2,
             response_sources: Vec::new(),

@@ -450,11 +450,12 @@ pub fn site_map_add(shared: &Shared, mut e: HistEntry) {
     fn same(a: &HistEntry, https: bool, host: &str, port: u16, path: &str) -> bool {
         a.https == https && a.port == port && a.host.eq_ignore_ascii_case(host) && a.path == path
     }
-    let rows = shared.crawl.items.snapshot();
-    if let Some(old) = rows
-        .iter()
-        .find(|r| same(r, e.https, &e.host, e.port, &e.path))
-    {
+    let old = shared.crawl.items.with_rows(|rows| {
+        let mut rows = rows.iter();
+        rows.find(|r| same(r, e.https, &e.host, e.port, &e.path))
+            .cloned()
+    });
+    if let Some(old) = old {
         if old.resp_raw.is_none() && e.resp_raw.is_some() {
             shared.crawl.items.update(old.id, |r| {
                 let id = r.id;
@@ -465,7 +466,10 @@ pub fn site_map_add(shared: &Shared, mut e: HistEntry) {
         return;
     }
     if let Some((base, _)) = e.path.split_once('?')
-        && !rows.iter().any(|r| same(r, e.https, &e.host, e.port, base))
+        && !shared
+            .crawl
+            .items
+            .with_rows(|rows| (rows.iter()).any(|r| same(r, e.https, &e.host, e.port, base)))
     {
         let mut node = e.clone();
         node.req_raw = without_query(&e.req_raw).into();
@@ -1178,7 +1182,7 @@ pub fn dispatch(
     match op {
         // The proxy's own rows: a Scanner or crawl request listed in HTTP
         // history (#1666) is not proxy history to an extension.
-        "proxy.history" => Ok(Value::Array(shared.history.with_rows(|rows| rows.iter().filter(|e| e.source.is_proxy()).map(|e| entry_json(e)).collect()))),
+        "proxy.history" => Ok(Value::Array(shared.history.proxied_rows().iter().map(|e| entry_json(e)).collect())),
         // Messages only, as Burp lists them: text and binary, each with the
         // upgrade request of its socket and its annotations (golden
         // montoya-websocket).
@@ -1306,9 +1310,9 @@ pub fn dispatch(
             Ok(Value::Null)
         }
         "sitemap.items" => {
-            let mut v: Vec<Value> = shared.history.with_rows(|rows| rows.iter().filter(|e| e.source.is_proxy()).map(|e| entry_json(e)).collect());
-            v.extend(shared.crawl.items.with_rows(|rows| rows.iter().map(|e| entry_json(e)).collect::<Vec<_>>()));
-            Ok(Value::Array(v))
+            let mut rows = shared.history.proxied_rows();
+            rows.extend(shared.crawl.items.rows());
+            Ok(Value::Array(rows.iter().map(|e| entry_json(e)).collect()))
         }
         "sitemap.add" => {
             let e = entry_of(args).ok_or(CallError::NoRequest)?;
@@ -1544,11 +1548,7 @@ pub fn dispatch(
         // WebProbe models in Burp's shape (the proxy listener and the
         // HTTP/2 switch), filtered to the named paths.
         "suite.project-options" => {
-            let listener = crate::burp_config::ProxyListener {
-                port: shared.listen.proxy_port.load(Ordering::SeqCst),
-                running: shared.listen.running.load(Ordering::SeqCst),
-                ..Default::default()
-            };
+            let listener = crate::burp_config::ProxyListener::of(shared);
             let http = crate::scan_config::http_options(shared);
             let mut all = crate::burp_config::export_project_options(&listener, &http);
             crate::burp_config::add_streaming_options(&mut all, &shared.streaming().lock());
@@ -1575,7 +1575,7 @@ pub fn dispatch(
             );
             crate::burp_config::add_response_intercept_options(
                 &mut all,
-                shared.intercept.response_rules.lock().rules(),
+                &shared.intercept.response_rules.lock().rules(),
             );
             crate::burp_config::add_intercept_edit_switches(
                 &mut all,
@@ -1616,7 +1616,16 @@ pub fn dispatch(
             // #633: which tools' traffic updates the cookie jar, and the
             // session macros (shape from a Burp 2026.7.3 export).
             crate::burp_config::add_cookie_jar_options(&mut all, &shared.session.cookie_jar.lock().update_from);
-            crate::burp_config::add_cookie_jar_use_rule(&mut all, &shared.session.cookie_jar.lock().apply_to);
+            {
+                let users = shared.session.cookie_jar.lock().apply_to.clone();
+                let rules = shared.session.rules.lock().clone();
+                let macros = shared.session.macros.lock().clone();
+                let mut left_out = crate::burp_config::session_rules::macro_export_notes(&macros);
+                left_out.extend(crate::burp_config::session_rules::add_session_rules(&mut all, &users, &rules));
+                for note in left_out {
+                    shared.log(&format!("exportProjectOptionsAsJson: {note}"));
+                }
+            }
             // connections.timeouts, as the desktop's project options export.
             crate::burp_config::add_timeouts_options(&mut all, &webprobe_support::dns::project_timeouts());
             crate::burp_config::add_hostname_resolution_options(&mut all, &webprobe_support::dns::hostname_overrides());
@@ -1668,16 +1677,12 @@ pub fn dispatch(
             let text = args["json"].as_str().unwrap_or_default();
             let tree: Value = serde_json::from_str(text)
                 .map_err(|e| CallError::Failed(format!("project options are not valid JSON: {e}")))?;
-            let current_listener = crate::burp_config::ProxyListener {
-                port: shared.listen.proxy_port.load(Ordering::SeqCst),
-                running: shared.listen.running.load(Ordering::SeqCst),
-                ..Default::default()
-            };
+            let current_listener = crate::burp_config::ProxyListener::of(shared);
             let mut listener = current_listener.clone();
             let mut http = crate::scan_config::http_options(shared);
             let mut notes: Vec<String> = Vec::new();
             crate::burp_config::apply_project_options(&tree, &mut listener, &mut http, &mut notes);
-            if listener.port != current_listener.port || listener.running != current_listener.running {
+            if listener != current_listener {
                 notes.push("proxy listener settings are not changed by an extension".to_string());
             }
             if tree.get("logger").is_some() || tree.pointer("/project_options/logger").is_some() {
@@ -1763,7 +1768,7 @@ pub fn dispatch(
                 None => intercept_switches_line.to_string(),
             };
             let response_intercept_line = {
-                let mut r = shared.intercept.response_rules.lock().rules().clone();
+                let mut r = shared.intercept.response_rules.lock().rules();
                 if crate::burp_config::apply_response_intercept_options(&tree, &mut r, &mut notes) {
                     let line = format!(
                         ", response interception {}",
@@ -1872,6 +1877,11 @@ pub fn dispatch(
                     }
                 }
                 switch_parts.push(format!("cookie jar updated from: {}", if jar.update_from.is_empty() { "no tool".to_string() } else { jar.update_from.join(", ") }));
+            }
+            if let Some(n) = crate::burp_config::session_rules::apply_session_rules(&tree, shared, &mut notes)
+                && n > 0
+            {
+                switch_parts.push(format!("session handling rules: {n}"));
             }
             if let Some(users) = crate::burp_config::cookie_jar_users_from_options(&tree, &mut notes) {
                 switch_parts.push(format!("cookie jar used by: {}", if users.is_empty() { "no tool".to_string() } else { users.join(", ") }));
@@ -3250,9 +3260,8 @@ mod tests {
                 && log.contains("unsupported setting `sessions.cookie_jar.made_up` ignored")
                 && log.contains("cookie jar used by: Scanner, Repeater")
                 && log.contains("rules[0] (jar): WebProbe's cookie jar does not serve Extender")
-                && log.contains(
-                    "rules[1] (login): only a rule that uses the cookie jar for all URLs is applied"
-                )
+                && log
+                    .contains("rules[1] (login): run_macro: its macro is not in the file; skipped")
                 && !log.contains("unsupported setting `sessions.session_handling_rules`")
                 && !log.contains("unsupported section `sessions`"),
             "{log}"

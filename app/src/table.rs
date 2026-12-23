@@ -555,7 +555,13 @@ where
     // `body_height` is what the caller could spare (it may have reserved room for
     // an action row); the pane's own remainder is the other bound.
     let mut empty_action_clicked = false;
-    let pane_height = ui.available_height();
+    let mut height = body_height.min(ui.available_height());
+    // Rows that do not all fit get a pane of whole rows: a part of one at the
+    // lower edge reads as a row the horizontal scroll bar has cut (#1704).
+    // `reveal_row` and the page keys then land on whole rows too.
+    if height >= row_height && row_height * rows.len() as f32 > height {
+        height = (height / row_height).floor() * row_height;
+    }
     // Virtualized with a manual window: `show_rows` positions the content in
     // layout space, which on this egui build put the rows outside the clip rect
     // (the header drew, the body did not). Windowing off the viewport is explicit
@@ -568,7 +574,7 @@ where
         // A bar only when the rows do not fit: one that always shows draws
         // a full-height thumb over a short table (Burp shows none).
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-        .max_height(body_height.min(pane_height))
+        .max_height(height)
         .show_viewport(ui, |ui, viewport| {
             // Rows sit flush, like a Swing JTable.
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -1635,6 +1641,57 @@ mod tests {
                 .any(|text| text == "No HTTP traffic yet"),
             "the table should render the caller's empty-state text: {painted_text:?}"
         );
+    }
+
+    /// No part of a row at the lower edge, whatever the pane's height and
+    /// with or without a horizontal scroll bar (#1704).
+    #[test]
+    fn a_long_table_ends_with_a_whole_row() {
+        let rows: Vec<usize> = (0..200).collect();
+        for (n, height) in [300.0, 307.5, 311.0, 318.9].into_iter().enumerate() {
+            for path_width in [100.0, 1200.0] {
+                let ctx = egui::Context::default();
+                crate::theme::apply_current(&ctx);
+                let columns = [Column::new("Host", 100.0), Column::new("Path", path_width)];
+                let mut state = TableState::default();
+                let shown = std::cell::RefCell::new(Vec::new());
+                for _ in 0..3 {
+                    shown.borrow_mut().clear();
+                    let raw = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(500.0, height + 40.0),
+                        )),
+                        ..Default::default()
+                    };
+                    ctx.run_ui(raw, |ui| {
+                        table_body(
+                            ui,
+                            &format!("whole-rows-{n}"),
+                            &columns,
+                            &rows,
+                            &mut state,
+                            19.0,
+                            height,
+                            &mut |_, ui| {
+                                let row = ui.max_rect();
+                                let seen = ui.clip_rect().intersect(row).height();
+                                shown.borrow_mut().push((row.height(), seen));
+                            },
+                        );
+                    })
+                    .drop_without_applying_deltas();
+                }
+                let shown = shown.into_inner();
+                let cut: Vec<_> = shown
+                    .iter()
+                    .filter(|(all, seen)| *seen > 0.5 && *seen < all - 0.5)
+                    .collect();
+                assert!(cut.is_empty(), "{height} {path_width}: {cut:?}");
+                let whole = shown.iter().filter(|(_, seen)| *seen > 0.5).count();
+                assert!(whole >= 14, "{height} {path_width}: {whole} rows");
+            }
+        }
     }
 
     #[test]

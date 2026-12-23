@@ -1093,14 +1093,15 @@ pub fn start(cfg: DiscoveryConfig, host_header: String, send: Sender) -> Arc<Pro
 /// Names observed in use under `origin`: path segments of stored items, split
 /// into directory names and file stems.
 pub fn observed_names(
-    entries: &[crate::net::HistEntry],
+    entries: &[impl std::borrow::Borrow<crate::net::HistEntry>],
     origin: &str,
 ) -> (Vec<String>, Vec<String>) {
     let mut files = BTreeSet::new();
     let mut dirs = BTreeSet::new();
     for e in entries
         .iter()
-        .filter(|e| crate::net::history_host(e) == origin)
+        .map(|e| e.borrow())
+        .filter(|e| crate::net::history_host_is(e, origin))
     {
         let p = e.path.split(['?', '#']).next().unwrap_or("");
         let segs: Vec<&str> = p.split('/').filter(|s| !s.is_empty()).collect();

@@ -13,6 +13,7 @@
 //! never truncates an existing project file.
 
 pub mod db;
+pub mod recovery_log;
 
 pub use crate::burp_origin::ProjectBurpOrigin;
 pub use crate::scan_config::{ProjectLibraryConfig, ProjectScanner};
@@ -1151,6 +1152,60 @@ pub struct ProjectSessionRule {
     pub check: String,
     #[serde(default = "yes")]
     pub check_invalid_on_match: bool,
+    /// The URL scope in Burp's keys (`session_rules::url_scope_json`);
+    /// none for all URLs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url_scope: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub named_params: Vec<String>,
+    #[serde(default)]
+    pub cookies: crate::net::NameFilter,
+    /// Rules saved before this was kept left the parameters alone.
+    #[serde(default = "crate::net::NameFilter::none")]
+    pub params: crate::net::NameFilter,
+}
+
+impl ProjectSessionRule {
+    pub fn of(rule: &crate::net::SessionRule) -> Self {
+        let own = !matches!(rule.urls, crate::net::UrlScope::All);
+        Self {
+            enabled: rule.enabled,
+            name: rule.name.clone(),
+            action: rule.action.clone(),
+            match_text: rule.host_match.clone(),
+            value: rule.value.clone(),
+            tools: rule.tools.clone(),
+            check: rule.check.clone(),
+            check_invalid_on_match: rule.check_invalid_on_match,
+            // A scope Burp's keys cannot hold is written as one that cannot
+            // be read, which selects nothing.
+            url_scope: own.then(|| {
+                crate::burp_config::session_rules::url_scope_json(&rule.urls).unwrap_or_default()
+            }),
+            named_params: rule.named_params.clone(),
+            cookies: rule.cookies.clone(),
+            params: rule.params.clone(),
+        }
+    }
+
+    pub fn to_rule(&self) -> crate::net::SessionRule {
+        crate::net::SessionRule {
+            enabled: self.enabled,
+            name: self.name.clone(),
+            action: self.action.clone(),
+            host_match: self.match_text.clone(),
+            value: self.value.clone(),
+            tools: self.tools.clone(),
+            check: self.check.clone(),
+            check_invalid_on_match: self.check_invalid_on_match,
+            urls: (self.url_scope.as_ref())
+                .map(crate::burp_config::session_rules::url_scope_from)
+                .unwrap_or_default(),
+            named_params: self.named_params.clone(),
+            cookies: self.cookies.clone(),
+            params: self.params.clone(),
+        }
+    }
 }
 
 fn proxy_only() -> Vec<String> {
@@ -1526,12 +1581,12 @@ pub fn ws_service_tuples(services: &[ProjectWsService]) -> Vec<(u64, bool, u16)>
     services.iter().map(|s| (s.socket, s.tls, s.port)).collect()
 }
 
-/// The services of the connections `rows` belong to, as WebProbe knows them.
+/// The services of the connections `rows` belong to, of the `known` ones
+/// ([`crate::net::WsState::known_services`]).
 pub fn ws_services_of(
-    shared: &crate::net::Shared,
+    known: &std::collections::HashMap<u64, (bool, u16)>,
     rows: &[ProjectWebsocket],
 ) -> Vec<ProjectWsService> {
-    let known = shared.ws.known_services();
     let mut sockets: Vec<u64> = rows.iter().map(|r| r.socket).filter(|&s| s != 0).collect();
     sockets.sort_unstable();
     sockets.dedup();
@@ -1946,6 +2001,10 @@ pub struct ProjectListener {
     /// Burp's request_listeners[].enable_http2 (default on).
     #[serde(default = "yes", rename = "enable_http2")]
     pub http2: bool,
+    /// Burp's request_listeners[].running; files from before it was kept
+    /// hold running listeners only.
+    #[serde(default = "yes")]
+    pub running: bool,
 }
 
 /// Proxy configuration beyond listeners and rules (J-01).
@@ -1982,6 +2041,12 @@ pub struct ProjectProxy {
     /// same key names inside).
     #[serde(default)]
     pub streaming_responses: webprobe_support::streaming::StreamSettings,
+    /// The primary listener is switched off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub listener_off: bool,
+    /// The primary listener takes connections on all interfaces.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub listener_all_interfaces: bool,
     /// The primary listener's "Support HTTP/2" (Burp's
     /// request_listeners[].enable_http2, default on); extra listeners carry
     /// their own in `listeners`.
@@ -2039,6 +2104,8 @@ impl Default for ProjectProxy {
             ws_intercept_client: true,
             ws_intercept_server: true,
             redirects: Vec::new(),
+            listener_off: false,
+            listener_all_interfaces: false,
             response_rules: None,
             tls_pass_through: Vec::new(),
             streaming_responses: webprobe_support::streaming::StreamSettings::default(),
@@ -2426,6 +2493,9 @@ pub struct ProjectLayout {
     /// Site map tree | contents split (tree share of the width).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub map_split: Option<f32>,
+    /// API tab: the response pane's share of the height.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_split: Option<f32>,
     /// Site map View > Tab view: the contents table and the messages are in
     /// tabs, not both on screen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2892,6 +2962,73 @@ impl Default for ProjectComparerView {
     }
 }
 
+/// A project's history items: a `Vec` whose clone shares the items until one
+/// side changes them. A save copies the project to take it apart, and a copy
+/// of every item cost more than the rest of a save that adds a few (#1763).
+#[derive(Clone, Default)]
+pub struct HistoryItems(std::sync::Arc<Vec<ProjectHistory>>);
+
+impl std::ops::Deref for HistoryItems {
+    type Target = Vec<ProjectHistory>;
+    fn deref(&self) -> &Vec<ProjectHistory> {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for HistoryItems {
+    fn deref_mut(&mut self) -> &mut Vec<ProjectHistory> {
+        std::sync::Arc::make_mut(&mut self.0)
+    }
+}
+
+impl From<Vec<ProjectHistory>> for HistoryItems {
+    fn from(items: Vec<ProjectHistory>) -> Self {
+        HistoryItems(std::sync::Arc::new(items))
+    }
+}
+
+impl FromIterator<ProjectHistory> for HistoryItems {
+    fn from_iter<I: IntoIterator<Item = ProjectHistory>>(items: I) -> Self {
+        Vec::from_iter(items).into()
+    }
+}
+
+impl IntoIterator for HistoryItems {
+    type Item = ProjectHistory;
+    type IntoIter = std::vec::IntoIter<ProjectHistory>;
+    fn into_iter(self) -> Self::IntoIter {
+        std::sync::Arc::unwrap_or_clone(self.0).into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a HistoryItems {
+    type Item = &'a ProjectHistory;
+    type IntoIter = std::slice::Iter<'a, ProjectHistory>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut HistoryItems {
+    type Item = &'a mut ProjectHistory;
+    type IntoIter = std::slice::IterMut<'a, ProjectHistory>;
+    fn into_iter(self) -> Self::IntoIter {
+        std::sync::Arc::make_mut(&mut self.0).iter_mut()
+    }
+}
+
+impl Serialize for HistoryItems {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for HistoryItems {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Vec::deserialize(d).map(Into::into)
+    }
+}
+
 /// Everything the application persists in a project file.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ProjectData {
@@ -2911,10 +3048,13 @@ pub struct ProjectData {
     /// gave before, so an unmoved project keeps its id.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub project_id: String,
+    /// How many items [`load`] added from the recovery log (#1771).
+    #[serde(skip)]
+    pub recovered: usize,
     #[serde(default)]
     pub appearance: Appearance,
     #[serde(default)]
-    pub history: Vec<ProjectHistory>,
+    pub history: HistoryItems,
     #[serde(default)]
     pub match_request: Vec<ProjectRule>,
     #[serde(default)]
@@ -3113,8 +3253,9 @@ impl Default for ProjectData {
             version_floor: PROJECT_VERSION_FLOOR,
             saved_at: 0,
             project_id: String::new(),
+            recovered: 0,
             appearance: Appearance::default(),
-            history: Vec::new(),
+            history: HistoryItems::default(),
             match_request: Vec::new(),
             match_response: Vec::new(),
             scope: Vec::new(),
@@ -3321,7 +3462,7 @@ impl ProjectIssue {
 pub fn settings_only(data: &ProjectData) -> ProjectData {
     let blank = ProjectData::default();
     ProjectData {
-        history: Vec::new(),
+        history: HistoryItems::default(),
         repeaters: Vec::new(),
         repeater_groups: Vec::new(),
         issues: Vec::new(),
@@ -3337,6 +3478,7 @@ pub fn settings_only(data: &ProjectData) -> ProjectData {
         extension_data: Default::default(),
         // A settings file is not this project.
         project_id: String::new(),
+        recovered: 0,
         burp_origin: None,
         intruder: blank.intruder,
         // #1253: saved attacks are project content.
@@ -3727,8 +3869,11 @@ fn save_impl(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proj
 /// worker is idle (exit, tests).
 pub type SaveDone = Box<dyn FnOnce(Result<(), ProjectError>) + Send>;
 
+/// Makes the data to save, on the save worker.
+pub type SaveData = Box<dyn FnOnce() -> ProjectData + Send>;
+
 struct Saver {
-    pending: std::collections::VecDeque<(std::path::PathBuf, ProjectData, SaveDone)>,
+    pending: std::collections::VecDeque<(std::path::PathBuf, SaveData, SaveDone)>,
     busy: bool,
 }
 
@@ -3748,8 +3893,8 @@ fn saver() -> &'static (webprobe_support::sync::Mutex<Saver>, std::sync::Condvar
 
 /// One queued save, isolated: a panic in serialization or in `done` is
 /// reported as an error and never takes the worker down.
-fn run_save(path: &std::path::Path, data: &ProjectData, done: SaveDone) {
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| save(path, data)))
+fn run_save(path: &std::path::Path, data: SaveData, done: SaveDone) {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| save(path, &data())))
         .unwrap_or_else(|_| {
             Err(ProjectError::SavePanicked {
                 path: path.to_path_buf(),
@@ -3762,6 +3907,12 @@ fn run_save(path: &std::path::Path, data: &ProjectData, done: SaveDone) {
 /// result. A snapshot for the same path still waiting is replaced (its
 /// `done` is dropped).
 pub fn save_in_background(path: std::path::PathBuf, data: ProjectData, done: SaveDone) {
+    save_made_in_background(path, Box::new(move || data), done);
+}
+
+/// [`save_in_background`] of data still to be put together, which for a
+/// long history takes longer than a frame.
+pub fn save_made_in_background(path: std::path::PathBuf, data: SaveData, done: SaveDone) {
     let (lock, cv) = saver();
     let mut s = lock.lock();
     if let Some(slot) = s.pending.iter_mut().find(|(p, _, _)| *p == path) {
@@ -3803,7 +3954,7 @@ pub fn save_in_background(path: std::path::PathBuf, data: ProjectData, done: Sav
                 }
             };
             let (path, data, done) = job;
-            run_save(&path, &data, done);
+            run_save(&path, data, done);
         }
     };
     if let Err(_e) = webprobe_support::util::try_spawn_named("project-save", worker) {
@@ -3812,7 +3963,7 @@ pub fn save_in_background(path: std::path::PathBuf, data: ProjectData, done: Sav
         loop {
             let job = lock.lock().pending.pop_front();
             match job {
-                Some((path, data, done)) => run_save(&path, &data, done),
+                Some((path, data, done)) => run_save(&path, data, done),
                 None => break,
             }
         }
@@ -3831,8 +3982,28 @@ pub fn wait_for_saves() {
     }
 }
 
-/// Read and validate a project file.
+/// Read and validate a project file, with what a session that was killed
+/// had recorded since its last save ([`recovery_log`]).
 pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
+    match load_file(path) {
+        Ok(data) => Ok(recovery_log::recover(path, data).0),
+        // Killed before the first save.
+        Err(e) if recovery_log::exists(path) && !path.exists() => {
+            let blank = ProjectData {
+                project_id: String::new(),
+                ..ProjectData::new_project()
+            };
+            match recovery_log::recover(path, blank) {
+                (data, true) => Ok(data),
+                _ => Err(e),
+            }
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// [`load`] without the recovery log.
+fn load_file(path: &Path) -> Result<ProjectData, ProjectError> {
     if db::is_db_file(path) {
         return db::load(path);
     }
@@ -3878,19 +4049,22 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
     let websockets: Vec<ProjectWebsocket> = shared
         .ws
         .history
-        .with_rows(|rows| rows.iter().map(ProjectWebsocket::from_entry).collect());
-    let websocket_services = ws_services_of(shared, &websockets);
+        .rows()
+        .iter()
+        .map(|e| ProjectWebsocket::from_entry(e))
+        .collect();
+    let websocket_services = ws_services_of(&shared.ws.known_services(), &websockets);
     let logger_rules = (*crate::net::log_store(shared).lock().rules).clone();
     ProjectData {
         history: shared
             .history
-            .snapshot()
+            .rows()
             .iter()
-            .map(ProjectHistory::from_entry)
+            .map(|e| ProjectHistory::from_entry(e))
             .collect(),
         issues: shared
             .issues
-            .lock()
+            .snapshot()
             .iter()
             .map(ProjectIssue::from_issue)
             .collect(),
@@ -3898,9 +4072,9 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
         crawl_items: shared
             .crawl
             .items
-            .snapshot()
+            .rows()
             .iter()
-            .map(ProjectHistory::from_entry)
+            .map(|e| ProjectHistory::from_entry(e))
             .collect(),
         site_links: shared.crawl.links.lock().iter().cloned().collect(),
         websockets,
@@ -4071,16 +4245,7 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
     *shared.session.rules.lock() = data
         .session_rules
         .iter()
-        .map(|s| crate::net::SessionRule {
-            enabled: s.enabled,
-            name: s.name.clone(),
-            action: s.action.clone(),
-            host_match: s.match_text.clone(),
-            value: s.value.clone(),
-            tools: s.tools.clone(),
-            check: s.check.clone(),
-            check_invalid_on_match: s.check_invalid_on_match,
-        })
+        .map(ProjectSessionRule::to_rule)
         .collect();
     *shared.session.macros.lock() = data
         .macros
@@ -5060,6 +5225,7 @@ mod tests {
             version_floor: PROJECT_VERSION_FLOOR,
             saved_at: 1_760_000_002,
             project_id: "0f1e2d3c-4b5a-4968-8776-655443322110".into(),
+            recovered: 0,
             appearance: Appearance {
                 palette: "light".into(),
                 density: "compact".into(),
@@ -5086,7 +5252,8 @@ mod tests {
                 original_response: None,
                 timing: None,
                 source: Default::default(),
-            }],
+            }]
+            .into(),
             match_request: vec![ProjectRule {
                 enabled: true,
                 kind: "request".into(),
@@ -5131,6 +5298,19 @@ mod tests {
                 tools: vec!["Scanner".into(), "Repeater".into()],
                 check: "Please log in".into(),
                 check_invalid_on_match: false,
+                url_scope: Some(serde_json::json!({
+                    "exclude_from_scope": [],
+                    "include_in_scope": [{"enabled": true, "include_subdomains": false,
+                                          "prefix": "https://example.com/api"}],
+                    "url_scope": "custom",
+                    "url_scope_advanced_mode": false,
+                })),
+                named_params: vec!["csrf".into()],
+                cookies: crate::net::NameFilter {
+                    only: true,
+                    names: vec!["sid".into()],
+                },
+                params: Default::default(),
             }],
             cookie_jar: Some(ProjectCookieJar {
                 cookies: vec![
@@ -5380,7 +5560,10 @@ mod tests {
                     bind: "127.0.0.1".into(),
                     port: 18_090,
                     http2: false,
+                    running: false,
                 }],
+                listener_off: true,
+                listener_all_interfaces: true,
                 ws_intercept_client: false,
                 ws_intercept_server: true,
                 redirects: vec![(18_090, "127.0.0.1".into(), 3001)],
@@ -5469,6 +5652,7 @@ mod tests {
                 split_detail: Some(300.0),
                 rep_split: Some(0.4),
                 map_split: Some(0.3),
+                api_split: Some(0.6),
                 site_map_tabs: Some(true),
                 repeater_tab: Some(1),
             },
@@ -5744,7 +5928,7 @@ mod tests {
         let json_path = temporary_project("source-json");
         let db_path = json_path.with_extension("wpdb");
         let data = ProjectData {
-            history: sourced_rows(),
+            history: sourced_rows().into(),
             ..Default::default()
         };
         for path in [&json_path, &db_path] {
@@ -5792,7 +5976,7 @@ mod tests {
         use webprobe_support::hist::HistSource;
         let path = temporary_project("source-older");
         let mut data = ProjectData {
-            history: sourced_rows(),
+            history: sourced_rows().into(),
             ..Default::default()
         };
         data.history.truncate(1);
@@ -6786,7 +6970,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("p.json");
         let data = ProjectData {
-            history: vec![ProjectHistory::from_entry(&e)],
+            history: vec![ProjectHistory::from_entry(&e)].into(),
             ..Default::default()
         };
         save(&path, &data).unwrap();
@@ -7146,6 +7330,15 @@ mod tests {
         let (t2, none) = encode_message(b"GET / HTTP/1.1\r\n\r\n");
         assert!(none.is_none());
         assert_eq!(decode_message(&t2, None), b"GET / HTTP/1.1\r\n\r\n");
+    }
+
+    #[test]
+    fn a_copy_of_the_history_is_shared_until_one_side_changes_it() {
+        let mut data = sample();
+        let copy = data.clone();
+        assert!(std::ptr::eq(&data.history[0], &copy.history[0]));
+        data.history[0].note = Some("changed".into());
+        assert_ne!(copy.history[0].note, data.history[0].note);
     }
 
     #[test]

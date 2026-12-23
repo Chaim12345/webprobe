@@ -611,14 +611,15 @@ pub fn send(app: &mut crate::App, group: u64, mode: GroupMode) {
                     // send has no follow-redirect source).
                     t.response_sources.resize_with(t.history.len(), || None);
                     t.response_sources.push(None);
-                    t.history.push(net::RepHistoryEntry {
+                    let entry = net::RepHistoryEntry {
                         request: String::from_utf8_lossy(&r.sent).into_owned(),
                         response: t.response.clone(),
                         status: t.result_line.clone(),
                         // The group's own wire bytes: another entry with
                         // the same lossy text must not take them over.
                         request_body: crate::util::binary_body_of_raw(&r.sent),
-                    });
+                    };
+                    t.history.push(entry.into());
                     t.hist_pos = t.history.len() - 1;
                 }
             }
@@ -769,7 +770,7 @@ pub struct ClosedTab {
     pub request: String,
     pub response: Option<Vec<u8>>,
     pub result_line: String,
-    pub history: Vec<net::RepHistoryEntry>,
+    pub history: Vec<std::sync::Arc<net::RepHistoryEntry>>,
     pub response_sources: Vec<Option<net::RepResponseSource>>,
     /// Its "Override SNI" (#972), restored with the tab.
     pub sni: Option<String>,

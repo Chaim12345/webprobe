@@ -87,7 +87,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 json!({"port": int_prop("TCP port, default the configured one (8080)")}),
                 &[],
             ),
-        ),
+        ).sends(),
         ToolSpec::new(
             "options_export",
             "The project settings WebProbe models, as Burp's project options JSON (proxy listener, HTTP, match and replace, scope, interception rules, response modification, sessions, timeouts, hostname resolution overrides, traffic logging files). paths narrows it, e.g. [\"proxy.match_replace_rules\"].",
@@ -95,7 +95,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 json!({"paths": {"type": "array", "items": {"type": "string"}, "description": "dotted option paths; all when empty"}}),
                 &[],
             ),
-        ),
+        ).reads(),
         ToolSpec::new(
             "options_import",
             "Apply Burp project options JSON to this session. Only the keys present change. Returns the event-log lines the import wrote, which name every setting that was applied, skipped or not modelled.",
@@ -106,7 +106,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }}),
                 &["json"],
             ),
-        ),
+        ).destroys(),
         ToolSpec::new(
             "history_rows",
             "HTTP history as JSON, newest first, whatever the call's origins: id, time, method, host, port, path, status, sizes, comment, highlight and source (proxy, scanner or crawler). q keeps rows whose host or path contains it; source keeps one tool's rows.",
@@ -119,7 +119,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &[],
             ),
-        ),
+        ).reads(),
         ToolSpec::new(
             "history_read",
             "One proxy history item in full and unredacted: the request and the response as text, or as base64 with base64 true. max_bytes bounds each.",
@@ -131,12 +131,12 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["id"],
             ),
-        ),
+        ).reads(),
         ToolSpec::new(
             "target_scope_list",
             "The Target scope: the simple rules (scope_add, scope_remove), the advanced rules (scope_add_urls) and which of the two lists decides.",
             schema(json!({}), &[]),
-        ),
+        ).reads(),
         ToolSpec::new(
             "scope_add_urls",
             "Add URLs to the Target scope as Burp's Scope tab does: one advanced rule per URL (that protocol, host and port, every file under that path), and advanced scope control turned on. Use this for a target on a non-default port: the sending tools only reach such a port through a rule that names it.",
@@ -147,7 +147,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["urls"],
             ),
-        ),
+        ).changes(),
         ToolSpec::new(
             "history_annotate",
             "Set or clear the comment and highlight of one proxy history item.",
@@ -159,7 +159,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["id"],
             ),
-        ),
+        ).changes(),
         ToolSpec::new(
             "issue_read",
             "One issue in full: detail, confidence, and the evidence requests and responses (each bounded).",
@@ -167,7 +167,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 json!({"id": int_prop("issue id, from issues_list")}),
                 &["id"],
             ),
-        ),
+        ).reads(),
         ToolSpec::new(
             "issue_set_false_positive",
             "Mark an issue as a false positive, or clear the mark.",
@@ -175,17 +175,17 @@ pub fn specs() -> Vec<ToolSpec> {
                 json!({"id": int_prop("issue id"), "false_positive": bool_prop("default true")}),
                 &["id"],
             ),
-        ),
+        ).changes(),
         ToolSpec::new(
             "websocket_list",
             "WebSocket history rows, newest first: id, socket, host, direction, opcode and size.",
             schema(json!({"limit": int_prop("max rows, default 50")}), &[]),
-        ),
+        ).reads(),
         ToolSpec::new(
             "websocket_read",
             "One WebSocket message by id (bounded).",
             schema(json!({"id": int_prop("message id")}), &["id"]),
-        ),
+        ).reads(),
         ToolSpec::new(
             "sequencer_analyze",
             "Sequencer's analysis of a list of tokens: count, unique tokens, entropy per character, effective alphabet, chi-square and numeric statistics.",
@@ -193,12 +193,12 @@ pub fn specs() -> Vec<ToolSpec> {
                 json!({"tokens": {"type": "array", "items": {"type": "string"}, "description": "the tokens"}}),
                 &["tokens"],
             ),
-        ),
+        ).reads(),
         ToolSpec::new(
             "cookie_jar_list",
             "The session cookie jar: every cookie, and which tools update and use it.",
             schema(json!({}), &[]),
-        ),
+        ).reads(),
         ToolSpec::new(
             "cookie_jar_set",
             "Store a cookie in the jar from a Set-Cookie header value, as if host had sent it.",
@@ -210,17 +210,17 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["host", "set_cookie"],
             ),
-        ),
+        ).changes(),
         ToolSpec::new(
             "cookie_jar_clear",
             "Remove every cookie from the jar.",
             schema(json!({}), &[]),
-        ),
+        ).destroys(),
         ToolSpec::new(
             "ca_certificate",
             "The proxy's CA certificate as PEM, for a client or browser to trust.",
             schema(json!({}), &[]),
-        ),
+        ).reads(),
         ToolSpec::new(
             "logger_rows",
             "The Logger: every exchange of the proxy and the tools (Repeater, Intruder, Scanner, extensions, the API's own sends), oldest first. The desktop app and a window-less instance keep the same rows: the last 5000, the oldest without their messages past the Logger's memory limit. tool and host filter; with messages true each row carries its request and response text.",
@@ -236,7 +236,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &[],
             ),
-        ),
+        ).reads(),
         ToolSpec::new(
             "logger_control",
             "Turn the Logger's capture on or off, clear its rows, or set its filter expression, highlight rules and regex columns (kept in the project). Returns the state. While off, traffic makes no rows.",
@@ -250,7 +250,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &[],
             ),
-        ),
+        ).changes(),
         ToolSpec::new(
             "logger_export_set",
             "Switch the Logger's continuous export on or off: each new row is appended to a CSV or JSON Lines file (by its extension: .csv, .jsonl, .ndjson). Returns the export's state; with no arguments only reads it. Lasts as long as this WebProbe process.",
@@ -262,12 +262,12 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &[],
             ),
-        ),
+        ).changes(),
         ToolSpec::new(
             "organizer_list",
             "The Organizer's items: id, name, tool, status, note, host and message sizes.",
             schema(json!({}), &[]),
-        ),
+        ).reads(),
         ToolSpec::new(
             "organizer_add",
             "Send a proxy history exchange to the Organizer. Returns the new item's id.",
@@ -275,7 +275,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 json!({"id": int_prop("proxy history id"), "note": str_prop("a note for the item")}),
                 &["id"],
             ),
-        ),
+        ).changes(),
         ToolSpec::new(
             "organizer_update",
             "Change an Organizer item's note or status (NEW, IN_PROGRESS, POSTPONED, DONE, IGNORED).",
@@ -287,17 +287,17 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["id"],
             ),
-        ),
+        ).changes(),
         ToolSpec::new(
             "organizer_remove",
             "Delete an Organizer item.",
             schema(json!({"id": int_prop("Organizer item id")}), &["id"]),
-        ),
+        ).destroys(),
         ToolSpec::new(
             "collaborator_payload",
             "A fresh Collaborator payload (a host name to plant in a request). Needs a Collaborator server configured; returns its id for collaborator_interactions.",
             schema(json!({}), &[]),
-        ),
+        ).sends(),
         ToolSpec::new(
             "collaborator_interactions",
             "The DNS, HTTP and SMTP interactions seen so far for the given payload ids.",
@@ -305,7 +305,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 json!({"ids": {"type": "array", "items": {"type": "string"}, "description": "payload ids from collaborator_payload"}}),
                 &["ids"],
             ),
-        ),
+        ).sends(),
         ToolSpec::new(
             "bcheck_import",
             "Add a BCheck script to the scanner. Returns Burp's load status and any errors.",
@@ -313,7 +313,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 json!({"script": str_prop("the BCheck source")}),
                 &["script"],
             ),
-        ),
+        ).changes(),
         ToolSpec::new(
             "task_engine",
             "Read the task execution engine's state, or pause or resume every scan task at once.",
@@ -321,7 +321,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 json!({"paused": bool_prop("true pauses, false resumes; omit to read")}),
                 &[],
             ),
-        ),
+        ).changes(),
     ];
     specs.extend(extra().iter().map(|(spec, _)| spec.clone()));
     specs

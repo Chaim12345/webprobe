@@ -207,8 +207,8 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                     crate::table::Column::new("Host", 150.0),
                     crate::table::Column::new("Request", 260.0),
                 ];
-                let mut rows: Vec<(usize, net::HistEntry)> =
-                    app.sequencer.requests.iter().cloned().enumerate().collect();
+                let mut rows: Vec<(usize, &net::HistEntry)> =
+                    app.sequencer.requests.iter().enumerate().collect();
                 let mut st = app.sequencer.table.clone();
                 // #1703: an empty list says how to fill it.
                 st.empty_message = Some(
@@ -271,10 +271,7 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 ui.add_space(28.0);
-                let chosen = app
-                    .sequencer
-                    .req_sel
-                    .and_then(|i| app.sequencer.requests.get(i).cloned());
+                let chosen = (app.sequencer.req_sel).filter(|&i| i < app.sequencer.requests.len());
                 if live_running {
                     if ui
                         .add(egui::Button::new(
@@ -312,8 +309,9 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                         egui::Button::new(RichText::new("Start live capture").strong()),
                     )
                     .clicked()
-                    && let Some(e) = chosen
+                    && let Some(i) = chosen
                 {
+                    let e = app.sequencer.requests[i].clone();
                     start_live_capture(app, e);
                 }
                 ui.add_space(10.0);

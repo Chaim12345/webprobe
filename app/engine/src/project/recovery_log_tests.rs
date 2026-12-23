@@ -1,0 +1,298 @@
+use super::*;
+use crate::project;
+
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("wp-recovery-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Dir(dir)
+    }
+
+    fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(&self.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn row(id: u64) -> HistEntry {
+    HistEntry {
+        id,
+        host: "app.test".into(),
+        path: format!("/{id}"),
+        req_raw: format!("GET /{id} HTTP/1.1\r\nHost: app.test\r\n\r\n")
+            .into_bytes()
+            .into(),
+        // Not text, and long enough for the body store.
+        resp_raw: Some(
+            [
+                &b"HTTP/1.1 200 OK\r\n\r\n\xff\xfe"[..],
+                &vec![id as u8; 9000],
+            ]
+            .concat()
+            .into(),
+        ),
+        ..Default::default()
+    }
+}
+
+fn message(id: u64, socket: u64) -> WsEntry {
+    WsEntry {
+        id,
+        ts: 1,
+        host: "app.test".into(),
+        direction: "client -> server".into(),
+        opcode: "binary".into(),
+        payload: vec![0xff, id as u8].into(),
+        socket,
+    }
+}
+
+fn capture(shared: &Shared) -> ProjectData {
+    project::capture_engine_over(shared, ProjectData::default())
+}
+
+/// Save the session, as the callers do.
+fn save(shared: &Shared, path: &Path) {
+    let mark = mark(shared, path);
+    project::save(path, &capture(shared)).unwrap();
+    if let Some(mark) = mark {
+        mark.saved();
+    }
+}
+
+fn ids(data: &ProjectData) -> Vec<u64> {
+    data.history.iter().map(|h| h.id).collect()
+}
+
+/// `stop` leaves what a killed process leaves: nothing is saved or deleted.
+#[test]
+fn a_killed_session_comes_back_as_it_was() {
+    for name in ["p.json", "p.wpdb"] {
+        let dir = Dir::new(name);
+        let path = dir.0.join(name);
+        let shared = Shared::in_memory();
+        shared.history.extend([row(1), row(2), row(3)]);
+        project::save(&path, &capture(&shared)).unwrap();
+        let known = Known {
+            history: 2,
+            ..Default::default()
+        };
+        // Row 3 is one the project file is said not to have.
+        start(&shared, &path, known).unwrap();
+        shared.history.push(row(4));
+        shared.history.extend([row(5), row(6)]);
+        shared.history.update(1, |e| e.note = Some("seen".into()));
+        shared.history.update(6, |e| {
+            e.orig_req = Some(b"GET /old HTTP/1.1\r\n\r\n".to_vec().into());
+        });
+        shared.history.remove_where(|e| e.id == 2 || e.id == 5);
+        shared.crawl.items.push(row(9));
+        shared.ws.history.push(message(1, 0));
+        stop(&shared);
+        // No longer followed.
+        shared.history.push(row(7));
+
+        let back = project::load(&path).unwrap();
+        assert_eq!(ids(&back), [1, 3, 4, 6]);
+        assert_eq!(back.recovered, 4, "4 and 6, the crawl item, the message");
+        assert!(notice(&back).unwrap().contains("4 items"));
+        let rows: Vec<HistEntry> = back.history.iter().map(|h| h.to_entry()).collect();
+        assert_eq!(rows[0].note.as_deref(), Some("seen"));
+        assert_eq!(rows[2].req_raw[..], row(4).req_raw[..]);
+        assert_eq!(rows[2].resp_raw.as_deref(), row(4).resp_raw.as_deref());
+        assert_eq!(
+            rows[3].orig_req.as_deref(),
+            Some(&b"GET /old HTTP/1.1\r\n\r\n"[..])
+        );
+        assert_eq!(back.crawl_items[0].id, 9);
+        assert_eq!(back.websockets[0].to_entry(), message(1, 0));
+        // Loading changes nothing: a second crash loses nothing either.
+        assert_eq!(ids(&project::load(&path).unwrap()), [1, 3, 4, 6]);
+    }
+}
+
+#[test]
+fn a_save_ends_the_log_before_it_and_a_clean_end_leaves_one_file() {
+    let dir = Dir::new("save");
+    let path = dir.0.join("p.wpdb");
+    let shared = Shared::in_memory();
+    start(&shared, &path, Known::default()).unwrap();
+    assert!(
+        mark(&shared, &dir.0.join("copy.json")).is_none(),
+        "another file"
+    );
+    shared.history.push(row(1));
+    let failed = mark(&shared, &path).unwrap();
+    shared.history.push(row(2));
+    drop(failed);
+    save(&shared, &path);
+    shared.history.push(row(3));
+    stop(&shared);
+    assert_eq!(dir.names(), [".p.wpdb.recovery-3", "p.wpdb"]);
+    let back = project::load(&path).unwrap();
+    assert_eq!((ids(&back), back.recovered), (vec![1, 2, 3], 1));
+
+    // The next session: its own files come after, and its save covers both.
+    let next = Shared::in_memory();
+    crate::ext_calls::open_project_identity(&next, "p.wpdb", Some(&back.project_id));
+    next.history
+        .replace_all(back.history.iter().map(|h| h.to_entry()));
+    start(&next, &path, Known::of(&back)).unwrap();
+    next.history.push(row(4));
+    save(&next, &path);
+    next.history.push(row(5));
+    finish(&next);
+    assert_eq!(dir.names(), ["p.wpdb"]);
+    let back = project::load(&path).unwrap();
+    assert_eq!((ids(&back), back.recovered), (vec![1, 2, 3, 4], 0));
+}
+
+/// The process was killed after the save was done and before the log it
+/// covers was deleted.
+#[test]
+fn a_log_older_than_the_save_changes_nothing() {
+    let dir = Dir::new("older");
+    let path = dir.0.join("p.json");
+    let shared = Shared::in_memory();
+    start(&shared, &path, Known::default()).unwrap();
+    shared.history.extend([row(1), row(2), row(3)]);
+    shared.history.update(1, |e| e.note = Some("a".into()));
+    shared.history.remove_where(|e| e.id == 2);
+    stop(&shared);
+    project::save(&path, &capture(&shared)).unwrap();
+    let back = project::load(&path).unwrap();
+    assert_eq!((ids(&back), back.recovered), (vec![1, 3], 0));
+    assert_eq!(back.history[0].note.as_deref(), Some("a"));
+}
+
+#[test]
+fn a_session_killed_before_its_first_save_is_recovered() {
+    let dir = Dir::new("first");
+    let path = dir.0.join("p.wpdb");
+    assert!(project::load(&path).is_err());
+    let shared = Shared::in_memory();
+    start(&shared, &path, Known::default()).unwrap();
+    // A clear starts the ids anew.
+    shared.history.extend([row(1), row(2)]);
+    shared.history.clear();
+    shared.history.push(row(1));
+    stop(&shared);
+    assert!(exists(&path) && !path.exists());
+    let back = project::load(&path).unwrap();
+    assert_eq!((ids(&back), back.recovered), (vec![1], 1));
+    assert_eq!(back.project_id, crate::ext_calls::project_id(&shared));
+}
+
+#[test]
+fn a_torn_end_costs_only_the_record_it_is_in() {
+    let dir = Dir::new("torn");
+    let path = dir.0.join("p.json");
+    let shared = Shared::in_memory();
+    start(&shared, &path, Known::default()).unwrap();
+    shared.history.extend([row(1), row(2), row(3)]);
+    stop(&shared);
+    let (_, log) = files(&path).pop().unwrap();
+    let whole = std::fs::read(&log).unwrap();
+    std::fs::write(&log, &whole[..whole.len() - 100]).unwrap();
+    assert_eq!(ids(&project::load(&path).unwrap()), [1, 2]);
+    // A damaged byte is found, and a damaged length asks for no memory.
+    let mut damaged = whole.clone();
+    let middle = whole.len() / 2;
+    damaged[middle] ^= 1;
+    std::fs::write(&log, &damaged).unwrap();
+    assert_eq!(ids(&project::load(&path).unwrap()), [1]);
+    let at = MAGIC.len() + 4 + crate::ext_calls::project_id(&shared).len() + 9 + 1;
+    damaged[at..at + 8].copy_from_slice(&u64::MAX.to_le_bytes());
+    std::fs::write(&log, &damaged).unwrap();
+    assert!(ids(&project::load(&path).unwrap()).is_empty());
+}
+
+#[test]
+fn a_log_in_use_or_of_another_project_is_left_alone() {
+    let dir = Dir::new("other");
+    let path = dir.0.join("p.json");
+    let shared = Shared::in_memory();
+    project::save(&path, &capture(&shared)).unwrap();
+    start(&shared, &path, Known::default()).unwrap();
+    shared.history.push(row(1));
+    // Written: the mark goes through the same queue.
+    save(&shared, &path);
+    shared.history.push(row(2));
+    let second = Shared::in_memory();
+    let mut wait = 0;
+    while files(&path).last().is_none_or(|(n, _)| *n < 2) && wait < 500 {
+        wait += 1;
+        let _ = std::sync::mpsc::channel::<()>()
+            .1
+            .recv_timeout(Duration::from_millis(10));
+    }
+    assert_eq!(ids(&project::load(&path).unwrap()), [1], "as saved");
+    assert!(matches!(
+        start(&second, &path, Known::default()),
+        Err(RecoveryError::InUse(_))
+    ));
+    stop(&shared);
+
+    // Another project took the file's place.
+    let other = Shared::in_memory();
+    other.history.push(row(8));
+    project::save(&path, &capture(&other)).unwrap();
+    assert_eq!(ids(&project::load(&path).unwrap()), [8]);
+    start(&other, &path, Known::default()).unwrap();
+    save(&other, &path);
+    finish(&other);
+    assert_eq!(dir.names(), [".p.json.recovery-2", "p.json"], "kept");
+    // It goes with its own project.
+    rename(&path, &dir.0.join("q.json"));
+    assert_eq!(dir.names(), [".q.json.recovery-2", "p.json"]);
+}
+
+/// Opening a project numbers its connections anew, so before the first save
+/// the log's connection 5 is not the file's connection 5.
+#[test]
+fn a_new_connection_is_not_taken_for_one_in_the_file() {
+    let dir = Dir::new("ws");
+    let path = dir.0.join("p.json");
+    let before = Shared::in_memory();
+    before.ws.history.push(message(1, 2));
+    before.ws.history.push(message(2, 5));
+    project::save(&path, &capture(&before)).unwrap();
+
+    let data = project::load(&path).unwrap();
+    let shared = Shared::in_memory();
+    crate::ext_calls::open_project_identity(&shared, "p.json", Some(&data.project_id));
+    let rows = data.websockets.iter().map(|w| w.to_entry()).collect();
+    shared.ws.replace_history_with(rows, &[]);
+    let known = Known::of(&data);
+    start(&shared, &path, known).unwrap();
+    // Which rows share a connection.
+    let sockets = |data: &ProjectData| -> Vec<usize> {
+        let of: Vec<u64> = data.websockets.iter().map(|w| w.socket).collect();
+        let first = |s: &u64| of.iter().position(|o| o == s).unwrap();
+        of.iter().map(first).collect()
+    };
+    shared.ws.history.push(message(3, 5));
+    stop(&shared);
+    assert_eq!(sockets(&project::load(&path).unwrap()), [0, 1, 2]);
+
+    // Once this session has saved, the numbers are its own: a connection
+    // goes on across the save.
+    start(&shared, &path, known).unwrap();
+    save(&shared, &path);
+    shared.ws.history.push(message(4, 5));
+    stop(&shared);
+    assert_eq!(sockets(&project::load(&path).unwrap()), [0, 1, 2, 2]);
+}

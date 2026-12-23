@@ -374,6 +374,7 @@ fn the_listener_option_off_keeps_https_clients_on_http1() {
             bind: "127.0.0.1".into(),
             port: extra,
             http2: false,
+            enabled: true,
         }],
     )
     .unwrap();
@@ -893,6 +894,11 @@ fn an_h2_request_from_the_listener_reaches_an_http1_upstream_as_http1() {
     let r = c.responses(&[1], |_, _| {});
     assert_eq!(r[0], ("200".to_string(), b"h1".to_vec()));
     assert_eq!(t.join().unwrap(), "GET /x HTTP/1.1");
+    // The row is stored after the client has its response.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while shared.history.is_empty() && std::time::Instant::now() < until {
+        std::thread::yield_now();
+    }
     let first = shared.history.with_rows(|rows| {
         String::from_utf8_lossy(&rows[0].req_raw)
             .lines()

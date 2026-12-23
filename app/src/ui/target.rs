@@ -320,16 +320,11 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         }
                         // #1428: each running task's own run, since tasks
                         // run side by side.
-                        (crate::tasks::TaskState::Running, None) => {
-                            let (done, total) =
-                                app.shared.scan.task_run(t.id).map_or((0, scan_total), |r| {
-                                    (
-                                        r.done.load(Ordering::SeqCst),
-                                        r.total.load(Ordering::SeqCst),
-                                    )
-                                });
-                            format!("Crawling and auditing: request {done} of {total}")
-                        }
+                        (crate::tasks::TaskState::Running, None) => (app
+                            .shared
+                            .scan
+                            .task_run(t.id))
+                        .map_or_else(|| "Crawling and auditing".into(), |r| r.progress_text()),
                         (s, Some(n)) => format!("{}: {} of {n} items", s.label(), t.done),
                         (s, None) => s.label().to_string(),
                     };
@@ -790,6 +785,14 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         {
                             app.dash.items_sel = None;
                         }
+                        table::keyboard_select(
+                            ui.ctx(),
+                            &rows[..],
+                            &mut app.dash.items_sel,
+                            &mut st,
+                            20,
+                            |e| e.id,
+                        );
                         let selected = app.dash.items_sel;
                         let mut clicked = None;
                         let full = ui.available_height();
@@ -855,25 +858,8 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         scanner_of(app, ui, Some(&own))
                     }
                     3 => {
-                        // #1336 item 1: the task's own events, as Burp
-                        // scopes a task's Event log (the status bar's
-                        // Event log window shows every event).
-                        let card = app.dash.task;
-                        let events: Vec<crate::net::EventRecord> =
-                            crate::net::event_log_rows(&app.shared)
-                                .into_iter()
-                                .filter(|e| match (card, e.task) {
-                                    (crate::dash_view::DashCard::Task(c), Some(t)) => c == t,
-                                    (crate::dash_view::DashCard::Direct, Some(0)) => true,
-                                    (
-                                        crate::dash_view::DashCard::Audit
-                                        | crate::dash_view::DashCard::Crawl,
-                                        None,
-                                    ) => e.source == "Scanner",
-                                    _ => false,
-                                })
-                                .collect();
-                        super::event_log_table(ui, "dash_events", events, &mut app.dash.events);
+                        let (card, view) = (Some(app.dash.task), &mut app.dash.events);
+                        super::event_log_table(ui, "dash_events", &app.shared, card, view);
                     }
                     5 => audit_log_tab(app, ui),
                     6 => crate::crawl_live_ui::show(app, ui),
@@ -941,8 +927,12 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                     ui.label(RichText::new("Password").size(12.5).color(theme::ink_dim()));
                     ui.add(egui::TextEdit::singleline(&mut app.dash.new_scan_login_pass).password(true).desired_width(260.0));
                     ui.end_row();
+                    ui.label(RichText::new("Session cookies").size(12.5).color(theme::ink_dim()));
+                    ui.add(egui::TextEdit::singleline(&mut app.dash.new_scan_cookies).password(true).hint_text("sid=…; csrf=…").desired_width(260.0))
+                        .on_hover_text("Cookies of a session you already have, as in a Cookie header. The crawl, its browser and the audit use them on each start URL's host. A signed-in browser crawl does not load a URL your scope excludes or one that logs out.");
+                    ui.end_row();
                 });
-                ui.label(RichText::new("With a username, the crawl first finds the site's login form, submits these credentials, and crawls and audits in that session. The credentials are not saved with the project.").size(12.0).color(theme::ink_hint()));
+                ui.label(RichText::new("With a username, the crawl first finds the site's login form, submits these credentials, and crawls and audits in that session. Session cookies start the scan in a session you already have. Neither is saved with the project.").size(12.0).color(theme::ink_hint()));
                 ui.add_space(6.0);
                 ui.label(RichText::new("Crawl and audit follows links, robots.txt and sitemap.xml from each URL on the same origin within the scan configuration's crawl limits, then audits every item found. Crawl does the same crawl and fills the site map without auditing anything. Audit selected items audits only the URLs listed.").size(12.0).color(theme::ink_hint()));
                 ui.add_space(8.0);
@@ -973,6 +963,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         }
                         settings.config.crawl.exclude = exclude_prefixes(&app.dash.new_scan_exclude);
                         settings.config.crawl.login = new_scan_login(&app.dash);
+                        settings.config.crawl.session_cookies = new_scan_cookies(&app.dash);
                         if !applied.is_empty() {
                             app.shared.log(&format!("Scan configuration from library: {}", applied.join(", ")));
                         }
@@ -1322,24 +1313,8 @@ fn task_side_cards(app: &mut App, ui: &mut Ui) {
     let msgs = app.shared.conn.messages.load(Ordering::SeqCst);
     // The live tasks' numbers are about proxied traffic: a Scanner or
     // crawl request listed in history (#1666) is not one of their items.
-    // Counted again only when a row was added, removed or changed: this
-    // walks the whole history under its lock.
-    let history = &app.shared.history;
-    let (len, last) = history.stamp();
-    let (total, audited, net_errors) =
-        *app.dash
-            .proxy_counts
-            .rows_for((len, last, history.edits()), || {
-                history.with_rows(|h| {
-                    let mut counts = (0usize, 0usize, 0usize);
-                    for e in h.iter().filter(|e| e.source.is_proxy()) {
-                        counts.0 += 1;
-                        counts.1 += usize::from(e.audited);
-                        counts.2 += usize::from(e.resp_raw.is_none());
-                    }
-                    counts
-                })
-            });
+    let counts = app.dash.traffic.borrow_mut().now(&app.shared.history);
+    let (total, audited, net_errors) = (counts.proxied, counts.audited, counts.no_response);
     // #578: progress belongs to the selected card. A queued
     // scan task carries its own counters; the crawl card
     // counts captured history; the live audit (and the
@@ -1731,6 +1706,14 @@ fn audit_log_tab(app: &mut App, ui: &mut Ui) {
     let live: std::collections::HashMap<u64, &crate::scan::ScanIssue> =
         issues.iter().map(|i| (i.id, i)).collect();
     let mut selected = app.dash.audit_sel;
+    table::keyboard_select(
+        ui.ctx(),
+        &rows[..],
+        &mut selected,
+        &mut app.dash.audit_table,
+        20,
+        |(e, _, _)| e.n,
+    );
     let mut comment: Option<(u64, String)> = None;
     let mut action: Option<(u64, crate::issue_view::IssueAction)> = None;
     let table_h = if selected.is_some() {
@@ -2544,6 +2527,23 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                 return;
                             }
                             let mut st = app.target.table.clone();
+                            if table::keyboard_select(
+                                ui.ctx(),
+                                &rows.rows,
+                                &mut app.target.entry,
+                                &mut st,
+                                20,
+                                |r| (r.crawled, r.entry.id),
+                            ) && let Some(entry) = app.target.entry
+                            {
+                                let shift = ui.input(|i| i.modifiers.shift);
+                                app.target.site_multi.click(
+                                    &rows.keys,
+                                    site_key(entry),
+                                    false,
+                                    shift,
+                                );
+                            }
                             let multi = std::mem::take(&mut app.target.site_multi);
                             let mut tab_view = app.target.site_tabs;
                             let team = crate::team_ui::row_map(app);
@@ -2661,6 +2661,14 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                             r.y_range(),
                                             egui::Stroke::new(1.0, theme::line()),
                                         );
+                                        app.target.site_insp.tls = (e.as_ref().filter(|e| e.https))
+                                            .and_then(|e| {
+                                                crate::net::tls_seen::last(
+                                                    &app.shared,
+                                                    &e.host,
+                                                    e.port,
+                                                )
+                                            });
                                         crate::msgpane::inspector(
                                             ui,
                                             "site_insp",
@@ -4346,6 +4354,19 @@ mod audit_item_tests {
     }
 }
 
+/// New scan > Session cookies (#1665), as typed or pasted with the
+/// "Cookie:" of the header they came from.
+pub(crate) fn new_scan_cookies(
+    dash: &crate::DashView,
+) -> Option<webprobe_core::crawl_login::SessionCookies> {
+    let text = dash.new_scan_cookies.trim();
+    let text = match text.get(..7) {
+        Some(name) if name.eq_ignore_ascii_case("cookie:") => text[7..].trim(),
+        _ => text,
+    };
+    (!text.is_empty()).then(|| webprobe_core::crawl_login::SessionCookies(text.to_string()))
+}
+
 /// New scan > Application login (#1154): credentials when a username is
 /// given.
 pub(crate) fn new_scan_login(
@@ -4361,6 +4382,20 @@ pub(crate) fn new_scan_login(
 #[cfg(test)]
 mod new_scan_tests {
     use super::*;
+
+    /// #1665: session cookies are taken as typed or as a pasted header, and
+    /// an empty field starts no session.
+    #[test]
+    fn session_cookies_are_read_with_or_without_the_header_name() {
+        let mut dash = crate::DashView::default();
+        assert!(new_scan_cookies(&dash).is_none());
+        dash.new_scan_cookies = "  sid=1; b=2 ".into();
+        assert_eq!(new_scan_cookies(&dash).unwrap().0, "sid=1; b=2");
+        dash.new_scan_cookies = "Cookie: sid=1".into();
+        assert_eq!(new_scan_cookies(&dash).unwrap().0, "sid=1");
+        dash.new_scan_cookies = "é=1; x".into();
+        assert_eq!(new_scan_cookies(&dash).unwrap().0, "é=1; x");
+    }
 
     /// #1027: "Scan using HTTP & HTTPS" adds the other scheme for a URL on
     /// its default port; an explicit port, another scheme and "my specified

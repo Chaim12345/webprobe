@@ -254,7 +254,18 @@ pub(crate) fn search_view(app: &mut App, ui: &mut Ui) {
                 );
                 let mut pick = None;
                 let mut command: Option<(usize, &'static str)> = None;
-                let sel = app.search.sel;
+                let mut moved = app.search.sel;
+                if table::keyboard_select(
+                    ui.ctx(),
+                    &app.search.order[..],
+                    &mut moved,
+                    &mut st,
+                    20,
+                    |at| *at,
+                ) {
+                    pick = moved;
+                }
+                let sel = moved;
                 let results = &app.search.results;
                 let cell_state = app.search.table.view();
                 let h = (ui.available_height() - ROW_H - 12.0).max(40.0);

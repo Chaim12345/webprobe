@@ -2,14 +2,15 @@
 //! items, and their origins. A leaf module so the discovery, comparison and
 //! engagement modules can share it without depending on each other.
 
-use crate::net::HistEntry;
+use crate::net::{HistEntry, HistRow, Shared};
 
-/// Everything the site map shows: proxy history plus crawler items.
-pub fn site_entries(app: &crate::App) -> Vec<HistEntry> {
+/// Everything the site map shows: proxy history plus crawler items, as
+/// handles (nothing is copied).
+pub fn site_entries(shared: &Shared) -> Vec<HistRow> {
     // Proxied rows only: the Scanner's and the crawl's own requests listed
     // in history (#1666) do not add site map items; the crawl's items do.
-    let mut v = app.shared.history.proxied_snapshot();
-    v.extend(app.shared.crawl.items.snapshot().iter().cloned());
+    let mut v = shared.history.proxied_rows();
+    v.extend(shared.crawl.items.rows());
     v
 }
 

@@ -5,6 +5,7 @@
 //! `webprobe-headless scan --api-workspace FILE`.
 
 use crate::theme;
+use crate::widgets::{RowAct, RowMenu};
 use egui::{RichText, Ui};
 use webprobe_core::api_workbench::{self, ApiAuth, ApiVar, ApiWorkspace};
 
@@ -336,6 +337,7 @@ fn variables(ui: &mut Ui, v: &mut ApiWorkbenchView) {
         }
     } else {
         let mut remove = None;
+        let mut menu = RowMenu::new("api_vars");
         egui::Grid::new("api_vars")
             .num_columns(4)
             .striped(crate::ui_prefs::striped())
@@ -352,11 +354,15 @@ fn variables(ui: &mut Ui, v: &mut ApiWorkbenchView) {
                     if ui.small_button("Remove").clicked() {
                         remove = Some(i);
                     }
+                    menu.row(ui, i, || format!("{}={}", var.name, var.value));
                     ui.end_row();
                 }
             });
         if let Some(i) = remove {
             v.ws.variables.remove(i);
+        }
+        if let Some(chosen) = menu.show(ui, v.ws.variables.len(), RowAct::SWITCHED) {
+            chosen.apply(&mut v.ws.variables, |r| r.enabled = !r.enabled);
         }
     }
     hint(

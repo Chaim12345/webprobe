@@ -165,9 +165,9 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                 };
                 let e = r.history[r.hist_pos].clone();
                 r.request = e.request.clone();
-                r.response = e.response;
-                r.result_line = e.status;
-                (r.id, r.request.clone(), e.request_body)
+                r.response = e.response.clone();
+                r.result_line = e.status.clone();
+                (r.id, r.request.clone(), e.request_body.clone())
             };
             // AR-09: the selected entry's own bytes become this tab's, so
             // Send and the Hex view replay them even when another entry
@@ -458,7 +458,11 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                         let req = {
                             let reps = app.shared.repeaters.lock();
                             let i = app.repeater.sel.min(reps.len().saturating_sub(1));
-                            reps[i].request.clone()
+                            let r = &reps[i];
+                            app.detail.insp.tls = (r.https)
+                                .then(|| crate::net::tls_seen::last(&app.shared, &r.host, r.port))
+                                .flatten();
+                            r.request.clone()
                         };
                         let reqb = (!req.trim().is_empty()).then(|| req.into_bytes());
                         if let Some(new) = crate::msgpane::inspector_ex(
@@ -724,15 +728,14 @@ pub(crate) fn run_repeater_action(
             let origin = crate::engagement::origin_of(&e);
             let path = e.path.split('?').next().unwrap_or("/");
             match action {
+                RepAction::FindReferences if app.eng.job.is_some() => feedback::toast(
+                    feedback::Level::Info,
+                    "Another site map tool is running: stop it or wait for it first",
+                ),
                 RepAction::FindReferences => {
-                    let entries = crate::engagement::site_entries(app);
-                    let rows = crate::engagement::find_references(&entries, &origin, &e.path);
-                    app.eng.find = Some(crate::engagement::FindResults {
-                        title: format!("References to {origin}{}", e.path),
-                        column: "Reference",
-                        rows,
-                        sel: None,
-                    });
+                    use crate::engagement::{Find, ToolJob};
+                    let job = ToolJob::find(&app.shared, Find::References, &origin, &e.path);
+                    app.eng.job = Some(job);
                 }
                 RepAction::DiscoverContent => app.eng.discovery.open_for(&origin, path),
                 RepAction::ScheduleTask => {
@@ -921,12 +924,13 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
                 };
                 r.response_sources.resize_with(r.history.len(), || None);
                 r.response_sources.push(Some(source));
-                r.history.push(net::RepHistoryEntry {
+                let entry = net::RepHistoryEntry {
                     request: sent_req,
                     response: r.response.clone(),
                     status: r.result_line.clone(),
                     request_body: own_body,
-                });
+                };
+                r.history.push(entry.into());
                 r.hist_pos = r.history.len() - 1;
             }
             line = reps.iter().find(|r| r.id == tab_id).map(|r| r.result_line.clone()).unwrap_or_default();

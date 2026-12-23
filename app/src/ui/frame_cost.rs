@@ -6,6 +6,7 @@
 //! (`WEBPROBE_FRAME_ROWS=100000` for a longer history).
 
 use super::*;
+use std::sync::mpsc::RecvTimeoutError;
 
 /// 60 frames a second.
 const BUDGET_MS: f64 = 1000.0 / 60.0;
@@ -37,6 +38,17 @@ fn full_app(history: u64) -> App {
             ..Default::default()
         }
     }));
+    for id in 1..=history {
+        shared.ws.history.push(net::WsEntry {
+            id,
+            ts: id,
+            host: format!("host{}.example.com", id % 25),
+            direction: "server -> client".into(),
+            opcode: "text".into(),
+            payload: format!("{{\"tick\":{id}}}").into_bytes().into(),
+            socket: id % 10,
+        });
+    }
     let issues = (1..=2_000u64).map(|id| crate::scan::ScanIssue {
         id,
         sev: ["high", "medium", "low", "info"][id as usize % 4].into(),
@@ -124,9 +136,14 @@ fn a_tree_of_2000_requests_draws_in_under_2_ms() {
 
 /// A frame, its build and its tessellation in ms, and how many shapes it has.
 fn frame(app: &mut App, ctx: &egui::Context) -> (f64, f64, usize) {
+    frame_with(app, ctx, Vec::new())
+}
+
+fn frame_with(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) -> (f64, f64, usize) {
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
     let raw = egui::RawInput {
         screen_rect: Some(screen),
+        events,
         ..Default::default()
     };
     let t = std::time::Instant::now();
@@ -225,6 +242,94 @@ fn a_long_history_is_not_gone_through_in_a_frame() {
     assert_eq!(app.target.site_cache.version, version);
 }
 
+/// Down, Up and End move the selection of whichever table has the keyboard,
+/// the same way in each (#1683).
+#[test]
+fn navigation_keys_move_the_selection_in_every_table() {
+    fn press(app: &mut App, ctx: &egui::Context, key: egui::Key) {
+        let event = egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame_with(app, ctx, vec![event]);
+    }
+    type Selection = fn(&App) -> Option<u64>;
+    type Focus = fn(&mut App);
+    let mut app = full_app(200);
+    app.shared
+        .history
+        .update_where(|_| true, |e| e.audited = true);
+    for n in 0..30 {
+        app.shared.log(&format!("scan event {n}"));
+    }
+    let ctx = egui::Context::default();
+    let tables: [(&str, Tab, u8, Focus, Selection); 5] = [
+        (
+            "Proxy history",
+            Tab::Proxy,
+            0,
+            |a| a.hist.table.has_keys = true,
+            |a| a.hist.sel,
+        ),
+        (
+            "Site map contents",
+            Tab::Target,
+            0,
+            |a| a.target.table.has_keys = true,
+            |a| a.target.entry.map(|e| e.1),
+        ),
+        (
+            "Audit items",
+            Tab::Dashboard,
+            1,
+            |a| a.dash.items_table.has_keys = true,
+            |a| a.dash.items_sel,
+        ),
+        (
+            "Event log",
+            Tab::Dashboard,
+            3,
+            |a| a.dash.events.table.has_keys = true,
+            |a| a.dash.events.sel,
+        ),
+        (
+            "Organizer",
+            Tab::Organizer,
+            0,
+            |a| a.org.table.has_keys = true,
+            |a| a.org.sel,
+        ),
+    ];
+    for (name, tab, sub, focus, selection) in tables {
+        app.tab = tab;
+        app.hist.proxy_sub = 1;
+        app.dash.sub = if tab == Tab::Dashboard { sub as _ } else { 0 };
+        settle(&mut app, &ctx);
+        app.hist.sel = None;
+        let before = selection(&app);
+        press(&mut app, &ctx, egui::Key::ArrowDown);
+        assert_eq!(selection(&app), before, "{name}: without the keyboard");
+        focus(&mut app);
+        press(&mut app, &ctx, egui::Key::Home);
+        press(&mut app, &ctx, egui::Key::ArrowUp);
+        let first = selection(&app);
+        assert!(first.is_some(), "{name}: Home selects the first row");
+        press(&mut app, &ctx, egui::Key::ArrowDown);
+        let second = selection(&app);
+        assert!(second.is_some() && second != first, "{name}: Down");
+        press(&mut app, &ctx, egui::Key::ArrowUp);
+        assert_eq!(selection(&app), first, "{name}: Up");
+        press(&mut app, &ctx, egui::Key::End);
+        let last = selection(&app);
+        assert!(last != first && last != second, "{name}: End");
+        press(&mut app, &ctx, egui::Key::ArrowDown);
+        assert_eq!(selection(&app), last, "{name}: End is the last row");
+    }
+}
+
 /// The rows of the guard's lists.
 #[cfg(debug_assertions)]
 const GUARD_ROWS: u64 = 10_000;
@@ -239,7 +344,7 @@ const HISTORY_LOCKS_PER_FRAME: u64 = 32;
 
 /// How often each row cache a screen draws from has been built.
 #[cfg(debug_assertions)]
-fn rebuilds(app: &App) -> [(&'static str, u64); 11] {
+fn rebuilds(app: &App) -> [(&'static str, u64); 10] {
     [
         ("HTTP history", app.hist.cache.rebuilds()),
         ("history window", app.hist.window_rows.rebuilds()),
@@ -248,7 +353,6 @@ fn rebuilds(app: &App) -> [(&'static str, u64); 11] {
         ("Audit items", app.dash.items_rows.rebuilds()),
         ("Issues", app.dash.scan_rows.rebuilds()),
         ("Audit log", app.dash.audit_rows.rebuilds()),
-        ("live task counts", app.dash.proxy_counts.rebuilds()),
         ("Organizer", app.org.rows.rebuilds()),
         ("history Inspector", app.detail.insp.rebuilds()),
         ("site map Inspector", app.target.site_insp.rebuilds()),
@@ -313,16 +417,22 @@ fn guard_screens() {
     while net::sync_logger_for_a_frame(&app.shared) {}
     let ctx = egui::Context::default();
 
-    // (screen, tab, Proxy or Dashboard sub-tab, the cache it draws from)
+    // (screen, tab, Proxy or Dashboard sub-tab, the cache it draws from;
+    // the summary draws from the running traffic counts, which have none)
     let screens = [
-        ("Proxy history", Tab::Proxy, 1, "HTTP history"),
-        ("Site map", Tab::Target, 0, "site map"),
-        ("Logger", Tab::Logger, 0, "Logger"),
-        ("Dashboard summary", Tab::Dashboard, 0, "live task counts"),
-        ("Dashboard audit items", Tab::Dashboard, 1, "Audit items"),
-        ("Dashboard issues", Tab::Dashboard, 2, "Issues"),
-        ("Dashboard audit log", Tab::Dashboard, 5, "Audit log"),
-        ("Organizer", Tab::Organizer, 0, "Organizer"),
+        ("Proxy history", Tab::Proxy, 1, Some("HTTP history")),
+        ("Site map", Tab::Target, 0, Some("site map")),
+        ("Logger", Tab::Logger, 0, Some("Logger")),
+        ("Dashboard summary", Tab::Dashboard, 0, None),
+        (
+            "Dashboard audit items",
+            Tab::Dashboard,
+            1,
+            Some("Audit items"),
+        ),
+        ("Dashboard issues", Tab::Dashboard, 2, Some("Issues")),
+        ("Dashboard audit log", Tab::Dashboard, 5, Some("Audit log")),
+        ("Organizer", Tab::Organizer, 0, Some("Organizer")),
     ];
     let mut failed = Vec::new();
     for (screen, tab, sub, cache) in screens {
@@ -333,7 +443,7 @@ fn guard_screens() {
         frame(&mut app, &ctx);
         let built = rebuilds(&app);
         assert!(
-            built.iter().any(|(name, n)| *name == cache && *n > 0),
+            cache.is_none_or(|cache| built.iter().any(|(name, n)| *name == cache && *n > 0)),
             "{screen} did not draw from its row cache: {built:?}"
         );
         for n in 1..=20 {
@@ -424,6 +534,55 @@ fn frame_cost() {
         );
         check(format!("opening {name}"), worst);
     }
+    // Traffic coming in while a view is open: 1,000 items a second for three
+    // seconds, drawn at 60 frames a second (#1690 measured at 760).
+    println!("live traffic         usual ms    p95 ms  worst ms  frames");
+    for (name, tab, sub) in [tabs[0], tabs[1], tabs[3], tabs[10]] {
+        app.tab = tab;
+        app.hist.proxy_sub = sub;
+        settle(&mut app, &ctx);
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let shared = std::sync::Arc::clone(&app.shared);
+        let mut runs: Vec<f64> = std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let like = shared.history.get(5).unwrap();
+                let pause = std::time::Duration::from_millis(10);
+                while stopped.recv_timeout(pause) == Err(RecvTimeoutError::Timeout) {
+                    for _ in 0..10 {
+                        let mut row = like.clone();
+                        row.id = shared.history.max_id() + 1;
+                        row.path = format!("/live/{}", row.id);
+                        shared.history.push(row);
+                    }
+                }
+            });
+            let start = std::time::Instant::now();
+            let mut runs = Vec::new();
+            while start.elapsed().as_secs() < 3 {
+                let (build, mesh, _) = frame(&mut app, &ctx);
+                runs.push(build + mesh);
+                let left = (BUDGET_MS - build - mesh).max(0.0);
+                std::thread::park_timeout(std::time::Duration::from_secs_f64(left / 1e3));
+            }
+            drop(stop);
+            runs
+        });
+        runs.sort_by(f64::total_cmp);
+        let at = |part: f64| runs[((runs.len() - 1) as f64 * part) as usize];
+        let (usual, p95, worst) = (at(0.5), at(0.95), at(1.0));
+        println!(
+            "{name:20} {usual:8.2}  {p95:8.2}  {worst:8.2}  {:6}",
+            runs.len()
+        );
+        check(format!("{name} with live traffic"), worst);
+    }
+    // What the autosave takes from a frame.
+    let t = std::time::Instant::now();
+    let parts = crate::project_io::project_parts(&mut app);
+    let ms = t.elapsed().as_secs_f64() * 1e3;
+    drop(parts);
+    println!("autosave: {ms:.2} ms");
+    check("the autosave".into(), ms);
     println!("\nworst frame after    note ms  new row ms   sort ms  filter ms");
     for (name, tab, sub) in &tabs[..4] {
         app.tab = *tab;

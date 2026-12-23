@@ -2812,6 +2812,9 @@ pub struct InspectorState {
     /// The sections of the message shown, split out once per message: the
     /// Inspector used to parse it on every frame.
     sections: crate::row_cache::RowCache<(u64, Option<u64>), InspectorSections>,
+    /// What the last connection to the message's server agreed on
+    /// (`net::tls_seen`); set by the view before it draws the panel.
+    pub tls: Option<String>,
 }
 
 /// What [`insp::sections`] gives.
@@ -2843,6 +2846,7 @@ impl Default for InspectorState {
             edit: None,
             edit_req: 0,
             sections: Default::default(),
+            tls: None,
         }
     }
 }
@@ -2985,6 +2989,18 @@ pub fn inspector_ex(
                         }
                     });
                 });
+                if let Some(tls) = &st.tls {
+                    ui.horizontal(|ui| {
+                        ui.add_space(10.0);
+                        ui.label(RichText::new("TLS").size(12.5).color(theme::ink_dim()));
+                        ui.add_space(12.0);
+                        ui.add(egui::Label::new(RichText::new(tls).size(12.5)).truncate())
+                            .on_hover_text(
+                                "The protocol and cipher suite agreed on the last connection \
+                                 to this server in this session",
+                            );
+                    });
+                }
                 ui.add_space(6.0);
             }
             let full = ui.available_width() - 20.0;
@@ -3426,6 +3442,41 @@ mod tests {
             "huge selection took {:?}",
             started.elapsed()
         );
+    }
+
+    /// #1709: what the server's last connection agreed on is shown with the
+    /// request attributes, and nothing is when the view gave none.
+    #[test]
+    fn the_inspector_shows_the_agreed_tls_protocol_and_suite() {
+        let ctx = egui::Context::default();
+        let painted = |tls: Option<&str>| {
+            let mut insp = InspectorState {
+                tls: tls.map(str::to_string),
+                ..Default::default()
+            };
+            insp.open.insert(Section::Attributes.label().to_string());
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 600.0),
+                )),
+                ..Default::default()
+            };
+            let req = b"GET / HTTP/1.1\r\nHost: h\r\n\r\n";
+            let out = ctx.run_ui(raw, |ui| {
+                inspector(ui, "tls_insp", Some(req), None, &mut insp);
+            });
+            let has = |want: &str| {
+                out.shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == want))
+            };
+            let found = (has("Protocol"), has("TLS 1.0, AES256-SHA"));
+            out.drop_without_applying_deltas();
+            found
+        };
+        assert_eq!(painted(Some("TLS 1.0, AES256-SHA")), (true, true));
+        assert_eq!(painted(None), (true, false));
     }
 
     /// UAT-06, headless: click into the Repeater-style editor, then Ctrl+V

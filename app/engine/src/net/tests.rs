@@ -16,7 +16,7 @@ fn browser_config(ca: rustls::pki_types::CertificateDer<'static>) -> Arc<ClientC
     )
 }
 
-fn client_config(ca: rustls::pki_types::CertificateDer<'static>) -> Arc<ClientConfig> {
+pub(super) fn client_config(ca: rustls::pki_types::CertificateDer<'static>) -> Arc<ClientConfig> {
     let mut roots = RootCertStore::empty();
     roots.add(ca).unwrap();
     let mut config = ClientConfig::builder()
@@ -224,7 +224,7 @@ fn held_https_response_is_released_when_the_client_closes_tls_cleanly() {
     shared.intercept.rules.lock().clear();
     shared.intercept.response_rules.lock().update(|r| {
         r.enabled = true;
-        r.content_type_on = false;
+        r.rules[0].enabled = false;
     });
 
     let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1796,6 +1796,8 @@ fn tls_alpn_h2_roundtrip() {
         .resp
         .unwrap_or_else(|| panic!("h2 over TLS failed: {:?}", resp.error));
     assert_normalised_h2_view(&resp);
+    let agreed = tls_seen::last(&shared, "localhost", port).unwrap_or_default();
+    assert!(agreed.starts_with("TLS 1.3, TLS_"), "{agreed}");
 }
 
 /// CTO fixture (a): on a REUSED pooled-h2 connection, a POST whose response
@@ -6971,4 +6973,194 @@ fn the_connection_header_switch_decides_what_the_server_sees() {
     };
     assert!(run(true).contains("connection: keep-alive"));
     assert!(!run(false).contains("connection:"));
+}
+
+// ---------- #1765: a stop cuts every kind of HTTP/2 send short ----------
+
+/// What the test origin does with one HTTP/2 request.
+#[derive(Clone, Copy, PartialEq)]
+enum H2Reply {
+    /// `200` with no body.
+    Ok,
+    /// RST_STREAM REFUSED_STREAM: never processed, safe to send again.
+    Refuse,
+    /// Nothing, with the connection held open.
+    Silent,
+}
+
+/// An HTTP/2 origin that serves one connection per entry of `script`, each
+/// answering its requests in turn. `asked` hears of every request.
+fn scripted_h2_origin(
+    listener: TcpListener,
+    config: Arc<rustls::ServerConfig>,
+    script: Vec<Vec<H2Reply>>,
+    asked: std::sync::mpsc::Sender<H2Reply>,
+) {
+    let mut held = Vec::new();
+    for replies in script {
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        let mut tls = StreamOwned::new(ServerConnection::new(config.clone()).unwrap(), stream);
+        let mut preface = [0u8; 24];
+        tls.read_exact(&mut preface).unwrap();
+        tls.write_all(&h2_frame(0x4, 0, 0, &[])).unwrap();
+        let mut enc = hpack::Encoder::new();
+        for reply in replies {
+            let sid = loop {
+                let (ty, _, stream, _) = read_frame(&mut tls);
+                if ty == 0x1 {
+                    break stream;
+                }
+            };
+            match reply {
+                H2Reply::Ok => {
+                    let head = enc.encode(vec![(b":status".as_ref(), b"200".as_ref())]);
+                    tls.write_all(&h2_frame(0x1, 0x4 | 0x1, sid, &head))
+                        .unwrap();
+                }
+                H2Reply::Refuse => tls
+                    .write_all(&h2_frame(0x3, 0, sid, &7u32.to_be_bytes()))
+                    .unwrap(),
+                H2Reply::Silent => {}
+            }
+            tls.flush().unwrap();
+            asked.send(reply).unwrap();
+        }
+        held.push(tls);
+    }
+    // Hold the silent connection until the client gives it up. What still
+    // arrives on it, such as the answer to the settings, does not end it.
+    if let Some(mut tls) = held.pop() {
+        let mut rest = [0u8; 64];
+        while tls.read(&mut rest).is_ok_and(|n| n > 0) {}
+    }
+}
+
+/// Send `sends` requests as the scanner to an origin playing `script`; the
+/// last is left without an answer, and an abort must end it.
+fn abort_ends_the_last_h2_send(script: Vec<Vec<H2Reply>>, sends: usize) {
+    let mut shared = Shared::in_memory();
+    let ca = shared.mitm.ca_der();
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = client_config(ca);
+    shared
+        .conn
+        .http2
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    shared
+        .conn
+        .keep_alive
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = shared
+        .mitm
+        .server_config_with_alpn("localhost", vec![b"h2".to_vec()])
+        .unwrap();
+    let (tx, asked) = std::sync::mpsc::channel();
+    let origin = std::thread::spawn(move || scripted_h2_origin(listener, config, script, tx));
+    let sender = {
+        let shared = shared.clone();
+        std::thread::spawn(move || {
+            let _tool = crate::net::tool_scope("Scanner");
+            let ctx = crate::net::SendContext::capture();
+            let req = format!("GET / HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n");
+            (0..sends)
+                .map(|_| {
+                    crate::net::conn_reuse::send_tls_inner(
+                        &shared,
+                        &ctx,
+                        "localhost",
+                        port,
+                        req.as_bytes(),
+                        None,
+                    )
+                    .map(|answered| answered.1)
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    while asked.recv_timeout(Duration::from_secs(20)).unwrap() != H2Reply::Silent {}
+    let t0 = std::time::Instant::now();
+    assert!(
+        crate::net::send_abort::abort_scanner_sends(&shared) > 0,
+        "the send in flight is registered"
+    );
+    let results = sender.join().unwrap();
+    assert!(
+        t0.elapsed() < Duration::from_secs(5),
+        "cut short, not left to the read timeout: {:?}",
+        t0.elapsed()
+    );
+    let (last, before) = results.split_last().unwrap();
+    assert!(last.is_err(), "{last:?}");
+    assert!(
+        before.iter().all(|r| r.as_ref() == Ok(&"HTTP/2")),
+        "{before:?}"
+    );
+    assert_eq!(
+        crate::net::send_abort::abort_scanner_sends(&shared),
+        0,
+        "every send deregistered"
+    );
+    origin.join().unwrap();
+}
+
+/// The second request goes out on the pooled connection of the first.
+#[test]
+fn a_stop_cuts_a_send_on_a_pooled_h2_connection_short() {
+    abort_ends_the_last_h2_send(vec![vec![H2Reply::Ok, H2Reply::Silent]], 2);
+}
+
+/// The server refuses the first stream, so the request is sent again on a
+/// connection of its own, and that one gets no answer.
+#[test]
+fn a_stop_cuts_the_retry_of_a_refused_h2_send_short() {
+    abort_ends_the_last_h2_send(vec![vec![H2Reply::Refuse], vec![H2Reply::Silent]], 1);
+}
+
+/// #1770: the listeners of a settings file, on real sockets: the ones that
+/// are on accept, the ones that are off keep their row, and switching one
+/// takes effect on the running proxy.
+#[test]
+fn listeners_from_a_file_run_as_the_file_says() {
+    let shared = Shared::in_memory();
+    let (main, extra, off) = (free_port(), free_port(), free_port());
+    let options = crate::burp_config::ProxyListener {
+        port: main,
+        others: vec![
+            ListenerSpec::new("127.0.0.1", extra),
+            ListenerSpec {
+                enabled: false,
+                ..ListenerSpec::new("127.0.0.1", off)
+            },
+        ],
+        ..Default::default()
+    };
+    options.apply(&shared).unwrap();
+    start_proxy(shared.clone());
+    let running = |want: [bool; 3]| {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let now: Vec<bool> = listener_status(&shared).iter().map(|s| s.1).collect();
+            if now == want {
+                break;
+            }
+            assert!(Instant::now() < end, "{now:?}, not {want:?}");
+            std::thread::park_timeout(Duration::from_millis(20));
+        }
+        for (port, on) in [main, extra, off].into_iter().zip(want) {
+            let up = TcpStream::connect(("127.0.0.1", port)).is_ok();
+            assert_eq!(up, on, "port {port}");
+        }
+    };
+    running([true, true, false]);
+    assert_eq!(crate::burp_config::ProxyListener::of(&shared), options);
+    set_listener_enabled(&shared, 2, true).unwrap();
+    set_listener_enabled(&shared, 0, false).unwrap();
+    running([false, true, true]);
+    set_listener_enabled(&shared, 0, true).unwrap();
+    set_listener_enabled(&shared, 1, false).unwrap();
+    running([true, false, true]);
 }

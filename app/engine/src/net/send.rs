@@ -110,11 +110,46 @@ pub fn send_raw_with(
     }
     let mut tool_sink = tool_sink(shared, ctx, host, port, false, &request);
     let mut sink = sink;
-    let mut up = match (sink.as_mut(), tool_sink.as_mut()) {
-        (Some(s), _) => send_from(shared, ctx, host, port, &request, Some(&mut **s)),
-        (None, Some(t)) => send_from(shared, ctx, host, port, &request, Some(t)),
-        (None, None) => send_from(shared, ctx, host, port, &request, None),
+    // NTLM logs a connection in, so its requests are sent on connections of
+    // their own: at once to a server that asked for it before, and after
+    // the 401 of one that asks now.
+    let to = super::ntlm_auth::Server {
+        host,
+        port,
+        tls: false,
     };
+    let ntlm = super::ntlm_auth::possible(ctx)
+        .then(|| super::platform_auth::ntlm_login(shared, to, &request, None))
+        .flatten();
+    let send_first =
+        |sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>| match &ntlm {
+            Some(login) => upstream_of(super::ntlm_auth::send(
+                shared, ctx, to, login, &request, sink,
+            )),
+            None => send_from(shared, ctx, host, port, &request, sink),
+        };
+    let mut up = match (sink.as_mut(), tool_sink.as_mut()) {
+        (Some(s), _) => send_first(Some(&mut **s)),
+        (None, Some(t)) => send_first(Some(t)),
+        (None, None) => send_first(None),
+    };
+    if ntlm.is_none()
+        && super::ntlm_auth::possible(ctx)
+        && let Some(login) = super::platform_auth::ntlm_login(shared, to, &request, Some(&up))
+        && !sink.as_ref().is_some_and(|s| s.streamed())
+    {
+        // The request is recorded as it was, without the login's messages.
+        let send = |sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>| {
+            upstream_of(super::ntlm_auth::send(
+                shared, ctx, to, &login, &request, sink,
+            ))
+        };
+        up = match (sink.as_mut(), tool_sink.as_mut()) {
+            (Some(s), _) => send(Some(&mut **s)),
+            (None, Some(t)) => send(Some(t)),
+            (None, None) => send(None),
+        };
+    }
     // And one that asks now is answered, once. A response a sink already
     // passed on as a streaming one stays as it is; the server is
     // remembered for the next send either way.
@@ -150,7 +185,7 @@ pub fn send_raw_with(
         });
     }
     jar_response(shared, ctx, host, &request, &up);
-    session_after(shared, ctx, host);
+    session_after(shared, ctx, (host, port, false), &request);
     log_tool_exchange(shared, ctx, host, port, false, &request, &up);
     up
 }

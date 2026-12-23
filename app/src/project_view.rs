@@ -6,6 +6,10 @@ use crate::*;
 
 pub struct ProjectView {
     pub path: String,
+    /// `path` was changed in the "Project file" field and nothing was saved
+    /// to it or restored from it yet: the session's file is still the one
+    /// before, and so is its recovery log.
+    pub path_edited: bool,
     pub status: String,
     /// The start window / Project menu chooser.
     pub chooser: project_start::Chooser,
@@ -32,6 +36,11 @@ pub struct ProjectView {
     /// it with the default session; a switch or a successful restore clears
     /// this.
     pub load_failed: bool,
+    /// How many rows of the session its project file holds, until the
+    /// recovery log starts after them (`project_io::keep_recovery_log`).
+    pub restored: webprobe_core::project::recovery_log::Known,
+    /// The project whose recovery log could not be started.
+    pub log_refused: Option<std::path::PathBuf>,
     /// F-26 team-server attach: Some while connected (design section 9).
     /// The server holds the project then, so saving and autosave are off.
     pub team: Option<team_ui::TeamState>,
@@ -63,6 +72,7 @@ impl Default for ProjectView {
     fn default() -> Self {
         ProjectView {
             path: "webprobe-project.json".to_string(),
+            path_edited: false,
             status: String::new(),
             chooser: project_start::Chooser::default(),
             autosave_at: std::time::Instant::now(),
@@ -73,6 +83,8 @@ impl Default for ProjectView {
             config_tls_negotiation: None,
             config_trees: Vec::new(),
             load_failed: false,
+            restored: Default::default(),
+            log_refused: None,
             team: None,
             opening: None,
             burp_offer: None,

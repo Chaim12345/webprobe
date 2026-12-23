@@ -333,11 +333,12 @@ pub fn with_observed(
     loc: ParamLocation,
     words: Vec<String>,
 ) -> Vec<String> {
-    let mut out = shared.history.with_rows(|rows| match loc {
+    // Handles: the proxy does not wait while the requests are read.
+    let mut out = match loc {
         ParamLocation::Header => Vec::new(),
-        ParamLocation::Cookie => observed_cookie_names(rows, host),
-        _ => observed_names(rows, host),
-    });
+        ParamLocation::Cookie => observed_cookie_names(&shared.history.rows(), host),
+        _ => observed_names(&shared.history.rows(), host),
+    };
     out.extend(words);
     out
 }

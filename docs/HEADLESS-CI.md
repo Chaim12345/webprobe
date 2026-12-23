@@ -22,6 +22,29 @@ code, and a reusable GitHub Action.
   `millis`, the time spent in each check summed over its runs (parallel
   runs overlap). For tuning scan load and scan time.
 
+## Issue texts
+
+HTML, XML and SARIF reports explain each issue type and how to fix it.
+The texts are WebProbe's own and built in
+(`app/report/data/issue_texts.txt`). To use your own, set
+`WEBPROBE_KB_DIR` to a directory of JSON files, one for each issue; an
+issue without a file keeps the built-in text:
+
+```json
+{
+  "name": "SQL injection",
+  "typeIndex": 1049088,
+  "typicalSeverity": "HIGH",
+  "description": "<p>Shown as the issue background.</p>",
+  "remediation": "<p>Shown as the issue remediation.</p>",
+  "references": [{"title": "Our guide", "url": "https://example.com/sql"}],
+  "vulnerabilityClassifications": [{"title": "CWE-89", "url": "https://cwe.mitre.org/data/definitions/89.html"}]
+}
+```
+
+The desktop app's reports, its Advisory tab and the REST API use the same
+texts.
+
 ## Exit codes
 
 | Code | Meaning |

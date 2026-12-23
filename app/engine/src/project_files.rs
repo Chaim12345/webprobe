@@ -178,7 +178,8 @@ mod tests {
                     path: "/".into(),
                     ..Default::default()
                 },
-            )],
+            )]
+            .into(),
             ..Default::default()
         };
         crate::project::save(&good, &data).unwrap();

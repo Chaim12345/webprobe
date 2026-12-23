@@ -6,6 +6,7 @@
 //! (`with_rows`, `get`, `snapshot`) and never hold the lock while doing UI or
 //! network work.
 
+use crate::follow::{Change, Followed, Follower};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use webprobe_support::hist::HistEntry;
@@ -41,6 +42,7 @@ pub struct ProxyHistory {
     /// history, #1666), so [`Self::proxied_len`] is O(1). A row's source
     /// never changes once it is stored.
     tool_rows: AtomicUsize,
+    follower: Followed<HistEntry>,
     /// How often the rows' lock was taken, counted in debug builds only:
     /// the frame guard shows a frame takes it a fixed number of times.
     #[cfg(debug_assertions)]
@@ -100,6 +102,15 @@ impl ProxyHistory {
         self.locks.load(Ordering::Relaxed)
     }
 
+    /// Tell `follower` of every change from now on, and first of the rows
+    /// after the first `known`; `None` ends that. A late IP address is not
+    /// told: it comes for every row of a host at once.
+    pub fn follow(&self, known: usize, follower: Option<Follower<HistEntry>>) {
+        let rows = self.locked();
+        self.follower
+            .set(follower, rows.get(known..).unwrap_or_default());
+    }
+
     /// Append one entry (bodies spilled).
     pub fn push(&self, e: HistEntry) {
         let e = e.spilled();
@@ -108,7 +119,9 @@ impl ProxyHistory {
             self.tool_rows.fetch_add(1, Ordering::SeqCst);
         }
         let e = Arc::new(e);
-        self.locked().push(e);
+        let mut rows = self.locked();
+        self.follower.tell(|| Change::Put(e.clone()));
+        rows.push(e);
     }
 
     /// Append several entries (bodies spilled), in order.
@@ -119,7 +132,11 @@ impl ProxyHistory {
         }
         self.tool_rows
             .fetch_add(tool_rows_in(&entries), Ordering::SeqCst);
-        self.locked().extend(entries);
+        let mut rows = self.locked();
+        for e in &entries {
+            self.follower.tell(|| Change::Put(e.clone()));
+        }
+        rows.extend(entries);
     }
 
     /// Replace every entry (project load), bodies spilled.
@@ -131,6 +148,7 @@ impl ProxyHistory {
             .store(tool_rows_in(&entries), Ordering::SeqCst);
         let mut rows = self.locked();
         *rows = entries;
+        self.follower.tell(|| Change::Replaced(rows.clone()));
         self.loads.fetch_add(1, Ordering::SeqCst);
         self.responses.fetch_add(1, Ordering::SeqCst);
         drop(rows);
@@ -140,6 +158,7 @@ impl ProxyHistory {
     pub fn clear(&self) {
         let mut rows = self.locked();
         rows.clear();
+        self.follower.tell(|| Change::Replaced(Vec::new()));
         self.loads.fetch_add(1, Ordering::SeqCst);
         self.responses.fetch_add(1, Ordering::SeqCst);
         drop(rows);
@@ -296,9 +315,17 @@ impl ProxyHistory {
     pub fn retain(&self, mut keep: impl FnMut(&HistEntry) -> bool) -> usize {
         let mut rows = self.locked();
         let before = rows.len();
-        rows.retain(|e| keep(e));
+        let mut gone = Vec::new();
+        rows.retain(|e| {
+            let kept = keep(e);
+            if !kept {
+                gone.push(e.id);
+            }
+            kept
+        });
         let removed = before - rows.len();
         if removed > 0 {
+            self.follower.tell(|| Change::Removed(gone));
             let max = rows.iter().map(|e| e.id).max().unwrap_or(0);
             self.max_id.store(max, Ordering::SeqCst);
             self.tool_rows.store(tool_rows_in(&rows), Ordering::SeqCst);
@@ -322,6 +349,8 @@ impl ProxyHistory {
         }
         *rows = kept;
         if !removed.is_empty() {
+            self.follower
+                .tell(|| Change::Removed(removed.iter().map(|(_, e)| e.id).collect()));
             let max = rows.iter().map(|e| e.id).max().unwrap_or(0);
             self.max_id.store(max, Ordering::SeqCst);
             self.tool_rows.store(tool_rows_in(&rows), Ordering::SeqCst);
@@ -351,6 +380,7 @@ impl ProxyHistory {
             if due || current.peek().is_none() {
                 let Some((_, e)) = removed.next() else { break };
                 self.max_id.fetch_max(e.id, Ordering::SeqCst);
+                self.follower.tell(|| Change::Put(e.clone()));
                 out.push(e);
                 restored += 1;
             } else if let Some(e) = current.next() {
@@ -379,6 +409,10 @@ impl ProxyHistory {
         *e = std::mem::take(e).spilled();
     }
 
+    fn tell_of(&self, e: &Row) {
+        self.follower.tell(|| Change::Put(e.clone()));
+    }
+
     /// Change the entry with `id` in place (notes, highlight); false when
     /// there is none. Bodies set by `f` are spilled.
     pub fn update(&self, id: u64, f: impl FnOnce(&mut HistEntry)) -> bool {
@@ -387,6 +421,7 @@ impl ProxyHistory {
             return false;
         };
         self.edit(&mut rows[i], f);
+        self.tell_of(&rows[i]);
         self.edited();
         true
     }
@@ -416,6 +451,7 @@ impl ProxyHistory {
         let mut n = 0;
         for e in rows.iter_mut().filter(|e| pick(e)) {
             self.edit(e, &mut f);
+            self.tell_of(e);
             n += 1;
         }
         if n > 0 {
@@ -428,6 +464,60 @@ impl ProxyHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A copy kept by a follower is the history after every kind of change.
+    #[test]
+    fn a_follower_can_keep_a_copy() {
+        let row = |id: u64| HistEntry {
+            id,
+            ..Default::default()
+        };
+        let h = ProxyHistory::default();
+        h.extend([row(1), row(2)]);
+        let copy = Arc::new(Mutex::new(std::collections::BTreeMap::new()));
+        let kept = copy.clone();
+        h.follow(
+            1,
+            Some(Arc::new(move |change| {
+                let mut kept = kept.lock();
+                match change {
+                    Change::Put(e) => {
+                        kept.insert(e.id, e.note.clone());
+                    }
+                    Change::Removed(ids) => kept.retain(|id, _| !ids.contains(id)),
+                    Change::Replaced(rows) => {
+                        *kept = rows.iter().map(|e| (e.id, e.note.clone())).collect();
+                    }
+                }
+            })),
+        );
+        assert_eq!(copy.lock().keys().copied().collect::<Vec<_>>(), [2]);
+        let same = |step: &str| {
+            let rows = h.rows();
+            let want: std::collections::BTreeMap<_, _> =
+                rows.iter().map(|e| (e.id, e.note.clone())).collect();
+            assert_eq!(*copy.lock(), want, "{step}");
+        };
+        h.replace_all([row(1), row(2), row(3)]);
+        same("replace_all");
+        h.push(row(4));
+        h.extend([row(5), row(6)]);
+        same("push, extend");
+        h.update(4, |e| e.note = Some("a".into()));
+        h.update_where(|e| e.id > 4, |e| e.note = Some("b".into()));
+        same("update");
+        let removed = h.remove_where(|e| e.id == 2 || e.id == 5);
+        same("remove_where");
+        h.restore(removed);
+        same("restore");
+        h.retain(|e| e.id != 3);
+        same("retain");
+        h.clear();
+        same("clear");
+        h.follow(0, None);
+        h.push(row(1));
+        assert!(copy.lock().is_empty(), "no longer told");
+    }
 
     #[test]
     fn a_cursor_reads_each_row_once_until_earlier_rows_change() {
