@@ -322,6 +322,11 @@ impl eframe::App for App {
         );
         let saved = should_save_on_exit(autosave_enabled(), self)
             && project_io::save_project(self, true).is_ok();
+        if saved {
+            webprobe_core::project::recovery_log::finish(&self.shared);
+        } else {
+            webprobe_core::project::recovery_log::stop(&self.shared);
+        }
         backup::on_exit(self, saved);
         // #881: extensions unload while the app is still up (after the save
         // above, which collects their data), so their unloading handlers
@@ -359,6 +364,7 @@ impl eframe::App for App {
         }
         // Montoya project(): the extension bridge learns which file is open.
         webprobe_core::ext_calls::set_open_project(&self.shared, &self.proj.path);
+        project_io::keep_recovery_log(self);
         // #1702: saves and exports default to the project's folder.
         save_dir::set_project(&self.proj.path);
         // Autosave once a minute when the project changed.

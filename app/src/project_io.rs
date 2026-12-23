@@ -62,6 +62,40 @@ pub fn autosave_project(app: &mut App) {
     let _ = save_project_with(app, true, true);
 }
 
+/// #1771: while the session belongs to a project that is saved by itself,
+/// what is recorded between two saves goes to the log beside its file.
+/// Called every frame; does something when the project changed.
+pub fn keep_recovery_log(app: &mut App) {
+    use project::recovery_log as log;
+    let kept = log::project(&app.shared);
+    // Attached to a team server, the server holds the project.
+    if app.proj.team.is_some() {
+        if kept.is_some() {
+            log::stop(&app.shared);
+        }
+        return;
+    }
+    if !crate::autosave_enabled()
+        || app.proj.path.is_empty()
+        || app.proj.chooser.open
+        || app.proj.load_failed
+        || app.proj.restoring_at_start()
+        || app.eng.suppress_autosave
+    {
+        return;
+    }
+    let file = std::path::Path::new(&app.proj.path);
+    if kept.as_deref() == Some(file) || app.proj.log_refused.as_deref() == Some(file) {
+        return;
+    }
+    let known = std::mem::take(&mut app.proj.restored);
+    if let Err(e) = log::start(&app.shared, file, known) {
+        // Said once, not every frame.
+        app.proj.log_refused = Some(file.to_path_buf());
+        app.shared.log(&e.to_string());
+    }
+}
+
 type SaveResult = (
     String,
     bool,
@@ -818,6 +852,12 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
     } else {
         app.proj.path.clone()
     };
+    let mark = project::recovery_log::mark(&app.shared, std::path::Path::new(&target));
+    let logged = move |result: &Result<(), project::ProjectError>| {
+        if let (Ok(()), Some(mark)) = (result, mark) {
+            mark.saved();
+        }
+    };
     if background {
         let (data, recorded) = project_parts(app);
         let keys_written = project::snapshot_holds_client_keys(&data);
@@ -826,6 +866,7 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
             std::path::PathBuf::from(&target),
             Box::new(move || recorded.put_into(data)),
             Box::new(move |result| {
+                logged(&result);
                 save_results()
                     .lock()
                     .push((reported, quiet, keys_written, result))
@@ -843,6 +884,7 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
     let result =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| project::save(&path, &data)))
             .unwrap_or_else(|_| Err(project::ProjectError::SavePanicked { path: path.clone() }));
+    logged(&result);
     report_save_result(app, &target, quiet, keys_written, &result);
     result.map_err(|e| e.to_string())
 }
@@ -974,6 +1016,14 @@ pub(crate) fn apply_project_with(
         stop_session_work(app);
     }
     if content {
+        // The log is the outgoing session's; `keep_recovery_log` starts one
+        // for this project.
+        project::recovery_log::stop(&app.shared);
+        app.proj.restored = project::recovery_log::Known::of(data);
+        if let Some(text) = project::recovery_log::notice(data) {
+            app.shared.log(&text);
+            crate::feedback::toast(crate::feedback::Level::Info, text);
+        }
         app.shared
             .history
             .replace_all(history.unwrap_or_else(|| history_entries(data)));

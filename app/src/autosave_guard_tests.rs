@@ -240,3 +240,34 @@ fn a_settings_change_alone_changes_the_autosave_signature() {
     let (h, i, r, _) = autosave_signature(&app);
     assert_eq!((h, i, r), (fresh.0, fresh.1, fresh.2));
 }
+
+/// #1771: what was recorded after the last save comes back after a crash,
+/// for a project that was never saved too, and a save ends the log.
+#[test]
+fn traffic_since_the_last_save_survives_a_crash() {
+    use webprobe_core::project::recovery_log;
+    let dir = std::env::temp_dir().join(format!("wp-ag-crash-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("p.wpdb");
+    let mut app = App::new(net::Shared::in_memory());
+    app.proj.path = path.display().to_string();
+    project_io::keep_recovery_log(&mut app);
+    push_history(&mut app);
+    // As a killed process leaves it.
+    recovery_log::stop(&app.shared);
+    assert!(!path.exists() && recovery_log::exists(&path));
+
+    let mut app = App::new(net::Shared::in_memory());
+    app.proj.path = path.display().to_string();
+    project_io::restore_project(&mut app, true);
+    assert_eq!(app.shared.history.len(), 1, "{}", app.proj.status);
+    project_io::keep_recovery_log(&mut app);
+    app.shared.history.update(1, |e| e.note = Some("n".into()));
+    project_io::autosave_project(&mut app);
+    webprobe_core::project::wait_for_saves();
+    recovery_log::stop(&app.shared);
+    assert!(path.exists() && !recovery_log::exists(&path));
+    let _ = std::fs::remove_dir_all(&dir);
+    clear_notices();
+}

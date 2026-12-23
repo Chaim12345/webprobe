@@ -59,8 +59,8 @@ the history is shared until one side changes it, and the state of a row that
 did not change stays where it is. Before and after on one 4-core Linux
 container, 100,000 items, three and four runs of the same benchmark: 160 to
 200 ms before, 41 to 52 ms after. It still computes a signature for every
-item, so it grows with the history; writing items as they are recorded is
-ledger task DL-4.
+item, so it grows with the history. What is recorded between two saves goes
+to the recovery log (below).
 
 Earlier figures for format 2, from one 4-core Linux container (release
 build, every response the same 6 KB of text, so they do not compare with the
@@ -145,6 +145,28 @@ the previous project intact.
 The first save of a process to an existing database rewrites its history
 rows, as does a save after another process wrote the file. Bodies the file
 already holds are not written again.
+
+## The recovery log
+
+This holds for both forms. Between two saves (once a minute in the desktop
+app, only at the end of a headless run) every change to Proxy history,
+WebSocket history and the crawl's site map items goes to
+`.<file name>.recovery-<number>` beside the project file. When WebProbe is
+killed or crashes, the next load of the project applies it and says how many
+items came back, also when the project had never been saved. A save deletes
+what it covers, and a clean exit leaves only the project file.
+
+- Changes are written within a few hundredths of a second, by one thread;
+  recording an exchange only hands over a handle to it.
+- It is written without waiting for the disk, so it survives the end of the
+  process, not a power cut.
+- Issues, Repeater tabs, Logger rows and settings are not in it: after a
+  crash they are as old as the last save.
+- It holds the messages uncompressed and is readable only by the user, like
+  the project. In a headless run it grows until the run ends.
+- A project another running WebProbe has open is read as last saved, and no
+  second log is kept for it.
+- With `WEBPROBE_NO_AUTOSAVE` set the desktop app keeps none.
 
 ## Converting
 

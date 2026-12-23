@@ -3,14 +3,14 @@
   "generated": "2026-11-18",
   "source": "TASKS.md",
   "summary": {
-    "total": 266,
+    "total": 271,
     "p0": 71,
-    "p1": 88,
-    "p2": 107,
+    "p1": 90,
+    "p2": 110,
     "by_status": {
-      "done": 194,
+      "done": 224,
       "rejected": 5,
-      "todo": 67
+      "todo": 42
     }
   },
   "tasks": [
@@ -2496,8 +2496,8 @@
       "title": "Write history as it is recorded (WAL, one writer thread, body table)",
       "acceptance": "Killing the process under load loses at most the last 100 ms; added proxy latency is no worse; a closed project is one file.",
       "effort": "M",
-      "status": "todo",
-      "notes": "After DL-3. 2026-12-22, batch 1: storage half done (format 3: each history body once under its SHA-256, deflated when 10% smaller, hashed, compressed and checked on all cores). 100,000 items: 344 MB against 626 MB as JSON; load 1.7 s against 1.9 s; first save 4.0 s against 2.1 s; a save after 100 new items 122 ms against 2.2 s. 2026-12-23: that save no longer copies or rebuilds the state of rows that did not change (#1763); on one 4-core machine it went from 160-200 ms to 41-52 ms. Open: write as recorded (the 100 ms bound), which needs the live store."
+      "status": "done",
+      "notes": "After DL-3. 2026-12-22, batch 1: storage half done (format 3: each history body once under its SHA-256, deflated when 10% smaller, hashed, compressed and checked on all cores). 100,000 items: 344 MB against 626 MB as JSON; load 1.7 s against 1.9 s; first save 4.0 s against 2.1 s; a save after 100 new items 122 ms against 2.2 s. 2026-12-23: that save no longer copies or rebuilds the state of rows that did not change (#1763); on one 4-core machine it went from 160-200 ms to 41-52 ms. 2026-12-23 (#1771): what is recorded between two saves goes to a recovery log beside the project file (project/recovery_log.rs), for both forms, in the desktop app and headless runs with --project. Four runs killed under load lost the last 4 to 16 ms; proxy latency with and without the log was the same within the noise; a clean exit leaves one file. Not in the log: issues, Repeater tabs, Logger rows, settings."
     },
     {
       "id": "DL-5",

@@ -8,6 +8,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use webprobe_support::sync::RwLock;
 
+use crate::follow::{Change, Followed, Follower};
+
 use webprobe_support::body::Body;
 
 /// One WebSocket message (or the upgrade handshake) seen by the Proxy.
@@ -53,6 +55,7 @@ pub struct WsHistory {
     stamp: AtomicU64,
     /// Payload bytes kept in memory (not in the body store), for the bound.
     inline_bytes: AtomicU64,
+    follower: Followed<WsEntry>,
 }
 
 fn inline_len(b: &Body) -> u64 {
@@ -80,13 +83,24 @@ impl WsHistory {
         Self::default()
     }
 
+    /// Tell `follower` of every change from now on, and first of the rows
+    /// after the first `known`; `None` ends that. Rows dropped for the
+    /// bound are not told.
+    pub fn follow(&self, known: usize, follower: Option<Follower<WsEntry>>) {
+        let rows = self.rows.write();
+        self.follower
+            .set(follower, rows.get(known..).unwrap_or_default());
+    }
+
     /// Add a message; its payload moves to the body store when large.
     pub fn push(&self, mut e: WsEntry) {
         e.payload = webprobe_support::body::spill(&e.payload);
         self.inline_bytes
             .fetch_add(inline_len(&e.payload), Ordering::Relaxed);
         let mut rows = self.rows.write();
-        rows.push(e.into());
+        let e: WsRow = e.into();
+        self.follower.tell(|| Change::Put(e.clone()));
+        rows.push(e);
         let released = bound_rows(&mut rows);
         drop(rows);
         self.inline_bytes.fetch_sub(released, Ordering::Relaxed);
@@ -108,7 +122,10 @@ impl WsHistory {
             rows.iter().map(|e| inline_len(&e.payload)).sum(),
             Ordering::Relaxed,
         );
-        *self.rows.write() = rows;
+        let mut held = self.rows.write();
+        self.follower.tell(|| Change::Replaced(rows.clone()));
+        *held = rows;
+        drop(held);
         self.stamp.fetch_add(1, Ordering::SeqCst);
     }
 

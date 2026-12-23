@@ -154,6 +154,7 @@ use std::time::{Duration, Instant};
 use webprobe_core::bambda::{Cell, Kind, Program, Verdict};
 use webprobe_core::decoder_ops;
 use webprobe_core::logger_export;
+use webprobe_core::project::recovery_log;
 use webprobe_core::{burp_config, net, project, rest_api, scan, scan_config, scan_library};
 use webprobe_report::report;
 
@@ -849,6 +850,7 @@ fn save_project(
     // opened project keeps the rest of what it had (settings, Repeater tabs).
     let data = project::capture_engine_over(shared, opened.unwrap_or_default());
     project::save(std::path::Path::new(path), &data).map_err(String::from)?;
+    recovery_log::finish(shared);
     // #886 item 4: the desktop's warning for a file that holds keys.
     if project::snapshot_holds_client_keys(&data) {
         eprintln!(
@@ -1033,7 +1035,7 @@ fn add_config_certs(shared: &net::Shared, config: Vec<net::ClientCertRule>) {
 /// adds to it. A file that cannot be read as a project ends the run, so it
 /// is never overwritten.
 #[cfg(test)]
-fn open_project(shared: &net::Shared, path: Option<&str>) -> Option<project::ProjectData> {
+fn open_project(shared: &Arc<net::Shared>, path: Option<&str>) -> Option<project::ProjectData> {
     let mut certs = None;
     let data = open_project_with(shared, path, &mut certs);
     print_client_cert_notes(shared, certs.as_ref());
@@ -1076,18 +1078,32 @@ fn start_from_burp(
     Ok(data)
 }
 
+/// Whether there is a project at `path`: its file, or the recovery log of a
+/// run that was killed before it saved one.
+fn project_exists(path: &str) -> bool {
+    let file = std::path::Path::new(path);
+    file.exists() || recovery_log::exists(file)
+}
+
 /// [`open_project`] that hands back the client-certificate load in `certs`
 /// instead of printing its notes.
 fn open_project_with(
-    shared: &net::Shared,
+    shared: &Arc<net::Shared>,
     path: Option<&str>,
     certs: &mut Option<project::ClientCertLoad>,
 ) -> Option<project::ProjectData> {
     let path = path?;
     let file = std::path::Path::new(path);
-    if !file.exists() {
+    // #1771: what the run records before it saves outlives a crash.
+    let keep_log = |known: recovery_log::Known| {
+        if let Err(e) = recovery_log::start(shared, file, known) {
+            eprintln!("{e}");
+        }
+    };
+    if !project_exists(path) {
         // #642: a new project at this path gets its own id.
         webprobe_core::ext_calls::open_project_identity(shared, path, None);
+        keep_log(recovery_log::Known::default());
         return None;
     }
     if webprobe_core::burp_project::is_burp_file(file) {
@@ -1118,6 +1134,10 @@ fn open_project_with(
                     data.issues.len()
                 ))
             );
+            if let Some(text) = recovery_log::notice(&data) {
+                eprintln!("{path}: {text}");
+            }
+            keep_log(recovery_log::Known::of(&data));
             Some(data)
         }
         Err(e) => {
@@ -1359,7 +1379,7 @@ fn proxy(mut args: Vec<String>) {
     let burp_project = take_opt(&mut args, "--burp-project");
     if burp_project.is_some()
         && let Some(path) = project_file.as_deref()
-        && std::path::Path::new(path).exists()
+        && project_exists(path)
     {
         usage_because(&format!(
             "--burp-project starts a new project: {path} already exists"
@@ -3271,7 +3291,7 @@ fn authz_cmd(mut args: Vec<String>) {
     if let Some(problem) = leftover_problem(&args, false) {
         usage_because(&problem);
     }
-    if !std::path::Path::new(&project_file).exists() {
+    if !project_exists(&project_file) {
         fail(format!("{project_file} does not exist"));
     }
     let shared = net::Shared::new();

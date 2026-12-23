@@ -13,6 +13,7 @@
 //! never truncates an existing project file.
 
 pub mod db;
+pub mod recovery_log;
 
 pub use crate::burp_origin::ProjectBurpOrigin;
 pub use crate::scan_config::{ProjectLibraryConfig, ProjectScanner};
@@ -3047,6 +3048,9 @@ pub struct ProjectData {
     /// gave before, so an unmoved project keeps its id.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub project_id: String,
+    /// How many items [`load`] added from the recovery log (#1771).
+    #[serde(skip)]
+    pub recovered: usize,
     #[serde(default)]
     pub appearance: Appearance,
     #[serde(default)]
@@ -3249,6 +3253,7 @@ impl Default for ProjectData {
             version_floor: PROJECT_VERSION_FLOOR,
             saved_at: 0,
             project_id: String::new(),
+            recovered: 0,
             appearance: Appearance::default(),
             history: HistoryItems::default(),
             match_request: Vec::new(),
@@ -3473,6 +3478,7 @@ pub fn settings_only(data: &ProjectData) -> ProjectData {
         extension_data: Default::default(),
         // A settings file is not this project.
         project_id: String::new(),
+        recovered: 0,
         burp_origin: None,
         intruder: blank.intruder,
         // #1253: saved attacks are project content.
@@ -3976,8 +3982,28 @@ pub fn wait_for_saves() {
     }
 }
 
-/// Read and validate a project file.
+/// Read and validate a project file, with what a session that was killed
+/// had recorded since its last save ([`recovery_log`]).
 pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
+    match load_file(path) {
+        Ok(data) => Ok(recovery_log::recover(path, data).0),
+        // Killed before the first save.
+        Err(e) if recovery_log::exists(path) && !path.exists() => {
+            let blank = ProjectData {
+                project_id: String::new(),
+                ..ProjectData::new_project()
+            };
+            match recovery_log::recover(path, blank) {
+                (data, true) => Ok(data),
+                _ => Err(e),
+            }
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// [`load`] without the recovery log.
+fn load_file(path: &Path) -> Result<ProjectData, ProjectError> {
     if db::is_db_file(path) {
         return db::load(path);
     }
@@ -5199,6 +5225,7 @@ mod tests {
             version_floor: PROJECT_VERSION_FLOOR,
             saved_at: 1_760_000_002,
             project_id: "0f1e2d3c-4b5a-4968-8776-655443322110".into(),
+            recovered: 0,
             appearance: Appearance {
                 palette: "light".into(),
                 density: "compact".into(),
