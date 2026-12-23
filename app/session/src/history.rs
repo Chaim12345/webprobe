@@ -12,6 +12,10 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use webprobe_support::hist::HistEntry;
 use webprobe_support::sync::{Mutex, MutexGuard};
 
+mod walk;
+
+pub use walk::Which;
+
 /// One entry as the history holds it. A reader keeps the handle, not a copy:
 /// an entry has a dozen strings, and copying them for every row was most of
 /// the time a table took to open. An edit makes a new entry when a reader
@@ -58,6 +62,14 @@ pub struct Cursor {
 }
 
 impl Cursor {
+    /// The place after the first `n` of `rows`.
+    fn after(rows: &[Row], n: usize) -> Self {
+        Cursor {
+            rows: n,
+            last_id: rows[..n].last().map_or(0, |e| e.id),
+        }
+    }
+
     fn lines_up(&self, rows: &[Row]) -> bool {
         self.rows <= rows.len() && (self.rows == 0 || rows[self.rows - 1].id == self.last_id)
     }
@@ -194,24 +206,47 @@ impl ProxyHistory {
 
     /// [`Self::read_new`] for at most `limit` rows, for a reader that must
     /// not be held up by a long history; [`Self::unread`] says what is left.
+    ///
+    /// `pick` runs without the lock. When the rows before `at` change while
+    /// it does, what was read so far is returned, and the next call says
+    /// `None`.
     pub fn read_some<T>(
         &self,
         at: &mut Cursor,
         limit: usize,
-        pick: impl FnMut(&Row) -> Option<T>,
+        mut pick: impl FnMut(&Row) -> Option<T>,
     ) -> Option<Vec<T>> {
-        let rows = self.locked();
-        if !at.lines_up(&rows) {
-            *at = Cursor::default();
-            return None;
+        let mut new = Vec::new();
+        // Where this call ends, and which history it reads.
+        let mut started: Option<(usize, u64)> = None;
+        loop {
+            let (batch, end) = {
+                let rows = self.locked();
+                let (end, loads) = match started {
+                    Some((_, loads)) if loads != self.loads() => return Some(new),
+                    Some(_) if !at.lines_up(&rows) => return Some(new),
+                    Some(started) => started,
+                    None if at.lines_up(&rows) => {
+                        let end = rows.len().min(at.rows.saturating_add(limit));
+                        (end, self.loads())
+                    }
+                    None => {
+                        *at = Cursor::default();
+                        return None;
+                    }
+                };
+                started = Some((end, loads));
+                let from = at.rows;
+                // Rows after `at` may have been removed since.
+                let end = end.min(rows.len());
+                *at = Cursor::after(&rows, end.min(from + walk::BATCH));
+                (rows[from..at.rows].to_vec(), end)
+            };
+            new.extend(batch.iter().filter_map(&mut pick));
+            if at.rows >= end {
+                return Some(new);
+            }
         }
-        let end = rows.len().min(at.rows.saturating_add(limit));
-        let new = rows[at.rows..end].iter().filter_map(pick).collect();
-        *at = Cursor {
-            rows: end,
-            last_id: rows[..end].last().map_or(0, |e| e.id),
-        };
-        Some(new)
     }
 
     /// How many rows [`Self::read_new`] has yet to read from `at`; `None`
@@ -284,7 +319,7 @@ impl ProxyHistory {
 
     /// Every entry, oldest first, as handles.
     pub fn rows(&self) -> Vec<Row> {
-        self.locked().clone()
+        self.every_row()
     }
 
     /// The newest entry.

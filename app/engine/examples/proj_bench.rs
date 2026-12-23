@@ -4,6 +4,11 @@
 //!
 //! `cargo run --release -p webprobe-engine --example proj_bench -- N DIR`
 //!
+//! With `walk` in place of DIR it measures reading a history of N rows in
+//! memory instead (the rows have no messages, so a million fit): a visit of
+//! every row over a copy of the list, and over [`ProxyHistory::walk`], each
+//! with the longest time a row recorded meanwhile had to wait.
+//!
 //! The traffic is made up but shaped like a session: HTML and JSON
 //! responses of a few KB built from repeated words, 20% of responses exact
 //! repeats and 10% incompressible. This build no longer writes format 2, so
@@ -13,7 +18,9 @@
 use std::path::Path;
 use std::time::Instant;
 use webprobe_engine::project::{self, ProjectData, ProjectHistory};
+use webprobe_session::history::{ProxyHistory, Row, Which};
 use webprobe_support::body::{Body, spill};
+use webprobe_support::hist::HistEntry;
 
 const WORDS: &[&str] = &[
     "account", "active", "address", "amount", "button", "cart", "class", "content", "count",
@@ -178,12 +185,79 @@ fn save_format_2(path: &Path, history: &[ProjectHistory], changed: &[usize]) {
     tx.commit().unwrap();
 }
 
+fn small_row(id: u64) -> HistEntry {
+    HistEntry {
+        id,
+        method: "GET".into(),
+        host: "h.test".into(),
+        port: 80,
+        path: format!("/p/{id}?q=1"),
+        status: "200".into(),
+        ..Default::default()
+    }
+}
+
+/// Run `read` ten times while another thread records a row every 100
+/// microseconds, and print the median time and the longest a row waited.
+fn time_reads(what: &str, history: &ProxyHistory, read: impl Fn() -> usize) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let done = AtomicBool::new(false);
+    std::thread::scope(|threads| {
+        let recorder = threads.spawn(|| {
+            let mut longest = std::time::Duration::ZERO;
+            while !done.load(Ordering::Relaxed) {
+                let row = small_row(history.max_id() + 1);
+                let start = Instant::now();
+                history.push(row);
+                longest = longest.max(start.elapsed());
+                std::thread::sleep(std::time::Duration::from_micros(100));
+            }
+            longest
+        });
+        let mut times: Vec<_> = (0..10)
+            .map(|_| {
+                let start = Instant::now();
+                std::hint::black_box(read());
+                start.elapsed()
+            })
+            .collect();
+        done.store(true, Ordering::Relaxed);
+        let longest = recorder.join().unwrap();
+        times.sort();
+        println!("{what}: median={:?} longest_push={longest:?}", times[5]);
+    });
+}
+
+/// The `walk` line: see the top of the file.
+fn walk_bench(n: u64) {
+    let history = ProxyHistory::default();
+    history.extend((1..=n).map(small_row));
+    let kept = |e: &HistEntry| e.path.ends_with("7?q=1");
+    time_reads(&format!("walk n={n} no reader"), &history, || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        0
+    });
+    time_reads(&format!("walk n={n} copy of the list"), &history, || {
+        let rows: Vec<Row> = history.every_row();
+        rows.iter().filter(|e| kept(e)).count()
+    });
+    time_reads(&format!("walk n={n} walk"), &history, || {
+        history.count(Which::All, kept)
+    });
+    time_reads(&format!("walk n={n} newest 200"), &history, || {
+        history.newest(Which::All, 200, kept).len()
+    });
+}
+
 fn main() {
     let n: u64 = std::env::args()
         .nth(1)
         .and_then(|s| s.parse().ok())
         .unwrap_or(20000);
     let dir = std::env::args().nth(2).unwrap();
+    if dir == "walk" {
+        return walk_bench(n);
+    }
     let data = ProjectData {
         history: (0..n).map(item).collect(),
         ..Default::default()
