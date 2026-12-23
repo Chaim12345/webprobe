@@ -297,8 +297,11 @@ fn target(https: bool, port: u16) -> ProbeTarget {
     )
 }
 
+/// Every technique, the second-request ones too (which a run leaves out
+/// unless asked), with short waits.
 fn quick() -> ProbeOptions {
     ProbeOptions {
+        follow_ups: true,
         waits: ProbeWaits {
             attack: Duration::from_millis(500),
             cl0: Duration::from_secs(2),
@@ -613,6 +616,13 @@ fn cl_0_shows_the_attack_and_the_follow_up_and_can_be_left_out() {
             .all(|h| !h.contains("-canary-404"))
     );
     assert!(shared.issues.lock().is_empty());
+}
+
+/// CL.0 and client-side desync can affect another user of a shared front end,
+/// so a run leaves them out unless it is asked for them.
+#[test]
+fn the_second_request_techniques_are_off_unless_asked_for() {
+    assert!(!ProbeOptions::default().follow_ups);
 }
 
 #[test]

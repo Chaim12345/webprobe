@@ -1,9 +1,9 @@
 WEBPROBE PROJECT 2
 {
   "version": 2,
-  "version_floor": 16,
-  "saved_at": 1797958359,
-  "project_id": "f48b6d27-dacf-4f5f-b166-f8b2d51fb584",
+  "version_floor": 17,
+  "saved_at": 1798021458,
+  "project_id": "ccd6e1e2-4fcf-447e-b0f0-52abb9dd87af",
   "appearance": {
     "palette": "light",
     "density": "compact",
@@ -216,13 +216,43 @@ WEBPROBE PROJECT 2
     "ws_intercept_server": true,
     "response_rules": {
       "enabled": false,
-      "content_type_on": true,
-      "content_type": "text",
-      "was_modified": false,
-      "was_intercepted": false,
-      "status_not_on": false,
-      "status_not": "^304$",
-      "in_scope": false
+      "rules": [
+        {
+          "enabled": true,
+          "operator": "Or",
+          "kind": "ContentType",
+          "negate": false,
+          "condition": "text"
+        },
+        {
+          "enabled": false,
+          "operator": "Or",
+          "kind": "WasModified",
+          "negate": false,
+          "condition": ""
+        },
+        {
+          "enabled": false,
+          "operator": "Or",
+          "kind": "WasIntercepted",
+          "negate": false,
+          "condition": ""
+        },
+        {
+          "enabled": false,
+          "operator": "And",
+          "kind": "StatusCode",
+          "negate": true,
+          "condition": "^304$"
+        },
+        {
+          "enabled": false,
+          "operator": "And",
+          "kind": "InScope",
+          "negate": false,
+          "condition": ""
+        }
+      ]
     },
     "streaming_responses": {
       "urls": [],
@@ -277,7 +307,7 @@ WEBPROBE PROJECT 2
   "sequencer": {
     "location": 0
   },
-  "ca_fingerprint": "75:A2:4E:7C:02:BE:6F:E7:F8:76:7C:71:E7:6F:A2:09:FB:45:85:CE:2F:A2:21:90:AF:36:3C:52:7F:35:76:52",
+  "ca_fingerprint": "DA:0E:B2:E8:41:C0:36:9B:0A:B1:08:4C:EE:59:56:90:2E:E2:6D:26:C4:B2:65:52:23:F6:B9:E7:27:06:F6:4A",
   "repeater_options": {
     "update_cl": true,
     "follow": 0,
