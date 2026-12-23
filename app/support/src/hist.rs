@@ -193,8 +193,11 @@ pub struct HistEntry {
     /// e.g. 104.20.23.154 for example.com); empty when unresolvable.
     pub ip: String,
     /// How many response attributes changed vs. the previous exchange of the
-    /// same request location ("Diff count" column, burp.Zxwu.java:56).
-    pub diffs: usize,
+    /// same request location ("Diff count" column, burp.Zxwu.java:56). `None`,
+    /// an empty cell, when there is nothing to compare with: the item is not
+    /// proxy traffic of this session, or its location may be one of those
+    /// the count no longer remembers.
+    pub diffs: Option<u32>,
     /// F-26 (#1317): stable identity for the team-server design (decision
     /// D1). Assigned once at capture when the `f26` feature is built in;
     /// items from before the feature or made outside the capture path

@@ -73,6 +73,11 @@ table above):
 | 100,000 | JSON | 877 ms | 1,039 ms | 697 ms | 644 MB |
 | 100,000 | database, format 2 | 1,670 ms | 129 ms | 856 ms | 822 MB |
 
+For more items than a JSON project can hold, and for memory, run the same
+benchmark as `-- N DIR build` and then `-- N DIR open`, or `open heap` to
+count the heap. It opens the project as the app does, searches every response
+body, and saves it unchanged, with 100 new items and with those deleted.
+
 ## What is in the file
 
 - `meta`: `format`, `document` (the same JSON document as the file form,
@@ -142,9 +147,13 @@ The rollback journal is used, not WAL, so a closed project is a single
 file that can be copied. A save is one transaction: a failed save leaves
 the previous project intact.
 
-The first save of a process to an existing database rewrites its history
-rows, as does a save after another process wrote the file. Bodies the file
-already holds are not written again.
+A save writes only what changed since this process last saved or opened the
+file. A save after another process wrote the file, or over a database this
+process did not open, rewrites its history rows; bodies the file already
+holds are not written again. For this WebProbe remembers 16 bytes for each
+history item. Which bodies a deleted item leaves behind is read from the
+file, so a save after a delete, or after a message was replaced, goes through
+all history rows once (without their messages).
 
 ## The recovery log
 

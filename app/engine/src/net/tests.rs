@@ -2999,12 +2999,12 @@ fn diff_counts_changed_attributes_per_location() {
     ];
     assert_eq!(
         t.diff("GET|example.com:80/a", a.clone()),
-        0,
+        Some(0),
         "first sighting diffs nothing"
     );
     assert_eq!(
         t.diff("GET|example.com:80/a", a.clone()),
-        0,
+        Some(0),
         "identical repeat diffs nothing"
     );
     let b = vec![
@@ -3013,16 +3013,40 @@ fn diff_counts_changed_attributes_per_location() {
     ];
     assert_eq!(
         t.diff("GET|example.com:80/a", b),
-        2,
+        Some(2),
         "each changed attribute counts"
     );
     assert_eq!(
         t.diff("GET|example.com:80/b", a),
-        0,
+        Some(0),
         "another location is independent"
     );
     let c = vec![("h:WWW-Authenticate".to_string(), "Basic".to_string())];
-    assert_eq!(t.diff("GET|example.com:80/a", c), 3, "2 removed + 1 added");
+    assert_eq!(
+        t.diff("GET|example.com:80/a", c),
+        Some(3),
+        "2 removed + 1 added"
+    );
+}
+
+/// DL-6: past the limit the location used longest ago is forgotten, and a
+/// location that may be a forgotten one has no count instead of a 0.
+#[test]
+fn a_forgotten_location_has_no_diff_count() {
+    let status = |code: &str| vec![("status".to_string(), code.to_string())];
+    let mut t = DiffTracker::remembering(2);
+    // One location over and over is one location.
+    for _ in 0..10 {
+        assert_eq!(t.diff("/a", status("200")), Some(0));
+    }
+    assert_eq!(t.diff("/b", status("200")), Some(0));
+    // Used again, so /b is now the oldest, and goes for /c.
+    assert_eq!(t.diff("/a", status("500")), Some(1));
+    assert_eq!(t.diff("/c", status("200")), Some(0));
+    assert_eq!(t.diff("/a", status("200")), Some(1), "still known");
+    assert_eq!(t.diff("/b", status("500")), None, "forgotten");
+    assert_eq!(t.diff("/b", status("200")), Some(1), "known again");
+    assert_eq!(t.diff("/never-seen", status("200")), None);
 }
 
 /// resolve_ip: empty hosts never resolve; the cache answers without DNS.
@@ -3076,11 +3100,12 @@ fn record_stamps_diff_count_against_previous_exchange() {
         Default::default(),
     );
     let h = shared.history.snapshot();
-    assert_eq!(h[0].diffs, 0);
+    assert_eq!(h[0].diffs, Some(0));
     // The 304 changes the status, the length and the recomputed
     // Content-Length header normalize_response stamps in.
     assert_eq!(
-        h[1].diffs, 3,
+        h[1].diffs,
+        Some(3),
         "status, length and Content-Length all changed"
     );
 }
@@ -3505,7 +3530,7 @@ fn listener_restart_keeps_history() {
         cookies: String::new(),
         listener_port: 0,
         ip: String::new(),
-        diffs: 0,
+        diffs: None,
         source: Default::default(),
         item_uuid: None,
         timing: None,

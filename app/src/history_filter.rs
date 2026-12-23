@@ -838,7 +838,7 @@ mod tests {
             title: String::new(),
             cookies: String::new(),
             ip: String::new(),
-            diffs: 0,
+            diffs: None,
             source: Default::default(),
             listener_port: 0,
         }

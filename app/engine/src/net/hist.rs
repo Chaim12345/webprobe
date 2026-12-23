@@ -295,7 +295,7 @@ pub fn record_entry_verbatim(
         cookies: String::new(),
         listener_port,
         ip: String::new(),
-        diffs: 0,
+        diffs: None,
         source: Default::default(),
         mime_memo: Default::default(),
     };

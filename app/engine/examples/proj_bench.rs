@@ -9,18 +9,79 @@
 //! every row over a copy of the list, and over [`ProxyHistory::walk`], each
 //! with the longest time a row recorded meanwhile had to wait.
 //!
+//! A JSON project may not pass 1 GB, which this traffic reaches at about
+//! 170,000 items. For more, and for memory (DL-6), there are two modes that
+//! use the database form only:
+//!
+//! - `-- N DIR build` writes the project, 50,000 items a save.
+//! - `-- N DIR open` opens it as the app does, searches the response bodies
+//!   and saves it again, with the time and the resident memory of each step.
+//!   Run it in a process of its own. The file is as it was at the end.
+//! - `-- N DIR open heap` counts the heap too: what is held after a step and
+//!   the most that was held during it. Counting costs time, so take the
+//!   times from a run without it.
+//!
 //! The traffic is made up but shaped like a session: HTML and JSON
 //! responses of a few KB built from repeated words, 20% of responses exact
 //! repeats and 10% incompressible. This build no longer writes format 2, so
 //! its rows are written here; its times leave out the little that a real
 //! save did besides writing rows.
 
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::Instant;
+use webprobe_engine::net::Shared;
 use webprobe_engine::project::{self, ProjectData, ProjectHistory};
+use webprobe_engine::search::{SearchOptions, SearchSource, SearchTools, search_all};
 use webprobe_session::history::{ProxyHistory, Row, Which};
 use webprobe_support::body::{Body, spill};
 use webprobe_support::hist::HistEntry;
+
+/// The system allocator, with a count of the bytes held while `COUNTING`.
+struct Counting;
+
+static COUNTING: AtomicBool = AtomicBool::new(false);
+/// Signed: what was allocated before the count began may be freed during it.
+static LIVE: AtomicIsize = AtomicIsize::new(0);
+static PEAK: AtomicIsize = AtomicIsize::new(0);
+
+fn count(change: isize) {
+    if COUNTING.load(Ordering::Relaxed) {
+        let live = LIVE.fetch_add(change, Ordering::Relaxed) + change;
+        if change > 0 {
+            PEAK.fetch_max(live, Ordering::Relaxed);
+        }
+    }
+}
+
+// SAFETY: every call goes straight to the system allocator with the same
+// arguments; only a byte count is kept beside it.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        count(layout.size() as isize);
+        // SAFETY: the caller's contract, passed on unchanged.
+        unsafe { System.alloc(layout) }
+    }
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        count(layout.size() as isize);
+        // SAFETY: the caller's contract, passed on unchanged.
+        unsafe { System.alloc_zeroed(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        count(-(layout.size() as isize));
+        // SAFETY: the caller's contract, passed on unchanged.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        count(new_size as isize - layout.size() as isize);
+        // SAFETY: the caller's contract, passed on unchanged.
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
 
 const WORDS: &[&str] = &[
     "account", "active", "address", "amount", "button", "cart", "class", "content", "count",
@@ -200,7 +261,6 @@ fn small_row(id: u64) -> HistEntry {
 /// Run `read` ten times while another thread records a row every 100
 /// microseconds, and print the median time and the longest a row waited.
 fn time_reads(what: &str, history: &ProxyHistory, read: impl Fn() -> usize) {
-    use std::sync::atomic::{AtomicBool, Ordering};
     let done = AtomicBool::new(false);
     std::thread::scope(|threads| {
         let recorder = threads.spawn(|| {
@@ -249,6 +309,111 @@ fn walk_bench(n: u64) {
     });
 }
 
+/// The process's resident memory: its own (heap, stacks) and mapped files.
+/// Empty where there is no `/proc`.
+fn resident() -> String {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let kb = |name: &str| -> Option<f64> {
+        let line = status.lines().find_map(|l| l.strip_prefix(name))?;
+        line.split_whitespace().next()?.parse().ok()
+    };
+    match (kb("RssAnon:"), kb("RssFile:")) {
+        (Some(own), Some(files)) => format!(
+            " resident={:.0}MB mapped_files={:.0}MB",
+            own / 1e3,
+            files / 1e3
+        ),
+        _ => String::new(),
+    }
+}
+
+/// Run one step and print what it took and what is held after it.
+fn step<T>(what: &str, run: impl FnOnce() -> T) -> T {
+    PEAK.store(LIVE.load(Ordering::Relaxed), Ordering::Relaxed);
+    let start = Instant::now();
+    let out = run();
+    let took = start.elapsed();
+    let heap = if COUNTING.load(Ordering::Relaxed) {
+        let mb = |bytes: &AtomicIsize| bytes.load(Ordering::Relaxed) as f64 / 1e6;
+        format!(" heap={:.0}MB peak={:.0}MB", mb(&LIVE), mb(&PEAK))
+    } else {
+        String::new()
+    };
+    println!("  {what}: {took:?}{heap}{}", resident());
+    out
+}
+
+/// The `build` mode: see the top of the file.
+fn build_bench(n: u64, path: &Path) {
+    let _ = std::fs::remove_file(path);
+    let start = Instant::now();
+    let mut data = ProjectData::default();
+    let mut at = 0;
+    while at < n {
+        let next = (at + 50_000).min(n);
+        data.history.extend((at..next).map(item));
+        project::save(path, &data).unwrap();
+        at = next;
+    }
+    println!(
+        "n={n} built in {:?}, file={:.1}MB",
+        start.elapsed(),
+        std::fs::metadata(path).unwrap().len() as f64 / 1e6
+    );
+}
+
+/// The `open` mode: see the top of the file.
+fn open_bench(n: u64, path: &Path) {
+    println!("n={n} open");
+    let data = step("load", || project::load(path).unwrap());
+    assert_eq!(
+        data.history.len() as u64,
+        n,
+        "the project was built with another N"
+    );
+    let entries: Vec<HistEntry> = step("to_entry", || {
+        data.history.iter().map(|h| h.to_entry()).collect()
+    });
+    let shared = Shared::in_memory();
+    step("replace_all", || shared.history.replace_all(entries));
+    step("drop what was read", || drop(data));
+
+    // A term that is nowhere, so every response body is searched to its end.
+    let absent = SearchOptions {
+        in_request_headers: false,
+        in_request_body: false,
+        in_response_headers: false,
+        tools: SearchTools::only(SearchSource::Proxy),
+        ..SearchOptions::text("not-in-any-body")
+    };
+    for what in ["body search", "body search again"] {
+        let (hits, summary) = step(what, || search_all(&shared, &absent).unwrap());
+        assert_eq!((hits.len(), summary.searched as u64), (0, n));
+    }
+
+    // As the app does it: from the session's rows, not from what was read.
+    let save = |what: &str| {
+        step(what, || {
+            let rows = shared.history.every_row();
+            let history: Vec<ProjectHistory> =
+                rows.iter().map(|e| ProjectHistory::from_entry(e)).collect();
+            drop(rows);
+            let data = ProjectData {
+                history: history.into(),
+                ..Default::default()
+            };
+            project::save(path, &data).unwrap();
+        });
+    };
+    save("first save, nothing changed");
+    save("second save, nothing changed");
+    let new = (n..n + 100).map(|i| item(i).to_entry());
+    shared.history.extend(new);
+    save("save after 100 new");
+    shared.history.retain(|e| e.id <= n);
+    save("save after deleting those 100");
+}
+
 fn main() {
     let n: u64 = std::env::args()
         .nth(1)
@@ -257,6 +422,16 @@ fn main() {
     let dir = std::env::args().nth(2).unwrap();
     if dir == "walk" {
         return walk_bench(n);
+    }
+    let words: Vec<String> = std::env::args().skip(3).collect();
+    if let Some(mode) = words.first() {
+        COUNTING.store(words.iter().any(|w| w == "heap"), Ordering::Relaxed);
+        let path = Path::new(&dir).join("bench-large.wpdb");
+        return match mode.as_str() {
+            "build" => build_bench(n, &path),
+            "open" => open_bench(n, &path),
+            _ => panic!("the modes are build and open, not {mode}"),
+        };
     }
     let data = ProjectData {
         history: (0..n).map(item).collect(),

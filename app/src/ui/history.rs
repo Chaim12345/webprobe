@@ -384,7 +384,7 @@ pub(crate) fn history_sort_key(
         14 => e.cookies.clone(),
         15 => format!("{:020}", e.ts),
         16 => format!("{:05}", e.listener_port),
-        17 => format!("{:010}", e.diffs),
+        17 => e.diffs.map_or_else(String::new, |n| format!("{n:010}")),
         18 => e.source.label().to_string(),
         _ => custom.map_or_else(String::new, |text| text(e)),
     }
@@ -1096,7 +1096,7 @@ fn proxy_history_with_browser_launcher(
                         (14, e.cookies.clone(), ink),
                         (15, crate::timefmt::display_time(e.ts), ink),
                         (16, e.listener_port.to_string(), ink),
-                        (17, e.diffs.to_string(), ink),
+                        (17, e.diffs.map_or_else(String::new, |n| n.to_string()), ink),
                         (18, e.source.label().to_string(), ink),
                     ];
                     if let Some(index) = bambda_column {
