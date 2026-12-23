@@ -238,7 +238,7 @@ impl Recorded {
         }
     }
 
-    fn put_into(self, mut data: project::ProjectData) -> project::ProjectData {
+    pub(crate) fn put_into(self, mut data: project::ProjectData) -> project::ProjectData {
         let rows = |rows: webprobe_core::history::Shot| -> Vec<_> {
             rows.rows()
                 .map(|e| project::ProjectHistory::from_row(&e))

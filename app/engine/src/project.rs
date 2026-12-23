@@ -3037,6 +3037,17 @@ impl HistoryItems {
         self.len() == 0
     }
 
+    /// Keep the items that `keep` accepts by their service (TLS, host, port)
+    /// and path. No message is read for it.
+    pub fn keep(&mut self, keep: impl Fn(bool, &str, u16, &str) -> bool) {
+        if let Some(rows) = &mut self.session {
+            rows.retain(|e| keep(e.https, e.host(), e.port, e.path()));
+            self.items = Default::default();
+        } else {
+            self.retain(|e| keep(e.https, &e.host, e.port, &e.path));
+        }
+    }
+
     /// The ids of the items, in their order.
     pub fn ids(&self) -> Vec<u64> {
         match &self.session {
@@ -3108,7 +3119,13 @@ impl<'a> IntoIterator for &'a mut HistoryItems {
 
 impl Serialize for HistoryItems {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        self.made().serialize(s)
+        // Not made as a list for this: written one at a time.
+        match (&self.session, self.items.get()) {
+            (Some(rows), None) => {
+                s.collect_seq(rows.rows().map(|row| ProjectHistory::from_row(&row)))
+            }
+            _ => self.made().serialize(s),
+        }
     }
 }
 

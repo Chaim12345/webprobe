@@ -78,6 +78,15 @@ impl Row {
         self.record().response()
     }
 
+    /// The request before rules or extensions changed it, when they did.
+    pub fn original_request(&self) -> Option<Body> {
+        self.record().original_request()
+    }
+
+    pub fn original_response(&self) -> Option<Body> {
+        self.record().original_response()
+    }
+
     pub fn method(&self) -> &str {
         self.line().method()
     }
@@ -423,6 +432,16 @@ impl Shot {
     /// The rows, oldest first.
     pub fn rows(&self) -> impl Iterator<Item = Row> {
         self.0.iter()
+    }
+
+    /// The row at a place.
+    pub fn at(&self, at: usize) -> Option<Row> {
+        (at < self.len()).then(|| self.0.row(at))
+    }
+
+    /// Keep the rows `keep` accepts, here and not in the history.
+    pub fn retain(&mut self, mut keep: impl FnMut(&Row) -> bool) {
+        self.0.remove(|row| !keep(row));
     }
 
     /// The rows of a range of places, as far as there are any.

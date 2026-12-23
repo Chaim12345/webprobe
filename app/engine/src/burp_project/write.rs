@@ -15,7 +15,8 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use webprobe_support::hist::{HistEntry, HistSource};
+use webprobe_session::history::Shot;
+use webprobe_support::hist::{HistEntry, HistSource, Listed};
 use webprobe_support::issues::ScanIssue;
 
 use super::{
@@ -102,7 +103,90 @@ pub struct Content<'a> {
     pub organizer: &'a [ProjectOrganizerItem],
 }
 
-impl Content<'_> {
+/// The exchanges of one list of a session.
+#[derive(Clone, Copy)]
+pub enum Traffic<'a> {
+    Items(&'a [HistEntry]),
+    /// Read from the session's store one at a time (DL-6).
+    Rows(&'a Shot),
+}
+
+impl<'a> Traffic<'a> {
+    fn len(self) -> usize {
+        match self {
+            Traffic::Items(items) => items.len(),
+            Traffic::Rows(rows) => rows.len(),
+        }
+    }
+
+    fn is_empty(self) -> bool {
+        self.len() == 0
+    }
+
+    /// The whole exchange at a place.
+    fn entry(self, at: usize) -> Option<Cow<'a, HistEntry>> {
+        match self {
+            Traffic::Items(items) => items.get(at).map(Cow::Borrowed),
+            Traffic::Rows(rows) => {
+                let entry = rows.at(at)?.entry();
+                Some(Cow::Owned(std::sync::Arc::unwrap_or_clone(entry)))
+            }
+        }
+    }
+
+    fn entries(self) -> impl Iterator<Item = Cow<'a, HistEntry>> {
+        (0..self.len()).filter_map(move |at| self.entry(at))
+    }
+
+    /// Give `f` what tables show of each exchange, with its place.
+    fn each(self, mut f: impl FnMut(usize, &dyn Listed)) {
+        match self {
+            Traffic::Items(items) => {
+                let items = items.iter().enumerate();
+                items.for_each(|(at, e)| f(at, e));
+            }
+            Traffic::Rows(rows) => {
+                let rows = rows.rows().enumerate();
+                rows.for_each(|(at, e)| f(at, &e));
+            }
+        }
+    }
+
+    /// The places of the exchanges that came from the imported file.
+    fn imported(self, origin: &ProjectBurpOrigin) -> Vec<usize> {
+        let mut places = Vec::new();
+        self.each(|at, e| {
+            if is_imported(origin, e) {
+                places.push(at);
+            }
+        });
+        places
+    }
+}
+
+/// [`Content`] with traffic that may still be in a session's store.
+#[derive(Clone, Copy)]
+pub struct Sources<'a> {
+    pub history: Traffic<'a>,
+    pub crawl: Traffic<'a>,
+    pub repeaters: &'a [ProjectRepeater],
+    pub issues: &'a [ScanIssue],
+    pub organizer: &'a [ProjectOrganizerItem],
+}
+
+impl<'a> From<&Content<'a>> for Sources<'a> {
+    fn from(content: &Content<'a>) -> Self {
+        Sources {
+            history: Traffic::Items(content.history),
+            crawl: Traffic::Items(content.crawl),
+            repeaters: content.repeaters,
+            issues: content.issues,
+            organizer: content.organizer,
+        }
+    }
+}
+
+impl Sources<'_> {
     /// Whether there is anything the origin record keeps by digest.
     fn has_tools(&self) -> bool {
         !(self.repeaters.is_empty() && self.issues.is_empty() && self.organizer.is_empty())
@@ -223,12 +307,12 @@ impl ExportReport {
 /// True for the history rows that came from the imported Burp file. The time
 /// is checked beside the id because WebProbe can hand out an id again after
 /// the newest rows were deleted and the project reopened.
-pub fn is_imported(origin: &ProjectBurpOrigin, entry: &HistEntry) -> bool {
-    entry.ts <= origin.newest_time
+pub fn is_imported(origin: &ProjectBurpOrigin, entry: &(impl Listed + ?Sized)) -> bool {
+    entry.ts() <= origin.newest_time
         && origin
             .imported
             .iter()
-            .any(|(first, last)| (*first..=*last).contains(&entry.id))
+            .any(|(first, last)| (*first..=*last).contains(&entry.id()))
 }
 
 /// What [`export`] would append to `base`, in order. With no base given, the
@@ -238,13 +322,25 @@ pub fn pending<'a>(
     origin: Option<&ProjectBurpOrigin>,
     base: Option<&Path>,
 ) -> Vec<&'a HistEntry> {
+    let places = pending_places(Traffic::Items(history), origin, base);
+    places.into_iter().map(|at| &history[at]).collect()
+}
+
+/// [`pending`] as places in `history`.
+pub fn pending_places(
+    history: Traffic<'_>,
+    origin: Option<&ProjectBurpOrigin>,
+    base: Option<&Path>,
+) -> Vec<usize> {
     let from_origin = held_by(origin, base);
-    let mut items: Vec<&HistEntry> = history
-        .iter()
-        .filter(|e| from_origin.is_none_or(|o| !is_imported(o, e)))
-        .collect();
-    items.sort_by_key(|e| e.id);
-    items
+    let mut items: Vec<(u64, usize)> = Vec::new();
+    history.each(|at, e| {
+        if from_origin.is_none_or(|o| !is_imported(o, e)) {
+            items.push((e.id(), at));
+        }
+    });
+    items.sort_by_key(|(id, _)| *id);
+    items.into_iter().map(|(_, at)| at).collect()
 }
 
 /// The items whose key is not in `held`, where one key stands for one item.
@@ -271,11 +367,12 @@ fn key_of_issue(issue: &ScanIssue) -> u64 {
 
 /// How many items beside history an export would add to `base` now. What it
 /// would leave out is not counted.
-pub fn pending_tools(
-    content: &Content<'_>,
+pub fn pending_tools<'a>(
+    content: impl Into<Sources<'a>>,
     origin: Option<&ProjectBurpOrigin>,
     base: Option<&Path>,
 ) -> usize {
+    let content = content.into();
     let held = held_by(origin, base);
     let none = BurpTools::default();
     let tools = match held.map(|o| &o.tools) {
@@ -289,8 +386,7 @@ pub fn pending_tools(
     let placed = if issues.is_empty() {
         0
     } else {
-        let traffic = content.history.iter().chain(content.crawl);
-        let seen = issue::Seen::in_entries(traffic);
+        let seen = issue::Seen::by(&issues, [content.history, content.crawl]);
         issues.iter().filter(|i| seen.place(i).is_ok()).count()
     };
     tabs.iter()
@@ -431,12 +527,13 @@ pub fn export(
 /// Copy `base` (or the file the project was imported from) to `out` and add
 /// what `base` does not hold. With neither, `out` is a new project with
 /// everything in it. `base` is never written and `out` must not exist.
-pub fn export_content(
-    content: &Content<'_>,
+pub fn export_content<'a>(
+    content: impl Into<Sources<'a>>,
     origin: Option<&ProjectBurpOrigin>,
     base: Option<&Path>,
     out: &Path,
 ) -> Result<ExportReport, BurpExportError> {
+    let content = content.into();
     let copied = match (base, origin) {
         (Some(base), _) => Some(base.to_path_buf()),
         (None, Some(origin)) if !origin.path.is_empty() => {
@@ -492,7 +589,7 @@ pub fn export_content(
         ),
         None => {}
     }
-    let items = pending(content.history, origin, copied.as_deref());
+    let items = pending_places(content.history, origin, copied.as_deref());
 
     let io = |source| BurpExportError::Io {
         path: out.to_path_buf(),
@@ -548,7 +645,7 @@ pub fn export_content(
         next_free: header.next_free,
     };
     let mut context = target.context()?;
-    let written = target.append(&items, &mut context, &mut report)?;
+    let written = target.append(content.history, &items, &mut context, &mut report)?;
     if let Some(held) = held {
         target.annotate(content.history, held, &context, &mut report)?;
     }
@@ -566,9 +663,9 @@ pub fn export_content(
         // The Scanner's probes are no part of the site.
         let new = written
             .iter()
-            .map(|(entry, _)| *entry)
+            .filter_map(|(at, _)| content.history.entry(*at))
             .filter(|entry| entry.source != HistSource::Scanner);
-        let new = new.chain(content.crawl);
+        let new = new.chain(content.crawl.entries());
         target.site_entries(site, new, &mut context, &mut report)?;
     }
     match &mut tools {
@@ -579,8 +676,7 @@ pub fn export_content(
                 .extend(target.repeaters(&tabs, &mut context, &mut report)?);
             match &mut site {
                 Some(site) => {
-                    let traffic = content.history.iter().chain(content.crawl);
-                    let seen = issue::Seen::in_entries(traffic);
+                    let seen = issue::Seen::by(&issues, [content.history, content.crawl]);
                     let new = target.issues(&issues, &seen, site, &mut context, &mut report)?;
                     tools.issues.extend(new);
                 }
@@ -620,16 +716,18 @@ pub fn export_content(
         .push("Not written: WebSocket messages and Intruder tabs".to_string());
     let path = std::fs::canonicalize(out).unwrap_or_else(|_| out.to_path_buf());
     record.path = path.display().to_string();
-    for (entry, number) in written {
+    for (at, number) in written {
+        let Some(entry) = content.history.entry(at) else {
+            continue;
+        };
         record.add_row(entry.id, Some(number));
         record.last_number = record.last_number.max(number);
         record.newest_time = record.newest_time.max(entry.ts);
     }
-    record.marks = content
-        .history
-        .iter()
-        .filter(|e| is_imported(&record, e))
-        .map(BurpMark::of)
+    let imported = content.history.imported(&record).into_iter();
+    record.marks = imported
+        .filter_map(|at| content.history.entry(at))
+        .map(|e| BurpMark::of(&e))
         .filter(|m| !m.is_plain())
         .collect();
     record.tools = tools;
@@ -1115,12 +1213,15 @@ impl Target<'_> {
     }
 
     /// Append history items; those written, with their numbers.
-    fn append<'e>(
+    /// The items at the places `items` of `history`; those written, with their
+    /// numbers.
+    fn append(
         &mut self,
-        items: &[&'e HistEntry],
+        history_items: Traffic<'_>,
+        items: &[usize],
         context: &mut Context,
         report: &mut ExportReport,
-    ) -> Result<Vec<(&'e HistEntry, u32)>, BurpExportError> {
+    ) -> Result<Vec<(usize, u32)>, BurpExportError> {
         let proxy = self.child(&context.root, 1)?;
         let history = self.pointer(&proxy, 0)?;
         let view = self.pointer(&proxy, 1)?;
@@ -1141,7 +1242,10 @@ impl Target<'_> {
         }
 
         let mut written = Vec::new();
-        for entry in items {
+        for at in items {
+            let Some(entry) = history_items.entry(*at) else {
+                continue;
+            };
             if entry.host.is_empty() || entry.req_raw.is_empty() {
                 report.leave_out("history item with no host or no request");
                 continue;
@@ -1163,7 +1267,7 @@ impl Target<'_> {
             number = number
                 .checked_add(1)
                 .ok_or_else(|| self.damaged("the item number is at its limit"))?;
-            let item = self.item(entry, number, context, report)?;
+            let item = self.item(&entry, number, context, report)?;
             // The history, then the filtered view the history table shows.
             self.paged_append(history, item)?;
             if view != history {
@@ -1175,7 +1279,7 @@ impl Target<'_> {
             }
             report.last_number = number.cast_unsigned();
             report.items += 1;
-            written.push((*entry, number.cast_unsigned()));
+            written.push((*at, number.cast_unsigned()));
         }
         Ok(written)
     }

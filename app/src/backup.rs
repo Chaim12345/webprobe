@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use webprobe_core::net::ScopeRules;
-use webprobe_core::project::{self, ProjectData, ProjectError, SaveDone};
+use webprobe_core::project::{self, ProjectData, ProjectError, SaveData, SaveDone};
 
 use crate::App;
 
@@ -30,12 +30,13 @@ fn part_path(project: &Path) -> PathBuf {
     project.with_file_name(name)
 }
 
-/// Queue a backup of `data` for the project at `path` on the save worker.
-pub fn write_backup(path: &Path, data: ProjectData, done: SaveDone) {
+/// Queue a backup of what `data` makes, on the save worker, for the project
+/// at `path`.
+pub fn write_backup(path: &Path, data: SaveData, done: SaveDone) {
     let part = part_path(path);
     let target = backup_path(path);
     let written = part.clone();
-    project::save_in_background(
+    project::save_made_in_background(
         part,
         data,
         Box::new(move |result| {
@@ -66,8 +67,7 @@ pub fn keep_in_scope(data: &mut ProjectData, scope: &ScopeRules) {
     let inside = |https: bool, host: &str, port: u16, path: &str| {
         scope.in_scope_exchange(https, host, port, path)
     };
-    data.history
-        .retain(|h| inside(h.https, &h.host, h.port, &h.path));
+    data.history.keep(inside);
     data.crawl_items
         .retain(|h| inside(h.https, &h.host, h.port, &h.path));
     data.logger
@@ -106,13 +106,18 @@ pub fn tick(app: &mut App, temporary: bool) {
         return;
     }
     app.proj.backup_at = Instant::now();
-    let mut data = crate::project_io::project_snapshot(app);
-    if in_scope_only {
-        keep_in_scope(&mut data, &app.shared.scope.lock());
-    }
+    // As the autosave does it: a long history is gone through on the worker.
+    let (data, recorded) = crate::project_io::project_parts(app);
+    let scope = in_scope_only.then(|| app.shared.scope.lock().clone());
     write_backup(
         Path::new(&app.proj.path),
-        data,
+        Box::new(move || {
+            let mut data = recorded.put_into(data);
+            if let Some(scope) = scope {
+                keep_in_scope(&mut data, &scope);
+            }
+            data
+        }),
         Box::new(|result| {
             if let Err(e) = result {
                 crate::feedback::toast(
@@ -150,7 +155,12 @@ mod tests {
                 project_id: "first".into(),
                 ..Default::default()
             };
-            write_backup(&path, data.clone(), Box::new(|r| r.expect("backup")));
+            let first = data.clone();
+            write_backup(
+                &path,
+                Box::new(move || first),
+                Box::new(|r| r.expect("backup")),
+            );
             project::wait_for_saves();
             let backup = backup_path(&path);
             assert_eq!(backup, dir.join(format!("{name}.backup")));
@@ -166,7 +176,7 @@ mod tests {
             };
             write_backup(
                 &path,
-                second,
+                Box::new(move || second),
                 Box::new(move |r| seen.store(r.is_err(), std::sync::atomic::Ordering::SeqCst)),
             );
             project::wait_for_saves();

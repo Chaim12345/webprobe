@@ -119,8 +119,8 @@ for a body of at least 256 bytes that it makes at least 10% smaller, so
 images and already compressed downloads are not slowed down for nothing.
 Higher numbers are unused.
 
-A save hashes only the bodies of the history items it writes, and writes
-only the bodies the file does not hold. Hashing and compression run on all
+A save reads only the history items it writes, some thousand at a time: their
+rows first, then the bodies those name and the file does not hold. Hashing and compression run on all
 cores (up to eight), 64 MB of bodies at a time, and new bodies are written
 in key order so the table grows at its end. The order of the items is
 appended to when items were only added, not rewritten. When it deletes or replaces items,

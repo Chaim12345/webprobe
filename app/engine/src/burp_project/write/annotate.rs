@@ -1,12 +1,13 @@
 //! Notes and highlights of history items the base already holds.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use webprobe_support::hist::HistEntry;
 
 use super::{
     BurpExportError, BurpMark, COMMENT, Context, ExportReport, Fields, ITEM_LAYOUT,
-    ProjectBurpOrigin, Target, is_imported, ptr,
+    ProjectBurpOrigin, Target, Traffic, ptr,
 };
 
 const HIGHLIGHT: u8 = 13;
@@ -17,7 +18,7 @@ impl Target<'_> {
     /// when it was imported or written.
     pub(super) fn annotate(
         &mut self,
-        history: &[HistEntry],
+        history: Traffic<'_>,
         held: &ProjectBurpOrigin,
         context: &Context,
         report: &mut ExportReport,
@@ -26,10 +27,11 @@ impl Target<'_> {
         // An origin from an earlier build has no numbers and no marks: which
         // row is which item, and what changed, is not known.
         if held.numbers.is_empty() {
-            if history
-                .iter()
-                .any(|e| is_imported(held, e) && !BurpMark::of(e).is_plain())
-            {
+            let mut imported = history.imported(held).into_iter();
+            if imported.any(|at| {
+                let entry = history.entry(at);
+                entry.is_some_and(|e| !BurpMark::of(&e).is_plain())
+            }) {
                 report.notes.push(
                     "Changed notes and highlights are not written: this project was imported by an earlier version, which did not record them (import the file again)"
                         .to_string(),
@@ -37,8 +39,9 @@ impl Target<'_> {
             }
             return Ok(());
         }
-        let mut changed: HashMap<i32, (&HistEntry, BurpMark)> = HashMap::new();
-        for entry in history.iter().filter(|e| is_imported(held, e)) {
+        let mut changed: HashMap<i32, (Cow<HistEntry>, BurpMark)> = HashMap::new();
+        let imported = history.imported(held).into_iter();
+        for entry in imported.filter_map(|at| history.entry(at)) {
             let was = marks.get(&entry.id).map_or(
                 BurpMark {
                     id: entry.id,
@@ -46,7 +49,7 @@ impl Target<'_> {
                 },
                 |m| **m,
             );
-            if BurpMark::of(entry) == was {
+            if BurpMark::of(&entry) == was {
                 continue;
             }
             match held.number_of(entry.id).and_then(|n| i32::try_from(n).ok()) {
@@ -70,7 +73,7 @@ impl Target<'_> {
             let number = self.field(&item, 0)?;
             let number = self.i32(number)?;
             if let Some((entry, was)) = changed.remove(&number) {
-                self.mark_item(at, item, entry, was, context)?;
+                self.mark_item(at, item, &entry, was, context)?;
                 report.annotated += 1;
                 if changed.is_empty() {
                     break;

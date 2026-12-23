@@ -205,6 +205,24 @@ struct StoredRow {
 }
 
 impl StoredRow {
+    /// The row of `entry`, whose messages go into the `body` table.
+    fn of(entry: &ProjectHistory) -> Self {
+        let [request, response, original_request, original_response] =
+            parts_of(entry).map(|body| body.map(|body| BodyHash::of(body)));
+        let mut item = entry.clone();
+        item.request = Body::default();
+        item.response = None;
+        item.original_request = None;
+        item.original_response = None;
+        StoredRow {
+            item,
+            request: request.unwrap_or_else(|| BodyHash::of(&[])),
+            response,
+            original_request,
+            original_response,
+        }
+    }
+
     fn hashes(&self) -> [Option<BodyHash>; 4] {
         [
             Some(self.request),
@@ -237,22 +255,30 @@ fn encode_body<'a>(packer: &mut flate2::Compress, bytes: &'a [u8]) -> (i64, Cow<
     (CODEC_STORED, Cow::Borrowed(bytes))
 }
 
-/// Where a body's bytes are, for the length of one save: the bodies are not
-/// changed or freed while it runs, so this names the content.
-fn place(body: &[u8]) -> (usize, usize) {
-    (body.as_ptr() as usize, body.len())
+/// A body that a row of a save names: which message of which item.
+struct WantedBody {
+    hash: BodyHash,
+    at: u32,
+    part: u8,
+}
+
+/// The messages of an item, in the order of [`StoredRow::hashes`].
+fn parts_of(entry: &ProjectHistory) -> [Option<&Body>; 4] {
+    [
+        Some(&entry.request),
+        entry.response.as_ref(),
+        entry.original_request.as_ref(),
+        entry.original_response.as_ref(),
+    ]
 }
 
 /// The statements that add a body the file does not hold yet.
 struct BodyWriter<'c> {
     has: rusqlite::Statement<'c>,
     put: rusqlite::Statement<'c>,
-    packer: flate2::Compress,
     /// The file held no body when this save began (a first save): nothing
     /// needs looking up before it is written.
     starts_empty: bool,
-    /// The bodies [`Self::add_all`] has seen to, by [`place`].
-    put_already: HashMap<(usize, usize), BodyHash>,
 }
 
 impl<'c> BodyWriter<'c> {
@@ -262,88 +288,48 @@ impl<'c> BodyWriter<'c> {
             put: conn.prepare(
                 "INSERT OR IGNORE INTO body(hash, codec, raw_len, data) VALUES (?1, ?2, ?3, ?4)",
             )?,
-            packer: packer(),
             starts_empty: !conn.prepare("SELECT 1 FROM body LIMIT 1")?.exists([])?,
-            put_already: HashMap::new(),
         })
     }
 
-    /// Write the rows of the `bodies` the file does not hold yet. They are
-    /// hashed and compressed on all cores, which is most of what a first
-    /// save of a long history costs; [`Self::add`] then only looks the
-    /// hash up.
-    fn add_all(&mut self, bodies: Vec<&[u8]>) -> Result<(), rusqlite::Error> {
-        let hashes = par_map(bodies.clone(), || (), |(), body| BodyHash::of(body));
-        let mut seen = HashSet::new();
-        let mut missing: Vec<(BodyHash, &[u8])> = Vec::new();
-        for (body, hash) in bodies.into_iter().zip(hashes) {
-            self.put_already.insert(place(body), hash);
-            // Looked up first: a body already held is not compressed again.
-            if !body.is_empty()
-                && seen.insert(hash)
-                && (self.starts_empty || !self.has.exists(rusqlite::params![hash.0])?)
-            {
-                missing.push((hash, body));
-            }
-        }
+    /// Write the rows of the bodies the file does not hold yet, compressed on
+    /// all cores, [`BATCH_BYTES`] at a time.
+    fn add_all(
+        &mut self,
+        source: Source<'_>,
+        mut wanted: Vec<WantedBody>,
+    ) -> Result<(), rusqlite::Error> {
         // In key order, so the table grows at its end instead of all over.
-        missing.sort_unstable_by_key(|(hash, _)| hash.0);
-        let mut missing = missing.into_iter().peekable();
-        while missing.peek().is_some() {
-            let mut batch = Vec::new();
+        wanted.sort_unstable_by_key(|body| body.hash.0);
+        wanted.dedup_by_key(|body| body.hash);
+        let mut wanted = wanted.into_iter();
+        loop {
+            let mut batch: Vec<(BodyHash, Body)> = Vec::new();
             let mut bytes = 0;
             while bytes < BATCH_BYTES
-                && let Some((hash, body)) = missing.next()
+                && let Some(WantedBody { hash, at, part }) = wanted.next()
             {
-                bytes += body.len();
-                batch.push((hash, body));
+                // Looked up first: a body already held is not compressed again.
+                if !self.starts_empty && self.has.exists(rusqlite::params![hash.0])? {
+                    continue;
+                }
+                if let Some(body) = source.body(at as usize, part) {
+                    bytes += body.len();
+                    batch.push((hash, body));
+                }
+            }
+            if batch.is_empty() {
+                return Ok(());
             }
             let packed = par_map(batch, packer, |packer, (hash, body)| {
-                let (codec, data) = encode_body(packer, body);
-                (hash, codec, body.len() as i64, data)
+                let (codec, data) = encode_body(packer, &body);
+                (hash, codec, body.len() as i64, data.into_owned())
             });
             for (hash, codec, raw_len, data) in packed {
                 self.put
                     .execute(rusqlite::params![hash.0, codec, raw_len, data])?;
             }
         }
-        Ok(())
-    }
-
-    /// The body's hash, after writing its row if the file has none. An
-    /// empty body needs no row: its hash says all there is.
-    fn add(&mut self, body: &[u8]) -> Result<BodyHash, rusqlite::Error> {
-        if let Some(hash) = self.put_already.get(&place(body)) {
-            return Ok(*hash);
-        }
-        let hash = BodyHash::of(body);
-        // Looked up first: a body already held is not compressed again.
-        if !body.is_empty() && !self.has.exists(rusqlite::params![hash.0])? {
-            let (codec, data) = encode_body(&mut self.packer, body);
-            self.put
-                .execute(rusqlite::params![hash.0, codec, body.len() as i64, data])?;
-        }
-        Ok(hash)
-    }
-
-    /// The row to write for `entry`, with its bodies put in the file.
-    fn row(&mut self, entry: &ProjectHistory) -> Result<StoredRow, rusqlite::Error> {
-        let mut item = entry.clone();
-        item.request = Body::default();
-        item.response = None;
-        item.original_request = None;
-        item.original_response = None;
-        let mut optional = |body: &Option<Body>| body.as_deref().map(|b| self.add(b)).transpose();
-        let response = optional(&entry.response)?;
-        let original_request = optional(&entry.original_request)?;
-        let original_response = optional(&entry.original_response)?;
-        Ok(StoredRow {
-            item,
-            request: self.add(&entry.request)?,
-            response,
-            original_request,
-            original_response,
-        })
     }
 }
 
@@ -1017,6 +1003,8 @@ enum Source<'a> {
     Session(&'a Shot),
 }
 
+/// How many rows of a save are held at a time.
+const WRITTEN_ROWS: usize = 4096;
 /// How many items are looked at together on one core.
 const SIGNED_ROWS: usize = 4096;
 
@@ -1042,6 +1030,26 @@ impl<'a> Source<'a> {
             Source::Session(rows) => (rows.rows_in(range).iter())
                 .map(|row| Cow::Owned(ProjectHistory::from_row(row)))
                 .collect(),
+        }
+    }
+
+    /// One message of an item, by its place in [`parts_of`].
+    fn body(self, at: usize, part: u8) -> Option<Body> {
+        match self {
+            Source::Items(items) => parts_of(items.get(at)?)
+                .get(usize::from(part))
+                .copied()
+                .flatten()
+                .cloned(),
+            Source::Session(rows) => {
+                let row = rows.at(at)?;
+                match part {
+                    0 => Some(row.request()),
+                    1 => row.response(),
+                    2 => row.original_request(),
+                    _ => row.original_response(),
+                }
+            }
         }
     }
 
@@ -1268,36 +1276,40 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
         // The bodies that a row replaced or deleted by this save named and
         // the row in its place does not.
         let mut dropped: HashSet<BodyHash> = HashSet::new();
-        // The bodies of the rows this save writes go in first, hashed and
-        // compressed on all cores; `row` then finds each one there.
-        let to_write: Vec<(usize, Cow<ProjectHistory>)> = (0..keys.len())
-            .filter(|at| changed[*at])
-            .flat_map(|at| source.items(at..at + 1).into_iter().map(move |e| (at, e)))
-            .collect();
-        let mut to_put: Vec<&[u8]> = Vec::new();
-        for (_, entry) in &to_write {
-            to_put.push(&entry.request);
-            let others = [
-                &entry.response,
-                &entry.original_request,
-                &entry.original_response,
-            ];
-            to_put.extend(others.into_iter().filter_map(|body| body.as_deref()));
-        }
-        bodies.add_all(to_put).map_err(&err)?;
-        for (at, entry) in &to_write {
-            let key = keys[*at];
-            let stored = bodies.row(entry).map_err(&err)?;
-            if !fresh {
-                let now = stored.hashes();
-                let gone = named_before(key)?.into_iter();
-                dropped.extend(gone.filter(|hash| !now.contains(&Some(*hash))));
+        // The rows, some at a time, read and hashed on all cores. The bodies
+        // they name follow in the order of their hashes, so for a long
+        // history only those are remembered meanwhile.
+        let empty = BodyHash::of(&[]);
+        let to_write: Vec<usize> = (0..keys.len()).filter(|at| changed[*at]).collect();
+        let mut wanted: Vec<WantedBody> = Vec::new();
+        for some in to_write.chunks(WRITTEN_ROWS) {
+            let made = par_map(
+                some.to_vec(),
+                || (),
+                |(), at| {
+                    let item = source.items(at..at + 1).pop()?;
+                    let stored = StoredRow::of(&item);
+                    Some((at, stored.hashes(), serde_json::to_vec(&stored)))
+                },
+            );
+            for (at, hashes, row) in made.into_iter().flatten() {
+                let row = row.map_err(|source| ProjectError::Serialize { source })?;
+                if !fresh {
+                    let gone = named_before(keys[at])?.into_iter();
+                    dropped.extend(gone.filter(|hash| !hashes.contains(&Some(*hash))));
+                }
+                put.execute(rusqlite::params![keys[at], row])
+                    .map_err(&err)?;
+                for (part, hash) in (0u8..).zip(hashes) {
+                    // An empty body needs no row: its hash says all there is.
+                    if let Some(hash) = hash.filter(|hash| *hash != empty) {
+                        let at = at as u32;
+                        wanted.push(WantedBody { hash, at, part });
+                    }
+                }
             }
-            let row =
-                serde_json::to_vec(&stored).map_err(|source| ProjectError::Serialize { source })?;
-            put.execute(rusqlite::params![key, row]).map_err(&err)?;
         }
-        drop(to_write);
+        bodies.add_all(source, wanted).map_err(&err)?;
         if !moved.is_empty() {
             let kept: HashSet<i64> = keys.iter().copied().collect();
             let mut drop_row = tx
@@ -2077,6 +2089,28 @@ mod tests {
         assert_eq!(back[1].note.as_deref(), Some("seen"));
         assert_eq!(back[1].ip, "127.0.0.1");
         assert_eq!(back[0].response.as_deref(), Some(&page()[..]));
+    }
+
+    /// A session's rows written as JSON, or left out of a backup, are read one
+    /// at a time and not as a list; what comes out is what a list gives.
+    #[test]
+    fn a_sessions_items_are_written_and_filtered_without_a_list_of_them() {
+        let session = webprobe_session::history::ProxyHistory::default();
+        session.extend((1..=9).map(|i| entry(i, "n").to_entry()));
+        let mut lazy = HistoryItems::of_session(session.shot());
+        let list: HistoryItems = lazy.clone().into_iter().collect();
+        let json = |items: &HistoryItems| serde_json::to_string(items).unwrap();
+        assert_eq!(json(&lazy), json(&list));
+        let odd = |_: bool, host: &str, _: u16, path: &str| {
+            host == "a.example" && path.ends_with(['1', '3', '5', '7', '9'])
+        };
+        lazy.keep(odd);
+        assert_eq!((lazy.len(), lazy.ids()), (5, vec![1, 3, 5, 7, 9]));
+        let mut list = list;
+        list.keep(odd);
+        assert_eq!(json(&lazy), json(&list));
+        assert!(lazy.items.get().is_none());
+        assert_eq!(session.len(), 9, "the session keeps its rows");
     }
 
     #[test]

@@ -8,7 +8,7 @@ use webprobe_support::issues::{KB_ISSUE_TYPES, ScanIssue, issue_type_id};
 
 use super::site::{Site, bare_path, spread};
 use super::{
-    BurpExportError, Context, ExportReport, MAX_MESSAGE, Target, digest, exchange, int, long,
+    BurpExportError, Context, ExportReport, MAX_MESSAGE, Target, Traffic, digest, exchange, int, long,
     protocol, ptr, sent_time,
 };
 
@@ -38,22 +38,38 @@ pub(in crate::burp_project) fn issue_key(type_id: u64, name: &str, host: &str, p
     ])
 }
 
-/// The services seen in traffic: by host and path, and by host alone. An
-/// issue names only its host and path.
-pub(super) struct Seen<'a> {
-    paths: HashMap<(&'a str, &'a str), (u16, bool)>,
-    hosts: HashMap<&'a str, (u16, bool)>,
+/// The services seen in traffic where issues are: by host and path, and by
+/// host alone. An issue names only its host and path.
+pub(super) struct Seen<'a>(HashMap<&'a str, SeenHost<'a>>);
+
+/// A host with an issue: the service it was last seen under, and the paths
+/// with an issue, each with the one it was last seen under.
+#[derive(Default)]
+struct SeenHost<'a> {
+    service: Option<(u16, bool)>,
+    paths: HashMap<&'a str, Option<(u16, bool)>>,
 }
 
 impl<'a> Seen<'a> {
-    pub(super) fn in_entries(entries: impl Iterator<Item = &'a HistEntry>) -> Self {
-        let (mut paths, mut hosts) = (HashMap::new(), HashMap::new());
-        for e in entries {
-            let service = (e.port, e.https);
-            paths.insert((e.host.as_str(), bare_path(&e.path)), service);
-            hosts.insert(e.host.as_str(), service);
+    /// Of the traffic only what is where one of `issues` is: a long history
+    /// has more hosts and paths than that.
+    pub(super) fn by(issues: &[&'a ScanIssue], traffic: [Traffic<'_>; 2]) -> Self {
+        let mut hosts: HashMap<&'a str, SeenHost<'a>> = HashMap::new();
+        for issue in issues {
+            let host = hosts.entry(issue.host.as_str()).or_default();
+            host.paths.insert(bare_path(&issue.path), None);
         }
-        Seen { paths, hosts }
+        for list in traffic {
+            list.each(|_, e| {
+                if let Some(host) = hosts.get_mut(e.host()) {
+                    host.service = Some((e.port(), e.https()));
+                    if let Some(path) = host.paths.get_mut(bare_path(e.path())) {
+                        *path = host.service;
+                    }
+                }
+            });
+        }
+        Seen(hosts)
     }
 
     /// The service an issue goes under, or why it cannot be written.
@@ -77,12 +93,10 @@ impl<'a> Seen<'a> {
         if let Some(found) = issue.base_url.as_deref().and_then(service_of_url) {
             return Some(found);
         }
-        let host = issue.host.as_str();
-        let (port, https) = self
-            .paths
-            .get(&(host, bare_path(&issue.path)))
-            .or_else(|| self.hosts.get(host))?;
-        Some((host.to_string(), *port, *https))
+        let host = self.0.get(issue.host.as_str())?;
+        let path = host.paths.get(bare_path(&issue.path)).copied().flatten();
+        let (port, https) = path.or(host.service)?;
+        Some((issue.host.clone(), port, https))
     }
 }
 

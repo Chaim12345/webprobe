@@ -1,6 +1,7 @@
 //! The site map: a request and response under its host, folders and path, and
 //! the hash indexes Burp finds them by.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use webprobe_support::hist::HistEntry;
@@ -215,7 +216,7 @@ impl Target<'_> {
     pub(super) fn site_entries<'e>(
         &mut self,
         site: &mut Site,
-        entries: impl Iterator<Item = &'e HistEntry>,
+        entries: impl Iterator<Item = Cow<'e, HistEntry>>,
         context: &mut Context,
         report: &mut ExportReport,
     ) -> Result<(), BurpExportError> {
@@ -230,7 +231,7 @@ impl Target<'_> {
                 report.leave_out("site map entry for a request without a response");
             } else if !plain_path(entry.path.as_bytes()) {
                 report.leave_out("site map entry whose path has a ';' or '#', or is no path");
-            } else if self.site_entry(site, entry, context)? {
+            } else if self.site_entry(site, &entry, context)? {
                 report.site_map += 1;
             }
         }

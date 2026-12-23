@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use webprobe_session::history::ProxyHistory;
+use webprobe_session::history::Shot;
 use webprobe_support::body::{Body, store_slice};
 use webprobe_support::hist::{HistEntry, Timing};
 
@@ -2251,41 +2251,35 @@ pub fn add_to_session(shared: &Shared, mut imported: ProjectData, summary: &mut 
 pub fn pending_count(shared: &Shared, base: Option<&Path>) -> usize {
     let held = Held::of(shared);
     let origin = origin(shared);
-    let content = held.content();
-    pending(content.history, origin.as_ref(), base).len()
-        + pending_tools(&content, origin.as_ref(), base)
+    let content = held.sources();
+    write::pending_places(content.history, origin.as_ref(), base).len()
+        + pending_tools(content, origin.as_ref(), base)
 }
 
 /// What an export takes from the session.
 struct Held {
-    history: Vec<HistEntry>,
-    crawl: Vec<HistEntry>,
+    history: Shot,
+    crawl: Shot,
     repeaters: Vec<ProjectRepeater>,
     issues: std::sync::Arc<Vec<webprobe_support::issues::ScanIssue>>,
     organizer: Vec<ProjectOrganizerItem>,
 }
 
-/// Copies of all entries of `store`, of one moment.
-fn all_of(store: &ProxyHistory) -> Vec<HistEntry> {
-    let rows = store.every_row().into_iter();
-    rows.map(std::sync::Arc::unwrap_or_clone).collect()
-}
-
 impl Held {
     fn of(shared: &Shared) -> Self {
         Held {
-            history: all_of(&shared.history),
-            crawl: all_of(&shared.crawl.items),
+            history: shared.history.shot(),
+            crawl: shared.crawl.items.shot(),
             repeaters: session_tools::repeaters_of(shared, false),
             issues: shared.issues.snapshot(),
             organizer: session_tools::organizer_of(shared),
         }
     }
 
-    fn content(&self) -> Content<'_> {
-        Content {
-            history: &self.history,
-            crawl: &self.crawl,
+    fn sources(&self) -> write::Sources<'_> {
+        write::Sources {
+            history: write::Traffic::Rows(&self.history),
+            crawl: write::Traffic::Rows(&self.crawl),
             repeaters: &self.repeaters,
             issues: &self.issues,
             organizer: &self.organizer,
@@ -2319,7 +2313,7 @@ pub fn export_opened(
         held.repeaters.extend(sockets.cloned());
         origin = origin.or_else(|| opened.burp_origin.clone());
     }
-    let report = export_content(&held.content(), origin.as_ref(), base, out)?;
+    let report = export_content(held.sources(), origin.as_ref(), base, out)?;
     set_origin(shared, Some(report.origin.clone()));
     Ok(report)
 }

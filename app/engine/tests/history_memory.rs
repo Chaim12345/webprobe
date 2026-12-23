@@ -144,7 +144,7 @@ fn heap_per_proxied_exchange_besides_the_bodies() {
     }
 }
 
-const LIMIT: usize = 450;
+const LIMIT: usize = 420;
 /// 104 for the row and its handle, and the path with room to grow: a million
 /// rows are under 250 MB with the views that list them.
-const ROW_LIMIT: usize = 180;
+const ROW_LIMIT: usize = 160;

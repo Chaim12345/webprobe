@@ -133,6 +133,14 @@ impl Record {
         self.message(RESPONSE)
     }
 
+    pub(super) fn original_request(&self) -> Option<Body> {
+        self.message(ORIGINAL_REQUEST)
+    }
+
+    pub(super) fn original_response(&self) -> Option<Body> {
+        self.message(ORIGINAL_RESPONSE)
+    }
+
     fn rest(&self) -> Rest {
         let mut parts = Parts(&self.bytes, HEAD);
         Rest {

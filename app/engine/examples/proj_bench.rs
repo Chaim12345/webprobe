@@ -460,6 +460,17 @@ fn open_bench(n: u64, path: &Path) {
     save("save after 100 new");
     shared.history.retain(|e| e.id <= n);
     save("save after deleting those 100");
+    // What a backup, a Save as and a session's first save do.
+    let copy = path.with_file_name("bench-copy.wpdb");
+    let _ = std::fs::remove_file(&copy);
+    step("save everything to a new file", || {
+        let data = ProjectData {
+            history: HistoryItems::of_session(shared.history.shot()),
+            ..Default::default()
+        };
+        project::save(&copy, &data).unwrap();
+    });
+    let _ = std::fs::remove_file(&copy);
 }
 
 fn main() {
