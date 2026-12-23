@@ -89,15 +89,26 @@ pub fn domain_matches(host: &str, domain: &str) -> bool {
 
 /// RFC 6265 5.1.4: the request path is the cookie path or below it.
 pub fn path_matches(request_path: &str, cookie_path: &str) -> bool {
-    let p = request_path.split(['?', '#']).next().unwrap_or("/");
+    let p = path_alone(request_path);
     p == cookie_path
         || (p.starts_with(cookie_path)
             && (cookie_path.ends_with('/') || p.as_bytes().get(cookie_path.len()) == Some(&b'/')))
 }
 
+/// The path of a request target without its query. A request to a proxy has
+/// the whole URL there.
+fn path_alone(target: &str) -> &str {
+    let p = target.split(['?', '#']).next().unwrap_or_default();
+    let p = match p.split_once("://") {
+        Some((_, rest)) if !p.starts_with('/') => rest.find('/').map_or("", |i| &rest[i..]),
+        _ => p,
+    };
+    if p.is_empty() { "/" } else { p }
+}
+
 /// RFC 6265 5.1.4: the default cookie path of a request path.
 pub fn default_path(request_path: &str) -> String {
-    let p = request_path.split(['?', '#']).next().unwrap_or("/");
+    let p = path_alone(request_path);
     if !p.starts_with('/') {
         return "/".to_string();
     }
@@ -295,8 +306,21 @@ impl CookieJar {
     /// cookies the jar does not know are left alone. Unchanged when the jar
     /// has nothing for this URL.
     pub fn apply(&self, request: &[u8], host: &str, https: bool, now: u64) -> Vec<u8> {
+        self.apply_some(request, host, https, now, |_| true)
+    }
+
+    /// [`apply`](Self::apply) with only the cookies `wanted` by name.
+    pub fn apply_some(
+        &self,
+        request: &[u8],
+        host: &str,
+        https: bool,
+        now: u64,
+        wanted: impl Fn(&str) -> bool,
+    ) -> Vec<u8> {
         let parts = webprobe_support::util::parse_http(request);
-        let jar = self.cookies_for(host, &parts.path, https, now);
+        let mut jar = self.cookies_for(host, &parts.path, https, now);
+        jar.retain(|c| wanted(&c.name));
         if jar.is_empty() {
             return request.to_vec();
         }
@@ -519,6 +543,15 @@ mod tests {
         let bare = b"GET / HTTP/1.1\r\nHost: app.test\r\n\r\n";
         let out = String::from_utf8(jar.apply(bare, "app.test", false, NOW)).unwrap();
         assert!(out.contains("Cookie: session=fresh; csrf=tok"), "{out}");
+        // A request to a proxy names the whole URL.
+        let resp = b"HTTP/1.1 200 OK\r\nSet-Cookie: deep=1\r\n\r\n";
+        jar.update_from_response("app.test", "http://app.test/a/b?u=/x", resp, NOW);
+        for (target, sent) in [("/a/c?q", true), ("/other?u=/a/", false), ("", false)] {
+            let req = format!("GET http://app.test{target} HTTP/1.1\r\nHost: app.test\r\n\r\n");
+            let out = String::from_utf8(jar.apply(req.as_bytes(), "app.test", false, NOW)).unwrap();
+            assert!(out.contains("session=fresh"), "{out}");
+            assert_eq!(out.contains("deep=1"), sent, "{out}");
+        }
         // Another host gets nothing and the bytes are untouched.
         let other = b"GET / HTTP/1.1\r\nHost: other.test\r\nCookie: a=1\r\n\r\n";
         assert_eq!(jar.apply(other, "other.test", false, NOW), other.to_vec());

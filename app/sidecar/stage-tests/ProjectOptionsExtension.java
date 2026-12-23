@@ -17,7 +17,7 @@ public class ProjectOptionsExtension implements BurpExtension {
         String part = api.burpSuite().exportProjectOptionsAsJson("project_options.http.http2");
         check(part.contains("\"enable_http2\"") && !part.contains("request_listeners"), "one path: " + part);
         String two = api.burpSuite().exportProjectOptionsAsJson("proxy.request_listeners", "no.such.path");
-        check(two.contains("\"listener_port\"") && !two.contains("enable_http2"), "two paths: " + two);
+        check(two.contains("\"listener_port\"") && !two.contains("enable_keep_alive"), "two paths: " + two);
         // Import: the HTTP/2 switch is applied and shows in the next export.
         check(all.matches("(?s).*\"enable_http2\"\\s*:\\s*true.*"), "http2 starts on: " + all);
         api.burpSuite().importProjectOptionsFromJson("{\"http\":{\"http2\":{\"enable_http2\":false}}}");

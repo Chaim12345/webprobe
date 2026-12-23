@@ -166,12 +166,13 @@ pub fn session_request<'a>(
     apply_session_rules_for(shared, ctx, tool, &request, port, https).map(Into::into)
 }
 
-/// Post-request macros for the tool working on this thread.
-pub fn session_after(shared: &Shared, ctx: &SendContext, host: &str) {
+/// Post-request macros for the tool working on this thread, which sent
+/// `request` to the host, port and scheme in `at`.
+pub fn session_after(shared: &Shared, ctx: &SendContext, at: (&str, u16, bool), request: &[u8]) {
     if let Some(tool) = ctx.tool
         && !shared.session.rules.lock().is_empty()
     {
-        run_post_request_rules(shared, ctx, tool, host);
+        run_post_request_rules(shared, ctx, tool, at, request);
     }
 }
 

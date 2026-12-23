@@ -475,7 +475,7 @@ pub fn send_tls_raw_with(
     let send_first =
         |sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>| match &ntlm {
             Some(login) => super::ntlm_auth::send(shared, ctx, to, login, &request, sink),
-            None => send_tls_inner(shared, ctx, host, port, &request, sink),
+            None => send_tls_inner(shared, ctx, host, port, &request, sink).map_err(Into::into),
         };
     let sent = match (sink.as_mut(), tool_sink.as_mut()) {
         (Some(s), _) => send_first(Some(&mut **s)),
@@ -532,13 +532,13 @@ pub fn send_tls_raw_with(
         });
     }
     jar_response(shared, ctx, host, &request, &up);
-    session_after(shared, ctx, host);
+    session_after(shared, ctx, (host, port, true), &request);
     log_tool_exchange(shared, ctx, host, port, true, &request, &up);
     up
 }
 
 /// A send's result as an [`Upstream`].
-pub(super) fn upstream_of(sent: Result<Answered, String>) -> Upstream {
+pub(super) fn upstream_of<E: ToString>(sent: Result<Answered, E>) -> Upstream {
     match sent {
         Ok((resp, protocol, timing, reusable)) => Upstream {
             resp: Some(resp),
@@ -550,7 +550,7 @@ pub(super) fn upstream_of(sent: Result<Answered, String>) -> Upstream {
         },
         Err(e) => Upstream {
             resp: None,
-            error: Some(e),
+            error: Some(e.to_string()),
             ..Upstream::default()
         },
     }

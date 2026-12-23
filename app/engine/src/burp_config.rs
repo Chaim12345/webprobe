@@ -11,10 +11,12 @@
 //! support are ignored on import with a note, the same way Burp ignores
 //! keys it does not know.
 
+pub mod session_rules;
+
 use crate::net::NEVER_MATCHING;
 use crate::net::Shared;
 use serde_json::{Map, Value, json};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use webprobe_analysis::rules::{MrRule, MrScope};
 use webprobe_support::sync::Mutex;
 
@@ -105,6 +107,156 @@ pub struct ProxyListener {
     pub running: bool,
     /// `loopback_only`, `specific_address` or `all_interfaces`.
     pub listen_mode: String,
+    /// "Support HTTP/2".
+    pub http2: bool,
+    /// The other listeners of the file or of the project.
+    pub others: Vec<crate::net::ListenerSpec>,
+}
+
+impl ProxyListener {
+    /// The listeners in force.
+    pub fn of(shared: &Shared) -> Self {
+        let listen = &shared.listen;
+        let all = listen.all_interfaces.load(Ordering::SeqCst);
+        Self {
+            port: listen.proxy_port.load(Ordering::SeqCst),
+            running: !listen.off.load(Ordering::SeqCst),
+            listen_mode: if all { ALL_INTERFACES } else { LOOPBACK_ONLY }.to_string(),
+            http2: listen.http2.load(Ordering::SeqCst),
+            others: crate::net::listener_specs_of(shared),
+        }
+    }
+
+    /// Put these listeners in force. One that is running and stays as it is
+    /// keeps its connections.
+    pub fn apply(&self, shared: &std::sync::Arc<Shared>) -> Result<(), crate::net::NetError> {
+        let now = Self::of(shared);
+        if self.others != now.others {
+            crate::net::set_listeners(shared, self.others.clone())?;
+        }
+        let listen = &shared.listen;
+        listen.http2.store(self.http2, Ordering::SeqCst);
+        let all = self.listen_mode == ALL_INTERFACES;
+        listen.proxy_port.store(self.port, Ordering::SeqCst);
+        listen.off.store(!self.running, Ordering::SeqCst);
+        listen.all_interfaces.store(all, Ordering::SeqCst);
+        if (self.port, self.running, &self.listen_mode) != (now.port, now.running, &now.listen_mode)
+        {
+            listen.restart.store(true, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+}
+
+const LOOPBACK_ONLY: &str = "loopback_only";
+const ALL_INTERFACES: &str = "all_interfaces";
+const SPECIFIC_ADDRESS: &str = "specific_address";
+/// The key beside `specific_address` that names the address. No Burp export
+/// with one is on record here, so this is WebProbe's reading of the name.
+const LISTEN_ADDRESS: &str = "listen_specific_address";
+
+/// One entry of `proxy.request_listeners`; None when it cannot be used.
+fn listener_entry(
+    entry: &Map<String, Value>,
+    notes: &mut Vec<String>,
+) -> Option<(String, crate::net::ListenerSpec)> {
+    let port =
+        get_usize(entry, "listener_port").unwrap_or(usize::from(ProxyListener::default().port));
+    let Some(port) = u16::try_from(port).ok().filter(|p| *p > 0) else {
+        notes.push(format!(
+            "listener_port {port} out of range; the listener is left out"
+        ));
+        return None;
+    };
+    let mode = entry
+        .get("listen_mode")
+        .and_then(Value::as_str)
+        .unwrap_or(LOOPBACK_ONLY);
+    let bind = match mode {
+        LOOPBACK_ONLY => "127.0.0.1",
+        ALL_INTERFACES => "0.0.0.0",
+        SPECIFIC_ADDRESS => {
+            let address = entry
+                .get(LISTEN_ADDRESS)
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if address.trim().parse::<std::net::IpAddr>().is_err() {
+                notes.push(format!(
+                    "the listener on port {port} names no usable `{LISTEN_ADDRESS}`; it is left out"
+                ));
+                return None;
+            }
+            address.trim()
+        }
+        other => {
+            notes.push(format!(
+                "unknown listen_mode `{other}`; the listener on port {port} is left out"
+            ));
+            return None;
+        }
+    };
+    for key in ["custom_tls_protocols", "redirect_to_host"] {
+        let used = match key {
+            "custom_tls_protocols" => get_bool(entry, "use_custom_tls_protocols") == Some(true),
+            _ => entry.get(key).is_some(),
+        };
+        if used {
+            notes.push(format!(
+                "`{key}` of the listener on port {port} is not applied"
+            ));
+        }
+    }
+    let spec = crate::net::ListenerSpec {
+        http2: get_bool(entry, "enable_http2").unwrap_or(true),
+        enabled: get_bool(entry, "running").unwrap_or(true),
+        ..crate::net::ListenerSpec::new(bind, port)
+    };
+    Some((mode.to_string(), spec))
+}
+
+/// Read a file's listeners. WebProbe's own tools reach the proxy over the
+/// primary listener, so that is the first running one they can reach, else
+/// the first that is not running; a listener on one address is always one of
+/// the others. A file with only such listeners
+/// leaves the primary where it was, switched off.
+fn listeners_from_entries(entries: &[Value], to: &mut ProxyListener, notes: &mut Vec<String>) {
+    let mut read: Vec<(String, crate::net::ListenerSpec)> = Vec::new();
+    for entry in entries.iter().filter_map(Value::as_object) {
+        let Some((mode, spec)) = listener_entry(entry, notes) else {
+            continue;
+        };
+        if read
+            .iter()
+            .any(|(_, s)| (&s.bind, s.port) == (&spec.bind, spec.port))
+        {
+            notes.push(format!(
+                "{}:{} is listed twice; the first is used",
+                spec.bind, spec.port
+            ));
+        } else {
+            read.push((mode, spec));
+        }
+    }
+    let rank = |(mode, spec): &(String, crate::net::ListenerSpec)| match mode.as_str() {
+        SPECIFIC_ADDRESS => None,
+        _ => Some(!spec.enabled),
+    };
+    let primary = (0..read.len())
+        .filter_map(|i| Some((rank(&read[i])?, i)))
+        .min();
+    match primary {
+        Some((_, i)) => {
+            let (mode, spec) = read.remove(i);
+            to.port = spec.port;
+            to.running = spec.enabled;
+            to.http2 = spec.http2;
+            to.listen_mode = mode;
+        }
+        // An empty list, or none that could be read, changes nothing.
+        None if read.is_empty() => return,
+        None => to.running = false,
+    }
+    to.others = read.into_iter().map(|(_, spec)| spec).collect();
 }
 
 impl Default for ProxyListener {
@@ -113,7 +265,9 @@ impl Default for ProxyListener {
         Self {
             port: 8080,
             running: true,
-            listen_mode: "loopback_only".to_string(),
+            listen_mode: LOOPBACK_ONLY.to_string(),
+            http2: true,
+            others: Vec::new(),
         }
     }
 }
@@ -335,21 +489,37 @@ pub fn sequencer_state(shared: &Shared) -> SequencerSlot {
 }
 
 /// Project options JSON, Burp's `proxy.request_listeners` and
-/// `http.http2.enable_http2` shapes. WebProbe has one listener, so it is
-/// the single array entry.
+/// `http.http2.enable_http2` shapes: the primary listener first.
 pub fn export_project_options(listener: &ProxyListener, http: &HttpOptions) -> Value {
+    let mut listeners = vec![json!({
+        "certificate_mode": "per_host",
+        "enable_http2": listener.http2,
+        "listen_mode": listener.listen_mode,
+        "listener_port": listener.port,
+        "running": listener.running,
+    })];
+    for other in &listener.others {
+        let mode = match other.bind.as_str() {
+            "127.0.0.1" => LOOPBACK_ONLY,
+            "0.0.0.0" => ALL_INTERFACES,
+            _ => SPECIFIC_ADDRESS,
+        };
+        let mut entry = json!({
+            "certificate_mode": "per_host",
+            "enable_http2": other.http2,
+            "listen_mode": mode,
+            "listener_port": other.port,
+            "running": other.enabled,
+        });
+        if mode == SPECIFIC_ADDRESS {
+            entry[LISTEN_ADDRESS] = json!(other.bind);
+        }
+        listeners.push(entry);
+    }
     obj(vec![
         (
             "proxy",
-            obj(vec![(
-                "request_listeners",
-                json!([{
-                    "certificate_mode": "per_host",
-                    "listen_mode": listener.listen_mode,
-                    "listener_port": listener.port,
-                    "running": listener.running,
-                }]),
-            )]),
+            obj(vec![("request_listeners", Value::Array(listeners))]),
         ),
         (
             "http",
@@ -831,9 +1001,10 @@ pub fn add_ws_intercept_options(
     }
 }
 
-/// Burp's `match_type` and `match_relationship` keys for a request
-/// interception rule (names as in a Burp 2026 project options export,
-/// `qa/burp-comparison-2026-12-07/mcp/project-options.json`).
+/// Burp's `match_type` and `match_relationship` keys for an interception
+/// rule (names as in a Burp 2026 project options export,
+/// `qa/burp-comparison-2026-12-07/mcp/project-options.json`; the kinds that
+/// export has no row for follow the same pattern).
 fn intercept_rule_keys(
     kind: webprobe_support::intercept_rules::Kind,
     negate: bool,
@@ -846,13 +1017,19 @@ fn intercept_rule_keys(
         Kind::HttpMethod => "http_method",
         Kind::AnyHeader => "any_header",
         Kind::Body => "body",
-        Kind::HasParameters => "request",
+        Kind::HasParameters | Kind::WasModified | Kind::WasIntercepted => "request",
+        Kind::ContentType => "content_type_header",
+        Kind::StatusCode => "status_code",
     };
     let relationship = match (kind, negate) {
         (Kind::HasParameters, false) => "contains_parameters",
         (Kind::HasParameters, true) => "does_not_contain_parameters",
         (Kind::InScope, false) => "is_in_target_scope",
         (Kind::InScope, true) => "is_not_in_target_scope",
+        (Kind::WasModified, false) => "was_modified",
+        (Kind::WasModified, true) => "was_not_modified",
+        (Kind::WasIntercepted, false) => "was_intercepted",
+        (Kind::WasIntercepted, true) => "was_not_intercepted",
         (_, false) => "matches",
         (_, true) => "does_not_match",
     };
@@ -967,18 +1144,10 @@ pub fn add_intercept_edit_switches(options: &mut Value, edits: &crate::net::Inco
     );
 }
 
-/// `proxy.intercept_client_requests.rules` in Burp's key names (#633).
-/// Only the rule table is written; [`add_intercept_edit_switches`] writes
-/// the section's other keys.
-pub fn add_request_intercept_rules(
-    options: &mut Value,
-    rules: &[webprobe_support::intercept_rules::InterceptRule],
-) {
+/// An interception rule table, as Burp writes it.
+fn intercept_rules_json(rules: &[webprobe_support::intercept_rules::InterceptRule]) -> Vec<Value> {
     use webprobe_support::intercept_rules::Operator;
-    let Some(root) = options.as_object_mut() else {
-        return;
-    };
-    let list: Vec<Value> = rules
+    rules
         .iter()
         .map(|r| {
             let (match_type, relationship) = intercept_rule_keys(r.kind, r.negate);
@@ -1004,13 +1173,100 @@ pub fn add_request_intercept_rules(
             m.insert("match_type".into(), Value::String(match_type.into()));
             Value::Object(m)
         })
-        .collect();
+        .collect()
+}
+
+/// `proxy.intercept_client_requests.rules` in Burp's key names (#633).
+/// Only the rule table is written; [`add_intercept_edit_switches`] writes
+/// the section's other keys.
+pub fn add_request_intercept_rules(
+    options: &mut Value,
+    rules: &[webprobe_support::intercept_rules::InterceptRule],
+) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
     let proxy = root
         .entry("proxy")
         .or_insert_with(|| Value::Object(Map::new()));
     if let Some(p) = proxy.as_object_mut() {
-        p.insert("intercept_client_requests".into(), json!({ "rules": list }));
+        p.insert(
+            "intercept_client_requests".into(),
+            json!({ "rules": intercept_rules_json(rules) }),
+        );
     }
+}
+
+/// Read an interception rule table. A row WebProbe cannot express is
+/// reported in `notes` and skipped.
+fn intercept_rules_from(
+    section: &str,
+    items: &[Value],
+    kinds: &[webprobe_support::intercept_rules::Kind],
+    notes: &mut Vec<String>,
+) -> Vec<webprobe_support::intercept_rules::InterceptRule> {
+    use webprobe_support::intercept_rules::{InterceptRule, Operator};
+    let mut out = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        let text = |k: &str| item.get(k).and_then(Value::as_str);
+        let operator = match text("boolean_operator") {
+            Some("and") => Operator::And,
+            Some("or") => Operator::Or,
+            _ => {
+                notes.push(format!(
+                    "{section}.rules[{i}]: unknown boolean_operator; skipped"
+                ));
+                continue;
+            }
+        };
+        let Some(enabled) = item.get("enabled").and_then(Value::as_bool) else {
+            notes.push(format!(
+                "{section}.rules[{i}]: enabled is not true or false; skipped"
+            ));
+            continue;
+        };
+        let (Some(match_type), Some(relationship)) =
+            (text("match_type"), text("match_relationship"))
+        else {
+            notes.push(format!(
+                "{section}.rules[{i}]: missing match_type or match_relationship; skipped"
+            ));
+            continue;
+        };
+        let found = kinds.iter().find_map(|&kind| {
+            [false, true]
+                .into_iter()
+                .find(|&negate| intercept_rule_keys(kind, negate) == (match_type, relationship))
+                .map(|negate| (kind, negate))
+        });
+        let Some((kind, negate)) = found else {
+            notes.push(format!(
+                "{section}.rules[{i}]: match type `{match_type}` with `{relationship}` is not supported; skipped"
+            ));
+            continue;
+        };
+        let condition = if kind.takes_condition() {
+            match text("match_condition") {
+                Some(c) => c.to_string(),
+                None => {
+                    notes.push(format!(
+                        "{section}.rules[{i}]: missing match_condition; skipped"
+                    ));
+                    continue;
+                }
+            }
+        } else {
+            String::new()
+        };
+        out.push(InterceptRule {
+            enabled,
+            operator,
+            kind,
+            negate,
+            condition,
+        });
+    }
+    out
 }
 
 /// `proxy.intercept_client_requests.rules` (top level, or under
@@ -1022,7 +1278,7 @@ pub fn request_intercept_rules_from_options(
     json: &Value,
     notes: &mut Vec<String>,
 ) -> Option<Vec<webprobe_support::intercept_rules::InterceptRule>> {
-    use webprobe_support::intercept_rules::{InterceptRule, Kind, Operator};
+    use webprobe_support::intercept_rules::Kind;
     const KEY: &str = "proxy.intercept_client_requests";
     let section = json
         .pointer("/proxy/intercept_client_requests")
@@ -1047,82 +1303,12 @@ pub fn request_intercept_rules_from_options(
             return None;
         }
     };
-    let mut out = Vec::new();
-    for (i, item) in items.iter().enumerate() {
-        let text = |k: &str| item.get(k).and_then(Value::as_str);
-        let operator = match text("boolean_operator") {
-            Some("and") => Operator::And,
-            Some("or") => Operator::Or,
-            _ => {
-                notes.push(format!(
-                    "{KEY}.rules[{i}]: unknown boolean_operator; skipped"
-                ));
-                continue;
-            }
-        };
-        let Some(enabled) = item.get("enabled").and_then(Value::as_bool) else {
-            notes.push(format!(
-                "{KEY}.rules[{i}]: enabled is not true or false; skipped"
-            ));
-            continue;
-        };
-        let (Some(match_type), Some(relationship)) =
-            (text("match_type"), text("match_relationship"))
-        else {
-            notes.push(format!(
-                "{KEY}.rules[{i}]: missing match_type or match_relationship; skipped"
-            ));
-            continue;
-        };
-        let found = Kind::ALL.iter().find_map(|&kind| {
-            [false, true]
-                .into_iter()
-                .find(|&negate| intercept_rule_keys(kind, negate) == (match_type, relationship))
-                .map(|negate| (kind, negate))
-        });
-        let Some((kind, negate)) = found else {
-            notes.push(format!(
-                "{KEY}.rules[{i}]: match type `{match_type}` with `{relationship}` is not supported; skipped"
-            ));
-            continue;
-        };
-        let condition = if kind.takes_condition() {
-            match text("match_condition") {
-                Some(c) => c.to_string(),
-                None => {
-                    notes.push(format!(
-                        "{KEY}.rules[{i}]: missing match_condition; skipped"
-                    ));
-                    continue;
-                }
-            }
-        } else {
-            String::new()
-        };
-        out.push(InterceptRule {
-            enabled,
-            operator,
-            kind,
-            negate,
-            condition,
-        });
-    }
-    Some(out)
+    Some(intercept_rules_from(KEY, items, &Kind::REQUEST, notes))
 }
 
-/// Burp's response interception table in its export order:
-/// (boolean_operator, match_type, match_relationship, has a condition).
-const RESPONSE_INTERCEPT_ROWS: [(&str, &str, &str, bool); 5] = [
-    ("or", "content_type_header", "matches", true),
-    ("or", "request", "was_modified", false),
-    ("or", "request", "was_intercepted", false),
-    ("and", "status_code", "does_not_match", true),
-    ("and", "url", "is_in_target_scope", false),
-];
-
 /// `proxy.intercept_server_responses` in Burp's key names (#633):
-/// `do_intercept` and the five-row rule table WebProbe models, in the
-/// order and shape of a Burp 2026 export. [`add_intercept_edit_switches`]
+/// `do_intercept` and the rule table, in the
+/// shape of a Burp 2026 export. [`add_intercept_edit_switches`]
 /// writes the edit switch.
 pub fn add_response_intercept_options(
     options: &mut Value,
@@ -1131,45 +1317,20 @@ pub fn add_response_intercept_options(
     let Some(root) = options.as_object_mut() else {
         return;
     };
-    let state = [
-        (rules.content_type_on, Some(&rules.content_type)),
-        (rules.was_modified, None),
-        (rules.was_intercepted, None),
-        (rules.status_not_on, Some(&rules.status_not)),
-        (rules.in_scope, None),
-    ];
-    let list: Vec<Value> = RESPONSE_INTERCEPT_ROWS
-        .iter()
-        .zip(state)
-        .map(|(&(op, mt, rel, _), (on, cond))| {
-            let mut m = Map::new();
-            m.insert("boolean_operator".into(), Value::String(op.into()));
-            m.insert("enabled".into(), Value::Bool(on));
-            if let Some(c) = cond {
-                m.insert("match_condition".into(), Value::String(c.clone()));
-            }
-            m.insert("match_relationship".into(), Value::String(rel.into()));
-            m.insert("match_type".into(), Value::String(mt.into()));
-            Value::Object(m)
-        })
-        .collect();
     let proxy = root
         .entry("proxy")
         .or_insert_with(|| Value::Object(Map::new()));
     if let Some(p) = proxy.as_object_mut() {
         p.insert(
             "intercept_server_responses".into(),
-            json!({ "do_intercept": rules.enabled, "rules": list }),
+            json!({ "do_intercept": rules.enabled, "rules": intercept_rules_json(&rules.rules) }),
         );
     }
 }
 
 /// Apply `proxy.intercept_server_responses` (top level, or under
 /// `project_options`) to `rules`. True when the tree carries the section.
-/// `do_intercept` is applied; the rule table is applied only when it is
-/// Burp's five rows in Burp's order with Burp's operators (WebProbe's
-/// table is fixed), and otherwise reported and left alone. Unmodelled
-/// keys are reported.
+/// Unmodelled keys and rows are reported.
 pub fn apply_response_intercept_options(
     json: &Value,
     rules: &mut crate::net::ResponseInterceptRules,
@@ -1199,44 +1360,14 @@ pub fn apply_response_intercept_options(
         Some(Value::Bool(b)) => rules.enabled = *b,
         Some(_) => notes.push(format!("{KEY}.do_intercept is not true or false; ignored")),
     }
-    let Some(list) = section.get("rules") else {
-        return true;
-    };
-    let fits = list.as_array().is_some_and(|items| {
-        items.len() == RESPONSE_INTERCEPT_ROWS.len()
-            && items
-                .iter()
-                .zip(RESPONSE_INTERCEPT_ROWS)
-                .all(|(item, (op, mt, rel, cond))| {
-                    let t = |k: &str| item.get(k).and_then(Value::as_str);
-                    t("boolean_operator") == Some(op)
-                        && t("match_type") == Some(mt)
-                        && t("match_relationship") == Some(rel)
-                        && item.get("enabled").is_some_and(Value::is_boolean)
-                        && (!cond || t("match_condition").is_some())
-                })
-    });
-    if !fits {
-        notes.push(format!(
-            "{KEY}.rules is not Burp's default five-row table (WebProbe's table is fixed); ignored"
-        ));
-        return true;
+    match section.get("rules") {
+        None => {}
+        Some(Value::Array(items)) => {
+            let kinds = &webprobe_support::intercept_rules::Kind::RESPONSE;
+            rules.rules = intercept_rules_from(KEY, items, kinds, notes);
+        }
+        Some(_) => notes.push(format!("{KEY}.rules is not a list; ignored")),
     }
-    let items = list.as_array().expect("checked above");
-    let on = |i: usize| items[i]["enabled"].as_bool().unwrap_or(false);
-    let cond = |i: usize| {
-        items[i]["match_condition"]
-            .as_str()
-            .unwrap_or("")
-            .to_string()
-    };
-    rules.content_type_on = on(0);
-    rules.content_type = cond(0);
-    rules.was_modified = on(1);
-    rules.was_intercepted = on(2);
-    rules.status_not_on = on(3);
-    rules.status_not = cond(3);
-    rules.in_scope = on(4);
     true
 }
 
@@ -1389,7 +1520,7 @@ pub fn apply_proxy_message_options(
         *shared.intercept.rules.lock() =
             webprobe_support::intercept_rules::CompiledInterceptRules::new(rules);
     }
-    let mut r = shared.intercept.response_rules.lock().rules().clone();
+    let mut r = shared.intercept.response_rules.lock().rules();
     if apply_response_intercept_options(json, &mut r, notes) {
         applied.push(format!(
             "response interception {}",
@@ -1458,6 +1589,11 @@ pub fn apply_proxy_message_options(
             }
         }
         applied.push("cookie jar tools".to_string());
+    }
+    if let Some(n) = session_rules::apply_session_rules(json, shared, notes)
+        && n > 0
+    {
+        applied.push(format!("{n} session handling rule(s)"));
     }
     if let Some(users) = cookie_jar_users_from_options(json, notes) {
         applied.push(format!(
@@ -2082,53 +2218,16 @@ pub fn add_cookie_jar_options(options: &mut Value, update_from: &[String]) {
 
 /// The tools a Burp session handling rule may name that WebProbe's cookie
 /// jar can serve.
-const COOKIE_JAR_USERS: [&str; 5] = ["Target", "Scanner", "Repeater", "Intruder", "Sequencer"];
-
-/// `sessions.session_handling_rules` holding one rule, Burp's default
-/// "Use cookies from Burp's cookie jar", for the tools in `apply_to`; no
-/// rule when the list is empty. WebProbe's own session rules have no Burp
-/// shape here and are not written.
-pub fn add_cookie_jar_use_rule(options: &mut Value, apply_to: &[String]) {
-    let Some(root) = options.as_object_mut() else {
-        return;
-    };
-    let sessions = root
-        .entry("sessions")
-        .or_insert_with(|| Value::Object(Map::new()));
-    let Some(s) = sessions.as_object_mut() else {
-        return;
-    };
-    let tools: Vec<&str> = COOKIE_JAR_USERS
-        .into_iter()
-        .filter(|t| apply_to.iter().any(|a| a == t))
-        .collect();
-    let rules = if tools.is_empty() {
-        json!([])
-    } else {
-        json!([{
-            "actions": [{"enabled": true, "match_cookies": "all_except", "type": "use_cookies"}],
-            "description": "Use cookies from Burp's cookie jar",
-            "enabled": true,
-            "exclude_from_scope": [],
-            "include_in_scope": [],
-            "named_params": [],
-            "restrict_scope_to_named_params": false,
-            "tools_scope": tools,
-            "url_scope": "all",
-            "url_scope_advanced_mode": false
-        }])
-    };
-    s.insert("session_handling_rules".into(), json!({ "rules": rules }));
-}
+pub(crate) const COOKIE_JAR_USERS: [&str; 5] =
+    ["Target", "Scanner", "Repeater", "Intruder", "Sequencer"];
 
 /// The tools whose requests get the cookie jar's cookies, read from
 /// `sessions.session_handling_rules.rules` (top level or under
 /// `project_options`); None when the tree has no such list, or when it
 /// has enabled rules and none of them could be read (the tools then stay
-/// as they are, not cleared). Only the one rule shape WebProbe's cookie
-/// jar expresses is read: an enabled rule for all URLs whose only actions
-/// are `use_cookies`. Every other rule is reported in `notes` and
-/// skipped. The jar is never applied to the Proxy's own traffic, so that
+/// as they are, not cleared). An enabled rule for all URLs whose only
+/// actions are `use_cookies` is the jar's; the others are session rules
+/// ([`session_rules`]). The jar is never applied to the Proxy's own traffic, so that
 /// tool is reported too.
 pub fn cookie_jar_users_from_options(json: &Value, notes: &mut Vec<String>) -> Option<Vec<String>> {
     const KEY: &str = "sessions.session_handling_rules";
@@ -2160,36 +2259,9 @@ pub fn cookie_jar_users_from_options(json: &Value, notes: &mut Vec<String>) -> O
         if rule.get("enabled").and_then(Value::as_bool) == Some(false) {
             continue;
         }
-        let actions: Vec<&Value> = rule
-            .get("actions")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter(|x| x.get("enabled").and_then(Value::as_bool) != Some(false))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let only_cookies = !actions.is_empty()
-            && actions.iter().all(|a| {
-                a.get("type").and_then(Value::as_str) == Some("use_cookies")
-                    && matches!(
-                        a.get("match_cookies").and_then(Value::as_str),
-                        None | Some("all_except")
-                    )
-                    && a.get("cookie_names")
-                        .and_then(Value::as_array)
-                        .is_none_or(Vec::is_empty)
-            });
-        let all_urls = rule.get("url_scope").and_then(Value::as_str) == Some("all")
-            && rule
-                .get("restrict_scope_to_named_params")
-                .and_then(Value::as_bool)
-                != Some(true);
-        if !only_cookies || !all_urls {
-            notes.push(format!(
-                "{KEY}.rules[{i}] ({name}): only a rule that uses the cookie jar for all URLs is applied; skipped"
-            ));
-            skipped = true;
+        if !session_rules::is_jar_rule(rule) {
+            let serials = session_rules::macro_serials(json, &[]);
+            skipped |= session_rules::rule_from(rule, &serials, &mut Vec::new()).is_empty();
             continue;
         }
         let Some(scope) = rule.get("tools_scope").and_then(Value::as_array) else {
@@ -2219,7 +2291,7 @@ pub fn cookie_jar_users_from_options(json: &Value, notes: &mut Vec<String>) -> O
     }
     if skipped && tools.is_empty() {
         notes.push(format!(
-            "{KEY}: no rule could be applied; the cookie jar's tools are left as they were"
+            "{KEY}: no rule for the cookie jar was read; its tools are left as they were"
         ));
         return None;
     }
@@ -2786,7 +2858,7 @@ pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate
 /// so `http://corp.test` does not admit `http://corp.test.evil.example`.
 /// With `subdomains`, host labels may come before the host, and only host
 /// labels: nothing from a query string or a path can stand in for them.
-fn prefix_pattern(prefix: &str, subdomains: bool) -> String {
+pub fn prefix_pattern(prefix: &str, subdomains: bool) -> String {
     let boundary = |rest: &str| {
         if rest.contains('/') { "" } else { "([/:?#]|$)" }
     };
@@ -2806,7 +2878,7 @@ fn prefix_pattern(prefix: &str, subdomains: bool) -> String {
 /// a literal rule that is a URL start, or a regex this module made from a
 /// prefix ([`prefix_pattern`], recognised by making it again). Any other
 /// rule has no form in Burp's simple list.
-fn burp_prefix_of(rule: &crate::net::ScopeRule) -> Option<(String, bool)> {
+pub fn burp_prefix_of(rule: &crate::net::ScopeRule) -> Option<(String, bool)> {
     let is_url_start = |s: &str| s.starts_with("http://") || s.starts_with("https://");
     if !rule.is_regex {
         return is_url_start(&rule.pattern).then(|| (rule.pattern.clone(), false));
@@ -3039,27 +3111,7 @@ pub fn apply_project_options(
     let Some(listeners) = proxy.get("request_listeners").and_then(Value::as_array) else {
         return;
     };
-    // WebProbe has one listener: the last entry wins, matching Burp's
-    // repeated --config-file last-wins rule.
-    for entry in listeners.iter().filter_map(Value::as_object) {
-        if let Some(n) = get_usize(entry, "listener_port") {
-            if n > 0 && n <= u16::MAX as usize {
-                listener.port = n as u16;
-            } else {
-                notes.push(format!("listener_port {n} out of range; ignored"));
-            }
-        }
-        if let Some(b) = get_bool(entry, "running") {
-            listener.running = b;
-        }
-        if let Some(s) = entry.get("listen_mode").and_then(Value::as_str) {
-            if s == "loopback_only" || s == "specific_address" || s == "all_interfaces" {
-                listener.listen_mode = s.to_string();
-            } else {
-                notes.push(format!("unknown listen_mode `{s}` ignored"));
-            }
-        }
-    }
+    listeners_from_entries(listeners, listener, notes);
 }
 
 /// Burp's `proxy.match_replace_rules` `rule_type` for a WebProbe scope.
@@ -3580,12 +3632,19 @@ pub fn apply_project_connections(json: &Value, shared: &Shared, notes: &mut Vec<
 }
 /// A stable positive id for a macro named `name` (Burp writes a random
 /// 64-bit `serial_number`; WebProbe keeps none, so one is derived).
-fn macro_serial(name: &str) -> i64 {
+pub(crate) fn macro_serial(name: &str) -> i64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in name.bytes() {
         h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
     }
     (h >> 1) as i64
+}
+/// What the `n`th macro of a file is called here.
+pub(crate) fn macro_name(m: &Value, n: usize) -> String {
+    m.get("description")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map_or_else(|| format!("Macro {}", n + 1), str::to_string)
 }
 /// Request bytes as Burp's macro JSON string: one char per byte.
 fn bytes_as_text(b: &[u8]) -> String {
@@ -3668,11 +3727,7 @@ pub fn apply_macros(json: &Value, macros: &mut Vec<crate::net::Macro>, notes: &m
         return;
     };
     for (n, m) in list.iter().enumerate() {
-        let name = m
-            .get("description")
-            .and_then(Value::as_str)
-            .filter(|s| !s.trim().is_empty())
-            .map_or_else(|| format!("Macro {}", n + 1), str::to_string);
+        let name = macro_name(m, n);
         let mut text = String::new();
         for (i, item) in m
             .get("items")
@@ -3705,6 +3760,7 @@ pub fn apply_macros(json: &Value, macros: &mut Vec<crate::net::Macro>, notes: &m
                 preset: Vec::new(),
                 use_cookies: flag("use_request_cookies"),
                 accept_cookies: flag("accept_response_cookies"),
+                capture: Vec::new(),
             };
             for p in item
                 .get("request_parameters")
@@ -3743,13 +3799,14 @@ pub fn apply_macros(json: &Value, macros: &mut Vec<crate::net::Macro>, notes: &m
                     }
                 }
             }
-            if item
-                .get("custom_parameters")
-                .and_then(Value::as_array)
-                .is_some_and(|c| !c.is_empty())
-            {
+            // How Burp writes where such a value stands is not known, so it
+            // cannot be read; WebProbe's own form is `capture=`.
+            let custom = item.get("custom_parameters").and_then(Value::as_array);
+            for c in custom.into_iter().flatten() {
+                let which = c.get("name").and_then(Value::as_str).unwrap_or_default();
                 notes.push(format!(
-                    "macro {name:?} item {}: custom parameters are not supported; ignored",
+                    "macro {name:?} item {}: the custom parameter {which:?} is not read; \
+                     add it to the step under Sessions, Macros",
                     i + 1
                 ));
             }
@@ -4161,6 +4218,7 @@ mod connections_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::net::ListenerSpec;
 
     /// `connections.timeouts` is read from either place Burp puts it and
     /// written back in Burp's key names.
@@ -4331,8 +4389,17 @@ mod tests {
     fn project_options_round_trip() {
         let listener = ProxyListener {
             port: 8081,
-            running: false,
+            running: true,
             listen_mode: "all_interfaces".to_string(),
+            http2: false,
+            others: vec![
+                ListenerSpec::new("127.0.0.1", 8082),
+                ListenerSpec {
+                    enabled: false,
+                    http2: false,
+                    ..ListenerSpec::new("192.0.2.7", 8083)
+                },
+            ],
         };
         let http = HttpOptions {
             http2_enabled: false,
@@ -4345,7 +4412,7 @@ mod tests {
         );
         assert_eq!(
             json["proxy"]["request_listeners"][0]["running"],
-            Value::Bool(false)
+            Value::Bool(true)
         );
         assert_eq!(json["http"]["http2"]["enable_http2"], Value::Bool(false));
         assert_eq!(
@@ -4924,17 +4991,57 @@ mod tests {
         assert!(client_cert_files(&json!({"project_options": {"ssl": {}}})).is_empty());
     }
 
-    /// With several listener entries the last one wins, like repeated
-    /// --config-file flags.
+    /// Every listener of a file is read (#1770); the first running one is the
+    /// primary.
     #[test]
-    fn last_listener_wins() {
-        let json = json!({"proxy": {"request_listeners": [{"listener_port": 8081}, {"listener_port": 8082, "running": false}]}});
-        let mut listener = ProxyListener::default();
-        let mut http = HttpOptions::default();
-        let mut notes = Vec::new();
-        apply_project_options(&json, &mut listener, &mut http, &mut notes);
-        assert_eq!(listener.port, 8082);
-        assert!(!listener.running);
+    fn every_listener_of_a_file_is_read() {
+        let read = |list: Value| {
+            let mut listener = ProxyListener::default();
+            let mut notes = Vec::new();
+            apply_project_options(
+                &json!({"proxy": {"request_listeners": list}}),
+                &mut listener,
+                &mut HttpOptions::default(),
+                &mut notes,
+            );
+            (listener, notes)
+        };
+        let (l, notes) = read(json!([
+            {"listener_port": 8080, "listen_mode": "loopback_only", "running": false},
+            {"listener_port": 9000, "listen_mode": "all_interfaces", "running": true, "enable_http2": false},
+            {"listener_port": 46696, "listen_mode": "loopback_only", "running": true},
+        ]));
+        assert_eq!((l.port, l.running, l.http2), (9000, true, false));
+        assert_eq!(l.listen_mode, "all_interfaces");
+        let others: Vec<_> = (l.others.iter())
+            .map(|o| (&*o.bind, o.port, o.enabled, o.http2))
+            .collect();
+        assert_eq!(
+            others,
+            [
+                ("127.0.0.1", 8080, false, true),
+                ("127.0.0.1", 46696, true, true)
+            ]
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+        // What cannot be used is named, and the rest still counts.
+        let (l, notes) = read(json!([
+            {"listener_port": 70000},
+            {"listener_port": 9001, "listen_mode": "specific_address"},
+            {"listener_port": 9002, "listen_mode": "sideways"},
+            {"listener_port": 9003},
+            {"listener_port": 9003},
+        ]));
+        assert_eq!((l.port, l.others.len()), (9003, 0));
+        assert_eq!(notes.len(), 4, "{notes:?}");
+        // Only listeners on one address: the primary is off.
+        let one = json!([{"listener_port": 9004, "listen_mode": "specific_address",
+                          "listen_specific_address": "127.0.0.2"}]);
+        let (l, _) = read(one);
+        assert_eq!((l.port, l.running), (8080, false));
+        assert_eq!(l.others, [ListenerSpec::new("127.0.0.2", 9004)]);
+        // No list changes nothing.
+        assert_eq!(read(json!([])).0, ProxyListener::default());
     }
 
     /// The user options JSON has Burp's user_options.misc.api shape and
@@ -5390,9 +5497,7 @@ mod intercept_rule_tests {
         let burp: Value = serde_json::from_str(&text).unwrap();
         let mut rules = crate::net::ResponseInterceptRules {
             enabled: true,
-            content_type: "x".into(),
-            in_scope: true,
-            ..Default::default()
+            rules: Vec::new(),
         };
         let mut notes = Vec::new();
         assert!(apply_response_intercept_options(
@@ -5412,19 +5517,35 @@ mod intercept_rule_tests {
             .unwrap()
             .remove("automatically_update_content_length_header_when_the_response_is_edited");
         assert_eq!(tree["proxy"]["intercept_server_responses"], want);
-        // A reordered table is reported and leaves the rules alone.
-        let mut bad = want.clone();
-        bad["rules"].as_array_mut().unwrap().swap(0, 3);
-        bad["do_intercept"] = json!(true);
+        // A table of the user's own, in their order (#1770). A row that
+        // cannot be read is reported and the rest still count.
+        let mut own = want.clone();
+        let rows = own["rules"].as_array_mut().unwrap();
+        rows.swap(0, 3);
+        rows.remove(1);
+        rows.push(
+            json!({"boolean_operator": "or", "enabled": true, "match_type": "http_method",
+                         "match_relationship": "does_not_match", "match_condition": "get"}),
+        );
+        own["do_intercept"] = json!(true);
+        let mut file = own.clone();
+        file["rules"].as_array_mut().unwrap().push(
+            json!({"boolean_operator": "or", "enabled": true, "match_type": "moon_phase",
+                   "match_relationship": "matches", "match_condition": "full"}),
+        );
         let mut notes = Vec::new();
         assert!(apply_response_intercept_options(
-            &json!({"proxy": {"intercept_server_responses": bad}}),
+            &json!({"proxy": {"intercept_server_responses": file}}),
             &mut rules,
             &mut notes
         ));
         assert!(rules.enabled);
-        assert_eq!(rules.content_type, "text");
+        assert_eq!(rules.rules.len(), 5);
         assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("moon_phase"), "{notes:?}");
+        let mut tree = json!({});
+        add_response_intercept_options(&mut tree, &rules);
+        assert_eq!(tree["proxy"]["intercept_server_responses"], own);
     }
 
     /// Burp's own `proxy.response_modification` section applies cleanly

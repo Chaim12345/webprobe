@@ -1,7 +1,7 @@
-// Proxy request interception rules.
+// Proxy request and response interception rules.
 //
-// Burp decides which requests the Intercept tab holds with an ordered rule
-// table (Settings > Tools > Proxy > Request interception rules): each row has
+// Burp decides which messages the Intercept tab holds with two ordered rule
+// tables (Settings > Tools > Proxy > Request / Response interception rules): each row has
 // an operator (And / Or, ignored on the first enabled row), a match type, a
 // relationship and a condition, and the enabled rows are combined top to
 // bottom. The defaults are Burp's: only "File extension does not match
@@ -28,10 +28,18 @@ pub enum Kind {
     HasParameters,
     /// "URL | Is in target scope".
     InScope,
+    /// The rest are for responses only.
+    ContentType,
+    StatusCode,
+    /// "Request | Was modified".
+    WasModified,
+    /// "Request | Was intercepted".
+    WasIntercepted,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 8] = [
+    /// The kinds of the request table.
+    pub const REQUEST: [Kind; 8] = [
         Kind::DomainName,
         Kind::Url,
         Kind::FileExtension,
@@ -39,6 +47,22 @@ impl Kind {
         Kind::AnyHeader,
         Kind::Body,
         Kind::HasParameters,
+        Kind::InScope,
+    ];
+
+    /// The kinds of the response table. "Any header" and "Body" look at the
+    /// response there.
+    pub const RESPONSE: [Kind; 11] = [
+        Kind::DomainName,
+        Kind::Url,
+        Kind::FileExtension,
+        Kind::HttpMethod,
+        Kind::AnyHeader,
+        Kind::Body,
+        Kind::ContentType,
+        Kind::StatusCode,
+        Kind::WasModified,
+        Kind::WasIntercepted,
         Kind::InScope,
     ];
 
@@ -51,7 +75,9 @@ impl Kind {
             Kind::HttpMethod => "HTTP method",
             Kind::AnyHeader => "Any header",
             Kind::Body => "Body",
-            Kind::HasParameters => "Request",
+            Kind::HasParameters | Kind::WasModified | Kind::WasIntercepted => "Request",
+            Kind::ContentType => "Content type header",
+            Kind::StatusCode => "Status code",
         }
     }
 
@@ -62,6 +88,10 @@ impl Kind {
             (Kind::HasParameters, true) => "Does not contain parameters",
             (Kind::InScope, false) => "Is in target scope",
             (Kind::InScope, true) => "Is not in target scope",
+            (Kind::WasModified, false) => "Was modified",
+            (Kind::WasModified, true) => "Was not modified",
+            (Kind::WasIntercepted, false) => "Was intercepted",
+            (Kind::WasIntercepted, true) => "Was not intercepted",
             (_, false) => "Matches",
             (_, true) => "Does not match",
         }
@@ -69,7 +99,10 @@ impl Kind {
 
     /// Whether the rule has a regex condition.
     pub fn takes_condition(self) -> bool {
-        !matches!(self, Kind::HasParameters | Kind::InScope)
+        !matches!(
+            self,
+            Kind::HasParameters | Kind::InScope | Kind::WasModified | Kind::WasIntercepted
+        )
     }
 
     /// Label for the kind chooser.
@@ -77,6 +110,8 @@ impl Kind {
         match self {
             Kind::HasParameters => "Request (parameters)",
             Kind::InScope => "URL (target scope)",
+            Kind::WasModified => "Request (modified)",
+            Kind::WasIntercepted => "Request (intercepted)",
             other => other.match_type(),
         }
     }
@@ -127,7 +162,26 @@ pub fn defaults() -> Vec<InterceptRule> {
     ]
 }
 
-/// What the rules can see of a request.
+/// Burp's default response interception rules (the "status code" row is off,
+/// as in Burp 2026.11.3's `ProjectDefaults.json`).
+pub fn response_defaults() -> Vec<InterceptRule> {
+    let row = |enabled, operator, kind, negate, condition: &str| InterceptRule {
+        enabled,
+        operator,
+        kind,
+        negate,
+        condition: condition.into(),
+    };
+    vec![
+        row(true, Operator::Or, Kind::ContentType, false, "text"),
+        row(false, Operator::Or, Kind::WasModified, false, ""),
+        row(false, Operator::Or, Kind::WasIntercepted, false, ""),
+        row(false, Operator::And, Kind::StatusCode, true, "^304$"),
+        row(false, Operator::And, Kind::InScope, false, ""),
+    ]
+}
+
+/// What the rules can see of a message.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Facts {
     pub domain: String,
@@ -140,6 +194,12 @@ pub struct Facts {
     pub body: String,
     pub has_parameters: bool,
     pub in_scope: bool,
+    /// Of a response: its `Content-Type` and status code, and what happened
+    /// to its request in the proxy.
+    pub content_type: String,
+    pub status: String,
+    pub request_modified: bool,
+    pub request_intercepted: bool,
 }
 
 /// The file extension of a request target: the part after the last dot of
@@ -152,45 +212,27 @@ pub fn extension_of(target: &str) -> String {
         .unwrap_or_default()
 }
 
-fn regex_hit(condition: &str, text: &str) -> bool {
-    regex::RegexBuilder::new(condition)
-        .case_insensitive(true)
-        .build()
-        .map(|re| re.is_match(text))
-        .unwrap_or(false)
-}
-
 impl InterceptRule {
-    /// Whether this single rule holds for the request.
-    pub fn holds(&self, f: &Facts) -> bool {
+    /// Whether this single rule holds. `re` is its condition, compiled; a
+    /// condition that does not compile matches nothing.
+    fn holds(&self, re: Option<&regex::Regex>, f: &Facts) -> bool {
+        let hit = |text: &str| re.is_some_and(|re| re.is_match(text));
         let positive = match self.kind {
-            Kind::DomainName => regex_hit(&self.condition, &f.domain),
-            Kind::Url => regex_hit(&self.condition, &f.url),
-            Kind::FileExtension => regex_hit(&self.condition, &f.extension),
-            Kind::HttpMethod => regex_hit(&self.condition, &f.method),
-            Kind::AnyHeader => regex_hit(&self.condition, &f.headers),
-            Kind::Body => regex_hit(&self.condition, &f.body),
+            Kind::DomainName => hit(&f.domain),
+            Kind::Url => hit(&f.url),
+            Kind::FileExtension => hit(&f.extension),
+            Kind::HttpMethod => hit(&f.method),
+            Kind::AnyHeader => hit(&f.headers),
+            Kind::Body => hit(&f.body),
+            Kind::ContentType => hit(&f.content_type),
+            Kind::StatusCode => hit(&f.status),
             Kind::HasParameters => f.has_parameters,
             Kind::InScope => f.in_scope,
+            Kind::WasModified => f.request_modified,
+            Kind::WasIntercepted => f.request_intercepted,
         };
         positive != self.negate
     }
-}
-
-/// Whether the request should be held: the enabled rules combined top to
-/// bottom with their operators (the first enabled rule's operator is
-/// ignored). With no enabled rule every request is held.
-pub fn should_intercept(rules: &[InterceptRule], facts: &Facts) -> bool {
-    let mut result: Option<bool> = None;
-    for rule in rules.iter().filter(|r| r.enabled) {
-        let v = rule.holds(facts);
-        result = Some(match (result, rule.operator) {
-            (None, _) => v,
-            (Some(acc), Operator::And) => acc && v,
-            (Some(acc), Operator::Or) => acc || v,
-        });
-    }
-    result.unwrap_or(true)
 }
 
 /// The interception rules with each condition regex compiled once, when the
@@ -237,28 +279,22 @@ impl CompiledInterceptRules {
         self.regexes.clear();
     }
 
-    fn holds_with(&self, index: usize, f: &Facts) -> bool {
-        let rule = &self.rules[index];
-        let positive = match rule.kind {
-            Kind::HasParameters => f.has_parameters,
-            Kind::InScope => f.in_scope,
-            Kind::DomainName => regex_hit_compiled(&self.regexes[index], &f.domain),
-            Kind::Url => regex_hit_compiled(&self.regexes[index], &f.url),
-            Kind::FileExtension => regex_hit_compiled(&self.regexes[index], &f.extension),
-            Kind::HttpMethod => regex_hit_compiled(&self.regexes[index], &f.method),
-            Kind::AnyHeader => regex_hit_compiled(&self.regexes[index], &f.headers),
-            Kind::Body => regex_hit_compiled(&self.regexes[index], &f.body),
-        };
-        positive != rule.negate
+    /// Whether an enabled rule looks at `kind`: what costs something to
+    /// gather is gathered only then.
+    pub fn looks_at(&self, kind: Kind) -> bool {
+        self.rules.iter().any(|r| r.enabled && r.kind == kind)
     }
 
+    /// Whether the message should be held: the enabled rules combined top to
+    /// bottom with their operators (the first enabled rule's operator is
+    /// ignored). With no enabled rule every message is held.
     pub fn should_intercept(&self, facts: &Facts) -> bool {
         let mut result: Option<bool> = None;
-        for (i, rule) in self.rules.iter().enumerate() {
+        for (rule, re) in self.rules.iter().zip(&self.regexes) {
             if !rule.enabled {
                 continue;
             }
-            let v = self.holds_with(i, facts);
+            let v = rule.holds(re.as_ref(), facts);
             result = Some(match (result, rule.operator) {
                 (None, _) => v,
                 (Some(acc), Operator::And) => acc && v,
@@ -277,10 +313,6 @@ impl std::ops::Deref for CompiledInterceptRules {
     }
 }
 
-fn regex_hit_compiled(re: &Option<regex::Regex>, text: &str) -> bool {
-    re.as_ref().is_some_and(|re| re.is_match(text))
-}
-
 impl From<Vec<InterceptRule>> for CompiledInterceptRules {
     fn from(rules: Vec<InterceptRule>) -> Self {
         Self::new(rules)
@@ -290,6 +322,10 @@ impl From<Vec<InterceptRule>> for CompiledInterceptRules {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn should_intercept(rules: &[InterceptRule], facts: &Facts) -> bool {
+        CompiledInterceptRules::new(rules.to_vec()).should_intercept(facts)
+    }
 
     fn facts(method: &str, target: &str) -> Facts {
         Facts {
@@ -368,25 +404,34 @@ mod tests {
         assert!(should_intercept(&[], &facts("GET", "/logo.png")));
     }
 
+    struct One(InterceptRule);
+    impl One {
+        fn hit(self, f: &Facts) -> bool {
+            should_intercept(&[self.0], f)
+        }
+    }
+
     #[test]
     fn regex_kinds_match_case_insensitively_and_bad_patterns_never_match() {
-        let rule = |kind, negate, condition: &str| InterceptRule {
-            enabled: true,
-            operator: Operator::And,
-            kind,
-            negate,
-            condition: condition.into(),
+        let rule = |kind, negate, condition: &str| {
+            One(InterceptRule {
+                enabled: true,
+                operator: Operator::And,
+                kind,
+                negate,
+                condition: condition.into(),
+            })
         };
         let mut f = facts("POST", "/admin/save");
         f.headers = "Host: app.test\r\nX-Requested-With: XMLHttpRequest\r\n".into();
         f.body = "name=a&ROLE=admin".into();
-        assert!(rule(Kind::DomainName, false, "^APP\\.").holds(&f));
-        assert!(rule(Kind::Url, false, "/admin/").holds(&f));
-        assert!(rule(Kind::AnyHeader, false, "xmlhttprequest").holds(&f));
-        assert!(rule(Kind::Body, false, "role=admin").holds(&f));
-        assert!(rule(Kind::HttpMethod, true, "(get|head)").holds(&f));
-        assert!(!rule(Kind::Url, false, "(unclosed").holds(&f));
-        assert!(rule(Kind::Url, true, "(unclosed").holds(&f));
+        assert!(rule(Kind::DomainName, false, "^APP\\.").hit(&f));
+        assert!(rule(Kind::Url, false, "/admin/").hit(&f));
+        assert!(rule(Kind::AnyHeader, false, "xmlhttprequest").hit(&f));
+        assert!(rule(Kind::Body, false, "role=admin").hit(&f));
+        assert!(rule(Kind::HttpMethod, true, "(get|head)").hit(&f));
+        assert!(!rule(Kind::Url, false, "(unclosed").hit(&f));
+        assert!(rule(Kind::Url, true, "(unclosed").hit(&f));
         assert_eq!(
             (Kind::InScope.match_type(), Kind::InScope.relationship(true)),
             ("URL", "Is not in target scope")

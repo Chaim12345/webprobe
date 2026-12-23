@@ -1141,10 +1141,9 @@ fn main() {
     // explicit source). A disabled listener only notes itself: the desktop
     // listener toggle is the UI for it.
     if !config_files.is_empty() {
-        shared
-            .listen
-            .proxy_port
-            .store(listener.port, Ordering::SeqCst);
+        if let Err(e) = listener.apply(&shared) {
+            eprintln!("--config-file: proxy listeners: {e}");
+        }
         webprobe_core::scan_config::apply_http_options(&shared, &http);
         if let Some(scope) = config_scope.clone() {
             *shared.scope.lock() = scope;
@@ -1181,7 +1180,7 @@ fn main() {
             std::process::exit(1);
         }
         if !listener.running {
-            eprintln!("note: proxy listener disabled by configuration");
+            eprintln!("note: the main proxy listener is switched off by configuration");
         }
     }
     if !scan_configs.is_empty() {

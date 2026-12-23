@@ -11,6 +11,7 @@ use crate::feedback::{self, Level};
 use crate::intercept_rules::{InterceptRule, Kind, Operator};
 use crate::net;
 use crate::theme;
+use std::sync::atomic::Ordering;
 
 fn heading(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).color(theme::ink()).size(14.0).strong());
@@ -39,6 +40,7 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
         .data_mut(|d| d.get_temp(draft_id))
         .unwrap_or_else(|| ("127.0.0.1".to_string(), String::new()));
     let status = net::listener_status(&app.shared);
+    let specs = net::listener_specs(&app.shared);
     const W: [f32; 7] = [62.0, 170.0, 70.0, 150.0, 90.0, 110.0, 60.0];
     egui::Grid::new("proxy_listeners")
         .striped(crate::ui_prefs::striped())
@@ -66,12 +68,34 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
                 } else {
                     theme::ink()
                 };
-                let (word, colour) = if *running {
-                    (theme::icon::CHECK, crate::theme::good())
-                } else {
-                    ("stopped", crate::theme::bad())
+                // Burp's "Running" box: what is asked for. Beside it, that a
+                // listener asked to run does not (its error is below).
+                let mut on = match i.checked_sub(1) {
+                    None => !app.shared.listen.off.load(Ordering::SeqCst),
+                    Some(extra) => specs.get(extra).is_some_and(|s| s.enabled),
                 };
-                cell(ui, W[0], word, colour);
+                let stopped = on && !*running;
+                let toggled = ui
+                    .allocate_ui_with_layout(
+                        egui::vec2(W[0], 18.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_min_width(W[0]);
+                            let toggled = ui.checkbox(&mut on, "").changed();
+                            if stopped {
+                                ui.label(
+                                    RichText::new("stopped")
+                                        .size(12.5)
+                                        .color(crate::theme::bad()),
+                                );
+                            }
+                            toggled
+                        },
+                    )
+                    .inner;
+                if toggled && let Err(e) = net::set_listener_enabled(&app.shared, i, on) {
+                    feedback::toast(Level::Error, e);
+                }
                 if ui
                     .add_sized(
                         [W[1], 18.0],
@@ -185,7 +209,7 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
                     specs[index] = net::ListenerSpec {
                         bind: bind.trim().to_string(),
                         port: p,
-                        http2: specs[index].http2,
+                        ..specs[index].clone()
                     };
                     apply(
                         app,
@@ -431,49 +455,15 @@ pub fn ca_buttons(app: &mut App, ui: &mut Ui) {
 /// switchable) and "TLS pass through" host list.
 pub fn response_rules_and_pass_through(app: &mut App, ui: &mut Ui) {
     heading(ui, "Response interception rules");
-    let mut r = app.shared.intercept.response_rules.lock().rules().clone();
+    let mut r = app.shared.intercept.response_rules.lock().rules();
     let before = r.clone();
     ui.checkbox(
         &mut r.enabled,
         "Intercept responses based on the following rules",
     );
     ui.add_enabled_ui(r.enabled, |ui| {
-        egui::Grid::new("resp_rules")
-            .num_columns(4)
-            .spacing([12.0, 4.0])
-            .show(ui, |ui| {
-                ui.checkbox(&mut r.content_type_on, "");
-                ui.label("");
-                ui.label("Content type header matches");
-                ui.add(egui::TextEdit::singleline(&mut r.content_type).desired_width(160.0));
-                ui.end_row();
-                ui.checkbox(&mut r.was_modified, "");
-                ui.label("Or");
-                ui.label("Request was modified");
-                ui.label("");
-                ui.end_row();
-                ui.checkbox(&mut r.was_intercepted, "");
-                ui.label("Or");
-                ui.label("Request was intercepted");
-                ui.label("");
-                ui.end_row();
-                ui.checkbox(&mut r.status_not_on, "");
-                ui.label("And");
-                ui.label("Status code does not match");
-                ui.add(egui::TextEdit::singleline(&mut r.status_not).desired_width(160.0));
-                ui.end_row();
-                ui.checkbox(&mut r.in_scope, "");
-                ui.label("And");
-                ui.label("URL is in target scope");
-                ui.label("");
-                ui.end_row();
-            });
-        if ui.small_button("Restore defaults").clicked() {
-            r = crate::net::ResponseInterceptRules {
-                enabled: r.enabled,
-                ..Default::default()
-            };
-        }
+        let defaults = crate::intercept_rules::response_defaults;
+        rule_table(ui, "resp_rules", &mut r.rules, &Kind::RESPONSE, defaults);
     });
     if r != before {
         *app.shared.intercept.response_rules.lock() =
@@ -648,12 +638,28 @@ pub fn response_rules_and_pass_through(app: &mut App, ui: &mut Ui) {
 pub fn intercept_rules_table(app: &mut App, ui: &mut Ui) {
     heading(ui, "Request interception rules");
     ui.label(RichText::new("Use these settings to control which requests are stalled for viewing and editing in the Intercept tab.").size(12.5).color(theme::ink_dim()));
-    let sel_id = egui::Id::unique("intercept_rule_selected");
-    let mut selected: Option<usize> = ui.data_mut(|d| d.get_temp(sel_id)).unwrap_or(None);
     let mut rules = app.shared.intercept.rules.lock().rules().to_vec();
     let before = rules.clone();
-    let mut menu = RowMenu::new("intercept_rules");
-    egui::Grid::new("intercept_rules")
+    let defaults = crate::intercept_rules::defaults;
+    rule_table(ui, "intercept_rules", &mut rules, &Kind::REQUEST, defaults);
+    if rules != before {
+        *app.shared.intercept.rules.lock() =
+            crate::intercept_rules::CompiledInterceptRules::new(rules);
+    }
+}
+
+/// An interception rule table, editable: for requests or for responses.
+fn rule_table(
+    ui: &mut Ui,
+    name: &'static str,
+    rules: &mut Vec<InterceptRule>,
+    kinds: &[Kind],
+    defaults: fn() -> Vec<InterceptRule>,
+) {
+    let sel_id = egui::Id::unique((name, "selected"));
+    let mut selected: Option<usize> = ui.data_mut(|d| d.get_temp(sel_id)).unwrap_or(None);
+    let mut menu = RowMenu::new(name);
+    egui::Grid::new(name)
         .striped(crate::ui_prefs::striped())
         .num_columns(6)
         .spacing([10.0, 3.0])
@@ -695,7 +701,7 @@ pub fn intercept_rules_table(app: &mut App, ui: &mut Ui) {
                     .selected_text(rule.kind.match_type())
                     .width(150.0)
                     .show_ui(ui, |ui| {
-                        for k in Kind::ALL {
+                        for &k in kinds {
                             ui.selectable_value(&mut rule.kind, k, k.label());
                         }
                     });
@@ -723,7 +729,7 @@ pub fn intercept_rules_table(app: &mut App, ui: &mut Ui) {
             }
         });
     if let Some(chosen) = menu.show(ui, rules.len(), RowAct::RULES) {
-        selected = chosen.apply(&mut rules, |r| r.enabled = !r.enabled);
+        selected = chosen.apply(rules, |r| r.enabled = !r.enabled);
     }
     ui.horizontal(|ui| {
         if ui.button("Add").clicked() {
@@ -765,14 +771,10 @@ pub fn intercept_rules_table(app: &mut App, ui: &mut Ui) {
             selected = Some(i + 1);
         }
         if ui.button("Restore defaults").clicked() {
-            rules = crate::intercept_rules::defaults();
+            *rules = defaults();
             selected = None;
         }
     });
-    if rules != before {
-        *app.shared.intercept.rules.lock() =
-            crate::intercept_rules::CompiledInterceptRules::new(rules);
-    }
     ui.data_mut(|d| d.insert_temp(sel_id, selected));
 }
 

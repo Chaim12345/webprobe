@@ -55,8 +55,13 @@ pub fn start_proxy(shared: Arc<Shared>) {
     webprobe_support::util::spawn_contained("net", move || {
         loop {
             shared.listen.restart.store(false, Ordering::SeqCst);
+            if shared.listen.off.load(Ordering::SeqCst) {
+                std::thread::park_timeout(Duration::from_millis(250));
+                continue;
+            }
             let addr = format!(
-                "127.0.0.1:{}",
+                "{}:{}",
+                shared.listen.primary_bind(),
                 shared.listen.proxy_port.load(Ordering::SeqCst)
             );
             let listener = TcpListener::bind(&addr);
@@ -189,6 +194,21 @@ pub fn set_listeners(shared: &Arc<Shared>, specs: Vec<ListenerSpec>) -> Result<(
     Ok(())
 }
 
+/// Switch the listener shown at `row` of the listener table (0 = primary,
+/// 1.. = extra listeners) on or off.
+pub fn set_listener_enabled(shared: &Arc<Shared>, row: usize, on: bool) -> Result<(), NetError> {
+    let Some(extra) = row.checked_sub(1) else {
+        shared.listen.off.store(!on, Ordering::SeqCst);
+        shared.listen.restart.store(true, Ordering::SeqCst);
+        return Ok(());
+    };
+    let mut specs = listener_specs(shared);
+    if let Some(spec) = specs.get_mut(extra) {
+        spec.enabled = on;
+    }
+    set_listeners(shared, specs)
+}
+
 /// The extra listeners' configuration, for editing and re-applying with
 /// `set_listeners`.
 pub fn listener_specs(shared: &Arc<Shared>) -> Vec<ListenerSpec> {
@@ -240,7 +260,8 @@ pub fn set_listener_http2(shared: &Shared, row: usize, on: bool) {
 pub fn listener_status(shared: &Arc<Shared>) -> Vec<(String, bool, Option<String>)> {
     let mut out = vec![(
         format!(
-            "127.0.0.1:{}",
+            "{}:{}",
+            shared.listen.primary_bind(),
             shared.listen.proxy_port.load(Ordering::SeqCst)
         ),
         shared.listen.running.load(Ordering::SeqCst),
@@ -332,7 +353,7 @@ pub fn start_extra_listeners(shared: Arc<Shared>) {
             if r#gen != spawned_gen {
                 spawned_gen = r#gen;
                 let specs: Vec<Arc<ListenerState>> = shared.listen.all.lock().clone();
-                for st in specs {
+                for st in specs.into_iter().filter(|st| st.spec.enabled) {
                     let sh = shared.clone();
                     webprobe_support::util::spawn_contained("net", move || {
                         listener_worker(sh, st, r#gen)
@@ -1123,19 +1144,18 @@ impl<W: Write> webprobe_support::streaming::ResponseSink for ProxySink<'_, W> {
 /// A streaming response passes through unmodified, as in Burp: say once
 /// per host and reason that response interception, response
 /// match-and-replace or extension response handlers did not apply to it.
-pub fn report_stream_skips(shared: &Shared, host: &str, url: &str, head: &[u8], st: ReqState) {
+pub fn report_stream_skips(
+    shared: &Shared,
+    host: &str,
+    method: &str,
+    url: &str,
+    head: &[u8],
+    st: ReqState,
+) {
     let mut reasons: Vec<&'static str> = Vec::new();
     if shared.intercept.on.load(Ordering::SeqCst) {
-        let p = util::parse_http(head);
-        let ct = util::get_header(&p.headers, "Content-Type").unwrap_or_default();
-        let status = p.status.split_whitespace().next().unwrap_or("").to_string();
         let rules = shared.intercept.response_rules.lock().clone();
-        if rules.matches(
-            &ct,
-            &status,
-            st,
-            rules.rules().in_scope && in_scope(shared, url),
-        ) {
+        if rules.hold(shared, head, host, method, url, st) {
             reasons.push("response interception");
         }
     }
@@ -1592,7 +1612,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             && exchange_reusable
             && super::conn_reuse::response_headers_allow_reuse(&done.head)
             && stream_head_reusable(&done.head, &parts.method);
-        report_stream_skips(shared, &host, &url, &done.head, req_state);
+        report_stream_skips(shared, &host, &parts.method, &url, &done.head, req_state);
         let status = util::parse_http(&done.head)
             .first
             .split_whitespace()

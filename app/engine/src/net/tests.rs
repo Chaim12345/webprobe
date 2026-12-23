@@ -224,7 +224,7 @@ fn held_https_response_is_released_when_the_client_closes_tls_cleanly() {
     shared.intercept.rules.lock().clear();
     shared.intercept.response_rules.lock().update(|r| {
         r.enabled = true;
-        r.content_type_on = false;
+        r.rules[0].enabled = false;
     });
 
     let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -7116,4 +7116,49 @@ fn a_stop_cuts_a_send_on_a_pooled_h2_connection_short() {
 #[test]
 fn a_stop_cuts_the_retry_of_a_refused_h2_send_short() {
     abort_ends_the_last_h2_send(vec![vec![H2Reply::Refuse], vec![H2Reply::Silent]], 1);
+}
+
+/// #1770: the listeners of a settings file, on real sockets: the ones that
+/// are on accept, the ones that are off keep their row, and switching one
+/// takes effect on the running proxy.
+#[test]
+fn listeners_from_a_file_run_as_the_file_says() {
+    let shared = Shared::in_memory();
+    let (main, extra, off) = (free_port(), free_port(), free_port());
+    let options = crate::burp_config::ProxyListener {
+        port: main,
+        others: vec![
+            ListenerSpec::new("127.0.0.1", extra),
+            ListenerSpec {
+                enabled: false,
+                ..ListenerSpec::new("127.0.0.1", off)
+            },
+        ],
+        ..Default::default()
+    };
+    options.apply(&shared).unwrap();
+    start_proxy(shared.clone());
+    let running = |want: [bool; 3]| {
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            let now: Vec<bool> = listener_status(&shared).iter().map(|s| s.1).collect();
+            if now == want {
+                break;
+            }
+            assert!(Instant::now() < end, "{now:?}, not {want:?}");
+            std::thread::park_timeout(Duration::from_millis(20));
+        }
+        for (port, on) in [main, extra, off].into_iter().zip(want) {
+            let up = TcpStream::connect(("127.0.0.1", port)).is_ok();
+            assert_eq!(up, on, "port {port}");
+        }
+    };
+    running([true, true, false]);
+    assert_eq!(crate::burp_config::ProxyListener::of(&shared), options);
+    set_listener_enabled(&shared, 2, true).unwrap();
+    set_listener_enabled(&shared, 0, false).unwrap();
+    running([false, true, true]);
+    set_listener_enabled(&shared, 0, true).unwrap();
+    set_listener_enabled(&shared, 1, false).unwrap();
+    running([true, false, true]);
 }

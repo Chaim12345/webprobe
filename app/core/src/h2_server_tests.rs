@@ -374,6 +374,7 @@ fn the_listener_option_off_keeps_https_clients_on_http1() {
             bind: "127.0.0.1".into(),
             port: extra,
             http2: false,
+            enabled: true,
         }],
     )
     .unwrap();

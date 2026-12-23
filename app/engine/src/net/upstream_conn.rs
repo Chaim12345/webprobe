@@ -172,12 +172,15 @@ impl Default for Upstream {
 }
 
 /// One proxy listener: a bind address and port, and Burp's listener option
-/// "Support HTTP/2" (request_listeners[].enable_http2, default on).
+/// "Support HTTP/2" (request_listeners[].enable_http2, default on) and
+/// "Running".
 #[derive(Clone, Debug, PartialEq)]
 pub struct ListenerSpec {
     pub bind: String,
     pub port: u16,
     pub http2: bool,
+    /// Whether it should accept connections; off keeps the row.
+    pub enabled: bool,
 }
 
 impl ListenerSpec {
@@ -187,6 +190,7 @@ impl ListenerSpec {
             bind: bind.to_string(),
             port,
             http2: true,
+            enabled: true,
         }
     }
 }

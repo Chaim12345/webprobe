@@ -283,7 +283,7 @@ fn jar_and_session_hooks_pass_through_without_a_tool() {
     )
     .expect("no tool scope: passthrough cannot fail");
     assert_eq!(&same[..], &req[..]);
-    session_after(&shared, &SendContext::capture(), "h");
+    session_after(&shared, &SendContext::capture(), ("h", 80, false), req);
     jar_response(
         &shared,
         &SendContext::capture(),

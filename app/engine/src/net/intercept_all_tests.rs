@@ -6,35 +6,64 @@ use super::*;
 /// (the "not a 304" rule is off by default, as in Burp 2026.11.3); "was intercepted" / "was modified" Or in.
 #[test]
 fn response_rules_follow_burps_defaults() {
-    let mut r = ResponseInterceptRules::default();
-    let plain = ReqState::default();
-    assert!(
-        !r.matches("text/html", "200", plain, false),
-        "off by default"
-    );
-    r.enabled = true;
-    assert!(r.matches("text/html; charset=utf-8", "200", plain, false));
-    assert!(!r.matches("image/png", "200", plain, false));
-    assert!(r.matches("text/html", "304", plain, false), "304 rule off");
-    r.status_not_on = true;
-    assert!(!r.matches("text/html", "304", plain, false), "And not 304");
-    r.status_not_on = false;
-    r.was_intercepted = true;
-    assert!(
-        r.matches(
-            "image/png",
-            "200",
-            ReqState {
-                edited: false,
-                held: true
-            },
-            false
-        ),
-        "Or was intercepted"
-    );
-    r.in_scope = true;
-    assert!(!r.matches("text/html", "200", plain, false), "And in scope");
-    assert!(r.matches("text/html", "200", plain, true));
+    use webprobe_support::intercept_rules::{InterceptRule, Kind, Operator};
+    let shared = Shared::in_memory();
+    let mut r = CompiledResponseInterceptRules::default();
+    let url = "https://app.test/a/logo.png?v=1";
+    let hold = |r: &CompiledResponseInterceptRules, ct: &str, status: &str, held: bool| {
+        let resp = format!("HTTP/1.1 {status} X\r\nContent-Type: {ct}\r\n\r\nHello World");
+        let st = ReqState {
+            edited: false,
+            held,
+        };
+        r.hold(&shared, resp.as_bytes(), "app.test", "GET", url, st)
+    };
+    assert!(!hold(&r, "text/html", "200", false), "off by default");
+    r.update(|r| r.enabled = true);
+    assert!(hold(&r, "text/html; charset=utf-8", "200", false));
+    assert!(!hold(&r, "image/png", "200", false));
+    assert!(hold(&r, "text/html", "304", false), "304 rule off");
+    r.update(|r| r.rules[3].enabled = true);
+    assert!(!hold(&r, "text/html", "304", false), "And not 304");
+    r.update(|r| {
+        r.rules[3].enabled = false;
+        r.rules[2].enabled = true;
+    });
+    assert!(hold(&r, "image/png", "200", true), "Or was intercepted");
+    r.update(|r| r.rules[4].enabled = true);
+    assert!(!hold(&r, "text/html", "200", false), "And in scope");
+    *shared.scope.lock() = crate::burp_config::scope_from_options(
+        &serde_json::json!({"target": {"scope": {"advanced_mode": true, "include":
+            [{"enabled": true, "protocol": "any", "host": "^app\\.test$"}]}}}),
+        &mut Vec::new(),
+    )
+    .unwrap();
+    assert!(hold(&r, "text/html", "200", false));
+
+    // Rows of the user's own look at the response and at what it answers.
+    for (kind, yes, no) in [
+        (Kind::DomainName, "^app", "^www"),
+        (Kind::Url, "/a/", "/b/"),
+        (Kind::FileExtension, "^png$", "^js$"),
+        (Kind::HttpMethod, "get", "post"),
+        (Kind::AnyHeader, "content-type: image", "hello"),
+        (Kind::Body, "hello world", "content-type"),
+        (Kind::StatusCode, "^2", "^4"),
+    ] {
+        for (condition, want) in [(yes, true), (no, false), ("(unclosed", false)] {
+            r.update(|r| {
+                r.rules = vec![InterceptRule {
+                    enabled: true,
+                    operator: Operator::And,
+                    kind,
+                    negate: false,
+                    condition: condition.into(),
+                }];
+            });
+            let got = hold(&r, "image/png", "200", false);
+            assert_eq!(got, want, "{kind:?} {condition}");
+        }
+    }
 }
 
 /// A response the rules select is held in the Intercept queue; Forward

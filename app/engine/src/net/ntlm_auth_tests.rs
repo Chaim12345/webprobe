@@ -251,7 +251,7 @@ fn a_v1_row_logs_in_with_v1() {
 
 #[test]
 fn an_https_server_is_logged_in_to_as_well() {
-    let mut shared = Shared::new();
+    let mut shared = Shared::in_memory();
     let ca = shared.mitm.ca_der();
     let config = (shared.mitm)
         .server_config_with_alpn("localhost", vec![b"h2".to_vec(), b"http/1.1".to_vec()])

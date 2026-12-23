@@ -1319,7 +1319,7 @@ fn proxy_starts_paused(opened_existing: bool, unpause: bool) -> bool {
 fn proxy(mut args: Vec<String>) {
     let flags = take_burp_flags(&mut args);
     let (
-        listener,
+        mut listener,
         http,
         api,
         scan_configs,
@@ -1343,10 +1343,13 @@ fn proxy(mut args: Vec<String>) {
     } else {
         listener.port
     };
-    let port: u16 = take_opt(&mut args, "--port")
-        .map(|p| p.parse().unwrap_or_else(|_| usage()))
-        .unwrap_or(default_port);
-    if !listener.running {
+    let port_flag: Option<u16> =
+        take_opt(&mut args, "--port").map(|p| p.parse().unwrap_or_else(|_| usage()));
+    let port = port_flag.unwrap_or(default_port);
+    // An explicit --port asks for the main listener.
+    listener.running |= port_flag.is_some();
+    listener.port = port;
+    if !listener.running && !listener.others.iter().any(|l| l.enabled) {
         eprintln!("proxy listener disabled by configuration; nothing to do");
         std::process::exit(0);
     }
@@ -1522,19 +1525,32 @@ fn proxy(mut args: Vec<String>) {
     // start now, so their own start-up requests see them.
     load_extensions_or_exit(&shared, &extensions, opened.as_ref());
     start_logger_export(&shared, logger_export.as_ref());
-    shared.listen.proxy_port.store(port, Ordering::SeqCst);
+    if let Err(e) = listener.apply(&shared) {
+        eprintln!("--config-file: proxy listeners: {e}");
+        std::process::exit(1);
+    }
     net::start_proxy(shared.clone());
     // UG-2: a project's live active audits run in this long-lived mode.
     webprobe_core::live_active::ensure_feeder(&shared);
     let started = Instant::now();
-    while !shared.listen.running.load(Ordering::SeqCst) {
-        if started.elapsed() > Duration::from_secs(5) {
-            eprintln!("could not listen on 127.0.0.1:{port}");
-            std::process::exit(1);
+    // The listeners that are switched on, each once it accepts.
+    let wanted: Vec<bool> = std::iter::once(listener.running)
+        .chain(listener.others.iter().map(|l| l.enabled))
+        .collect();
+    loop {
+        let status = net::listener_status(&shared);
+        let on = status.iter().zip(&wanted).filter(|(_, wanted)| **wanted);
+        if let Some(((address, ..), _)) = on.clone().find(|((_, running, _), _)| !running) {
+            if started.elapsed() > Duration::from_secs(5) {
+                eprintln!("could not listen on {address}");
+                std::process::exit(1);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
         }
-        std::thread::sleep(Duration::from_millis(50));
+        on.for_each(|((address, ..), _)| eprintln!("proxy listening on {address}"));
+        break;
     }
-    eprintln!("proxy listening on 127.0.0.1:{port}");
     // Stop on end of standard input (Ctrl+D, or the parent closing it), and
     // on Ctrl+C / SIGTERM: the run then ends normally, so --project is saved.
     let stdin_closed = Arc::new(std::sync::atomic::AtomicBool::new(false));

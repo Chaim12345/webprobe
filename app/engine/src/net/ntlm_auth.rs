@@ -68,13 +68,24 @@ fn without_body(request: &[u8]) -> (Vec<u8>, bool) {
     (out, framed || end < request.len())
 }
 
+/// Why a send with an NTLM login has no response.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct NtlmSendError(String);
+
+impl<E: Into<String>> From<E> for NtlmSendError {
+    fn from(why: E) -> Self {
+        Self(why.into())
+    }
+}
+
 fn connect(
     shared: &Shared,
     ctx: &SendContext,
     policy: Option<&EffectiveTlsPolicy>,
     config: &webprobe_upstream::upstream::UpstreamConfig,
     to: Server<'_>,
-) -> Result<UpstreamConn, String> {
+) -> Result<UpstreamConn, NtlmSendError> {
     shared.conn.opened.fetch_add(1, Ordering::SeqCst);
     let timeout = webprobe_support::dns::socket_timeout(
         webprobe_support::dns::read_timeout_ms_for(ctx.task_timeouts),
@@ -98,7 +109,8 @@ fn connect(
         )?;
         tcp.set_read_timeout(timeout).ok();
         let name = super::sni::effective_server_name_with(to.host, ctx.sni.as_deref());
-        return super::legacy_tls::connect(shared, tcp, to.host, &name).map_err(|e| e.to_string());
+        return super::legacy_tls::connect(shared, tcp, to.host, &name)
+            .map_err(|e| e.to_string().into());
     }
     let mut http1 = ctx.clone();
     http1.http2 = Some(Http2Choice {
@@ -108,7 +120,7 @@ fn connect(
         force_h3: false,
         reuse: Default::default(),
     });
-    new_tls_conn(policy, config, &http1, to.host, to.port).map_err(|e| e.to_string())
+    new_tls_conn(policy, config, &http1, to.host, to.port).map_err(|e| e.to_string().into())
 }
 
 /// Whether this send can use NTLM: not one pinned to a protocol that has
@@ -127,7 +139,7 @@ pub(crate) fn send(
     login: &Login,
     request: &[u8],
     mut sink: Option<&mut (dyn ResponseSink + '_)>,
-) -> Result<Answered, String> {
+) -> Result<Answered, NtlmSendError> {
     const PROTOCOL: &str = "HTTP/1.1";
     let config = shared.upstream_for(to.host);
     let request = as_http1(&util::origin_form(request)).into_owned();

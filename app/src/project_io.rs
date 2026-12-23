@@ -347,16 +347,7 @@ pub(crate) fn project_parts(app: &mut App) -> (project::ProjectData, Recorded) {
         .rules
         .lock()
         .iter()
-        .map(|s| project::ProjectSessionRule {
-            enabled: s.enabled,
-            name: s.name.clone(),
-            action: s.action.clone(),
-            match_text: s.host_match.clone(),
-            value: s.value.clone(),
-            tools: s.tools.clone(),
-            check: s.check.clone(),
-            check_invalid_on_match: s.check_invalid_on_match,
-        })
+        .map(project::ProjectSessionRule::of)
         .collect();
     let locked_macros = app
         .shared
@@ -434,8 +425,11 @@ pub(crate) fn project_parts(app: &mut App) -> (project::ProjectData, Recorded) {
                 bind: l.bind,
                 port: l.port,
                 http2: l.http2,
+                running: l.enabled,
             })
             .collect(),
+        listener_off: app.shared.listen.off.load(Ordering::SeqCst),
+        listener_all_interfaces: app.shared.listen.all_interfaces.load(Ordering::SeqCst),
         ws_intercept_client: app.shared.ws.intercept_client.load(Ordering::SeqCst),
         ws_intercept_server: app.shared.ws.intercept_server.load(Ordering::SeqCst),
         redirects: {
@@ -450,7 +444,7 @@ pub(crate) fn project_parts(app: &mut App) -> (project::ProjectData, Recorded) {
             v.sort();
             v
         },
-        response_rules: Some(app.shared.intercept.response_rules.lock().rules().clone()),
+        response_rules: Some(app.shared.intercept.response_rules.lock().rules()),
         tls_pass_through: app.shared.egress.tls_bypass.lock().clone(),
         client_certificates: app
             .shared
@@ -1148,6 +1142,14 @@ pub(crate) fn apply_project_with(
             &project::ws_service_tuples(&data.websocket_services),
         );
     }
+    let listen = &app.shared.listen;
+    let was = (
+        listen.off.swap(data.proxy.listener_off, Ordering::SeqCst),
+        (listen.all_interfaces).swap(data.proxy.listener_all_interfaces, Ordering::SeqCst),
+    );
+    if was != (data.proxy.listener_off, data.proxy.listener_all_interfaces) {
+        listen.restart.store(true, Ordering::SeqCst);
+    }
     // An explicit WEBPROBE_PORT (QA runs, a second instance) wins
     // over the port saved in the project.
     if std::env::var_os("WEBPROBE_PORT").is_none()
@@ -1461,6 +1463,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
             bind: l.bind.clone(),
             port: l.port,
             http2: l.http2,
+            enabled: l.running,
         })
         .collect();
     if specs != net::listener_specs(&app.shared)

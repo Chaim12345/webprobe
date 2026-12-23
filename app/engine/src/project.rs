@@ -1151,6 +1151,60 @@ pub struct ProjectSessionRule {
     pub check: String,
     #[serde(default = "yes")]
     pub check_invalid_on_match: bool,
+    /// The URL scope in Burp's keys (`session_rules::url_scope_json`);
+    /// none for all URLs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url_scope: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub named_params: Vec<String>,
+    #[serde(default)]
+    pub cookies: crate::net::NameFilter,
+    /// Rules saved before this was kept left the parameters alone.
+    #[serde(default = "crate::net::NameFilter::none")]
+    pub params: crate::net::NameFilter,
+}
+
+impl ProjectSessionRule {
+    pub fn of(rule: &crate::net::SessionRule) -> Self {
+        let own = !matches!(rule.urls, crate::net::UrlScope::All);
+        Self {
+            enabled: rule.enabled,
+            name: rule.name.clone(),
+            action: rule.action.clone(),
+            match_text: rule.host_match.clone(),
+            value: rule.value.clone(),
+            tools: rule.tools.clone(),
+            check: rule.check.clone(),
+            check_invalid_on_match: rule.check_invalid_on_match,
+            // A scope Burp's keys cannot hold is written as one that cannot
+            // be read, which selects nothing.
+            url_scope: own.then(|| {
+                crate::burp_config::session_rules::url_scope_json(&rule.urls).unwrap_or_default()
+            }),
+            named_params: rule.named_params.clone(),
+            cookies: rule.cookies.clone(),
+            params: rule.params.clone(),
+        }
+    }
+
+    pub fn to_rule(&self) -> crate::net::SessionRule {
+        crate::net::SessionRule {
+            enabled: self.enabled,
+            name: self.name.clone(),
+            action: self.action.clone(),
+            host_match: self.match_text.clone(),
+            value: self.value.clone(),
+            tools: self.tools.clone(),
+            check: self.check.clone(),
+            check_invalid_on_match: self.check_invalid_on_match,
+            urls: (self.url_scope.as_ref())
+                .map(crate::burp_config::session_rules::url_scope_from)
+                .unwrap_or_default(),
+            named_params: self.named_params.clone(),
+            cookies: self.cookies.clone(),
+            params: self.params.clone(),
+        }
+    }
 }
 
 fn proxy_only() -> Vec<String> {
@@ -1946,6 +2000,10 @@ pub struct ProjectListener {
     /// Burp's request_listeners[].enable_http2 (default on).
     #[serde(default = "yes", rename = "enable_http2")]
     pub http2: bool,
+    /// Burp's request_listeners[].running; files from before it was kept
+    /// hold running listeners only.
+    #[serde(default = "yes")]
+    pub running: bool,
 }
 
 /// Proxy configuration beyond listeners and rules (J-01).
@@ -1982,6 +2040,12 @@ pub struct ProjectProxy {
     /// same key names inside).
     #[serde(default)]
     pub streaming_responses: webprobe_support::streaming::StreamSettings,
+    /// The primary listener is switched off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub listener_off: bool,
+    /// The primary listener takes connections on all interfaces.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub listener_all_interfaces: bool,
     /// The primary listener's "Support HTTP/2" (Burp's
     /// request_listeners[].enable_http2, default on); extra listeners carry
     /// their own in `listeners`.
@@ -2039,6 +2103,8 @@ impl Default for ProjectProxy {
             ws_intercept_client: true,
             ws_intercept_server: true,
             redirects: Vec::new(),
+            listener_off: false,
+            listener_all_interfaces: false,
             response_rules: None,
             tls_pass_through: Vec::new(),
             streaming_responses: webprobe_support::streaming::StreamSettings::default(),
@@ -4153,16 +4219,7 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
     *shared.session.rules.lock() = data
         .session_rules
         .iter()
-        .map(|s| crate::net::SessionRule {
-            enabled: s.enabled,
-            name: s.name.clone(),
-            action: s.action.clone(),
-            host_match: s.match_text.clone(),
-            value: s.value.clone(),
-            tools: s.tools.clone(),
-            check: s.check.clone(),
-            check_invalid_on_match: s.check_invalid_on_match,
-        })
+        .map(ProjectSessionRule::to_rule)
         .collect();
     *shared.session.macros.lock() = data
         .macros
@@ -5214,6 +5271,19 @@ mod tests {
                 tools: vec!["Scanner".into(), "Repeater".into()],
                 check: "Please log in".into(),
                 check_invalid_on_match: false,
+                url_scope: Some(serde_json::json!({
+                    "exclude_from_scope": [],
+                    "include_in_scope": [{"enabled": true, "include_subdomains": false,
+                                          "prefix": "https://example.com/api"}],
+                    "url_scope": "custom",
+                    "url_scope_advanced_mode": false,
+                })),
+                named_params: vec!["csrf".into()],
+                cookies: crate::net::NameFilter {
+                    only: true,
+                    names: vec!["sid".into()],
+                },
+                params: Default::default(),
             }],
             cookie_jar: Some(ProjectCookieJar {
                 cookies: vec![
@@ -5463,7 +5533,10 @@ mod tests {
                     bind: "127.0.0.1".into(),
                     port: 18_090,
                     http2: false,
+                    running: false,
                 }],
+                listener_off: true,
+                listener_all_interfaces: true,
                 ws_intercept_client: false,
                 ws_intercept_server: true,
                 redirects: vec![(18_090, "127.0.0.1".into(), 3001)],

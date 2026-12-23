@@ -422,6 +422,38 @@ impl CompiledAdvancedRule {
     }
 }
 
+/// Which cookies or parameters, by name, a session rule updates: every one
+/// but those named, or only those.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct NameFilter {
+    pub only: bool,
+    pub names: Vec<String>,
+}
+
+impl NameFilter {
+    /// The filter that admits nothing.
+    pub fn none() -> Self {
+        Self {
+            only: true,
+            names: Vec::new(),
+        }
+    }
+
+    pub fn admits(&self, name: &str) -> bool {
+        self.names.iter().any(|n| n == name) == self.only
+    }
+}
+
+/// The URLs a session rule applies to (Burp's "URL scope").
+#[derive(Clone, Default)]
+pub enum UrlScope {
+    #[default]
+    All,
+    Target,
+    Own(ScopeRules),
+}
+
 /// One session-handling rule. The local implementation supports the original's
 /// core actions: set a header, reuse a captured cookie, or run a macro first.
 #[derive(Clone)]
@@ -441,6 +473,15 @@ pub struct SessionRule {
     /// "check session": true when finding the expression means the session
     /// is invalid ("Please log in"), false when it means valid.
     pub check_invalid_on_match: bool,
+    /// Beside `host_match`, which narrows it further.
+    pub urls: UrlScope,
+    /// Only requests with one of these parameters; empty for any request.
+    pub named_params: Vec<String>,
+    /// The cookies taken from the jar ("use cookie jar" and after a macro).
+    pub cookies: NameFilter,
+    /// The request's parameters that are given the value of the same name in
+    /// the macro's last response.
+    pub params: NameFilter,
 }
 
 /// Burp's default tool scope for a new session rule: everything except the
@@ -473,6 +514,10 @@ impl SessionRule {
                 .collect(),
             check: String::new(),
             check_invalid_on_match: true,
+            urls: UrlScope::All,
+            named_params: Vec::new(),
+            cookies: NameFilter::default(),
+            params: NameFilter::default(),
         }
     }
 }

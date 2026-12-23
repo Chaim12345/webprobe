@@ -1656,14 +1656,10 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
 /// Settings page and by Project > Project settings.
 pub(crate) fn save_project_options(app: &mut App, path: &str) {
     use crate::feedback::{Level, toast};
-    let listener = webprobe_core::burp_config::ProxyListener {
-        port: app.shared.listen.proxy_port.load(Ordering::SeqCst),
-        running: app.shared.listen.running.load(Ordering::SeqCst),
-        ..Default::default()
-    };
+    let listener = webprobe_core::burp_config::ProxyListener::of(&app.shared);
     let http = webprobe_core::scan_config::http_options(&app.shared);
     let mut json = webprobe_core::burp_config::export_project_options(&listener, &http);
-    let scope_notes = {
+    let mut scope_notes = {
         let scope = app.shared.scope.lock();
         webprobe_core::burp_config::add_scope_options(&mut json, &scope);
         webprobe_core::burp_config::scope_export_notes(&scope)
@@ -1725,7 +1721,7 @@ pub(crate) fn save_project_options(app: &mut App, path: &str) {
     );
     webprobe_core::burp_config::add_response_intercept_options(
         &mut json,
-        app.shared.intercept.response_rules.lock().rules(),
+        &app.shared.intercept.response_rules.lock().rules(),
     );
     webprobe_core::burp_config::add_intercept_edit_switches(
         &mut json,
@@ -1784,12 +1780,19 @@ pub(crate) fn save_project_options(app: &mut App, path: &str) {
         let macros = app.shared.session.macros.lock().clone();
         let mut sessions =
             serde_json::json!({ "macros": webprobe_core::burp_config::export_macros(&macros) });
-        // The cookie jar's tools, in Burp's two shapes.
+        // The cookie jar's tools, in Burp's two shapes, and the session rules.
         let mut jar = serde_json::json!({});
         {
+            use webprobe_core::burp_config::session_rules;
+            scope_notes.extend(session_rules::macro_export_notes(&macros));
+            let rules = app.shared.session.rules.lock().clone();
             let j = app.shared.session.cookie_jar.lock();
             webprobe_core::burp_config::add_cookie_jar_options(&mut jar, &j.update_from);
-            webprobe_core::burp_config::add_cookie_jar_use_rule(&mut jar, &j.apply_to);
+            scope_notes.extend(session_rules::add_session_rules(
+                &mut jar,
+                &j.apply_to,
+                &rules,
+            ));
         }
         if let (Some(s), Some(serde_json::Value::Object(j))) = (
             sessions.as_object_mut(),
@@ -1865,7 +1868,7 @@ pub(crate) fn load_project_options(app: &mut App, path: &str) {
         });
     match loaded {
         Ok((text, json)) => {
-            let mut listener = webprobe_core::burp_config::ProxyListener::default();
+            let mut listener = webprobe_core::burp_config::ProxyListener::of(&app.shared);
             let mut http = webprobe_core::burp_config::HttpOptions::default();
             let mut notes = Vec::new();
             webprobe_core::burp_config::apply_project_options(
@@ -1874,10 +1877,9 @@ pub(crate) fn load_project_options(app: &mut App, path: &str) {
                 &mut http,
                 &mut notes,
             );
-            app.shared
-                .listen
-                .proxy_port
-                .store(listener.port, Ordering::SeqCst);
+            if let Err(e) = listener.apply(&app.shared) {
+                notes.push(format!("proxy listeners not applied: {e}"));
+            }
             webprobe_core::scan_config::apply_http_options(&app.shared, &http);
             if let Some(scope) = webprobe_core::burp_config::scope_from_options(&json, &mut notes) {
                 *app.shared.scope.lock() = scope;

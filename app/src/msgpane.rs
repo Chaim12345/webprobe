@@ -3449,7 +3449,7 @@ mod tests {
     #[test]
     fn the_inspector_shows_the_agreed_tls_protocol_and_suite() {
         let ctx = egui::Context::default();
-        let mut painted = |tls: Option<&str>| {
+        let painted = |tls: Option<&str>| {
             let mut insp = InspectorState {
                 tls: tls.map(str::to_string),
                 ..Default::default()

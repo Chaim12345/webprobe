@@ -2,6 +2,9 @@
 // to pub where siblings across the split need access.
 
 use super::*;
+use webprobe_support::intercept_rules::{
+    CompiledInterceptRules, Facts, InterceptRule, Kind, extension_of, response_defaults,
+};
 
 /// Errors from the net area's module-boundary functions (issue #34). Display
 /// text matches the previous `String` messages byte for byte;
@@ -429,178 +432,138 @@ pub struct ReqState {
     pub held: bool,
 }
 
-/// Burp's "Response interception rules" (Proxy settings), with its defaults:
-/// the master switch off; Content type header matches `text` (on); Or
-/// request was modified (off); Or request was intercepted (off); And status
-/// code does not match `^304$` (off, as in Burp 2026.11.3's
-/// `ProjectDefaults.json`); And URL is in target scope (off).
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// Burp's "Response interception rules" (Proxy settings): the master
+/// switch, off by default, and the rule table.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(from = "SavedResponseRules")]
 pub struct ResponseInterceptRules {
-    #[serde(default)]
     pub enabled: bool,
-    #[serde(default = "rir_true")]
-    pub content_type_on: bool,
-    #[serde(default = "rir_text")]
-    pub content_type: String,
-    #[serde(default)]
-    pub was_modified: bool,
-    #[serde(default)]
-    pub was_intercepted: bool,
-    #[serde(default)]
-    pub status_not_on: bool,
-    #[serde(default = "rir_304")]
-    pub status_not: String,
-    #[serde(default)]
-    pub in_scope: bool,
-}
-
-pub fn rir_true() -> bool {
-    true
-}
-
-pub fn rir_text() -> String {
-    "text".into()
-}
-
-pub fn rir_304() -> String {
-    "^304$".into()
+    pub rules: Vec<InterceptRule>,
 }
 
 impl Default for ResponseInterceptRules {
     fn default() -> Self {
         Self {
             enabled: false,
-            content_type_on: true,
-            content_type: rir_text(),
-            was_modified: false,
-            was_intercepted: false,
-            status_not_on: false,
-            status_not: rir_304(),
-            in_scope: false,
+            rules: response_defaults(),
         }
     }
 }
 
-impl ResponseInterceptRules {
-    /// Burp evaluates the enabled rules in order, each joined to the result
-    /// so far by its operator (Or, Or, And, And here).
-    pub fn matches(&self, content_type: &str, status: &str, req: ReqState, in_scope: bool) -> bool {
-        if !self.enabled {
-            return false;
-        }
-        let re = |p: &str, t: &str| {
-            regex::RegexBuilder::new(p)
-                .case_insensitive(true)
-                .build()
-                .map(|r| r.is_match(t))
-                .unwrap_or(false)
-        };
-        let rules: [(bool, bool, bool); 5] = [
-            // (enabled, is_and, result)
-            (
-                self.content_type_on,
-                false,
-                re(&self.content_type, content_type),
-            ),
-            (self.was_modified, false, req.edited),
-            (self.was_intercepted, false, req.held),
-            (self.status_not_on, true, !re(&self.status_not, status)),
-            (self.in_scope, true, in_scope),
+/// The rules as a project file has them. Files from before the table could
+/// be edited keep a switch for each of its five rows instead.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct SavedResponseRules {
+    enabled: bool,
+    rules: Option<Vec<InterceptRule>>,
+    content_type_on: Option<bool>,
+    content_type: Option<String>,
+    was_modified: Option<bool>,
+    was_intercepted: Option<bool>,
+    status_not_on: Option<bool>,
+    status_not: Option<String>,
+    in_scope: Option<bool>,
+}
+
+impl From<SavedResponseRules> for ResponseInterceptRules {
+    fn from(saved: SavedResponseRules) -> Self {
+        let old_rows = [
+            (saved.content_type_on, saved.content_type),
+            (saved.was_modified, None),
+            (saved.was_intercepted, None),
+            (saved.status_not_on, saved.status_not),
+            (saved.in_scope, None),
         ];
-        let mut acc: Option<bool> = None;
-        for (on, is_and, result) in rules {
-            if !on {
-                continue;
+        let rules = saved.rules.unwrap_or_else(|| {
+            let mut rules = response_defaults();
+            for (rule, (on, condition)) in rules.iter_mut().zip(old_rows) {
+                rule.enabled = on.unwrap_or(rule.enabled);
+                if let Some(condition) = condition {
+                    rule.condition = condition;
+                }
             }
-            acc = Some(match acc {
-                None => result,
-                Some(a) if is_and => a && result,
-                Some(a) => a || result,
-            });
+            rules
+        });
+        Self {
+            enabled: saved.enabled,
+            rules,
         }
-        acc.unwrap_or(true)
     }
 }
 
-/// [`ResponseInterceptRules`] with both patterns compiled once, when the
+/// [`ResponseInterceptRules`] with the conditions compiled once, when the
 /// rules are edited: response handling never compiles a regex.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct CompiledResponseInterceptRules {
-    rules: ResponseInterceptRules,
-    content_type: Option<regex::Regex>,
-    status_not: Option<regex::Regex>,
+    enabled: bool,
+    table: CompiledInterceptRules,
+}
+
+impl Default for CompiledResponseInterceptRules {
+    fn default() -> Self {
+        Self::new(ResponseInterceptRules::default())
+    }
 }
 
 impl CompiledResponseInterceptRules {
     pub fn new(rules: ResponseInterceptRules) -> Self {
-        let compile = |pattern: &str| {
-            regex::RegexBuilder::new(pattern)
-                .case_insensitive(true)
-                .build()
-                .ok()
-        };
-        let content_type = (rules.enabled && rules.content_type_on)
-            .then(|| compile(&rules.content_type))
-            .flatten();
-        let status_not = (rules.enabled && rules.status_not_on)
-            .then(|| compile(&rules.status_not))
-            .flatten();
         Self {
-            rules,
-            content_type,
-            status_not,
+            enabled: rules.enabled,
+            table: rules.rules.into(),
         }
     }
 
-    pub fn rules(&self) -> &ResponseInterceptRules {
-        &self.rules
+    pub fn rules(&self) -> ResponseInterceptRules {
+        ResponseInterceptRules {
+            enabled: self.enabled,
+            rules: self.table.rules().to_vec(),
+        }
     }
 
-    pub fn into_rules(self) -> ResponseInterceptRules {
-        self.rules
-    }
-
-    /// Edit the rules and recompile in one step (the UI and project load).
+    /// Edit the rules and recompile in one step.
     pub fn update(&mut self, edit: impl FnOnce(&mut ResponseInterceptRules)) {
-        edit(&mut self.rules);
-        *self = Self::new(std::mem::take(&mut self.rules));
+        let mut rules = self.rules();
+        edit(&mut rules);
+        *self = Self::new(rules);
     }
 
-    /// Same evaluation as [`ResponseInterceptRules::matches`], with the two
-    /// patterns taken from the compiled copies.
-    pub fn matches(&self, content_type: &str, status: &str, req: ReqState, in_scope: bool) -> bool {
-        if !self.rules.enabled {
+    /// Whether the rules hold this response (its head, when it is passed on
+    /// as it arrives) to `method url`.
+    pub fn hold(
+        &self,
+        shared: &Shared,
+        resp: &[u8],
+        host: &str,
+        method: &str,
+        url: &str,
+        req: ReqState,
+    ) -> bool {
+        if !self.enabled {
             return false;
         }
-        let hit =
-            |re: &Option<regex::Regex>, text: &str| re.as_ref().is_some_and(|r| r.is_match(text));
-        let rules: [(bool, bool, bool); 5] = [
-            (
-                self.rules.content_type_on,
-                false,
-                hit(&self.content_type, content_type),
-            ),
-            (self.rules.was_modified, false, req.edited),
-            (self.rules.was_intercepted, false, req.held),
-            (
-                self.rules.status_not_on,
-                true,
-                !hit(&self.status_not, status),
-            ),
-            (self.rules.in_scope, true, in_scope),
-        ];
-        let mut acc: Option<bool> = None;
-        for (on, is_and, result) in rules {
-            if !on {
-                continue;
-            }
-            acc = Some(match acc {
-                None => result,
-                Some(a) if is_and => a && result,
-                Some(a) => a || result,
-            });
-        }
-        acc.unwrap_or(true)
+        let p = webprobe_support::util::parse_http(resp);
+        let (head, body) = resp.split_at(p.head_len.min(resp.len()));
+        let text = |kind, bytes: &[u8]| {
+            let wanted = self.table.looks_at(kind);
+            wanted.then(|| String::from_utf8_lossy(bytes).into_owned())
+        };
+        let status = p.status.split_whitespace().next().unwrap_or_default();
+        self.table.should_intercept(&Facts {
+            domain: host.to_string(),
+            url: url.to_string(),
+            method: method.to_string(),
+            extension: extension_of(url),
+            headers: text(Kind::AnyHeader, head).unwrap_or_default(),
+            body: text(Kind::Body, body).unwrap_or_default(),
+            has_parameters: false,
+            in_scope: self.table.looks_at(Kind::InScope) && in_scope(shared, url),
+            content_type: webprobe_support::util::get_header(&p.headers, "Content-Type")
+                .unwrap_or_default(),
+            status: status.to_string(),
+            request_modified: req.edited,
+            request_intercepted: req.held,
+        })
     }
 }
 
@@ -773,39 +736,32 @@ pub struct RepTab {
 mod tests {
     use super::*;
 
+    /// A project file from before the table could be edited has a switch for
+    /// each of the five rows; it reads as those rows (#1770).
     #[test]
-    fn compiled_response_rules_match_the_plain_evaluation() {
-        let plain = ResponseInterceptRules::default();
-        let compiled = CompiledResponseInterceptRules::new(plain.clone());
-        let st = ReqState::default();
-        assert_eq!(
-            compiled.matches("text/html", "304", st, false),
-            plain.matches("text/html", "304", st, false)
-        );
-
-        let mut on = plain.clone();
-        on.enabled = true;
-        on.content_type_on = false;
-        on.status_not_on = true;
-        let compiled = CompiledResponseInterceptRules::new(on.clone());
-        for status in ["304", "200"] {
-            for (ct, scope) in [("text/html", false), ("image/png", true)] {
-                assert_eq!(
-                    compiled.matches(ct, status, st, scope),
-                    on.matches(ct, status, st, scope),
-                    "{ct} {status} {scope}"
-                );
-            }
+    fn response_rules_of_older_projects_are_read() {
+        let old = r#"{"enabled": true, "content_type_on": false, "content_type": "json",
+            "was_modified": true, "status_not_on": true, "status_not": "^500$"}"#;
+        let read: ResponseInterceptRules = serde_json::from_str(old).unwrap();
+        assert!(read.enabled);
+        let on: Vec<bool> = read.rules.iter().map(|r| r.enabled).collect();
+        assert_eq!(on, [false, true, false, true, false]);
+        assert_eq!(read.rules[0].condition, "json");
+        assert_eq!(read.rules[3].condition, "^500$");
+        let bare: ResponseInterceptRules = serde_json::from_str("{}").unwrap();
+        assert_eq!(bare, ResponseInterceptRules::default());
+        // A table of the user's own is kept as it is, an empty one included.
+        for rules in [read.rules[1..3].to_vec(), Vec::new()] {
+            let own = ResponseInterceptRules {
+                enabled: true,
+                rules,
+            };
+            let text = serde_json::to_string(&own).unwrap();
+            assert_eq!(
+                serde_json::from_str::<ResponseInterceptRules>(&text).unwrap(),
+                own
+            );
         }
-        // 304 is excluded by the status rule, so 200 is held.
-        assert!(compiled.matches("text/html", "200", st, false));
-        assert!(!compiled.matches("text/html", "304", st, false));
-
-        // update() recompiles the patterns.
-        let mut live = compiled;
-        live.update(|r| r.status_not = "^500$".into());
-        assert!(!live.matches("text/html", "500", st, false));
-        assert!(live.matches("text/html", "304", st, false));
     }
 }
 

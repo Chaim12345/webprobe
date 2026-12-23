@@ -185,7 +185,7 @@ pub fn send_raw_with(
         });
     }
     jar_response(shared, ctx, host, &request, &up);
-    session_after(shared, ctx, host);
+    session_after(shared, ctx, (host, port, false), &request);
     log_tool_exchange(shared, ctx, host, port, false, &request, &up);
     up
 }
