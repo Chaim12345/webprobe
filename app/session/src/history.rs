@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use webprobe_support::hist::HistEntry;
 use webprobe_support::sync::{Mutex, MutexGuard};
 
+pub mod index;
 mod walk;
 
 pub use walk::Which;

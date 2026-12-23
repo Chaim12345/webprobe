@@ -84,6 +84,13 @@ impl HistSource {
         }
     }
 
+    /// The source stored as `source as u8`; one this build does not know is
+    /// [`HistSource::Other`].
+    pub fn from_byte(byte: u8) -> HistSource {
+        let known = HistSource::ALL.into_iter().find(|s| *s as u8 == byte);
+        known.unwrap_or(HistSource::Other)
+    }
+
     /// Whether the row is proxy traffic. What reads history as "what the
     /// browser did" (the live crawl and audit, the Logger mirror, the site
     /// map, reports) takes only these rows.
@@ -235,6 +242,18 @@ impl HistEntry {
         })
     }
 
+    /// The Content-Type of the response reduced to `type/subtype` in lower
+    /// case (so "json" matches `application/json; charset=utf-8`); empty
+    /// without one.
+    pub fn content_type(&self) -> String {
+        let Some(resp) = &self.resp_raw else {
+            return String::new();
+        };
+        let parts = crate::util::parse_http(resp);
+        let value = crate::util::get_header(&parts.headers, "Content-Type").unwrap_or_default();
+        value.split(';').next().unwrap_or("").trim().to_lowercase()
+    }
+
     /// This entry with its bodies in the on-disk store, as Proxy history
     /// keeps every entry (N-06), and its MIME type worked out, so that the
     /// first table to list it does not have to.
@@ -270,6 +289,7 @@ mod tests {
             assert_eq!(HistSource::parse(s.key()), Some(s));
             assert_eq!(HistSource::parse(s.label()), Some(s));
             assert_eq!(HistSource::from_saved(Some(s.key())), s);
+            assert_eq!(HistSource::from_byte(s as u8), s);
         }
         assert_eq!(HistSource::parse(" SCANNER "), Some(HistSource::Scanner));
         assert_eq!(HistSource::parse("intruder"), None);
