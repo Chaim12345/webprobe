@@ -210,11 +210,13 @@ impl ProxyHooks for ExampleHeaderExtension {
 
 // ---------- Path B: sidecar JVM for real Montoya .jar extensions ----------
 
-use std::io::{BufReader, Write};
+use std::io::BufReader;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use webprobe_support::sync::Mutex;
+
+use crate::ext_pipe::BridgeLink;
 
 /// How long a Montoya handler may take on one message; past it the message
 /// passes through unchanged.
@@ -488,9 +490,9 @@ impl crate::ext_ws::Host for HostLink {
 pub struct JavaSidecar {
     name: String,
     child: Mutex<Option<Child>>,
-    /// Lines to the bridge, written by a writer thread: a bridge that stops
-    /// reading must not block a proxy thread on a full pipe.
-    to_bridge: Mutex<Option<std::sync::mpsc::Sender<String>>>,
+    /// Lines to the bridge. A bridge that stops reading does not block a
+    /// proxy thread on a full pipe.
+    to_bridge: Mutex<Option<BridgeLink>>,
     /// Callers waiting for replies, filled by the reader thread (which
     /// itself serves sendRequest, engine calls and events).
     router: Arc<Mutex<Router>>,
@@ -663,12 +665,30 @@ fn push_line(errors: &Mutex<std::collections::VecDeque<String>>, line: String) {
     e.push_back(line);
 }
 
-/// Write a line and its newline in one piece. In two, the bridge could wake
-/// for the first and find no whole line.
-fn write_frame(to: &mut impl Write, mut line: String) -> std::io::Result<()> {
-    line.push('\n');
-    to.write_all(line.as_bytes())?;
-    to.flush()
+/// The line for `msg`, an object with a field at least, with these bodies as
+/// base64 fields at its end. Straight into the line: as values of the object
+/// they would be copied twice and searched for characters to escape, which
+/// base64 does not have.
+fn line_with(msg: &serde_json::Value, bodies: &[(&str, &[u8])]) -> String {
+    let mut line = msg.to_string();
+    if bodies.is_empty() {
+        return line;
+    }
+    let size: usize = bodies
+        .iter()
+        .map(|(key, body)| key.len() + body.len().div_ceil(3) * 4 + 8)
+        .sum();
+    line.pop();
+    line.reserve_exact(size + 2);
+    for (key, body) in bodies {
+        line.push_str(",\"");
+        line.push_str(key);
+        line.push_str("\":\"");
+        webprobe_support::util::b64_encode_onto(&mut line, body);
+        line.push('"');
+    }
+    line.push('}');
+    line
 }
 
 /// Longest stderr line kept from an extension's JVM.
@@ -867,16 +887,9 @@ impl JavaSidecar {
                 }
             });
         }
-        let mut stdin = child.stdin.take().ok_or(SidecarError::StdinUnavailable)?;
+        let stdin = child.stdin.take().ok_or(SidecarError::StdinUnavailable)?;
         let stdout = BufReader::new(child.stdout.take().ok_or(SidecarError::StdoutUnavailable)?);
-        let (to_bridge, writer_rx) = std::sync::mpsc::channel::<String>();
-        webprobe_support::util::spawn_contained("ext_host", move || {
-            for line in writer_rx {
-                if write_frame(&mut stdin, line).is_err() {
-                    break;
-                }
-            }
-        });
+        let to_bridge = BridgeLink::new(stdin);
         let router = Arc::new(Mutex::new(Router::default()));
         let ui = Arc::new(Mutex::new(ExtUi {
             headless: opts.headless,
@@ -912,6 +925,17 @@ impl JavaSidecar {
                         },
                     )
                 };
+                // Engine calls run off this thread, on threads that are kept
+                // for the next one. There is no bound: a call never waits
+                // for another, which might be waiting for it.
+                let calls = crate::ext_send_pool::SendPool::new(
+                    crate::ext_send_pool::Limits {
+                        running: usize::MAX,
+                        queued: usize::MAX,
+                        ..Default::default()
+                    },
+                    |_| {},
+                );
                 let sockets = crate::ext_ws::ExtSockets::default();
                 let engines = crate::ext_engine::Engines::new(
                     link.clone().map(|l| l as Arc<dyn crate::ext_engine::Host>),
@@ -954,7 +978,7 @@ impl JavaSidecar {
                         // Calls a scan check makes are answered on the scan's
                         // thread (`exchange_with`); the rest here.
                         Some("call") if !msg["op"].as_str().unwrap_or("").starts_with("scan-") => {
-                            serve_call(&msg, link.clone(), back.clone(), label.clone())
+                            serve_call(&calls, msg, link.clone(), back.clone(), label.clone())
                         }
                         Some("call") => route_scan_call(&router, msg, &back),
                         Some("ui") => {
@@ -1031,6 +1055,7 @@ impl JavaSidecar {
                 // EOF: the JVM is gone, so sends still waiting for a slot
                 // have nobody to answer.
                 sends.close();
+                calls.close();
                 sockets.close_all();
                 engines.close();
                 // EOF: waiting callers see the channel close at once.
@@ -1135,7 +1160,7 @@ impl JavaSidecar {
         msg: serde_json::Value,
         wait: std::time::Duration,
     ) -> Result<serde_json::Value, SidecarError> {
-        self.exchange_with(msg, wait, &mut |_, _| Err("no scan is running".into()))
+        self.exchange_with(msg, &[], wait, &mut |_, _| Err("no scan is running".into()))
     }
 
     /// [`JavaSidecar::exchange`] that also answers the bridge's "scan-"
@@ -1143,9 +1168,11 @@ impl JavaSidecar {
     /// call restarting the deadline (a check that keeps working is not cut
     /// off; one that hangs is, after `wait` of silence). No lock is held
     /// while waiting: the reader thread routes the replies (AR-08).
+    /// `bodies` are more fields of the message, as in [`line_with`].
     fn exchange_with(
         &self,
         msg: serde_json::Value,
+        bodies: &[(&str, &[u8])],
         wait: std::time::Duration,
         on_call: &mut dyn FnMut(&str, &serde_json::Value) -> Result<serde_json::Value, String>,
     ) -> Result<serde_json::Value, SidecarError> {
@@ -1155,6 +1182,7 @@ impl JavaSidecar {
         let kind = msg["type"].as_str().unwrap_or("").to_string();
         let lane = Lane::of(&kind);
         let id = msg.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
+        let line = line_with(&msg, bodies);
         // Registered before the line goes out, so a quick reply finds it.
         let (tx, rx) = std::sync::mpsc::channel();
         let closed = {
@@ -1172,7 +1200,7 @@ impl JavaSidecar {
             .to_bridge
             .lock()
             .as_ref()
-            .is_some_and(|tx| tx.send(msg.to_string()).is_ok());
+            .is_some_and(|tx| tx.send(line).is_ok());
         if !sent {
             self.router.lock().pending.remove(&id);
             self.mark_dead("stdin closed");
@@ -1286,7 +1314,6 @@ impl JavaSidecar {
         let mut line = serde_json::json!({
             "type": kind,
             "id": id,
-            "raw": webprobe_support::util::b64_encode(msg),
             "host": svc.host,
             "port": svc.port,
             "secure": svc.secure,
@@ -1301,10 +1328,10 @@ impl JavaSidecar {
         if let Some(stage) = stage {
             line["stage"] = serde_json::Value::String(stage.to_string());
         }
-        if let Some(r) = req {
-            line["request"] = serde_json::Value::String(webprobe_support::util::b64_encode(r));
-        }
-        match self.exchange(line, HOOK_TIMEOUT) {
+        let mut bodies = vec![("raw", msg.as_slice())];
+        bodies.extend(req.map(|r| ("request", r)));
+        let mut no_scan = |_: &str, _: &serde_json::Value| Err("no scan is running".into());
+        match self.exchange_with(line, &bodies, HOOK_TIMEOUT, &mut no_scan) {
             Ok(reply) => {
                 if let Some(n) = reply.get("notes").and_then(|n| n.as_str()) {
                     ann.notes = n.to_string();
@@ -1556,7 +1583,7 @@ fn route_reply(
 fn route_scan_call(
     router: &Mutex<Router>,
     msg: serde_json::Value,
-    back: &std::sync::mpsc::Sender<String>,
+    back: &BridgeLink,
 ) {
     let sid = msg.get("sid").and_then(|v| v.as_u64()).unwrap_or(0);
     let waiter = msg
@@ -1571,31 +1598,42 @@ fn route_scan_call(
     }
 }
 
-/// Answer one engine call from the bridge on its own thread.
+/// Answer one engine call from the bridge off the reader thread, on a thread
+/// that waits for no other call.
 fn serve_call(
-    msg: &serde_json::Value,
+    calls: &crate::ext_send_pool::SendPool,
+    mut msg: serde_json::Value,
     link: Option<Arc<HostLink>>,
-    back: std::sync::mpsc::Sender<String>,
+    back: BridgeLink,
     ext: String,
 ) {
     let sid = msg.get("sid").and_then(|v| v.as_u64()).unwrap_or(0);
-    let (op, args) = (
-        msg["op"].as_str().unwrap_or("").to_string(),
-        msg["args"].clone(),
-    );
-    webprobe_support::util::spawn_contained("ext_host", move || {
+    let op = msg["op"].as_str().unwrap_or("").to_string();
+    // Taken, not copied: arguments can hold whole bodies.
+    let args = msg["args"].take();
+    let refused = back.clone();
+    let started = calls.submit_sid(0, move |_| {
         let result = match &link {
             Some(l) => (l.call)(&ext, &op, &args),
             None => Err(format!(
                 "{op}: this extension host is not linked to WebProbe's engine"
             )),
         };
-        let reply = match result {
-            Ok(v) => serde_json::json!({"type": "sent", "sid": sid, "result": v}),
-            Err(e) => serde_json::json!({"type": "sent", "sid": sid, "error": e}),
-        };
+        let mut reply = serde_json::json!({"type": "sent", "sid": sid});
+        // Moved in: named inside `json!` a large result would be copied.
+        match result {
+            Ok(v) => reply["result"] = v,
+            Err(e) => reply["error"] = e.into(),
+        }
         let _ = back.send(reply.to_string());
     });
+    if !started {
+        // The bridge would wait its 120 s for an answer.
+        let line = serde_json::json!({
+            "type": "sent", "sid": sid, "error": "WebProbe could not start a thread for this call",
+        });
+        let _ = refused.send(line.to_string());
+    }
 }
 
 /// Answer one `Http.sendRequest` from the bridge off the reader thread (the
@@ -1605,7 +1643,7 @@ fn serve_send(
     sends: &crate::ext_send_pool::SendPool,
     msg: &serde_json::Value,
     link: Option<Arc<HostLink>>,
-    back: std::sync::mpsc::Sender<String>,
+    back: BridgeLink,
 ) {
     let sid = msg.get("sid").and_then(|v| v.as_u64()).unwrap_or(0);
     let svc = HttpService::new(
@@ -1876,7 +1914,7 @@ impl ProxyHooks for JavaSidecar {
                     _ => Err(format!("{op} is not supported by WebProbe")),
                 }
             };
-        let reply = self.exchange_with(line, HOOK_TIMEOUT, &mut on_call);
+        let reply = self.exchange_with(line, &[], HOOK_TIMEOUT, &mut on_call);
         // #962 review: the bridge remembers a legacy check's issues only
         // once WebProbe says it has the reply; a reply that came too late is
         // dropped here, so its issues must not hold back later findings.
@@ -2115,29 +2153,12 @@ fn locale_is_unset() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_line_to_the_bridge_is_one_write() {
-        struct Writes(Vec<Vec<u8>>);
-        impl Write for Writes {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0.push(buf.to_vec());
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let mut pipe = Writes(Vec::new());
-        write_frame(&mut pipe, "{}".into()).unwrap();
-        write_frame(&mut pipe, "x".repeat(100_000)).unwrap();
-        assert_eq!(pipe.0.len(), 2);
-        assert_eq!(pipe.0[0], b"{}\n");
-        assert_eq!(pipe.0[1].len(), 100_001);
-    }
+    use std::io::Write as _;
 
     /// What a proxied exchange costs with an extension loaded (MX-5).
     mod latency_tests;
+    /// The order of messages, and the shutdown (MX-5).
+    mod bridge_tests;
     /// Stages without a handler are not sent (MX-5).
     mod stages_tests;
     use latency_tests::mono_ns;
@@ -7751,6 +7772,21 @@ mod tests {
     }
 
     #[test]
+    fn montoya_messages_of_a_lane_keep_their_order() {
+        bridge_tests::messages_of_a_lane_keep_their_order();
+    }
+
+    #[test]
+    fn montoya_bodies_of_any_size_go_both_ways_unchanged() {
+        bridge_tests::bodies_of_any_size_go_both_ways_unchanged();
+    }
+
+    #[test]
+    fn montoya_a_message_after_the_shutdown_does_not_cut_the_bridge_off() {
+        bridge_tests::a_message_after_the_shutdown_does_not_cut_the_bridge_off();
+    }
+
+    #[test]
     fn montoya_a_registered_handler_is_never_left_out() {
         stages_tests::a_registered_handler_is_never_left_out();
     }
@@ -8568,7 +8604,7 @@ mod tests {
     fn sidecar_replies_and_scan_calls_are_routed_by_id() {
         let router = Mutex::new(Router::default());
         let errors = Mutex::new(std::collections::VecDeque::new());
-        let (back, from_host) = std::sync::mpsc::channel::<String>();
+        let (back, from_host) = BridgeLink::to_channel();
         let (seven, seven_rx) = std::sync::mpsc::channel();
         let (ping, ping_rx) = std::sync::mpsc::channel();
         router.lock().pending.insert(7, seven);
@@ -9064,7 +9100,7 @@ mod send_panic_reply_tests {
             ws: Box::new(|_, _| crate::net::ExtWsOpen::Failed("unused".into())),
             pool: Box::new(|_| None),
         });
-        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let (tx, rx) = BridgeLink::to_channel();
         let msg =
             serde_json::json!({"sid": 7, "host": "h", "port": 80, "secure": false, "raw": ""});
         serve_send(&pool, &msg, Some(link), tx);

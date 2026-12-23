@@ -27,6 +27,7 @@ use webprobe_support::io_traits::{wait_readable, wait_writable};
 use webprobe_support::sync::Mutex;
 use webprobe_support::util::{b64_decode, b64_encode, spawn_contained};
 
+use crate::ext_pipe::BridgeLink;
 use crate::net::{self, ExtWsOpen, WsClientConn};
 use webprobe_support::ext::HttpService;
 
@@ -115,7 +116,7 @@ impl ExtSockets {
     /// Answer `ws.create`. The socket is known when this returns, so frames
     /// for it that follow on the bridge find it; the connection is made on
     /// the socket's own thread.
-    pub fn create(&self, msg: &Value, link: Option<Arc<dyn Host>>, back: mpsc::Sender<String>) {
+    pub fn create(&self, msg: &Value, link: Option<Arc<dyn Host>>, back: BridgeLink) {
         let sid = msg["sid"].as_u64().unwrap_or(0);
         let args = &msg["args"];
         let id = args["socket"].as_u64().unwrap_or(0);
@@ -351,7 +352,7 @@ fn write_loop(
     asked: &mpsc::Receiver<Out>,
     pongs: &AtomicUsize,
     id: u64,
-    back: &mpsc::Sender<String>,
+    back: &BridgeLink,
 ) {
     let mut unreported = 0;
     // Set once a close went out: nothing but pongs follows it.
@@ -432,7 +433,7 @@ struct Reader<'a> {
     window: &'a Window,
     out: &'a mpsc::Sender<Out>,
     pongs: &'a AtomicUsize,
-    back: &'a mpsc::Sender<String>,
+    back: &'a BridgeLink,
     /// The server's compression, if one was agreed, and whether it starts
     /// afresh with each message.
     deflate: Option<(flate2::Decompress, bool)>,

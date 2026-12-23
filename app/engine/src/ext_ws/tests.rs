@@ -24,7 +24,7 @@ impl Host for Link {
 struct Rig {
     sockets: ExtSockets,
     link: Arc<Link>,
-    back: mpsc::Sender<String>,
+    back: BridgeLink,
     lines: mpsc::Receiver<String>,
     log: Arc<Mutex<Vec<String>>>,
     server: TcpListener,
@@ -33,7 +33,7 @@ struct Rig {
 impl Rig {
     fn new() -> Self {
         let log = Arc::new(Mutex::new(Vec::new()));
-        let (back, lines) = mpsc::channel();
+        let (back, lines) = BridgeLink::to_channel();
         Rig {
             sockets: ExtSockets::default(),
             link: Arc::new(Link {

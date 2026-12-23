@@ -17,6 +17,7 @@ use webprobe_support::util::spawn_contained;
 
 use super::pool::{GaveUp, Pool, Ticket};
 use super::{Answer, Host};
+use crate::ext_pipe::BridgeLink;
 use crate::ext_send_pool::{EXT_SEND_LIMIT, SendPool};
 
 /// Workers of a run whose pool sets no limit.
@@ -53,7 +54,7 @@ pub struct Plan {
 pub struct Tools {
     pub host: Option<Arc<dyn Host>>,
     pub sends: SendPool,
-    pub back: mpsc::Sender<String>,
+    pub back: BridgeLink,
 }
 
 #[derive(Default)]

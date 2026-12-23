@@ -116,6 +116,21 @@ pub fn wait_readable(sockets: &[&TcpStream], timeout: Duration) {
     fallback_pause(timeout.min(SOCKET_WAIT_PAUSE));
 }
 
+/// Make our end of a child's stdin non-blocking, or blocking again. The
+/// child's end is another open file and stays as it is. An error where std and
+/// the system calls we have cannot do it (not Unix).
+pub fn set_stdin_nonblocking(stdin: &std::process::ChildStdin, on: bool) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        rustix::io::ioctl_fionbio(stdin, on).map_err(Into::into)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (stdin, on);
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+}
+
 /// Block until `socket` can take more bytes (or has an error) or `timeout`
 /// passes. A writer whose peer's window is full waits here instead of
 /// sleeping and retrying (AR-06).

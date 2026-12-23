@@ -195,7 +195,10 @@ public class MontoyaBridge {
         Bridge.tellHandlers();
         Logs.output("[bridge] ready: " + Bridge.HTTP_HANDLERS.size() + " HTTP handler(s), " + Bridge.PROXY_REQUEST.size()
                 + " proxy request handler(s), " + Bridge.PROXY_RESPONSE.size() + " proxy response handler(s)");
-        while (true) {
+        Wire.lanes = true;
+        for (boolean first = true; ; first = false) {
+            // The message before this one is dealt with, or on its lane.
+            if (!first) Wire.QUEUED.decrementAndGet();
             Map<String, Object> msg = Wire.INBOX.take();
             String type = Wire.str(msg, "type", "");
             if (type.equals("shutdown")) break;
@@ -213,15 +216,9 @@ public class MontoyaBridge {
                         + ",\"proxyHandlers\":" + (Bridge.PROXY_REQUEST.size() + Bridge.PROXY_RESPONSE.size()) + "}");
                 continue;
             }
-            String lane = lane(type);
-            // A scope change already waiting on its lane covers this one: the
-            // event carries no detail and the handlers read the scope when they
-            // run, so a burst is delivered as one call after the last change.
-            if (type.equals("scope-change") && !SCOPE_PENDING.compareAndSet(false, true)) continue;
-            if (lane != null) {
-                LANES.computeIfAbsent(lane, MontoyaBridge::newLane).execute(() -> handle(type, msg));
-            }
+            dispatch(type, msg);
         }
+        Wire.lanes = false;
         // Messages already queued finish before the unloading handlers run,
         // but a hung handler does not keep them from running (WebProbe stops
         // the JVM 5 s after asking it to shut down).
@@ -239,8 +236,24 @@ public class MontoyaBridge {
     /** A "scope-change" message is queued and not yet running. */
     static final java.util.concurrent.atomic.AtomicBoolean SCOPE_PENDING = new java.util.concurrent.atomic.AtomicBoolean();
 
-    /** One thread per lane; only the main loop touches this map. */
-    static final Map<String, ExecutorService> LANES = new java.util.HashMap<>();
+    /** One thread per lane; the stdin reader and the main loop use this map. */
+    static final Map<String, ExecutorService> LANES = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Put a message on its lane, if it has one. Does not wait: the stdin
+     *  reader calls this. */
+    static void dispatch(String type, Map<String, Object> msg) {
+        String lane = lane(type);
+        // A scope change already waiting on its lane covers this one: the
+        // event carries no detail and the handlers read the scope when they
+        // run, so a burst is delivered as one call after the last change.
+        if (lane == null || type.equals("scope-change") && !SCOPE_PENDING.compareAndSet(false, true)) return;
+        try {
+            LANES.computeIfAbsent(lane, MontoyaBridge::newLane).execute(() -> handle(type, msg));
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            // Unloading: this message is not handled, but the reader goes on,
+            // since the unloading handlers may be waiting for answers.
+        }
+    }
 
     /** The lane a message runs on (WebProbe's ext_host Lane mirrors it for the messages that WebProbe waits on; "scope-change" is a fire-and-forget message with no Lane there), or
      *  null for a message the bridge does not handle. */
