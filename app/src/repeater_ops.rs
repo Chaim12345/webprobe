@@ -504,6 +504,8 @@ pub struct FollowResult {
     pub protocol: &'static str,
     /// Redirections followed.
     pub followed: usize,
+    /// The first request as sent, when its conversion tags were expanded.
+    pub expanded: Option<Vec<u8>>,
 }
 
 /// One send. A streaming response (Settings > Network > HTTP > Streaming
@@ -512,8 +514,7 @@ pub struct FollowResult {
 fn send_once(
     shared: &net::Shared,
     service: &Service,
-    choice: Option<net::Http2Choice>,
-    sni: Option<String>,
+    ctx: net::SendContext,
     req: &mut String,
     cancelled: &dyn Fn() -> bool,
     progress: &dyn Fn(&[u8], bool),
@@ -550,8 +551,6 @@ fn send_once(
     );
     let settings = shared.streaming().lock().clone();
     let mut sink = webprobe_core::streaming::LiveSink::new(&url, settings, cancelled, progress);
-    // The hop's protocol choice travels in the send context (chunk 0).
-    let ctx = net::SendContext::capture().with_http2(choice).with_sni(sni);
     let mut up = if service.https {
         net::send_tls_raw_with(
             shared,
@@ -627,6 +626,7 @@ pub fn send_following(
         mode,
         process_cookies,
         true,
+        true,
         cancelled,
         progress,
     )
@@ -634,10 +634,12 @@ pub fn send_following(
 
 /// [`send_following`] with the tab's protocol choice and Repeater's
 /// "Enforce protocol choice on cross-domain redirections" setting (see
-/// [`hop_choice`]).
+/// [`hop_choice`]). Conversion tags in `req` are expanded here, before the
+/// first hop, when Repeater's switch is on; `update_content_length` is
+/// Repeater's "Update Content-Length" for that expanded request.
 #[expect(
     clippy::too_many_arguments,
-    reason = "the send's settings, as send_following takes them, plus three"
+    reason = "the send's settings, as send_following takes them, plus four"
 )]
 pub fn send_following_with(
     shared: &net::Shared,
@@ -648,6 +650,7 @@ pub fn send_following_with(
     mode: FollowMode,
     process_cookies: bool,
     enforce_protocol: bool,
+    update_content_length: bool,
     cancelled: &dyn Fn() -> bool,
     progress: &dyn Fn(&[u8], bool),
 ) -> FollowResult {
@@ -657,17 +660,43 @@ pub fn send_following_with(
     // Whether this hop is a redirection to another service than the one
     // that answered with it.
     let mut cross_domain = false;
+    // Only what the user wrote is read for tags: a redirection's request is
+    // made from the expanded one and is not read again.
+    let bytes = webprobe_core::util::restore_binary_body(req.as_bytes());
+    let expanded = match webprobe_core::conversion_tags::prepare(
+        shared,
+        webprobe_core::conversion_tags::TagTool::Repeater,
+        &bytes,
+        update_content_length,
+    )
+    .map(webprobe_core::conversion_tags::changed)
+    {
+        Ok(expanded) => expanded,
+        Err(e) => {
+            return FollowResult {
+                request,
+                service: current,
+                response: None,
+                error: Some(e.to_string()),
+                protocol: "",
+                followed,
+                expanded: None,
+            };
+        }
+    };
+    if let Some(out) = &expanded {
+        // A decode can give a body that is not text (AR-09).
+        webprobe_core::util::remember_binary_body(out);
+        request = String::from_utf8_lossy(out).into_owned();
+    }
     loop {
         let choice = hop_choice(tab_choice, cross_domain, enforce_protocol);
-        let up = send_once(
-            shared,
-            &current,
-            choice,
-            sni.clone(),
-            &mut request,
-            cancelled,
-            progress,
-        );
+        // The hop's protocol choice travels in the send context (chunk 0).
+        let ctx = net::SendContext::capture()
+            .with_http2(choice)
+            .with_sni(sni.clone())
+            .with_expanded_tags(followed == 0 && expanded.is_some());
+        let up = send_once(shared, &current, ctx, &mut request, cancelled, progress);
         let Some(resp) = up.resp else {
             return FollowResult {
                 request,
@@ -676,6 +705,7 @@ pub fn send_following_with(
                 error: up.error,
                 protocol: up.protocol,
                 followed,
+                expanded,
             };
         };
         if mode != FollowMode::Never
@@ -709,6 +739,7 @@ pub fn send_following_with(
             error: None,
             protocol: up.protocol,
             followed,
+            expanded,
         };
     }
 }
@@ -1890,7 +1921,13 @@ pub enum RepAction {
     GraphqlOperations,
     /// Engagement tools > Guess parameters, on this request.
     GuessParameters,
+    /// Engagement tools > Smuggling probe, on this request.
+    SmugglingProbe,
     ConvertSelection(Transform),
+    /// "Conversion tags": the selection inside the operation's tag.
+    WrapTag(webprobe_core::decoder_ops::Op),
+    /// "Conversion tags > Show expanded".
+    ShowExpanded,
     InsertCollaboratorPayload,
     RequestInBrowser,
     FindReferences,
@@ -2094,6 +2131,11 @@ const ENGAGEMENT_MENU: &[MenuEntry] = &[
         Needs::Nothing,
     ),
     Item(
+        crate::smuggling_probe_ui::LABEL,
+        RepAction::SmugglingProbe,
+        Needs::Nothing,
+    ),
+    Item(
         "GraphQL operations",
         RepAction::GraphqlOperations,
         Needs::Nothing,
@@ -2203,6 +2245,13 @@ pub fn request_menu(
         has_selection,
         has_response,
         collaborator,
+    )
+    .or(
+        match crate::conversion_tags_ui::submenu(ui, has_selection) {
+            Some(crate::conversion_tags_ui::Choice::Wrap(op)) => Some(RepAction::WrapTag(op)),
+            Some(crate::conversion_tags_ui::Choice::ShowExpanded) => Some(RepAction::ShowExpanded),
+            None => None,
+        },
     );
     if matches!(out, Some(RepAction::CreateIssue | RepAction::AddToIssue)) {
         st.issue_sel = sel_text.filter(|s| !s.is_empty()).map(str::to_owned);
@@ -2775,6 +2824,7 @@ pub fn settings_menu(ui: &mut Ui, app: &mut crate::App) {
     ui.label(RichText::new("Repeater settings").strong().size(13.0));
     ui.separator();
     ui.checkbox(&mut app.repeater.update_cl, "Update Content-Length");
+    crate::conversion_tags_ui::switch(app, ui, webprobe_core::conversion_tags::TagTool::Repeater);
     ui.menu_button("Follow redirections", |ui| {
         for m in FollowMode::ALL {
             if ui.radio(app.rops.follow == m, m.label()).clicked() {
@@ -2850,6 +2900,17 @@ pub fn load_redirect(app: &mut crate::App) -> bool {
     ) else {
         return false;
     };
+    // The server chose the Location: with the switch on, nothing in this
+    // request may be read as a tag when it is sent.
+    let next_req = if webprobe_core::conversion_tags::switched_on(
+        &app.shared,
+        webprobe_core::conversion_tags::TagTool::Repeater,
+    ) {
+        String::from_utf8_lossy(&webprobe_core::conversion_tags::escape(next_req.as_bytes()))
+            .into_owned()
+    } else {
+        next_req
+    };
     let mut reps = app.shared.repeaters.lock();
     let Some(i) = selected(app.repeater.sel, reps.len()) else {
         return false;
@@ -2924,6 +2985,8 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 | RepAction::SaveSelection
                 | RepAction::CopySelection
                 | RepAction::ConvertSelection(_)
+                | RepAction::WrapTag(_)
+                | RepAction::ShowExpanded
         )
         .then(|| {
             let reps = app.shared.repeaters.lock();
@@ -3048,6 +3111,12 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 app.eng.guess.open_for(e.https, &e.host, e.port, &raw);
             }
         }
+        RepAction::SmugglingProbe => {
+            if let Some(e) = tab_entry(app) {
+                let raw = util::restore_binary_body(&e.req_raw);
+                app.eng.smuggling.open_for(e.https, &e.host, e.port, &raw);
+            }
+        }
         RepAction::ConvertSelection(transform) => {
             let sel = app.repeater.req_pane.sel;
             let mut text = req;
@@ -3063,6 +3132,24 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 }
                 _ => toast(Level::Warn, "Select text that can be converted first"),
             }
+        }
+        RepAction::WrapTag(op) => {
+            let sel = app.repeater.req_pane.sel;
+            match (selected_text(&req, sel), selected_tab_id(app)) {
+                (Some(chosen), Some(tab)) => {
+                    let tagged = webprobe_core::conversion_tags::wrap(op, &chosen);
+                    let (text, new_sel) = insert_at(&req, sel, &tagged);
+                    if let Some(t) = app.shared.repeaters.lock().iter_mut().find(|t| t.id == tab) {
+                        t.request = text.clone();
+                    }
+                    app.repeater.capture_body(tab, &text);
+                    app.repeater.req_pane.sel = Some(new_sel);
+                }
+                _ => toast(Level::Warn, "Select the text to put in a tag first"),
+            }
+        }
+        RepAction::ShowExpanded => {
+            crate::conversion_tags_ui::show_expanded(ctx, &req, app.repeater.update_cl);
         }
         RepAction::InsertCollaboratorPayload => {
             if webprobe_core::tool_settings::get(&app.shared).collaborator_off {
@@ -4794,6 +4881,73 @@ mod tests {
             l.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
         );
+    }
+
+    /// Loopback: tags go out expanded, with the length restamped, only
+    /// with Repeater's switch on; a bad tag sends nothing.
+    #[test]
+    fn a_repeater_send_expands_conversion_tags_when_switched_on() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        webprobe_core::util::spawn_contained("tags-send-test", move || {
+            for s in l.incoming() {
+                let Ok(mut s) = s else { break };
+                s.set_read_timeout(Some(std::time::Duration::from_millis(500)))
+                    .ok();
+                let mut got = Vec::new();
+                let mut chunk = [0u8; 4096];
+                while let Ok(n @ 1..) = s.read(&mut chunk) {
+                    got.extend_from_slice(&chunk[..n]);
+                    if got.ends_with(b"eHk=") || got.ends_with(b"</@base64-encode>") {
+                        break;
+                    }
+                }
+                let _ = tx.send(String::from_utf8_lossy(&got).into_owned());
+                let _ = s.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+            }
+        });
+        let shared = net::Shared::in_memory();
+        let service = Service::new("127.0.0.1", port, false);
+        let request = format!(
+            "POST / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 34\r\nConnection: close\r\n\r\n<@base64-encode>xy</@base64-encode>"
+        );
+        let send = |req: &str| {
+            send_following(
+                &shared,
+                req,
+                &service,
+                FollowMode::Never,
+                false,
+                &|| false,
+                &|_, _| {},
+            )
+        };
+        let wait = std::time::Duration::from_secs(10);
+        let off = send(&request);
+        assert!(off.expanded.is_none());
+        assert!(
+            rx.recv_timeout(wait)
+                .unwrap()
+                .ends_with("</@base64-encode>")
+        );
+
+        let mut settings = webprobe_core::tool_settings::get(&shared);
+        settings.repeater_expand_tags = true;
+        webprobe_core::tool_settings::set(&shared, settings);
+        let on = send(&request);
+        assert!(on.expanded.is_some() && on.response.is_some());
+        let seen = rx.recv_timeout(wait).unwrap();
+        assert!(seen.contains("Content-Length: 4\r\n"), "{seen}");
+        assert!(seen.ends_with("\r\n\r\neHk="), "{seen}");
+
+        let bad = send("GET /<@nope> HTTP/1.1\r\nHost: h.test\r\n\r\n");
+        assert!(bad.response.is_none());
+        assert!(bad.error.unwrap().contains("unknown conversion tag"));
+        assert!(rx.try_recv().is_err(), "nothing was sent");
     }
 
     /// Loopback: a 302 chain on 127.0.0.1 is followed under "Always" (and

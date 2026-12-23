@@ -2,7 +2,7 @@
 //! and change it here, and project load and save go through it, so that
 //! what a tool imported is what gets saved.
 
-use super::{Collection, Item, ProjectApiClient};
+use super::{Collection, Item, ProjectApiClient, Reached, coverage_key};
 use crate::net::{Shared, tool_slot};
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -57,6 +57,33 @@ pub fn update<T, E>(
     let out = change(Arc::make_mut(&mut held))?;
     slot.revision.fetch_add(1, Ordering::SeqCst);
     Ok(out)
+}
+
+/// Record that these requests of a collection got this far. A collection
+/// the project does not hold is not recorded, and nothing changes (so
+/// nothing redraws) when all of them were there already.
+pub fn mark(shared: &Shared, collection: &str, requests: &[String], what: Reached) {
+    let slot = slot(shared);
+    let mut held = slot.section.lock();
+    if !held.collections.iter().any(|c| c.id == collection) {
+        return;
+    }
+    let news: Vec<String> = requests
+        .iter()
+        .map(|r| coverage_key(collection, r))
+        .filter(|key| {
+            let mut now = held.coverage.get(key).copied().unwrap_or_default();
+            now.reach(what)
+        })
+        .collect();
+    if news.is_empty() {
+        return;
+    }
+    let section = Arc::make_mut(&mut held);
+    for key in news {
+        section.coverage.entry(key).or_default().reach(what);
+    }
+    slot.revision.fetch_add(1, Ordering::SeqCst);
 }
 
 /// A short id: the random tail of a UUID.

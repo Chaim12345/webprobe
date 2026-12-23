@@ -29,6 +29,7 @@ use search_view::SearchView;
 #[cfg(feature = "agent")]
 mod agent_card;
 mod api_workbench_ui;
+mod authz_session_ui;
 mod authz_view;
 mod crawl_live_ui;
 mod dash_view;
@@ -46,6 +47,7 @@ use ext_view::ExtView;
 mod intruder_view;
 use intruder_view::IntruderView;
 mod org_view;
+mod pool_ui;
 use org_view::OrgView;
 mod log_view;
 mod logger_rules_ui;
@@ -67,6 +69,7 @@ mod discovery;
 mod engagement;
 mod export_guard;
 mod ext_menu;
+mod fast_send_ui;
 mod feedback;
 use webprobe_core::interactsh;
 use webprobe_core::intercept_rules;
@@ -107,6 +110,7 @@ mod report;
 mod sequencer_ui;
 mod sessions_ui;
 use webprobe_core::rules;
+mod conversion_tags_ui;
 mod row_cache;
 use row_cache::RowCache;
 mod rules_ui;
@@ -124,6 +128,7 @@ mod site_index;
 mod site_map;
 mod site_rows;
 mod sitemap_compare_ui;
+mod smuggling_probe_ui;
 use webprobe_core::sync;
 use webprobe_core::tasks;
 mod tab_order;
@@ -1658,6 +1663,8 @@ fn main() {
 mod ar09_binary_tool_state_tests;
 #[cfg(test)]
 mod autosave_guard_tests;
+#[cfg(test)]
+mod settings_behaviour_tests;
 
 #[cfg(test)]
 mod tests {

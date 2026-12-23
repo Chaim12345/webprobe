@@ -115,7 +115,7 @@ fn start_batch(shared: &Arc<Shared>, live: &LiveTasks, task: &LiveTask) {
     if entries.is_empty() {
         return;
     }
-    let settings = settings_of(task).unwrap_or_else(|| TaskScanSettings::current(shared));
+    let mut settings = settings_of(task).unwrap_or_else(|| TaskScanSettings::current(shared));
     let name = webprobe_support::util::plurals(format!(
         "Live audit (active) {}: {} item(s)",
         task.id,
@@ -128,8 +128,14 @@ fn start_batch(shared: &Arc<Shared>, live: &LiveTasks, task: &LiveTask) {
     };
     // Both registered before the runner can claim the scan task.
     let scan_id = tasks::reserve_ids(shared, 1);
+    // A listed pool is shared with its other tasks; one the project no
+    // longer lists stays the task's own.
     if let Some(pool) = pool_of(task) {
-        crate::resource_pool::set_task_pool(shared, scan_id, &pool);
+        if crate::resource_pool::find_pool(shared, &pool.name).is_some() {
+            settings.pool = Some(pool.name);
+        } else {
+            crate::resource_pool::set_task_pool(shared, scan_id, &pool);
+        }
     }
     live.started(task.id, scan_id, locations);
     tasks::enqueue_reserved(

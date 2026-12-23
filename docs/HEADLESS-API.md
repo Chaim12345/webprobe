@@ -333,6 +333,45 @@ filtered as a soft 404. Other flags: `-t` threads (40), `--rate` requests per
 second, `--max-requests`, `--json`. The desktop covers the same ground in
 Intruder.
 
+## High-rate attacks
+
+`webprobe-headless fast`, the `fast_send_*` agent tools and the desktop's
+**Intruder > High-rate attack ...** send one request with many payloads over a
+few connections that stay open. `FUZZ` (or two section signs, as in Intruder)
+marks the place in the URL, headers, body or a `--request` file.
+
+- `--connections N` (5, at most 20) connections side by side
+- `--pipeline N` (1, at most 20) requests written on a connection before its
+  answers are read; over HTTP/2, streams opened together
+- `--gate N` (off, at most 30) holds back the end of N requests and releases
+  them together: the last byte of each over HTTP/1, on a connection of its own,
+  or the last DATA frame of each stream over HTTP/2, in one write. With
+  `--repeat N` that is a race on one request:
+  `fast --request redeem.txt --gate 20 --repeat 20`
+- `--learn N` (3) answers show what the usual one looks like, and later ones
+  that differ are marked; `--only-different` lists only those. With a word
+  list and GET, HEAD or OPTIONS these are extra requests with nonsense words
+- `--rate N` (20, at most 500) requests a second and `--max-requests N` (1,000,
+  at most 50,000) in all. Neither can be switched off, one run goes at a time,
+  and a gate or pipeline may not be larger than the rate
+
+Every request is checked against the scope as it goes: the named target, or the
+project's scope with `--project FILE`. The tools need the target both in the
+Target scope and in the call's origins. Requests go out as written: the cookie
+jar, session handling rules and extensions are not applied. A request without an
+answer is never sent again. A payload or script that would make two requests of
+one (a line break in the headers, a chunked body) is refused.
+
+`--script FILE.wat` (or `--example word-list|race|follow-up`) lets a WebAssembly
+text module queue the requests and react to each answer. It runs in the
+extension sandbox with no file or network access, 16 MiB of memory and half a
+second for each callback, under the same limits. The three examples, with
+comments, are in `app/wasmext/examples/attacks`; the functions a script can
+import are listed at the top of `app/wasmext/src/attack.rs`.
+
+A run started by `fast_send_start` goes on after the call, so use the tools
+with a process that stays (`api`, `mcp` or the desktop app).
+
 ## 401/403 bypass testing
 
 `webprobe-headless bypass URL [-H 'Name: value']...`, the `bypass_forbidden`
@@ -347,6 +386,48 @@ URL is asked for again in about 40 variants:
 
 A variant counts as a bypass when its answer is a 2xx (not HEAD or OPTIONS)
 that differs from the original answer and from the answer to a made-up path.
+
+## Request smuggling probe
+
+`webprobe-headless smuggling URL` (or `smuggling --request FILE [--https]`),
+the `smuggling_probe` agent tool and the desktop's menu item
+**Engagement tools > Smuggling probe** (on a request in Proxy history,
+Repeater or the site map's Contents) run the scanner's request smuggling and
+desync checks, and no others, on one request. Each technique gets a row with
+its verdict, the longest wait and every request and response it sent:
+
+1. CL.TE and TE.CL, each with seven ways to write the Transfer-Encoding
+   header.
+2. H2.TE (two ways) and H2.CL, over HTTPS to a server that speaks HTTP/2.
+   H2.CL declares a `content-length` one byte longer than the body it sends.
+   A front end that copies the header into an HTTP/1.1 request makes the back
+   end wait for the missing byte. The hang must repeat four times out of four
+   while the full request is answered, and then the short body with its true
+   length must be answered too.
+3. CL.0 and client-side desync, on a request without a body.
+
+**Other users of a shared server can be affected.** The techniques in 1 and 2
+carry no second request, but each hang holds a back-end connection until it
+times out. H2.CL never sends more than it declares, so it leaves nothing on
+that connection. The TE.CL attack ends in one extra byte, which would spoil
+the next request on a server that is open to CL.TE instead; CL.TE is
+therefore always tried first and a finding ends the run of techniques. The
+checks in 3 put a second request in a body and follow it at once with
+the request meant to receive its answer. Behind a front end that shares
+back-end connections, another user's request can come between the two.
+They are therefore left out unless asked for: `--follow-ups`
+(`follow_ups: true`, or the checkbox in the window). Once a technique in 1 or 2 is found, the rest of them and CL.0 are
+not sent.
+
+The probe keeps to Target scope, the scan resource pool and the scan
+configuration's switches for `request-smuggling-timeout` and
+`client-side-desync` (`--disable-check` on the command line), and records
+issues as a scan does. A server that answers its ordinary requests more slowly
+than the 9 s wait gets no verdict. On most hosts the client-side desync pause
+makes the run take about a minute. `--json` prints one object per row.
+
+In a scan, H2.CL runs only with the WebProbe extra checks on
+(`--extra-checks`), because Burp's scan does not send it.
 
 ## Subdomain enumeration
 
@@ -882,7 +963,7 @@ optional `delay_ms` between them).
 | `api_environment_set` | Create or replace an environment's variables, and make it active. |
 | `api_request_get` | One saved request and the variables in force, secrets masked. |
 | `api_request_send` | Send one saved request to a host named in the call's origins. |
-| `authz_identities_set` | Replace the authorization matrix's identities (name, cookies, headers, headers to remove). |
+| `authz_identities_set` | Replace the authorization matrix's identities (name, cookies, headers, headers to remove, login request and value rules). |
 | `authz_results` | The authorization matrix's verdicts, or one request and response of it, credentials hidden. |
 | `authz_run` | Send history items or a scope branch again as every identity and with no credential, and compare. In scope only; GET, HEAD and OPTIONS unless state-changing methods are included. |
 | `bcheck_import` | Add a BCheck script to the scanner. Returns Burp's load status and any errors. |
@@ -905,6 +986,10 @@ optional `delay_ms` between them).
 | `extension_list` | The loaded extensions: name, kind, source, whether enabled, and their last error lines. |
 | `extension_load` | Load an extension and wait for it to start: a Montoya .jar (kind java), a WebProbe API executable's command line (kind process) or an extension.toml (kind wasm). Refused unless the process was started with --allow-extension-load. |
 | `extension_unload` | Unload a loaded extension by name; its unloading handlers run first. |
+| `fast_send_cancel` | Cancel the high-rate attack, or hold it and let it go on with `pause`. |
+| `fast_send_results` | The high-rate attack's rows, or one row's request and response, credentials hidden. |
+| `fast_send_start` | Send one request with many payloads over reused connections, pipelined, through a gate or from a sandboxed script. In scope only; at most 500 requests a second and 50,000 in all. |
+| `fast_send_status` | How the high-rate attack stands: state, requests sent and answered, rate, limits and the script's log. |
 | `findings_write` | Write one issue into WebProbe's Issues list, citing history exchange ids this task touched. |
 | `fuzz` | Keyword fuzzing (ffuf style) with matchers, filters and auto-calibration. |
 | `get_worker_output` | The last result a worker wrote for one intent. |
@@ -973,6 +1058,7 @@ optional `delay_ms` between them).
 | `set_goals` | Add goals the task must reach. |
 | `settings_get` | Current scan speed, accuracy, extra checks, concurrency, whether scanner and crawler requests are listed in HTTP history, proxy port and interception state. |
 | `settings_set` | Set scan speed (0-2), accuracy (0-2), extra checks, concurrency, and whether scanner and crawler requests are listed in HTTP history (`scanner_history`). |
+| `smuggling_probe` | Run only the request smuggling and desync checks on one request (URL, history item, Repeater tab or raw text); a row per technique with timing, verdict and messages. Other users of a shared server can be affected. |
 | `sitemap` | Unique host and path entries seen in proxy history. |
 | `target_scope_list` | The Target scope: the simple rules (scope_add, scope_remove), the advanced rules (scope_add_urls) and which of the two lists decides. |
 | `task_engine` | Read the task execution engine's state, or pause or resume every scan task at once. |

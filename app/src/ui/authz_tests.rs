@@ -157,6 +157,26 @@ fn switching_on_lists_proxied_requests_with_verdicts_and_a_cell_opens_its_messag
 }
 
 #[test]
+fn the_identity_editor_opens_the_login_and_adds_a_rule() {
+    use crate::authz_session_ui::{ADD_RULE, BUTTON, KEEP_LABEL};
+    let mut app = App::new(net::Shared::in_memory());
+    app.proj.load_failed = true;
+    app.tab = crate::ui::Tab::Target;
+    app.target.sub = SUB_TAB;
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut app, Vec::new());
+    click(&ctx, &mut app, "Add identity");
+    click(&ctx, &mut app, BUTTON);
+    // A new window is measured in one frame and painted in the next.
+    frame(&ctx, &mut app, Vec::new());
+    click(&ctx, &mut app, KEEP_LABEL);
+    click(&ctx, &mut app, ADD_RULE);
+    let held = authz::current(&app.shared).identities.clone();
+    assert!(held[0].keep_login);
+    assert_eq!(held[0].rules.len(), 1);
+}
+
+#[test]
 fn history_item_numbers_and_ranges_are_read() {
     assert_eq!(parse_ids("3, 5-7"), Some(vec![3, 5, 6, 7]));
     assert_eq!(parse_ids("7-5"), None);

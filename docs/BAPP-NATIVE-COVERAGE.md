@@ -182,9 +182,13 @@ responses, over reused or pipelined connections, and runs gated race-condition a
   `parallel_last_byte_synchronizes_twenty_senders`,
   `parallel_single_packet_one_connection_all_at_once`); keyword fuzzing
   (`engine/src/fuzz.rs`, headless and agent).
-- **Missing:** a script that queues requests and reacts to responses, pipelining, and a gated
-  burst of generated payloads (group send takes tabs written by hand). Intruder's throughput was
-  not measured here.
+- **Added for NX-18 and NX-19:** Intruder > High-rate attack, `webprobe-headless fast` and the
+  `fast_send_*` tools (`engine/src/fast_send/`): a word list or payload sets over reused
+  connections, HTTP/1.1 pipelining, gates over HTTP/1 and HTTP/2, and WebAssembly scripts
+  (`wasmext/src/attack.rs`). Tests in `engine/src/fast_send/tests.rs` and
+  `core/src/fast_script/tests.rs`.
+- **Limits:** scripts are WebAssembly text or modules, not Python; at most 500 requests a second;
+  an HTTP/2 gate holds up to 30 requests. Throughput was not measured.
 
 ### 10. HTTP Request Smuggler: partly
 
@@ -195,9 +199,15 @@ request.
   (`engine/src/scan/timing/smuggling.rs`), CL.0 (`cl0.rs`) and client-side desync including the
   pause-based pass (`client_desync.rs`). Tests `a_front_end_and_back_end_pair_is_found_and_consistent_ones_are_not`
   (`smuggling_tests.rs`), `h2_te_smuggling_is_found_on_a_downgrading_front_end`
-  (`engine/src/scan_checks/tests.rs`).
-- **Missing:** H2.CL; a "probe this request" action outside a scan; a follow-up that shows the
-  smuggled request poisoning another (a confirm or exploit helper).
+  (`engine/src/scan_checks/tests.rs`). H2.CL, by timeout and then a differential request (in a
+  scan only with the WebProbe extra checks on). "Smuggling probe" on one request in Proxy
+  history, Repeater and the site map, `webprobe-headless smuggling` and the `smuggling_probe`
+  agent tool (`engine/src/scan_checks/smuggling_probe.rs`), with the attack and follow-up
+  exchanges of every technique. Test
+  `h2_cl_is_found_on_a_front_end_that_trusts_the_clients_content_length`.
+- **Missing:** a follow-up that shows the smuggled request poisoning another (a confirm or exploit
+  helper). H2.CL is reported from timing alone on purpose: the poisoning form would leave a
+  prefix for whoever uses the connection next.
 
 ### 11. Logger++: partly
 
@@ -229,7 +239,9 @@ is sent, from any tool.
 - **Exists:** Decoder with chained operations (`codec/src/decoder_ops.rs`; `decode` and `encode`
   agent tools), editor hotkeys that convert the selection (`src/msgpane.rs` `transform_text`;
   test `convert_selection_hotkeys_replace_only_the_selection`), Intruder payload processing.
-- **Missing:** the tags: nothing is expanded when a request is sent.
+- **Exists too:** conversion tags expanded when Repeater or Intruder sends, one for each Decoder
+  operation (`engine/src/conversion_tags.rs`, `docs/CONVERSION-TAGS.md`, the `tags_expand` tool).
+- **Missing:** tags with arguments (keys, encryption) and scripted or custom tags.
 
 ### 14. InQL - GraphQL Scanner: partly
 

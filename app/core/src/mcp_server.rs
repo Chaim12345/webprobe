@@ -59,7 +59,7 @@ prompts/list has step-by-step workflows.";
 /// The protocol revisions this server speaks, newest first. What it sends
 /// (tools with annotations, prompts, `structuredContent` beside the text) is
 /// valid in each of them.
-pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+pub const PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// The revision to answer initialize with: the client's when this server
 /// speaks it, otherwise the newest one it does (the client then decides).
@@ -81,9 +81,14 @@ fn negotiated_version(request: &Value) -> &'static str {
 
 /// Annotations for a tool, from what its name says it does.
 pub fn annotations(name: &str) -> Value {
-    const SENDS: [&str; 26] = [
+    const SENDS: &[&str] = &[
         "api_request_send",
+        "collection_run",
+        "collection_scan",
+        "collection_authz",
+        "collection_fuzz",
         "authz_run",
+        "fast_send_start",
         "graphql_operations",
         "graphql_build_request",
         "scan_start",
@@ -102,6 +107,7 @@ pub fn annotations(name: &str) -> Value {
         "js_recon",
         "identify_technologies",
         "bypass_forbidden",
+        "smuggling_probe",
         "websocket_send",
         "collaborator_payload",
         "collaborator_interactions",
@@ -109,7 +115,7 @@ pub fn annotations(name: &str) -> Value {
         "proxy_start",
         "scan_resume",
     ];
-    const DESTRUCTIVE: [&str; 11] = [
+    const DESTRUCTIVE: &[&str] = &[
         "api_collection_delete",
         "cookie_jar_clear",
         "organizer_remove",
@@ -122,7 +128,7 @@ pub fn annotations(name: &str) -> Value {
         "options_import",
         "burp_project_import",
     ];
-    const READ_PARTS: [&str; 12] = [
+    const READ_PARTS: &[&str] = &[
         "_list",
         "_read",
         "_rows",
@@ -137,7 +143,9 @@ pub fn annotations(name: &str) -> Value {
         "ca_certificate",
     ];
     // The JWT tools only compute: nothing is stored or sent.
-    const READ_NAMES: [&str; 15] = [
+    const READ_NAMES: &[&str] = &[
+        "collection_run_results",
+        "fast_send_results",
         "jwt_decode",
         "jwt_sign",
         "jwt_attack",
@@ -148,6 +156,7 @@ pub fn annotations(name: &str) -> Value {
         "target_analyze",
         "decode",
         "encode",
+        "tags_expand",
         "compare",
         "tasks_list",
         "target_scope_list",
@@ -532,6 +541,11 @@ mod agent_surface_tests {
             ("api_collection_delete", false, true, false),
             ("api_environment_set", false, false, false),
             ("api_request_send", false, false, true),
+            ("collection_run", false, false, true),
+            ("collection_run_results", true, false, false),
+            ("collection_scan", false, false, true),
+            ("collection_authz", false, false, true),
+            ("collection_fuzz", false, false, true),
             ("graphql_operations", false, false, true),
             ("graphql_build_request", false, false, true),
         ] {

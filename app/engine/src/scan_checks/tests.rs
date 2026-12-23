@@ -5579,6 +5579,9 @@ fn h2_smuggling_against(
                 return H2Sent::NotH2;
             }
             let resp = got.response.unwrap_or_default();
+            if resp.is_empty() && !got.timed_out {
+                return H2Sent::Refused(resp);
+            }
             H2Sent::Answered(resp.clone(), resp)
         }
     }

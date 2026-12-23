@@ -2450,6 +2450,7 @@ fn search_row(ui: &mut Ui, id: &str, st: &mut PaneState, highlights: usize) {
 /// Burp's editable request pane (Repeater, Intruder): the same title, tabs and
 /// search row as `message_pane`, with an editable, syntax-coloured body and a
 /// line-number gutter. Returns true when the text changed.
+#[cfg(test)]
 pub fn editable_pane(
     ui: &mut Ui,
     id: &str,

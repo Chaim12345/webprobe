@@ -1,0 +1,178 @@
+//! Target > Authorization: one identity's session (ledger NX-7), in a dialog:
+//! the login it signs in with and the rules that take values from the answers.
+
+use eframe::egui::{self, RichText, Ui};
+use webprobe_core::authz::{self, Place, Source, ValueRule};
+use webprobe_core::net::Shared;
+
+use crate::dialog::WindowExt;
+use crate::{feedback, theme};
+
+pub(crate) const BUTTON: &str = "Session…";
+pub(crate) const KEEP_LABEL: &str = "Keep the login request's credentials in the project";
+pub(crate) const ADD_RULE: &str = "Add rule";
+
+/// The session part of an identity as typed.
+#[derive(Clone, Default, PartialEq)]
+pub struct SignIn {
+    pub login: String,
+    pub keep_login: bool,
+    pub login_env: String,
+    pub expired_if: String,
+    pub rules: Vec<ValueRule>,
+}
+
+/// Which identity's dialog is open, and what is typed beside it.
+#[derive(Default)]
+pub struct SessionDialog {
+    pub editing: Option<usize>,
+    item: String,
+}
+
+fn note(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).size(12.0).color(theme::ink_faint()));
+}
+
+fn line(ui: &mut Ui, text: &mut String, hint: &'static str, width: f32) -> bool {
+    ui.add(
+        egui::TextEdit::singleline(text)
+            .hint_text(hint)
+            .desired_width(width),
+    )
+    .changed()
+}
+
+fn rule_row(ui: &mut Ui, i: usize, rule: &mut ValueRule, remove: &mut Option<usize>) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        changed |= line(ui, &mut rule.name, "Name", 90.0);
+        egui::ComboBox::from_id_salt(("authz_rule_from", i))
+            .selected_text(rule.from.label())
+            .show_ui(ui, |ui| {
+                for from in Source::ALL {
+                    changed |= ui
+                        .selectable_value(&mut rule.from, from, from.label())
+                        .changed();
+                }
+            });
+        changed |= line(ui, &mut rule.expr, "Name, regex or /pointer", 190.0);
+        ui.label("to");
+        egui::ComboBox::from_id_salt(("authz_rule_into", i))
+            .selected_text(rule.into.label())
+            .show_ui(ui, |ui| {
+                for into in Place::ALL {
+                    changed |= ui
+                        .selectable_value(&mut rule.into, into, into.label())
+                        .changed();
+                }
+            });
+        changed |= line(ui, &mut rule.field, "Name (same if empty)", 130.0);
+        changed |= line(ui, &mut rule.format, "Bearer {value}", 110.0);
+        if ui.button("Remove").clicked() {
+            *remove = Some(i);
+        }
+    });
+    changed
+}
+
+/// Draw the dialog of the identity `name`; true when `draft` changed.
+pub(crate) fn show(
+    dialog: &mut SessionDialog,
+    name: &str,
+    draft: &mut SignIn,
+    error: &str,
+    shared: &Shared,
+    ctx: &egui::Context,
+) -> bool {
+    let mut open = true;
+    let mut changed = false;
+    crate::dialog::window(format!("Session of {name}"))
+        .id(egui::Id::unique("authz_session_dialog"))
+        .default_width(820.0)
+        .show_dialog(ctx, &mut open, |ui| {
+            ui.strong("Login request");
+            note(
+                ui,
+                "Sent as this identity before its first replay, and again when its session \
+                 has expired. Put a line \"### https\" before each request sent over TLS.",
+            );
+            egui::ScrollArea::vertical()
+                .id_salt("authz_login")
+                .max_height(180.0)
+                .show(ui, |ui| {
+                    changed |= ui
+                        .add(
+                            egui::TextEdit::multiline(&mut draft.login)
+                                .code_editor()
+                                .desired_rows(6)
+                                .desired_width(f32::INFINITY),
+                        )
+                        .changed();
+                });
+            ui.horizontal(|ui| {
+                line(ui, &mut dialog.item, "History item #", 110.0);
+                if ui.button("Add from history").clicked() {
+                    match dialog.item.trim().parse() {
+                        Ok(id) => match authz::login_step_from_history(shared, id) {
+                            Ok(step) => {
+                                draft.login.push_str(&step);
+                                changed = true;
+                            }
+                            Err(e) => feedback::toast(feedback::Level::Warn, e.to_string()),
+                        },
+                        Err(_) => {
+                            feedback::toast(feedback::Level::Warn, "A history item is a number")
+                        }
+                    }
+                }
+            });
+            changed |= ui.checkbox(&mut draft.keep_login, KEEP_LABEL).changed();
+            ui.horizontal(|ui| {
+                ui.label("Environment variable with the login");
+                changed |= line(ui, &mut draft.login_env, "for headless runs", 200.0);
+            });
+            ui.horizontal(|ui| {
+                ui.label("The session has expired when a response contains");
+                changed |= line(ui, &mut draft.expired_if, "empty: status 401", 240.0);
+            });
+            ui.separator();
+            ui.strong("Values taken from the answers");
+            note(
+                ui,
+                "Held in memory for the run only: never saved, reported or logged.",
+            );
+            let mut remove = None;
+            for (i, rule) in draft.rules.iter_mut().enumerate() {
+                changed |= rule_row(ui, i, rule, &mut remove);
+            }
+            if let Some(i) = remove {
+                draft.rules.remove(i);
+                changed = true;
+            }
+            if ui
+                .add_enabled(
+                    draft.rules.len() < authz::MAX_RULES,
+                    egui::Button::new(ADD_RULE),
+                )
+                .clicked()
+            {
+                // A new rule is valid as it stands: a cookie of its own name.
+                draft.rules.push(ValueRule {
+                    name: (1..)
+                        .map(|n| format!("value{n}"))
+                        .find(|name| draft.rules.iter().all(|r| r.name != *name))
+                        .unwrap_or_default(),
+                    into: Place::Parameter,
+                    ..ValueRule::default()
+                });
+                changed = true;
+            }
+            if !error.is_empty() {
+                ui.label(RichText::new(error).size(12.0).color(theme::bad()));
+            }
+        });
+    if !open {
+        dialog.editing = None;
+    }
+    changed
+}

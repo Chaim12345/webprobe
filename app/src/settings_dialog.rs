@@ -331,6 +331,11 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
             ui.add_space(8.0);
             predefined_lists_panel(ui, &mut app.intr.x.settings.custom_lists_dir);
             ui.add_space(8.0);
+            crate::conversion_tags_ui::switch(
+                app,
+                ui,
+                webprobe_core::conversion_tags::TagTool::Intruder,
+            );
             crate::intruder_ui::settings_panel(ui, &mut app.intr.x);
         }
         SettingsPane::Repeater => {
@@ -408,7 +413,7 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
             }
             crate::tool_pages::new_task_auto_start(app, ui);
             ui.add_space(10.0);
-            resource_pool_table(app, ui);
+            crate::pool_ui::settings_section(app, ui);
             resource_pool(app, ui);
             ui.add_space(10.0);
             scan_configuration(app, ui);
@@ -1036,69 +1041,6 @@ pub(crate) fn proxy_options(app: &mut App, ui: &mut Ui) {
     );
 }
 
-/// The pool table's columns, Burp's order. "Delay increment" is left out:
-/// the automatic throttling step is fixed (one second).
-const POOL_TABLE_COLUMNS: [&str; 6] = [
-    "Resource pool",
-    "Running tasks",
-    "Concurrent requests",
-    "Request delay",
-    "Random delay",
-    "Auto throttle",
-];
-
-/// The default pool as one row of values, in [`POOL_TABLE_COLUMNS`] order.
-fn pool_row(
-    p: &webprobe_core::resource_pool::PoolOptions,
-    running: usize,
-    limit: usize,
-) -> [String; 6] {
-    let yes_no = |on: bool| if on { "Yes" } else { "No" }.to_string();
-    [
-        "Default resource pool".to_string(),
-        running.to_string(),
-        if p.concurrent_request_limit_enabled {
-            limit.to_string()
-        } else {
-            "Unlimited".to_string()
-        },
-        if p.throttle_interval_enabled {
-            format!("{} ms", p.throttle_interval_millis)
-        } else {
-            "None".to_string()
-        },
-        yes_no(p.throttle_interval_enabled && p.throttle_random_enabled),
-        yes_no(p.auto_backoff),
-    ]
-}
-
-fn resource_pool_table(app: &App, ui: &mut Ui) {
-    let running = app
-        .shared
-        .tasks
-        .lock()
-        .iter()
-        .filter(|t| t.state == webprobe_core::tasks::TaskState::Running)
-        .count();
-    let options = webprobe_core::resource_pool::pool_state(&app.shared).options();
-    let row = pool_row(&options, running, app.shared.scan_cfg.concurrency());
-    egui::Grid::new("settings_pool_table")
-        .striped(crate::ui_prefs::striped())
-        .num_columns(POOL_TABLE_COLUMNS.len())
-        .spacing([14.0, 3.0])
-        .show(ui, |ui| {
-            for head in POOL_TABLE_COLUMNS {
-                ui.label(RichText::new(head).size(12.0).color(theme::ink_faint()));
-            }
-            ui.end_row();
-            for value in row {
-                ui.label(RichText::new(value).size(12.5).color(theme::ink()));
-            }
-            ui.end_row();
-        });
-    ui.add_space(8.0);
-}
-
 /// Burp's default resource pool, shared by every scan and crawl task: the
 /// request limit, a delay between requests and automatic back-off.
 fn resource_pool(app: &mut App, ui: &mut Ui) {
@@ -1113,7 +1055,7 @@ fn resource_pool(app: &mut App, ui: &mut Ui) {
     title(ui, "Resource pool");
     note(
         ui,
-        "Default resource pool: every scan and crawl task shares it. A delay or a back-off holds the next request of every task.",
+        "Default resource pool: every scan and crawl task not assigned to a named pool shares it. A delay or a back-off holds the next request of those tasks.",
     );
     let permits = webprobe_core::resource_pool::pool_state(&app.shared);
     let mut p = permits.options();
@@ -1138,10 +1080,9 @@ fn resource_pool(app: &mut App, ui: &mut Ui) {
             p.throttle_interval_enabled,
             egui::DragValue::new(&mut p.throttle_interval_millis).range(0..=3_600_000),
         );
-        ui.add_enabled(
-            p.throttle_interval_enabled,
-            egui::Checkbox::new(&mut p.throttle_random_enabled, "With random variations"),
-        );
+    });
+    ui.add_enabled_ui(p.throttle_interval_enabled, |ui| {
+        crate::pool_ui::delay_kind(ui, &mut p);
     });
     ui.checkbox(
         &mut p.auto_backoff,
@@ -1234,31 +1175,6 @@ mod tests {
             ["Proxy", "Intruder", "Repeater", "Sequencer", "Comparer"]
         );
         assert_eq!(labels("", 0).len(), PAGES.len());
-    }
-
-    /// The pool table says what the default pool does.
-    #[test]
-    fn the_pool_table_shows_the_default_pools_values() {
-        let mut p = webprobe_core::resource_pool::PoolOptions::default();
-        assert_eq!(
-            pool_row(&p, 2, 10),
-            ["Default resource pool", "2", "10", "None", "No", "Yes"]
-        );
-        p.concurrent_request_limit_enabled = false;
-        p.throttle_interval_enabled = true;
-        p.throttle_random_enabled = true;
-        p.auto_backoff = false;
-        assert_eq!(
-            pool_row(&p, 0, 10),
-            [
-                "Default resource pool",
-                "0",
-                "Unlimited",
-                "500 ms",
-                "Yes",
-                "No"
-            ]
-        );
     }
 
     #[test]

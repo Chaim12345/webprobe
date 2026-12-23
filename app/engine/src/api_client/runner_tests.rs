@@ -1,0 +1,282 @@
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+
+use super::*;
+use crate::net::Shared;
+
+/// A loopback server: `answer` gives the status line and body for a request,
+/// and every request is kept.
+pub(crate) fn serve(
+    answer: impl Fn(&str) -> (&'static str, String) + Send + 'static,
+) -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let kept = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let mut got = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let text = String::from_utf8_lossy(&got);
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let length = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("Content-Length: "))
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if body.len() >= length {
+                        break;
+                    }
+                }
+                match s.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => got.extend_from_slice(&buf[..n]),
+                }
+            }
+            let request = String::from_utf8_lossy(&got).into_owned();
+            let (status, body) = answer(&request);
+            kept.lock().unwrap().push(request);
+            let _ = s.write_all(
+                format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    (origin, seen)
+}
+
+/// A Postman item: a request with a test script.
+pub(crate) fn item(name: &str, method: &str, url: &str, test: &[&str]) -> Value {
+    json!({
+        "name": name,
+        "request": {"method": method, "url": url},
+        "event": [{"listen": "test", "script": {"exec": test}}],
+    })
+}
+
+pub(crate) fn collection(items: Vec<Value>) -> Collection {
+    let doc = json!({
+        "info": {"name": "c", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+        "item": items,
+    });
+    let mut section = ProjectApiClient::default();
+    add_collection(&mut section, import_postman(&doc.to_string()).unwrap());
+    section.collections.remove(0)
+}
+
+fn env(pairs: &[(&str, &str)]) -> Environment {
+    Environment {
+        name: "e".into(),
+        variables: pairs
+            .iter()
+            .map(|(name, value)| EnvVariable {
+                name: (*name).to_string(),
+                value: (*value).to_string(),
+                secret: false,
+            })
+            .collect(),
+        ..Environment::default()
+    }
+}
+
+const IS_OK: &str =
+    r#"pm.test("status is 200", function () { pm.response.to.have.status(200); });"#;
+
+fn run(shared: &Shared, job: &Job) -> Arc<RunReport> {
+    run_collection(shared, job, &|p| scope_refusal(shared, p), &|| false).unwrap()
+}
+
+fn lines(seen: &Arc<Mutex<Vec<String>>>) -> Vec<String> {
+    seen.lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.lines().next().unwrap_or("").to_string())
+        .collect()
+}
+
+#[test]
+fn requests_run_in_order_once_for_each_data_row() {
+    let (origin, seen) = serve(|_| ("200 OK", "{}".into()));
+    let c = collection(vec![
+        item("a", "GET", "{{base}}/a?u={{user}}", &[]),
+        json!({"name": "f", "item": [item("b", "GET", "{{base}}/b", &[])]}),
+    ]);
+    let shared = Shared::in_memory();
+    update(&shared, |s| {
+        s.collections.push(c.clone());
+        Ok::<_, ()>(())
+    })
+    .unwrap();
+    let job = Job {
+        collection: c.clone(),
+        environment: Some(env(&[("base", &origin)])),
+        options: RunOptions {
+            data: parse_data("user\nalice\nbob\n").unwrap(),
+            ..RunOptions::default()
+        },
+        ..Job::default()
+    };
+    let report = run(&shared, &job);
+    assert_eq!(
+        lines(&seen),
+        [
+            "GET /a?u=alice HTTP/1.1",
+            "GET /b HTTP/1.1",
+            "GET /a?u=bob HTTP/1.1",
+            "GET /b HTTP/1.1"
+        ]
+    );
+    let order: Vec<(usize, &str)> = report
+        .rows
+        .iter()
+        .map(|r| (r.iteration, r.name.as_str()))
+        .collect();
+    assert_eq!(order, [(1, "a"), (1, "f / b"), (2, "a"), (2, "f / b")]);
+    assert!(!report.failed());
+    let coverage = current(&shared).coverage.clone();
+    assert_eq!(coverage.len(), 2, "{coverage:?}");
+    assert!(coverage.values().all(|c| c.sent && !c.scanned && !c.matrix));
+}
+
+#[test]
+fn a_failing_test_fails_the_run_and_shows_in_junit() {
+    let (origin, seen) = serve(|r| {
+        if r.starts_with("GET /bad") {
+            ("500 Internal Server Error", "{}".into())
+        } else {
+            ("200 OK", "{}".into())
+        }
+    });
+    let c = collection(vec![
+        item("good", "GET", &format!("{origin}/good"), &[IS_OK]),
+        item("bad", "GET", &format!("{origin}/bad"), &[IS_OK]),
+        item("after", "GET", &format!("{origin}/after"), &[IS_OK]),
+    ]);
+    let shared = Shared::in_memory();
+    let mut job = Job {
+        collection: c,
+        ..Job::default()
+    };
+    let report = run(&shared, &job);
+    assert!(report.failed());
+    let t = report.totals();
+    assert_eq!((t.requests, t.passed, t.failed), (3, 2, 1));
+    let xml = report.to_junit();
+    assert!(
+        xml.contains("<testsuites name=\"c\" tests=\"3\" failures=\"1\" errors=\"0\""),
+        "{xml}"
+    );
+    assert_eq!(xml.matches("<testsuite ").count(), 3, "{xml}");
+    assert!(xml.contains("<failure message="), "{xml}");
+    assert!(xml.ends_with("</testsuites>\n"), "{xml}");
+    let json = report.to_json();
+    assert_eq!(json["totals"]["tests_failed"], 1, "{json}");
+    assert_eq!(
+        json["results"][1]["tests"][0]["outcome"], "failed",
+        "{json}"
+    );
+
+    seen.lock().unwrap().clear();
+    job.options.bail = true;
+    let report = run(&shared, &job);
+    assert_eq!(report.rows.len(), 2, "stopped at the failure");
+    assert!(report.stopped.is_some());
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn what_a_script_sets_reaches_the_next_request() {
+    let (origin, seen) = serve(|r| {
+        if r.starts_with("GET /login") {
+            ("200 OK", r#"{"token":"fixture-token"}"#.into())
+        } else {
+            ("200 OK", "{}".into())
+        }
+    });
+    let mut c = collection(vec![
+        item(
+            "login",
+            "GET",
+            &format!("{origin}/login"),
+            &[r#"pm.environment.set("token", pm.response.json().token);"#],
+        ),
+        item("me", "GET", &format!("{origin}/me"), &[]),
+    ]);
+    c.auth = Auth::Bearer {
+        token: "{{token}}".into(),
+    };
+    let shared = Shared::in_memory();
+    run(
+        &shared,
+        &Job {
+            collection: c,
+            ..Job::default()
+        },
+    );
+    let me = seen.lock().unwrap()[1].clone();
+    assert!(
+        me.contains("Authorization: Bearer fixture-token\r\n"),
+        "{me}"
+    );
+}
+
+#[test]
+fn a_request_outside_the_project_scope_is_not_sent() {
+    let (origin, seen) = serve(|_| ("200 OK", "{}".into()));
+    let shared = Shared::in_memory();
+    assert!(shared.scope.lock().add_url("https://api.test/", true));
+    let report = run(
+        &shared,
+        &Job {
+            collection: collection(vec![item("a", "GET", &format!("{origin}/a"), &[])]),
+            ..Job::default()
+        },
+    );
+    assert_eq!(report.rows[0].skipped.as_deref(), Some("out of scope"));
+    assert!(report.nothing_sent());
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_data_file_is_csv_or_a_json_array() {
+    let csv = parse_data("\u{feff}name,note\r\n\"a, b\",\"say \"\"hi\"\"\"\r\n\r\nc,\n").unwrap();
+    let pair = |a: &str, b: &str| {
+        vec![
+            ("name".to_string(), a.to_string()),
+            ("note".to_string(), b.to_string()),
+        ]
+    };
+    assert_eq!(csv, [pair("a, b", "say \"hi\""), pair("c", "")]);
+    let json = parse_data(r#"[{"id": 7, "name": "x"}]"#).unwrap();
+    assert!(json[0].contains(&("id".to_string(), "7".to_string())));
+    for bad in ["", "name\n", "[1]", "[]"] {
+        assert!(parse_data(bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_folder_is_chosen_by_path_or_name() {
+    let c = collection(vec![json!({"name": "users", "item": [
+        {"name": "admin", "item": [item("x", "GET", "https://api.test/x", &[])]},
+        item("y", "GET", "https://api.test/y", &[]),
+    ]})]);
+    let names = |folder: &str| -> Vec<String> {
+        select(&c, Some(folder))
+            .unwrap()
+            .iter()
+            .map(|s| s.request.name.clone())
+            .collect()
+    };
+    assert_eq!(names("users"), ["x", "y"]);
+    assert_eq!(names("users/admin"), ["x"]);
+    assert_eq!(names("admin"), ["x"]);
+    assert!(select(&c, Some("none")).is_err());
+}

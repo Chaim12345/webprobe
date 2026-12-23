@@ -717,6 +717,7 @@ mod tests {
             http2: false,
             websocket: false,
             sni: None,
+            update_content_length: true,
         }
     }
 
@@ -921,6 +922,7 @@ mod tests {
                 http2: false,
                 websocket: false,
                 sni: None,
+                update_content_length: true,
             })
             .collect();
         let got = std::sync::Arc::new(crate::sync::Mutex::new(Vec::new()));
@@ -992,6 +994,7 @@ mod tests {
             http2: false,
             websocket: false,
             sni: None,
+            update_content_length: true,
         };
         // Nothing listens on this port: the connect fails fast.
         let bad_port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -1008,6 +1011,7 @@ mod tests {
             http2: false,
             websocket: false,
             sni: None,
+            update_content_length: true,
         };
         let got = std::sync::Arc::new(crate::sync::Mutex::new(Vec::new()));
         let keep = got.clone();
@@ -1140,6 +1144,30 @@ mod tests {
         assert!(
             matches!(error, ConnectError::Upstream(_)) && unknown_host(&error.to_string()),
             "{error:?}"
+        );
+    }
+
+    #[test]
+    fn a_group_send_expands_tags_only_with_repeaters_switch_on() {
+        let shared = Shared::in_memory();
+        let (port, log) = h1_lab();
+        let tagged =
+            format!("GET /<@rot13>abc</@rot13> HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let items = vec![item(1, "127.0.0.1", port, &tagged)];
+        let cancel = AtomicBool::new(false);
+        let mut sent = Vec::new();
+        for on in [false, true] {
+            let mut settings = crate::tool_settings::get(&shared);
+            settings.repeater_expand_tags = on;
+            crate::tool_settings::set(&shared, settings);
+            run_sequence(&shared, &items, false, &cancel, |_, r| sent.push(r.sent));
+        }
+        assert!(sent[0].starts_with(b"GET /<@rot13>abc</@rot13> "));
+        assert!(sent[1].starts_with(b"GET /nop "));
+        assert!(
+            log.lock().iter().any(|(_, l)| l == "GET /nop HTTP/1.1"),
+            "{:?}",
+            log.lock()
         );
     }
 

@@ -41,6 +41,8 @@ pub struct IntruderExtra {
     /// (generator / processor calls into the sidecar): its result, and the
     /// flag Stop sets so it never starts.
     pub(crate) preparing: Option<Preparing>,
+    /// The high-rate attack's window (ledger NX-18, NX-19).
+    pub fast: crate::fast_send_ui::FastSendView,
     /// The Payload processing "Add" row (#891).
     pub rule_draft: RuleDraft,
     /// The Payloads panel's counts after the processing rules, keyed by a
@@ -463,6 +465,7 @@ impl Default for IntruderExtra {
                 .to_string_lossy()
                 .into_owned(),
             preparing: None,
+            fast: crate::fast_send_ui::FastSendView::default(),
             rule_draft: RuleDraft::default(),
             counts_cache: std::cell::RefCell::new(None),
         }
@@ -1055,6 +1058,62 @@ pub fn stop(app: &mut App) {
     }
 }
 
+/// The payload sets of an attack, ready to place: the extensions' payloads
+/// fetched, the Collaborator's minted and every processing rule applied. The
+/// sources come back with the fetched payloads in them. Slow: it can wait for
+/// an extension's JVM or the Collaborator.
+pub(crate) fn resolved_sets(
+    shared: &Arc<crate::net::Shared>,
+    request: &str,
+    template: &intruder::Template,
+    kind: intruder::AttackType,
+    mut sources: Vec<PayloadSource>,
+    rules: &[Vec<intruder::ProcessingRule>],
+    procs: &[String],
+) -> Result<(Vec<intruder::SetSpec>, Vec<PayloadSource>), String> {
+    webprobe_core::ext_calls::fill_extension_payloads(shared, request, &mut sources)?;
+    // The fetched list is what the project saves. expand_runtime below
+    // turns Collaborator sets into plain lists; those stay out of the
+    // saved source (issue #508).
+    let fetched = sources.clone();
+    // Collaborator payloads are minted now, from the same pool the
+    // scanner draws from; a dry pool fails the attack, it never shrinks it.
+    let sources = intruder::expand_runtime(&sources, &|n| {
+        shared.wake();
+        Ok(shared.oob.take(n, std::time::Duration::from_millis(1500)))
+    })?;
+    let mut specs = intruder::resolve_specs(template, kind, &sources)?;
+    webprobe_core::ext_calls::apply_extension_generators(
+        shared, request, template, kind, &sources, &mut specs,
+    )?;
+    // #891: each set's own processing rules first, then its extension
+    // processor (an "Invoke Burp extension" rule placed last); copies
+    // after their sources are final.
+    // #1118: rules that reach outside the payload ({base}, Collaborator,
+    // Invoke Burp extension) get the positions' base values, the
+    // Collaborator pool and the extensions here.
+    let bases = template.position_values().to_vec();
+    let mint = |n: usize| -> Result<Vec<(String, String)>, intruder::RuleError> {
+        shared.wake();
+        Ok(shared.oob.take(n, std::time::Duration::from_millis(1500)))
+    };
+    let extension = |name: &str, payloads: &[String], base: &str| {
+        webprobe_core::ext_calls::run_payload_processor(shared, name, payloads, base)
+            .map_err(|e| intruder::RuleError(e.to_string()))
+    };
+    let env = intruder::RuleEnv {
+        base: "",
+        mint: Some(&mint),
+        extension: Some(&extension),
+    };
+    intruder::apply_processing_rules_in(&mut specs, rules, &bases, kind, &env)
+        .map_err(|e| e.to_string())?;
+    webprobe_core::ext_calls::apply_extension_list_processors(shared, template, &mut specs, procs)?;
+    intruder::apply_copy_rules_in(&mut specs, rules, &bases, &env);
+    webprobe_core::ext_calls::apply_extension_copy_processors(shared, template, &mut specs, procs)?;
+    Ok((specs, fetched))
+}
+
 /// Start an attack of `request` (markers in place, Host already updated)
 /// against `app.intr_target`. When an extension makes or processes the
 /// payloads, that (and the attack's start) runs on a worker thread: the UI
@@ -1078,51 +1137,9 @@ pub fn start_attack(app: &mut App, request: &str) -> Result<(), String> {
     );
     let request = request.to_string();
     let prepare = move || -> Result<(Arc<RunState>, Vec<PayloadSource>), String> {
-        let mut sources = sources;
-        webprobe_core::ext_calls::fill_extension_payloads(&shared, &request, &mut sources)?;
-        // The fetched list is what the project saves. expand_runtime below
-        // turns Collaborator sets into plain lists; those stay out of the
-        // saved source (issue #508).
-        let fetched = sources.clone();
-        // Collaborator payloads are minted now, from the same pool the
-        // scanner draws from; a dry pool fails the attack, it never shrinks it.
-        let sources = intruder::expand_runtime(&sources, &|n| {
-            shared.wake();
-            Ok(shared.oob.take(n, std::time::Duration::from_millis(1500)))
-        })?;
-        let mut specs = intruder::resolve_specs(&template, kind, &sources)?;
-        webprobe_core::ext_calls::apply_extension_generators(
-            &shared, &request, &template, kind, &sources, &mut specs,
-        )?;
-        // #891: each set's own processing rules first, then its extension
-        // processor (an "Invoke Burp extension" rule placed last); copies
-        // after their sources are final.
-        // #1118: rules that reach outside the payload ({base}, Collaborator,
-        // Invoke Burp extension) get the positions' base values, the
-        // Collaborator pool and the extensions here.
+        let (specs, fetched) =
+            resolved_sets(&shared, &request, &template, kind, sources, &rules, &procs)?;
         let bases = template.position_values().to_vec();
-        let mint = |n: usize| -> Result<Vec<(String, String)>, intruder::RuleError> {
-            shared.wake();
-            Ok(shared.oob.take(n, std::time::Duration::from_millis(1500)))
-        };
-        let extension = |name: &str, payloads: &[String], base: &str| {
-            webprobe_core::ext_calls::run_payload_processor(&shared, name, payloads, base)
-                .map_err(|e| intruder::RuleError(e.to_string()))
-        };
-        let env = intruder::RuleEnv {
-            base: "",
-            mint: Some(&mint),
-            extension: Some(&extension),
-        };
-        intruder::apply_processing_rules_in(&mut specs, &rules, &bases, kind, &env)
-            .map_err(|e| e.to_string())?;
-        webprobe_core::ext_calls::apply_extension_list_processors(
-            &shared, &template, &mut specs, &procs,
-        )?;
-        intruder::apply_copy_rules_in(&mut specs, &rules, &bases, &env);
-        webprobe_core::ext_calls::apply_extension_copy_processors(
-            &shared, &template, &mut specs, &procs,
-        )?;
         let recursive =
             webprobe_core::ext_calls::recursive_processor(&shared, &template, &specs, &procs)?;
         let recursive = run::with_processing_rules(recursive, &specs, &rules, &bases);
@@ -1550,7 +1567,7 @@ fn intern(label: &str) -> &'static str {
     s
 }
 
-fn send_row_to_repeater(app: &mut App, r: &ResultRow, target: &(String, u16, bool)) {
+pub(crate) fn send_row_to_repeater(app: &mut App, r: &ResultRow, target: &(String, u16, bool)) {
     let mut reps = app.shared.repeaters.lock();
     let id = app.shared.rep.new_tab_id();
     reps.push(crate::net::RepTab {

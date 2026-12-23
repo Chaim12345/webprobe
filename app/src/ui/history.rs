@@ -1223,6 +1223,9 @@ fn proxy_history_with_browser_launcher(
                     if menu_action(ui, "Guess parameters") {
                         pending_menu = Some((e.clone(), "guess_params"));
                     }
+                    if menu_action(ui, crate::smuggling_probe_ui::LABEL) {
+                        pending_menu = Some((e.clone(), "smuggling_probe"));
+                    }
                     if menu_action(ui, "GraphQL operations") {
                         pending_menu = Some((e.clone(), "graphql"));
                     }
@@ -1495,6 +1498,11 @@ fn proxy_history_with_browser_launcher(
             }
             "csrf_poc" => app.hist.csrf_poc = Some(csrf_poc_html(&e)),
             "guess_params" => app.eng.guess.open_for(e.https, &e.host, e.port, &e.req_raw),
+            "smuggling_probe" => {
+                app.eng
+                    .smuggling
+                    .open_for(e.https, &e.host, e.port, &e.req_raw);
+            }
             "graphql" => app.eng.graphql.open_for(Some(&e), ""),
             "decoder" => entry_command(app, &e, "decoder", "Proxy"),
             "sequencer" => {

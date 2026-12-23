@@ -137,6 +137,29 @@ pub(crate) fn intruder_tab_strip(app: &mut App, ui: &mut Ui) {
     ui.separator();
 }
 
+/// The "Conversion tags" submenu of the template editor.
+fn apply_tag_choice(app: &mut App, ctx: &egui::Context, choice: crate::conversion_tags_ui::Choice) {
+    match choice {
+        crate::conversion_tags_ui::Choice::Wrap(op) => {
+            let sel = app.intr.pane.sel;
+            if let Some(chosen) = crate::repeater_ops::selected_text(&app.intr.req, sel) {
+                let tagged = webprobe_core::conversion_tags::wrap(op, &chosen);
+                let (text, new_sel) = crate::repeater_ops::insert_at(&app.intr.req, sel, &tagged);
+                app.intr.req = text;
+                app.intr.pane.sel = Some(new_sel);
+            }
+        }
+        // Each position shows its own base value.
+        crate::conversion_tags_ui::Choice::ShowExpanded => {
+            crate::conversion_tags_ui::show_expanded(
+                ctx,
+                &intruder::clear_markers(&app.intr.req),
+                true,
+            );
+        }
+    }
+}
+
 pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
     intruder_tab_strip(app, ui);
     // Attacks run through intruder_run (pool, retries, grep, recursive grep).
@@ -224,7 +247,7 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                     let _ = ui.add(egui::Button::new(RichText::new(theme::icon::QUESTION).size(16.0)).frame(false)).on_hover_text(
                         "Sniper: one set, each position in turn. Battering ram: one set, all positions at once. Pitchfork: one set per position, in step. Cluster bomb: every combination.",
                     );
-                    let w = (ui.available_width() - 150.0).max(160.0);
+                    let w = (ui.available_width() - 300.0).max(160.0);
                     egui::ComboBox::from_id_salt("intr_attack_type")
                         .width(w)
                         .selected_text(app.intr.attack.label())
@@ -251,6 +274,7 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                             }
                         }
                     }
+                    crate::fast_send_ui::open_button(ui, &mut app.intr.x.fast);
                 });
                 ui.add_space(6.0);
                 let r = ui.cursor();
@@ -291,7 +315,16 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                 let r = ui.cursor();
                 ui.painter().hline(ui.max_rect().x_range(), r.top(), egui::Stroke::new(1.0, theme::line()));
                 let h = (ui.available_height() - 30.0).max(120.0);
-                crate::msgpane::editable_pane(ui, "intr_req", "", &mut app.intr.req, &mut app.intr.pane, h);
+                let mut tag_choice = None;
+                let mut tag_menu = |ui: &mut Ui, sel: Option<String>| {
+                    if let Some(choice) = crate::conversion_tags_ui::submenu(ui, sel.is_some()) {
+                        tag_choice = Some(choice);
+                    }
+                };
+                crate::msgpane::editable_pane_ex(ui, "intr_req", "", &mut app.intr.req, &mut app.intr.pane, h, Some(&mut tag_menu));
+                if let Some(choice) = tag_choice {
+                    apply_tag_choice(app, ui.ctx(), choice);
+                }
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(8.0);
@@ -476,6 +509,7 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                     }
                     1 => crate::intruder_ui::resource_pool_panel(ui, &mut app.intr.x),
                     _ => {
+                        crate::conversion_tags_ui::switch(app, ui, webprobe_core::conversion_tags::TagTool::Intruder);
                         if crate::intruder_ui::settings_panel(ui, &mut app.intr.x) {
                             app.intr.win.open = true;
                         }
@@ -506,6 +540,55 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
 
     // Burp opens each attack in its own results window.
     crate::intruder_history::results_window(app, ui.ctx());
+    high_rate_window(app, ui.ctx());
+}
+
+/// The high-rate attack's window, with the shown tab's request and payloads.
+fn high_rate_window(app: &mut App, ctx: &egui::Context) {
+    use crate::fast_send_ui::{self as fast, Attack, Command};
+    let shared = app.shared.clone();
+    match fast::window(&mut app.intr.x.fast, &shared, ctx) {
+        None => {}
+        Some(Command::Repeater(row, target)) => {
+            let sent = webprobe_core::intruder_run::ResultRow {
+                number: row.number,
+                request: row.request.to_vec(),
+                ..Default::default()
+            };
+            crate::intruder_ui::send_row_to_repeater(app, &sent, &target);
+        }
+        Some(Command::Start) => {
+            let sources = crate::intruder_ui::effective_sources(app);
+            let kind = app.intr.attack;
+            let attack = Attack {
+                request: if app.intr.update_host {
+                    with_target_host(&app.intr.req, &app.intr.target)
+                } else {
+                    app.intr.req.clone()
+                },
+                target: app.intr.target.clone(),
+                kind,
+                encoding: app.intr.x.settings.encoding.clone(),
+                no_words: match sources.first() {
+                    Some(intruder::PayloadSource::SimpleList { items }) => items.is_empty(),
+                    first => first.is_none(),
+                },
+            };
+            let (rules, procs) = (app.intr.rules.clone(), app.intr.ext_proc.clone());
+            let session = shared.clone();
+            fast::start(
+                &mut app.intr.x.fast,
+                &shared,
+                attack,
+                move |request, template| {
+                    crate::intruder_ui::resolved_sets(
+                        &session, request, template, kind, sources, &rules, &procs,
+                    )
+                    .map(|(sets, _)| sets)
+                },
+            );
+        }
+    }
 }
 
 /// Burp's per-type payload configuration panels for the generated types.

@@ -30,12 +30,12 @@ pub fn specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec::new(
             "authz_identities_set",
-            "Replace the identities of the authorization matrix, highest privilege first. Each has a name, the whole Cookie header value and/or headers to send, and further session headers to remove. Values are not written to the project file or returned by any tool.",
+            "Replace the identities of the authorization matrix, highest privilege first. Each has a name, the whole Cookie header value and/or headers to send, and further session headers to remove. Values are not written to the project file or returned by any tool. An identity can also sign itself in (a login request) and take values from the answers (rules) into its replays.",
             schema(
                 json!({
                     "identities": {
                         "type": "array",
-                        "description": "{name, cookies: \"a=1; b=2\", headers: [{name, value} or \"Name: value\"], remove: [header names]}",
+                        "description": "{name, cookies: \"a=1; b=2\", headers: [{name, value} or \"Name: value\"], remove: [header names], login: \"raw request(s), '### https' before each over TLS\" or login_item: history id (sent as this identity before its first replay and again when its session is judged expired, whatever the method), keep_login: keep its credentials in the project (default false), login_env: environment variable holding the login, expired_if: response text meaning the session is over (default: status 401), rules: [{name, from: header|cookie|regex|json|field, expr: header/cookie/field name, regex with one group or JSON pointer, into: cookie|header|parameter|placeholder, field, format: \"Bearer {value}\"}]}",
                         "items": {"type": "object"},
                     },
                 }),
@@ -87,8 +87,9 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
 }
 
 fn identities_set(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
-    let identities = authz::parse_identities(args.get("identities").unwrap_or(&Value::Null))
-        .map_err(|e| ToolError(e.to_string()))?;
+    let identities =
+        authz::parse_identities_for(ctx.shared, args.get("identities").unwrap_or(&Value::Null))
+            .map_err(|e| ToolError(e.to_string()))?;
     let listed: Vec<Value> = identities
         .iter()
         .map(|i| {
@@ -97,6 +98,8 @@ fn identities_set(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
                 "cookies": !i.cookies.is_empty(),
                 "headers": i.headers.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(),
                 "remove": i.remove,
+                "login": !i.login.is_empty() || !i.login_env.is_empty(),
+                "rules": i.rules.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
             })
         })
         .collect();
@@ -164,7 +167,7 @@ fn run(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
 }
 
 /// A row without its messages; the query string is shown as recorded.
-fn row_json(row: &authz::Row) -> Value {
+pub(super) fn row_json(row: &authz::Row) -> Value {
     let cells: Vec<Value> = row
         .cells
         .iter()
@@ -274,6 +277,38 @@ mod tests {
             out["ok"] == true,
             out["content"].as_str().unwrap_or_default().to_string(),
         )
+    }
+
+    #[test]
+    fn an_identity_that_signs_in_shows_nothing_secret_in_a_tool_answer() {
+        use crate::authz::session_tests::{PASS, Site};
+        let site = Site::start();
+        let shared = site.shared(json!([]));
+        shared.history.push(site.entry("GET", "/account", 1));
+        let origins = [format!("http://127.0.0.1:{}/", site.port)];
+        let (ok, set) = call(
+            &shared,
+            &origins,
+            "authz_identities_set",
+            json!({"identities": [site.identity("admin", "alice")]}),
+        );
+        assert!(ok, "{set}");
+        let (ok, run) = call(&shared, &origins, "authz_run", json!({"items": [1]}));
+        assert!(ok, "{run}");
+        let found: Value = serde_json::from_str(&run).unwrap();
+        let evidence = found["rows"][0]["cells"][0]["evidence"].as_u64().unwrap();
+        let (ok, seen) = call(
+            &shared,
+            &origins,
+            "authz_results",
+            json!({"evidence": evidence}),
+        );
+        assert!(ok, "{seen}");
+        for text in [set, run, seen] {
+            for secret in ["sid-alice", "csrf-alice", PASS] {
+                assert!(!text.contains(secret), "{secret}: {text}");
+            }
+        }
     }
 
     #[test]

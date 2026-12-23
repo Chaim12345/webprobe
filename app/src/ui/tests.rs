@@ -5048,6 +5048,81 @@ mod api_tab_tests {
     }
 }
 
+/// The API tab's coverage columns and Runner view (phases 4 and 5).
+mod api_runner_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use webprobe_core::api_client::{self as engine, Item, Reached};
+
+    fn shop(url: &str) -> (App, String, String) {
+        let shared = net::Shared::in_memory();
+        let doc = serde_json::json!({
+            "info": {"name": "Shop API", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+            "item": [{"name": "Me", "request": {"method": "GET", "url": url}}],
+        });
+        crate::api_client::tree::import_text(&shared, &doc.to_string()).unwrap();
+        let section = engine::current(&shared);
+        let c = &section.collections[0];
+        let Item::Request(request) = &c.items[0] else {
+            panic!("a request")
+        };
+        let ids = (c.id.clone(), request.id.clone());
+        let mut app = App::new(shared);
+        app.tab = Tab::Api;
+        (app, ids.0, ids.1)
+    }
+
+    fn draw(app: &mut App, ctx: &egui::Context) -> Vec<(String, egui::Pos2)> {
+        painted_frame(ctx, Vec::new(), app, show);
+        painted_frame(ctx, Vec::new(), app, show)
+    }
+
+    #[test]
+    fn the_tree_has_coverage_columns_that_follow_what_was_done() {
+        let (mut app, collection, request) = shop("https://api.test/me");
+        let ctx = egui::Context::default();
+        let marks =
+            |texts: &[(String, egui::Pos2)]| texts.iter().filter(|(t, _)| t == "\u{2714}").count();
+        let texts = draw(&mut app, &ctx);
+        for want in ["Sent", "Scanned", "Matrix"] {
+            assert!(has_text(&texts, want), "{want:?} painted: {texts:?}");
+        }
+        assert_eq!(marks(&texts), 0);
+        engine::mark(&app.shared, &collection, &[request], Reached::Scanned);
+        assert_eq!(marks(&draw(&mut app, &ctx)), 2, "sent and scanned");
+    }
+
+    #[test]
+    fn a_run_fills_the_runner_table() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/me", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = s.read(&mut buf);
+            s.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .unwrap();
+        });
+        let (mut app, collection, _) = shop(&url);
+        let ctx = egui::Context::default();
+        app.rops.api.runner.choose(&collection, "");
+        let texts = draw(&mut app, &ctx);
+        for want in ["Runner", "Run", "Scan", "No results yet."] {
+            assert!(has_text(&texts, want), "{want:?} painted: {texts:?}");
+        }
+        crate::api_client::runner::start_run(&mut app.rops.api, &app.shared);
+        server.join().unwrap();
+        let started = std::time::Instant::now();
+        while engine::last_run(&app.shared).rows.is_empty() || engine::run_is_going(&app.shared) {
+            assert!(started.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::yield_now();
+        }
+        let texts = draw(&mut app, &ctx);
+        assert_eq!(app.rops.api.runner.line_count(), 1);
+        assert!(has_text(&texts, "204"), "{texts:?}");
+    }
+}
+
 /// Repeater's "Paste text from file", "Save selected text to file" and
 /// "Insert Collaborator payload".
 mod repeater_editor_file_tests {
