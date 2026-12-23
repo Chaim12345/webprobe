@@ -58,7 +58,7 @@
       "baseline": {
         "status": "loaded",
         "unsupported": [],
-        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7"
+        "measured": "2026-12-23, registry workflow run 51337933265 on a hosted runner, headless bapp_compat_survey, JDK 21, montoya-api 2026.7"
       }
     },
     {
@@ -102,7 +102,7 @@
           "IBurpExtenderCallbacks.registerMessageEditorTabFactory"
         ],
         "note": "loads through the legacy shim when the legacy Extender API jar is on the class path (the survey reads it from WEBPROBE_BURP_LEGACY_JAR)",
-        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7"
+        "measured": "2026-12-23, registry workflow run 51337933265 on a hosted runner, headless bapp_compat_survey, JDK 21, montoya-api 2026.7"
       }
     },
     {
@@ -142,7 +142,7 @@
         "status": "loaded",
         "unsupported": [],
         "note": "logs a headless UI tab-registration error but loads healthy",
-        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7"
+        "measured": "2026-12-23, registry workflow run 51337933265 on a hosted runner, headless bapp_compat_survey, JDK 21, montoya-api 2026.7"
       }
     },
     {
