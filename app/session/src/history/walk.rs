@@ -80,7 +80,20 @@ impl ProxyHistory {
     /// were at the start are done. The cursor returned stands after the last
     /// row given, for [`Self::read_new`] to go on from; it is a fresh one
     /// when another history was loaded meanwhile, which ends the walk.
-    pub fn walk(&self, which: Which, mut f: impl FnMut(&Row) -> ControlFlow<()>) -> Cursor {
+    pub fn walk(&self, which: Which, f: impl FnMut(&Row) -> ControlFlow<()>) -> Cursor {
+        self.walk_by(BATCH, which, f)
+    }
+
+    /// [`Self::walk`] with `batch_size` handles taken at a time: a small number
+    /// for a reader that spends long on each row, so that it does not come
+    /// to rows deleted since.
+    pub fn walk_by(
+        &self,
+        batch_size: usize,
+        which: Which,
+        mut f: impl FnMut(&Row) -> ControlFlow<()>,
+    ) -> Cursor {
+        let batch_size = batch_size.max(1);
         let mut batch: Vec<Row> = Vec::new();
         let mut next = 0;
         // Where the walk ends, and which history it is of.
@@ -97,7 +110,7 @@ impl ProxyHistory {
                 let end = (end + from).saturating_sub(next).clamp(from, rows.len());
                 started = Some((end, loads));
                 next = from;
-                let at = Cursor::after(&rows, end.min(from + BATCH));
+                let at = Cursor::after(&rows, end.min(from + batch_size));
                 (rows[from..at.rows].to_vec(), at, end)
             };
             batch = fresh;

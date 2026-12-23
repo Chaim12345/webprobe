@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use webprobe_core::agent::artex::{model::ToolSpec, suite};
+use webprobe_core::history::Which;
 use webprobe_core::net::Shared;
 
 use crate::report::{self, ReportFormat, ReportOptions};
@@ -56,9 +57,13 @@ fn report_write(shared: &Arc<Shared>, args: &Value) -> suite::ToolReply {
         options.include_false_positives = include;
     }
     let issues = shared.issues.lock().clone();
-    let mut known = shared.crawl.items.rows();
-    known.extend(shared.history.proxied_rows());
     let chosen = report::select_issues(&issues, &options);
+    let mut known = report::rows_named_by(&chosen, &shared.crawl.items, Which::All);
+    known.extend(report::rows_named_by(
+        &chosen,
+        &shared.history,
+        Which::Proxied,
+    ));
     let kb = report::KnowledgeBase::discover();
     let items = report::build_report_issues(&chosen, &known, &kb);
     let text = if junit {

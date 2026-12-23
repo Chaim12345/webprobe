@@ -63,7 +63,7 @@ pub fn evaluate_logger_row(shared: &Shared, compiled: &Compiled, row: &LogEntry)
     let item = row
         .hist_id
         .filter(|_| compiled.needs_history())
-        .and_then(|id| shared.history.get(id));
+        .and_then(|id| shared.history.row(id));
     let exchange = match &item {
         Some(i) => Exchange::new(row, i.https, Some(&i.req_raw), i.resp_raw.as_deref()),
         None => Exchange::new(

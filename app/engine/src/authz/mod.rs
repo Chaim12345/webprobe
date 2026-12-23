@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use webprobe_session::cookie_jar::CookieJar;
+use webprobe_session::history::Which;
 use webprobe_support::sync::Mutex;
 use webprobe_support::util;
 
@@ -651,18 +652,17 @@ pub fn branch_items(shared: &Shared, url: &str) -> Result<Vec<HistEntry>, AuthzE
     let authority = authority.strip_suffix(default).unwrap_or(authority);
     let origin = format!("{scheme}://{authority}");
     let mut latest = std::collections::BTreeMap::new();
-    let crawled = shared.crawl.items.snapshot();
-    for e in crawled.into_iter().chain(shared.history.proxied_snapshot()) {
-        if !history_host(&e).eq_ignore_ascii_case(&origin) {
-            continue;
-        }
+    let on_origin = |e: &HistEntry| history_host(e).eq_ignore_ascii_case(&origin);
+    let crawled = shared.crawl.items.select(Which::All, on_origin);
+    let proxied = shared.history.select(Which::Proxied, on_origin);
+    for e in crawled.into_iter().chain(proxied) {
         let raw = util::origin_form(&e.req_raw);
         let (method, target) = request_target(&raw);
         if util::path_in_branch(&target, path) {
             latest.insert((target, method), e);
         }
     }
-    Ok(latest.into_values().collect())
+    Ok(latest.into_values().map(Arc::unwrap_or_clone).collect())
 }
 
 /// How a run sends.

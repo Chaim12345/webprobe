@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Map, Value, json};
+use webprobe_session::history::Which;
 use webprobe_support::util;
 
 use crate::api_client::{self, Body, Collection, Folder, Item, SavedRequest};
@@ -776,11 +777,18 @@ pub fn collection(endpoint: &Endpoint, built: &[Built]) -> Collection {
 /// every operation has the same URL. A request already there is left alone.
 /// Returns how many were added.
 pub fn add_to_site_map(shared: &Shared, endpoint: &Endpoint, built: &[Built]) -> usize {
-    let held = shared.crawl.items.snapshot();
+    let mut wanted: Vec<_> = (built.iter())
+        .map(|b| (endpoint.request(b), false))
+        .collect();
+    shared.crawl.items.walk(Which::All, |r| {
+        for (raw, held) in &mut wanted {
+            *held = *held || r.req_raw[..] == raw[..];
+        }
+        std::ops::ControlFlow::Continue(())
+    });
     let mut added = 0;
-    for b in built {
-        let raw = endpoint.request(b);
-        if held.iter().any(|r| r.req_raw[..] == raw[..]) {
+    for (raw, held) in wanted {
+        if held {
             continue;
         }
         let mut entry = endpoint.entry(raw);

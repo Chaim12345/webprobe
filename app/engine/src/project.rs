@@ -4122,7 +4122,7 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
     let logger_rules = (*crate::net::log_store(shared).lock().rules).clone();
     let history: Vec<ProjectHistory> = shared
         .history
-        .rows()
+        .every_row()
         .iter()
         .map(|e| ProjectHistory::from_entry(e))
         .collect();
@@ -4139,7 +4139,7 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
         crawl_items: shared
             .crawl
             .items
-            .rows()
+            .every_row()
             .iter()
             .map(|e| ProjectHistory::from_entry(e))
             .collect(),
@@ -4448,23 +4448,14 @@ pub(crate) fn apply_engine_traffic(shared: &crate::net::Shared, data: &ProjectDa
 /// so every list is recounted from its own rows.
 pub fn recount_ids(shared: &crate::net::Shared) {
     use std::sync::atomic::Ordering;
-    let history_max = shared
-        .history
-        .with_rows(|h| h.iter().map(|e| e.id).max())
-        .unwrap_or(0);
     shared
         .ids
         .next_id
-        .fetch_max(history_max + 1, Ordering::SeqCst);
-    let crawl_max = shared
-        .crawl
-        .items
-        .with_rows(|h| h.iter().map(|e| e.id).max())
-        .unwrap_or(0);
+        .fetch_max(shared.history.max_id() + 1, Ordering::SeqCst);
     shared
         .ids
         .next_crawl
-        .fetch_max(crawl_max + 1, Ordering::SeqCst);
+        .fetch_max(shared.crawl.items.max_id() + 1, Ordering::SeqCst);
     let issue_max = shared.issues.lock().iter().map(|i| i.id).max().unwrap_or(0);
     shared
         .ids

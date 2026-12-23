@@ -27,8 +27,9 @@
 
 mod issue_texts;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use webprobe_core::history::{ProxyHistory, Which};
 
 use webprobe_core::scan::ScanIssue;
 use webprobe_core::util::html_encode;
@@ -462,6 +463,22 @@ fn origin_with_port(host: &str, port: Option<u16>) -> String {
         Some(80) | None => format!("http://{host}"),
         Some(p) => format!("http://{host}:{p}"),
     }
+}
+
+/// The rows of `store` that [`build_report_issues`] can look one of `issues`
+/// up in: those with an issue's host and path.
+pub fn rows_named_by(
+    issues: &[ScanIssue],
+    store: &ProxyHistory,
+    which: Which,
+) -> Vec<webprobe_core::net::HistRow> {
+    let named: HashSet<(&str, &str)> = (issues.iter())
+        .map(|i| (i.host.as_str(), i.path.as_str()))
+        .collect();
+    store.select(which, |e| {
+        let path = e.path.split('?').next().unwrap_or("");
+        named.contains(&(e.host.as_str(), path))
+    })
 }
 
 /// Assemble report issues. The evidence is the exchange(s) the scanner stored

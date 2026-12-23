@@ -6,8 +6,9 @@
 use std::sync::atomic::Ordering;
 
 use serde_json::{Value, json};
+use webprobe_session::history::Which;
 
-use crate::net::{InterceptKind, RepTab, ScopeRule};
+use crate::net::{HistRow, InterceptKind, RepTab, ScopeRule};
 use crate::tasks::{self, TaskKind};
 
 use super::model::{ToolCall, ToolSpec};
@@ -1028,11 +1029,17 @@ fn identify_technologies(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         td::detect_all(pages.iter().map(|(r, u)| (r.as_slice(), u.clone())))
     } else if let Some(origin) = as_str(args.get("origin")) {
         let origin = origin.trim_end_matches('/');
-        td::from_history(&ctx.shared.history.rows(), origin, ctx.cancel)
+        td::from_history(&rows_of(ctx, origin), origin, ctx.cancel)
     } else {
         return ToolOutcome::err("identify_technologies needs origin or urls".into());
     };
     ToolOutcome::ok(json!({ "technologies": found }).to_string())
+}
+
+/// The recorded exchanges with `origin` (`scheme://host[:port]`).
+fn rows_of(ctx: &ToolCtx<'_>, origin: &str) -> Vec<HistRow> {
+    let history = &ctx.shared.history;
+    history.select(Which::All, |e| crate::net::history_host_is(e, origin))
 }
 
 fn js_recon(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
@@ -1071,7 +1078,7 @@ fn js_recon(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         c.finish()
     } else if let Some(origin) = as_str(args.get("origin")) {
         let origin = origin.trim_end_matches('/');
-        jr::from_history(&ctx.shared.history.rows(), origin, ctx.cancel)
+        jr::from_history(&rows_of(ctx, origin), origin, ctx.cancel)
     } else {
         return ToolOutcome::err("js_recon needs origin or urls".into());
     };

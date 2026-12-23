@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
+use webprobe_session::history::ProxyHistory;
 use webprobe_support::body::{Body, store_slice};
 use webprobe_support::hist::{HistEntry, Timing};
 
@@ -2264,11 +2265,17 @@ struct Held {
     organizer: Vec<ProjectOrganizerItem>,
 }
 
+/// Copies of all entries of `store`, of one moment.
+fn all_of(store: &ProxyHistory) -> Vec<HistEntry> {
+    let rows = store.every_row().into_iter();
+    rows.map(std::sync::Arc::unwrap_or_clone).collect()
+}
+
 impl Held {
     fn of(shared: &Shared) -> Self {
         Held {
-            history: shared.history.snapshot(),
-            crawl: shared.crawl.items.snapshot(),
+            history: all_of(&shared.history),
+            crawl: all_of(&shared.crawl.items),
             repeaters: session_tools::repeaters_of(shared, false),
             issues: shared.issues.snapshot(),
             organizer: session_tools::organizer_of(shared),

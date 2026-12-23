@@ -20,6 +20,7 @@
 //!   value still opens the user's page.
 
 use super::*;
+use webprobe_session::history::Which;
 
 pub const SESSION_PREDICT_ISSUE: &str = "Predictable session token";
 pub const SESSION_FIXATION_ISSUE: &str = "Session fixation";
@@ -366,20 +367,18 @@ impl RequestCheck for SessionManagement {
             .rsplit_once('/')
             .map(|(d, _)| format!("{d}/"))
             .unwrap_or_default();
-        cx.shared.history.with_rows(|rows| {
-            for e in rows {
-                // Pages that were browsed, not the scan's own requests
-                // listed in history (#1666).
-                if e.source.is_proxy()
-                    && e.host == cx.entry.host
-                    && e.method == "GET"
-                    && e.path.starts_with(&dir)
-                    && !e.path[dir.len()..].contains('/')
-                    && !pages.contains(&e.path)
-                {
-                    pages.push(e.path.clone());
-                }
+        // Pages that were browsed, not the scan's own requests listed in
+        // history (#1666).
+        cx.shared.history.walk(Which::Proxied, |e| {
+            if e.host == cx.entry.host
+                && e.method == "GET"
+                && e.path.starts_with(&dir)
+                && !e.path[dir.len()..].contains('/')
+                && !pages.contains(&e.path)
+            {
+                pages.push(e.path.clone());
             }
+            std::ops::ControlFlow::Continue(())
         });
         let page = pages.into_iter().take(12).find(|p| {
             !cx.stopped() && names_user(&get(p, &value)) && !names_user(&get(p, &made_up))

@@ -10,6 +10,8 @@
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+use webprobe_session::history::Which;
+
 use crate::discovery::Sender;
 
 /// Where guessed parameters go.
@@ -333,11 +335,14 @@ pub fn with_observed(
     loc: ParamLocation,
     words: Vec<String>,
 ) -> Vec<String> {
-    // Handles: the proxy does not wait while the requests are read.
+    let seen = || {
+        let on_host = |e: &crate::net::HistEntry| e.host.eq_ignore_ascii_case(host);
+        shared.history.select(Which::All, on_host)
+    };
     let mut out = match loc {
         ParamLocation::Header => Vec::new(),
-        ParamLocation::Cookie => observed_cookie_names(&shared.history.rows(), host),
-        _ => observed_names(&shared.history.rows(), host),
+        ParamLocation::Cookie => observed_cookie_names(&seen(), host),
+        _ => observed_names(&seen(), host),
     };
     out.extend(words);
     out

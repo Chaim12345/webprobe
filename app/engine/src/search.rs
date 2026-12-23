@@ -7,8 +7,10 @@
 //! held while matching), reports progress and can be cancelled.
 
 use crate::net::{HistEntry, ScopeRules, Shared};
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use webprobe_session::history::Which;
 use webprobe_support::sync::Mutex;
 
 /// A tool whose items Search looks in.
@@ -463,73 +465,43 @@ impl Run<'_> {
     }
 
     fn proxy(&mut self, shared: &Shared) {
-        // Position of the next row and the ids of the batch before it, so a
-        // deletion while the search runs does not skip or repeat rows: the
-        // search goes on after the newest row of that batch still there.
-        let mut pos = 0usize;
-        let mut seen: Vec<u64> = Vec::new();
-        loop {
-            let batch: Vec<crate::net::HistRow> = shared.history.with_rows(|rows| {
-                if let Some(&last) = seen.last()
-                    && rows.get(pos.wrapping_sub(1)).map(|e| e.id) != Some(last)
-                {
-                    pos = seen
-                        .iter()
-                        .rev()
-                        .find_map(|id| rows.iter().position(|e| e.id == *id))
-                        .map_or(0, |i| i + 1);
-                    if pos == 0 {
-                        // The whole batch is gone: ids grow as rows are
-                        // recorded, so go on at the first newer one.
-                        pos = rows.iter().position(|e| e.id > last).unwrap_or(rows.len());
-                    }
-                }
-                let end = (pos + BATCH).min(rows.len());
-                rows.get(pos..end).unwrap_or_default().to_vec()
-            });
-            if batch.is_empty() {
-                return;
-            }
-            pos += batch.len();
-            seen = batch.iter().map(|e| e.id).collect();
-            for e in &batch {
-                if self
-                    .opts
-                    .history_source
-                    .is_none_or(|source| source == e.source)
-                    && self.in_scope(e.https, &e.host, e.port, &e.path)
-                {
-                    let found = find_in_exchange(
-                        self.matcher,
-                        self.opts,
-                        &e.req_raw,
-                        e.resp_raw.as_deref(),
-                    );
-                    if let Some((location, excerpt)) = verdict(self.opts, found) {
-                        self.emit(SearchHit {
-                            source: SearchSource::Proxy,
-                            id: e.id,
-                            evidence: 0,
-                            label: String::new(),
-                            host: e.host.clone(),
-                            port: e.port,
-                            https: e.https,
-                            method: e.method.clone(),
-                            path: e.path.clone(),
-                            url: history_url(e),
-                            status: e.status.clone(),
-                            length: e.resp_raw.as_deref().map_or(0, <[u8]>::len),
-                            location,
-                            excerpt,
-                            history_source: Some(e.source),
-                        });
-                    }
-                }
-                if !self.step() {
-                    return;
+        // A row deleted while the search runs is not skipped over, and no row
+        // is searched twice: the walk sees to it.
+        shared.history.walk_by(BATCH, Which::All, |e| {
+            if self
+                .opts
+                .history_source
+                .is_none_or(|source| source == e.source)
+                && self.in_scope(e.https, &e.host, e.port, &e.path)
+            {
+                let found =
+                    find_in_exchange(self.matcher, self.opts, &e.req_raw, e.resp_raw.as_deref());
+                if let Some((location, excerpt)) = verdict(self.opts, found) {
+                    self.emit(SearchHit {
+                        source: SearchSource::Proxy,
+                        id: e.id,
+                        evidence: 0,
+                        label: String::new(),
+                        host: e.host.clone(),
+                        port: e.port,
+                        https: e.https,
+                        method: e.method.clone(),
+                        path: e.path.clone(),
+                        url: history_url(e),
+                        status: e.status.clone(),
+                        length: e.resp_raw.as_deref().map_or(0, <[u8]>::len),
+                        location,
+                        excerpt,
+                        history_source: Some(e.source),
+                    });
                 }
             }
-        }
+            if self.step() {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            }
+        });
     }
 
     fn repeater(&mut self, shared: &Shared) {
