@@ -70,7 +70,7 @@ pub fn specs() -> Vec<ToolSpec> {
             "jwt_decode",
             "Find the JSON Web Tokens of a message and decode header and claims. With a secret, public key or project key, also say whether each signature verifies. Sends nothing.",
             schema(both.clone(), json!({}), &[]),
-        ),
+        ).reads(),
         ToolSpec::new(
             "jwt_sign",
             "Edit a JSON Web Token and sign it again, keeping the signature, using alg none, an HMAC secret or an RSA/EC key. With a message, also returns it with the new token in the old one's place. Sends nothing.",
@@ -84,7 +84,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &[],
             ),
-        ),
+        ).reads(),
         ToolSpec::new(
             "jwt_attack",
             "Forge a token in one step (none, embedded_jwk, alg_confusion, kid, zero_signature) or try a word list as its HMAC secret (weak_secret). Sends nothing: send the result with send_one.",
@@ -98,12 +98,12 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["attack"],
             ),
-        ),
+        ).reads(),
         ToolSpec::new(
             "jwt_keys_list",
             "The project's JWT keys: id, name, type and, for RSA and EC keys, the public key. Secrets and private keys are never returned.",
             json!({"type": "object", "properties": {}, "required": []}),
-        ),
+        ).reads(),
     ]
 }
 

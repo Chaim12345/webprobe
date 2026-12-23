@@ -38,7 +38,7 @@ pub fn specs() -> Vec<ToolSpec> {
             "api_collections_list",
             "The project's API collections (id, name, folder and request counts) and environments (id, name, variable count, which is active).",
             schema(json!({}), &[]),
-        ),
+        ).reads(),
         ToolSpec::new(
             "api_collection_import",
             "Import a Postman collection (v2.0/v2.1) or an OpenAPI 3 / Swagger 2 document (JSON or YAML) as a saved collection, keeping folders, names, bodies and auth. Returns the new collection's id and counts. Nothing is sent.",
@@ -50,12 +50,12 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["format"],
             ),
-        ),
+        ).changes(),
         ToolSpec::new(
             "api_collection_get",
             "One collection's tree: folders and requests with their ids, names and methods, no bodies.",
             schema(json!({"id": collection()}), &["id"]),
-        ),
+        ).reads(),
         ToolSpec::new(
             "api_request_get",
             "One saved request as structured fields, with the variables in force. Secret variable values are masked.",
@@ -63,7 +63,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 json!({"collection": collection(), "request": request()}),
                 &["collection", "request"],
             ),
-        ),
+        ).reads(),
         ToolSpec::new(
             "api_collection_export",
             "A collection as a Postman v2.1 document, returned or written to path.",
@@ -75,12 +75,12 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["id"],
             ),
-        ),
+        ).changes(),
         ToolSpec::new(
             "api_collection_delete",
             "Delete a collection from the project.",
             schema(json!({"id": collection()}), &["id"]),
-        ),
+        ).destroys(),
         ToolSpec::new(
             "api_environment_set",
             "Create an environment, or replace the variables of the one with this name. A variable given without a value keeps the value it had. Secret values are masked in what the tools return and are not written to the project file.",
@@ -104,7 +104,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["name", "variables"],
             ),
-        ),
+        ).changes(),
         ToolSpec::new(
             "api_request_send",
             "Send one saved request: variables resolved (environment, then collection), inherited auth applied, sent with the project's upstream proxy and TLS settings and listed in the Logger as API. The target must be in the call's origins. Returns status, headers, a body preview and the time taken. A request that needs a file from disk is refused.",
@@ -116,7 +116,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["collection", "request"],
             ),
-        ),
+        ).sends(),
     ]
 }
 

@@ -282,6 +282,23 @@ fn main_agent_answers_from_tool_data() {
     assert_eq!(outcome.text, "no findings yet");
 }
 
+/// #1685: what a tool does is declared where it is defined, not guessed from
+/// its name, and says one thing: a tool that only reads neither sends nor
+/// destroys.
+#[test]
+fn every_tool_declares_what_a_call_does() {
+    for spec in super::tools::catalog_specs() {
+        let name = &spec.name;
+        let hints = spec
+            .hints
+            .unwrap_or_else(|| panic!("{name}: add .reads(), .changes(), .destroys() or .sends()"));
+        assert!(
+            !(hints.read_only && (hints.destructive || hints.open_world)),
+            "{name}: {hints:?}"
+        );
+    }
+}
+
 #[test]
 fn catalog_lists_and_dispatches_tools() {
     let specs = super::tools::catalog_specs();

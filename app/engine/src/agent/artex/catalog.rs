@@ -13,7 +13,7 @@ use crate::net::Shared;
 use crate::net::oneshot::MemoryIntentLog;
 
 use super::graph::Graph;
-use super::model::{ToolCall, ToolSpec};
+use super::model::{ToolCall, ToolHints, ToolSpec};
 use super::tools::{self, ToolCtx};
 
 /// Every tool, deduplicated by name.
@@ -21,7 +21,23 @@ pub fn specs() -> Vec<ToolSpec> {
     tools::catalog_specs()
 }
 
-/// The catalog as JSON: name, description and JSON Schema parameters.
+/// A tool's hints as MCP names them. One that declares none is taken to do
+/// everything, so a client that asks before risky calls asks for it.
+pub fn annotations(hints: Option<ToolHints>) -> Value {
+    let hints = hints.unwrap_or(ToolHints {
+        read_only: false,
+        destructive: true,
+        open_world: true,
+    });
+    json!({
+        "readOnlyHint": hints.read_only,
+        "destructiveHint": hints.destructive,
+        "openWorldHint": hints.open_world,
+    })
+}
+
+/// The catalog as JSON: name, description, JSON Schema parameters and what a
+/// call does.
 pub fn list() -> Value {
     json!({
         "tools": specs()
@@ -30,6 +46,7 @@ pub fn list() -> Value {
                 "name": spec.name,
                 "description": spec.description,
                 "parameters": spec.parameters,
+                "annotations": annotations(spec.hints),
             }))
             .collect::<Vec<_>>(),
     })

@@ -94,7 +94,7 @@ pub fn planner_specs() -> Vec<ToolSpec> {
             "graph_overview",
             "The whole task situation: goals and states, open/running/done intents, recent facts and findings.",
             schema(json!({}), &[]),
-        ),
+        ).reads(),
         ToolSpec::new(
             "list_facts",
             "Facts recorded by workers, newest first.",
@@ -102,17 +102,17 @@ pub fn planner_specs() -> Vec<ToolSpec> {
                 json!({ "q": str_prop("substring filter"), "limit": int_prop("max rows, default 20") }),
                 &[],
             ),
-        ),
+        ).reads(),
         ToolSpec::new(
             "list_findings",
             "All confirmed findings in this task.",
             schema(json!({}), &[]),
-        ),
+        ).reads(),
         ToolSpec::new(
             "node_detail",
             "Full detail and evidence for one graph node.",
             schema(json!({ "id": int_prop("node id") }), &["id"]),
-        ),
+        ).reads(),
         ToolSpec::new(
             "add_intent",
             "Emit one exploration intent (a direction, not a finished test). Batch the highest-value directions in one call.",
@@ -124,7 +124,7 @@ pub fn planner_specs() -> Vec<ToolSpec> {
                 }),
                 &["summary"],
             ),
-        ),
+        ).changes(),
         ToolSpec::new(
             "prove_goal",
             "Mark one goal met, citing the evidence node id.",
@@ -136,12 +136,12 @@ pub fn planner_specs() -> Vec<ToolSpec> {
                 }),
                 &["goal_id", "evidence", "reason"],
             ),
-        ),
+        ).changes(),
         ToolSpec::new(
             "add_hint",
             "Record a strategic hint for the planner.",
             schema(json!({ "text": str_prop("the hint") }), &["text"]),
-        ),
+        ).changes(),
         ToolSpec::new(
             "set_goals",
             "Add goals the task must reach.",
@@ -149,7 +149,7 @@ pub fn planner_specs() -> Vec<ToolSpec> {
                 json!({ "goals": arr_prop("goal texts", "string") }),
                 &["goals"],
             ),
-        ),
+        ).changes(),
         ToolSpec::new(
             "set_constraints",
             "Record an operation constraint (allow or deny).",
@@ -157,7 +157,7 @@ pub fn planner_specs() -> Vec<ToolSpec> {
                 json!({ "kind": str_prop("allow or deny"), "text": str_prop("the constraint") }),
                 &["kind", "text"],
             ),
-        ),
+        ).changes(),
     ]
 }
 
@@ -174,12 +174,12 @@ pub fn worker_specs() -> Vec<ToolSpec> {
                 }),
                 &[],
             ),
-        ),
+        ).reads(),
         ToolSpec::new(
             "exchange_read",
             "Read one proxy exchange by id (bounded, redacted).",
             schema(json!({ "id": int_prop("history id") }), &["id"]),
-        ),
+        ).reads(),
         ToolSpec::new(
             "send_one",
             "Send one exact HTTP request to an in-scope host. Pass the request as \"request\" (plain text, preferred) or \"request_b64\" (base64). Every line must end with CRLF; a bare LF inside \"request\" is fixed for you.",
@@ -193,12 +193,12 @@ pub fn worker_specs() -> Vec<ToolSpec> {
                 }),
                 &["host", "port"],
             ),
-        ),
+        ).sends(),
         ToolSpec::new(
             "scanner_passive",
             "Run the passive checks over one exchange; sends nothing.",
             schema(json!({ "id": int_prop("history id") }), &["id"]),
-        ),
+        ).changes(),
         ToolSpec::new(
             "intruder_attack",
             "Run a small Intruder attack against one template (sniper, battering ram, pitchfork or cluster bomb); each request counts against the send budget.",
@@ -219,7 +219,7 @@ pub fn worker_specs() -> Vec<ToolSpec> {
                 }),
                 &["host", "port"],
             ),
-        ),
+        ).sends(),
         ToolSpec::new(
             "websocket_send",
             "Open a WebSocket to an in-scope origin (WebSocket Repeater), send text messages to the server, and collect what it sends back for a short wait. The upgrade and each message count against the send budget.",
@@ -235,7 +235,7 @@ pub fn worker_specs() -> Vec<ToolSpec> {
                 }),
                 &["host", "port"],
             ),
-        ),
+        ).sends(),
         ToolSpec::new(
             "record_fact",
             "Write one exploration fact back to the graph (summary + detail + confidence + evidence).",
@@ -249,7 +249,7 @@ pub fn worker_specs() -> Vec<ToolSpec> {
                 }),
                 &["summary"],
             ),
-        ),
+        ).changes(),
         ToolSpec::new(
             "report_finding",
             "Record a confirmed vulnerability with reproducible evidence.",
@@ -263,7 +263,7 @@ pub fn worker_specs() -> Vec<ToolSpec> {
                 }),
                 &["name", "severity", "detail", "evidence"],
             ),
-        ),
+        ).changes(),
         ToolSpec::new(
             "findings_write",
             "Write one issue into WebProbe's Issues list, citing history exchange ids this task touched.",
@@ -278,12 +278,12 @@ pub fn worker_specs() -> Vec<ToolSpec> {
                 }),
                 &["name", "severity", "host", "path", "evidence"],
             ),
-        ),
+        ).changes(),
         ToolSpec::new(
             "add_hint",
             "Record a strategic hint for the planner.",
             schema(json!({ "text": str_prop("the hint") }), &["text"]),
-        ),
+        ).changes(),
     ];
     specs.sort_by(|a, b| a.name.cmp(&b.name));
     specs
@@ -296,7 +296,8 @@ pub fn main_specs() -> Vec<ToolSpec> {
             "graph_overview",
             "The whole task situation.",
             schema(json!({}), &[]),
-        ),
+        )
+        .reads(),
         ToolSpec::new(
             "list_facts",
             "Facts recorded by workers.",
@@ -304,17 +305,20 @@ pub fn main_specs() -> Vec<ToolSpec> {
                 json!({ "q": str_prop("filter"), "limit": int_prop("max rows") }),
                 &[],
             ),
-        ),
+        )
+        .reads(),
         ToolSpec::new(
             "list_findings",
             "Confirmed findings.",
             schema(json!({}), &[]),
-        ),
+        )
+        .reads(),
         ToolSpec::new(
             "list_assets",
             "Hosts seen in proxy history and their request counts.",
             schema(json!({}), &[]),
-        ),
+        )
+        .reads(),
         ToolSpec::new(
             "get_worker_output",
             "The last result a worker wrote for one intent.",
@@ -322,12 +326,14 @@ pub fn main_specs() -> Vec<ToolSpec> {
                 json!({ "intent_id": int_prop("intent node id") }),
                 &["intent_id"],
             ),
-        ),
+        )
+        .reads(),
         ToolSpec::new(
             "add_hint",
             "Record a strategic hint for the planner.",
             schema(json!({ "text": str_prop("the hint") }), &["text"]),
-        ),
+        )
+        .changes(),
         ToolSpec::new(
             "add_intent",
             "Inject one high-priority intent directly into the frontier.",
@@ -339,7 +345,8 @@ pub fn main_specs() -> Vec<ToolSpec> {
                 }),
                 &["summary"],
             ),
-        ),
+        )
+        .changes(),
         ToolSpec::new(
             "set_goals",
             "Add goals the task must reach.",
@@ -347,7 +354,8 @@ pub fn main_specs() -> Vec<ToolSpec> {
                 json!({ "goals": arr_prop("goal texts", "string") }),
                 &["goals"],
             ),
-        ),
+        )
+        .changes(),
         ToolSpec::new(
             "set_constraints",
             "Record an operation constraint.",
@@ -355,7 +363,8 @@ pub fn main_specs() -> Vec<ToolSpec> {
                 json!({ "kind": str_prop("allow or deny"), "text": str_prop("the constraint") }),
                 &["kind", "text"],
             ),
-        ),
+        )
+        .changes(),
     ]
 }
 
@@ -368,18 +377,21 @@ pub fn settle_specs() -> Vec<ToolSpec> {
             "record_fact" | "report_finding" | "findings_write" | "add_intent" | "prove_goal"
         )
     });
-    specs.push(ToolSpec::new(
-        "prove_goal",
-        "Mark one goal met, citing evidence.",
-        schema(
-            json!({
-                "goal_id": int_prop("goal node id"),
-                "evidence": str_prop("evidence node id or summary"),
-                "reason": str_prop("why the goal is met"),
-            }),
-            &["goal_id", "evidence", "reason"],
-        ),
-    ));
+    specs.push(
+        ToolSpec::new(
+            "prove_goal",
+            "Mark one goal met, citing evidence.",
+            schema(
+                json!({
+                    "goal_id": int_prop("goal node id"),
+                    "evidence": str_prop("evidence node id or summary"),
+                    "reason": str_prop("why the goal is met"),
+                }),
+                &["goal_id", "evidence", "reason"],
+            ),
+        )
+        .changes(),
+    );
     specs
 }
 
@@ -409,12 +421,12 @@ pub fn proxy_specs() -> Vec<ToolSpec> {
                 }),
                 &["q"],
             ),
-        ),
+        ).reads(),
         ToolSpec::new(
             "sitemap",
             "Unique host and path entries seen in proxy history.",
             schema(json!({ "limit": int_prop("max rows, default 200") }), &[]),
-        ),
+        ).reads(),
         ToolSpec::new(
             "target_analyze",
             "Burp's target analyzer for one host or branch: counts of dynamic and static URLs and parameters, the URLs, and each parameter name with its type and number of URLs. Reads captured requests only; sends nothing.",
@@ -425,32 +437,32 @@ pub fn proxy_specs() -> Vec<ToolSpec> {
                 }),
                 &["host"],
             ),
-        ),
+        ).reads(),
         ToolSpec::new(
             "issues_list",
             "Issues currently in WebProbe's Issues list.",
             schema(json!({}), &[]),
-        ),
+        ).reads(),
         ToolSpec::new(
             "repeater_list",
             "Open Repeater tabs and their targets.",
             schema(json!({}), &[]),
-        ),
+        ).reads(),
         ToolSpec::new(
             "tasks_list",
             "Scan, crawl and agent tasks with progress.",
             schema(json!({}), &[]),
-        ),
+        ).reads(),
         ToolSpec::new(
             "project_info",
             "Project name, task id and counts of history, issues, repeaters and tasks.",
             schema(json!({}), &[]),
-        ),
+        ).reads(),
         ToolSpec::new(
             "scope_list",
             "The task scope snapshot.",
             schema(json!({}), &[]),
-        ),
+        ).reads(),
         ToolSpec::new(
             "compare",
             "Compare two history exchanges by status, length and body bytes.",
@@ -461,7 +473,7 @@ pub fn proxy_specs() -> Vec<ToolSpec> {
                 }),
                 &["a", "b"],
             ),
-        ),
+        ).reads(),
     ]
 }
 
