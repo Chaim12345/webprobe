@@ -2902,11 +2902,11 @@
       "title": "Export Repeater tabs, issues, site map entries and Organizer items into a Burp project",
       "acceptance": "Each kind written by WebProbe appears in Burp 2026.11.3 after the export, and changes made in WebProbe to imported items (notes, highlights) are written too.",
       "effort": "M",
-      "status": "todo",
+      "status": "done",
       "depends_on": [
         "BP-1"
       ],
-      "notes": "2026-12-23: Burp 2026.11.3 opened the reference script's files with every kind (changed notes and highlights, Repeater tabs with and without a response, site map entries and a new host, a named issue and one of Burp's types, Organizer items, and the forward-pointer case) with no error. The Rust writer for the same kinds compiles; two of its session tests fail on a pending count and the app's own export has not been opened in Burp yet."
+      "notes": "2026-12-23: Burp 2026.11.3 opened the reference script's files with every kind (changed notes and highlights, Repeater tabs with and without a response, site map entries and a new host, a named issue and one of Burp's types, Organizer items, and the forward-pointer case) with no error. The Rust writer for the same kinds compiles; two of its session tests fail on a pending count and the app's own export has not been opened in Burp yet. 2026-12-23, done: WebProbe's own export through the tools (import of a Burp-made project, three proxied requests, a note and highlight on an imported row and on a new one, a new Repeater tab, an Organizer item with a note) opened in Burp 2026.11.3 with every kind in place: rows 32 to 34, both annotations, three site map entries, Issues (7), the fourth Repeater tab, Organizer item 4 with its note, request and response; the base file's hash unchanged. The two pending-count tests were the session's blank Repeater tab being counted (the count was wrong, nothing was written twice); 228 Burp, Repeater, Organizer and project tests pass. A headless or api session now holds a project's Repeater tabs and Organizer items, so the import tool adds them."
     },
     {
       "id": "BP-4",
@@ -2919,7 +2919,7 @@
       "depends_on": [
         "BP-1"
       ],
-      "notes": "Needs every structure Burp requires in an empty project, written from the spec; no Burp-made file is bundled."
+      "notes": "Needs every structure Burp requires in an empty project, written from the spec; no Burp-made file is bundled. 2026-12-23: the reference script's five no-base files (scripts/burp-new-check.py) all open in Burp 2026.11.3 after its 'created by a different installation' question: empty and empty with the live task (every tool empty; a proxied request becomes item 1 and is there after a reopen), history (items 1 and 2 with the note; the next request is 3), everything and everything with the task (two history items with the red highlight and note, both site map hosts, Issues (2), three Repeater tabs, two Organizer items). The Rust writer for a new project is merged and its tests pass, including the reader accepting whatever the writer makes. Open: the app's own export with no base opened in Burp."
     },
     {
       "id": "BP-5",
