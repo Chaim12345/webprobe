@@ -496,6 +496,23 @@ fn the_messages_of_an_opened_project_are_read_by_a_worker() {
         frame(&mut app, &ctx);
     }
     assert_eq!(project::db::reads_here(), reads, "read while drawing");
+
+    // The Logger's rules look at the messages of every row.
+    app.log.store.lock().rules = std::sync::Arc::new(webprobe_core::log_expr::LoggerRules {
+        expression: "response.body contains \":7,\"".into(),
+        ..Default::default()
+    });
+    app.tab = Tab::Logger;
+    let start = std::time::Instant::now();
+    frame(&mut app, &ctx);
+    while (app.log.rows_cache.is_empty() || app.log.rules_ui.is_waiting())
+        && start.elapsed().as_secs() < 20
+    {
+        frame(&mut app, &ctx);
+    }
+    let kept: Vec<_> = app.log.rows_cache.iter().map(|row| row.hist_id).collect();
+    assert_eq!(kept, [Some(7)]);
+    assert_eq!(project::db::reads_here(), reads, "read for the Logger's rules");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

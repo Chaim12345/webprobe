@@ -311,6 +311,10 @@ impl Sink {
         // A proxied row's messages and scheme are its history item's.
         let item = row.hist_id.and_then(|id| shared.history.get(id));
         let https = item.as_ref().map_or(row.https, |i| i.https);
+        let request_length = match &item {
+            Some(item) if row.req_len == 0 => item.req_raw.len(),
+            _ => row.req_len,
+        };
         let url = Exchange::new(row, https, None, None).url();
         let message = |own: Option<&[u8]>, history: Option<&[u8]>| {
             history
@@ -340,7 +344,7 @@ impl Sink {
                     "path": row.path,
                     "url": url,
                     "status": row.status,
-                    "request_length": row.req_len,
+                    "request_length": request_length,
                     "response_length": row.resp_len,
                     "mime": row.mime,
                     "note": row.note,
@@ -362,7 +366,7 @@ impl Sink {
                     row.path.clone(),
                     url,
                     row.status.clone(),
-                    row.req_len.to_string(),
+                    request_length.to_string(),
                     row.resp_len.to_string(),
                     row.mime.clone(),
                     row.note.clone(),

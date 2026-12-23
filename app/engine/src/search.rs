@@ -1295,8 +1295,10 @@ mod tests {
             regex: true,
             ..SearchOptions::text("^needle")
         };
+        // Of the history alone: a session has a Repeater tab, without the term.
         let without = SearchOptions {
             negative_match: true,
+            tools: SearchTools::only(SearchSource::Proxy),
             ..SearchOptions::text("hay")
         };
         for (opts, hits) in [

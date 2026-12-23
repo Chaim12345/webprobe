@@ -59,6 +59,8 @@ pub struct LogEntry {
     pub https: bool,
     pub path: String,
     pub status: String,
+    /// 0 for a proxy row whose request was still in the project file when the
+    /// row was made: it is then the length of the history item's.
     pub req_len: usize,
     pub resp_len: usize,
     pub mime: String,
@@ -239,6 +241,12 @@ impl CaptureFilter {
 
     /// Whether an exchange becomes a Logger row.
     pub fn accepts(&self, row: &CaptureRow) -> bool {
+        !self.capture_enabled || (self.accepts_listed(row) && self.search_ok(row))
+    }
+
+    /// [`Self::accepts`] by everything but the search term, which alone looks
+    /// at the messages.
+    pub fn accepts_listed(&self, row: &CaptureRow) -> bool {
         if !self.capture_enabled {
             return true;
         }
@@ -265,10 +273,7 @@ impl CaptureFilter {
             Some(b'5') => s.capture_5xx,
             _ => true,
         };
-        if !status_ok || !self.mime_ok(row.mime) {
-            return false;
-        }
-        self.search_ok(row)
+        status_ok && self.mime_ok(row.mime)
     }
 
     fn mime_ok(&self, mime: &str) -> bool {
