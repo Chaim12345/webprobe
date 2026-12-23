@@ -1027,8 +1027,8 @@ optional `delay_ms` between them).
 | `organizer_remove` | Delete an Organizer item. |
 | `organizer_update` | Change an Organizer item's note or status (NEW, IN_PROGRESS, POSTPONED, DONE, IGNORED). |
 | `project_info` | Project name, task id and counts of history, issues, repeaters and tasks. |
-| `project_open` | Load a project file's history, issues, site map, websockets, audit log and settings into this session. |
-| `project_save` | Save the current history, issues, site map, websockets and audit log to a project file. |
+| `project_open` | Load a project file's history, issues, site map, websockets, Repeater tabs, Organizer, audit log and settings into this session. |
+| `project_save` | Save the current history, issues, site map, websockets, Repeater tabs, Organizer and audit log to a project file. |
 | `prove_goal` | Mark one goal met, citing the evidence node id. |
 | `proxy_start` | Start the proxy listener on 127.0.0.1, or move a running one to another port. Port 0 asks the system for a free port. Returns the port it listens on. |
 | `proxy_status` | Whether the proxy listener is running, its port, whether interception is on and how many items are held. |

@@ -19,9 +19,9 @@
 //!         --project FILE (proxy and scan): when FILE exists it is opened
 //!         first, as Burp's --project-file does. Its settings apply (scope,
 //!         match and replace, session rules, upstream proxies, scanner
-//!         settings) and the run adds to its history and issues; what the
-//!         desktop app keeps there (Repeater tabs, Organizer) is saved back
-//!         untouched. `--scan-concurrency`, `--speed` and `--config-file`
+//!         settings) and the run adds to its history, issues, Repeater
+//!         tabs and Organizer; what only the desktop app keeps there
+//!         (WebSocket tabs, tab groups) is saved back untouched. `--scan-concurrency`, `--speed` and `--config-file`
 //!         apply to this run and are not written back into the project,
 //!         and neither is a client certificate used for the run.
 //!
@@ -1121,7 +1121,7 @@ fn save_project(
     opened: Option<project::ProjectData>,
 ) -> Result<(), String> {
     // AR-02: everything the engine holds, not only history and issues. An
-    // opened project keeps the rest of what it had (settings, Repeater tabs).
+    // opened project keeps the rest of what it had (settings, tab groups).
     let data = project::capture_engine_over(shared, opened.unwrap_or_default());
     project::save(std::path::Path::new(path), &data).map_err(String::from)?;
     recovery_log::finish(shared);
@@ -1338,7 +1338,7 @@ fn burp_given_as_project(path: &str) -> String {
 
 /// `proxy --burp-project FILE`: start the session from a Burp project, as the
 /// burp_project_import tool does with into=new. The result is what a --project
-/// save keeps beside the traffic: Repeater tabs, Organizer items and the rest.
+/// save keeps beside what the session holds.
 fn start_from_burp(
     shared: &net::Shared,
     path: &str,

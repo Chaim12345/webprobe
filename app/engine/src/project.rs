@@ -14,6 +14,7 @@
 
 pub mod db;
 pub mod recovery_log;
+pub(crate) mod session_tools;
 
 pub use crate::burp_origin::ProjectBurpOrigin;
 pub use crate::scan_config::{ProjectLibraryConfig, ProjectScanner};
@@ -4107,6 +4108,9 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
         authz: (*crate::authz::current(shared)).clone(),
         tool_settings: crate::tool_settings::get(shared),
         burp_origin: crate::burp_origin::origin(shared),
+        repeaters: session_tools::repeaters_of(shared, true),
+        organizer: session_tools::organizer_of(shared),
+        organizer_collections: session_tools::collections_of(shared),
         ..Default::default()
     }
 }
@@ -4118,7 +4122,12 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
 /// without the opt-in no private key goes into the file.
 pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> ProjectData {
     let now = capture_engine(shared);
+    let (repeaters, repeater_groups) = session_tools::over(now.repeaters, &base);
     let mut out = ProjectData {
+        repeaters,
+        repeater_groups,
+        organizer: now.organizer,
+        organizer_collections: now.organizer_collections,
         history: now.history,
         issues: now.issues,
         audit_log: now.audit_log,
@@ -4348,6 +4357,13 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
 /// crawled site map and WebSocket history. Ids handed out afterwards start
 /// above the restored ones.
 pub fn apply_engine_content(shared: &crate::net::Shared, data: &ProjectData) {
+    apply_engine_traffic(shared, data);
+    session_tools::replace(shared, data);
+}
+
+/// [`apply_engine_content`] without the Repeater tabs and Organizer items:
+/// the session keeps its own.
+pub(crate) fn apply_engine_traffic(shared: &crate::net::Shared, data: &ProjectData) {
     shared
         .history
         .replace_all(data.history.iter().map(|h| h.to_entry()));
@@ -7621,6 +7637,97 @@ mod engine_restore_tests {
         assert_eq!(saved.repeaters.len(), 1);
         assert_eq!(saved.scanner.concurrency, Some(3));
         assert!(!saved.proxy.http1_keep_alive);
+    }
+
+    /// A session without the desktop holds an opened project's tabs and
+    /// Organizer, and its save keeps what only the desktop has of them.
+    #[test]
+    fn a_session_restores_and_saves_repeater_tabs_and_the_organizer() {
+        let mut data = opened();
+        let sent = ProjectRepeaterHistory {
+            request: "GET /sent HTTP/1.1\r\n\r\n".into(),
+            response: Some("HTTP/1.1 200 OK\r\n\r\n".into()),
+            response_b64: None,
+            status: "200".into(),
+            request_body_b64: None,
+        };
+        data.repeaters[0].history = vec![sent];
+        data.repeaters[0].sni = Some("front.test".into());
+        let mut socket = data.repeaters[0].clone();
+        socket.name = "socket".into();
+        socket.history.clear();
+        socket.ws = Some(ProjectWsTab {
+            host: "in.test".into(),
+            port: 80,
+            tls: false,
+            handshake: "GET /ws HTTP/1.1\r\n\r\n".into(),
+        });
+        data.repeaters.insert(0, socket);
+        data.repeater_groups = vec![ProjectRepeaterGroup {
+            name: "both".into(),
+            colour: 2,
+            tabs: vec![0, 1],
+        }];
+        data.organizer_collections = vec![ProjectOrganizerCollection {
+            id: 4,
+            name: "mine".into(),
+            description: "why".into(),
+        }];
+        data.organizer = vec![ProjectOrganizerItem {
+            id: 9,
+            timestamp: 5,
+            title: "kept".into(),
+            host: String::new(),
+            path: String::new(),
+            request: "GET /kept HTTP/1.1\r\n\r\n".into(),
+            response: Some(String::new()),
+            comment: "note".into(),
+            collection: 4,
+            status: "DONE".into(),
+            highlight: Some(1),
+            service_host: "in.test".into(),
+            service_port: 80,
+            service_https: false,
+            tool: "Proxy".into(),
+        }];
+        let shared = crate::net::Shared::in_memory();
+        apply_engine_content(&shared, &data);
+        assert_eq!(shared.repeaters.lock().len(), 1);
+        let json = |data: &ProjectData| {
+            let value = serde_json::to_value(data).unwrap();
+            [
+                "repeaters",
+                "repeater_groups",
+                "organizer",
+                "organizer_collections",
+            ]
+            .map(|key| value[key].clone())
+        };
+        assert_eq!(
+            json(&capture_engine_over(&shared, data.clone())),
+            json(&data)
+        );
+
+        // What the run adds is saved after them, under ids of its own.
+        let id = shared
+            .organizer()
+            .lock()
+            .add("new", "", "GET / HTTP/1.1", "", 6);
+        assert_eq!(id, 10);
+        let mut tab = data.repeaters[1].clone();
+        tab.name = "new".into();
+        session_tools::add(&shared, &[tab], &[]);
+        let saved = capture_engine_over(&shared, data.clone());
+        let names: Vec<&str> = saved.repeaters.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["socket", "kept", "new"]);
+        assert_eq!(saved.organizer.len(), 2);
+
+        // A deleted tab leaves its group, and the others keep their places.
+        shared.repeaters.lock().remove(0);
+        let saved = capture_engine_over(&shared, data);
+        let names: Vec<&str> = saved.repeaters.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, ["new", "socket"]);
+        assert_eq!(saved.repeater_groups[0].tabs, [1]);
     }
 
     /// #642 review: a headless save writes the id in force, so an older

@@ -297,17 +297,17 @@ pub fn specs() -> Vec<ToolSpec> {
         ).sends(),
         ToolSpec::new(
             "project_save",
-            "Save the current history, issues, site map, websockets and audit log to a project file.",
+            "Save the current history, issues, site map, websockets, Repeater tabs, Organizer and audit log to a project file.",
             schema(json!({"path": str_prop("project file path")}), &["path"]),
         ).destroys(),
         ToolSpec::new(
             "project_open",
-            "Load a project file's history, issues, site map, websockets, audit log and settings into this session.",
+            "Load a project file's history, issues, site map, websockets, Repeater tabs, Organizer, audit log and settings into this session.",
             schema(json!({"path": str_prop("project file path")}), &["path"]),
         ).destroys(),
         ToolSpec::new(
             "burp_project_import",
-            "Import a Burp Suite project file (.burp): history, site map, issues and WebSocket messages. into=current (default) adds them to this session; into=new replaces its traffic and issues and takes the file's target scope. Running scans stop. Repeater tabs and Organizer items are not added by this tool. Returns what was imported and what was not.",
+            "Import a Burp Suite project file (.burp): history, site map, issues, WebSocket messages, Repeater tabs and Organizer items. into=current (default) adds them to this session; into=new replaces what the session has of these and takes the file's target scope. Running scans stop. Returns what was imported and what was not.",
             schema(
                 json!({
                     "path": str_prop("Burp project file path"),
@@ -1460,6 +1460,8 @@ fn project_open(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
                     "opened": path,
                     "history": ctx.shared.history.len(),
                     "issues": ctx.shared.issues.lock().len(),
+                    "repeaters": data.repeaters.len(),
+                    "organizer": data.organizer.len(),
                 })
                 .to_string(),
             )
@@ -1494,25 +1496,9 @@ fn burp_project_import(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     if into_new {
         crate::burp_project::replace_session(ctx.shared.as_ref(), &imported);
     } else {
-        if summary.scope_rules > 0 {
-            summary.scope_rules = 0;
-            summary
-                .notes
-                .push("The session's target scope was not changed".to_string());
-        }
-        let current = crate::project::capture_engine(ctx.shared.as_ref());
-        let data = crate::burp_project::merge(current, imported, &mut summary);
-        crate::project::apply_engine_content(ctx.shared.as_ref(), &data);
+        crate::burp_project::add_to_session(ctx.shared.as_ref(), imported, &mut summary);
     }
-    // The tool puts no tabs into a session; say so rather than count them.
-    if summary.repeater_tabs + summary.organizer > 0 {
-        summary.notes.push(format!(
-            "{} Repeater tab(s) and {} Organizer item(s) were not added: use the desktop import",
-            summary.repeater_tabs, summary.organizer
-        ));
-        summary.repeater_tabs = 0;
-        summary.organizer = 0;
-    }
+    ctx.shared.wake();
     ToolOutcome::ok(
         json!({"imported": path, "summary": summary, "lines": summary.lines()}).to_string(),
     )
@@ -1585,8 +1571,8 @@ fn repeater_create(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let name = as_str(args.get("name"))
         .map(str::to_string)
         .unwrap_or_else(|| format!("{host}:{port}"));
+    let id = ctx.shared.rep.new_tab_id();
     let mut tabs = ctx.shared.repeaters.lock();
-    let id = tabs.iter().map(|tab| tab.id).max().unwrap_or(0) + 1;
     tabs.push(RepTab {
         id,
         name: name.clone(),
