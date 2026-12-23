@@ -106,9 +106,9 @@ fn request(p: &Prepared) -> Request<'_> {
         .headers
         .iter()
         .filter(|(k, v)| {
-            !k.eq_ignore_ascii_case("content-length")
-                && !k.eq_ignore_ascii_case("connection")
-                && !(k.eq_ignore_ascii_case("host") && v.eq_ignore_ascii_case(authority))
+            !(k.eq_ignore_ascii_case("content-length")
+                || k.eq_ignore_ascii_case("connection")
+                || k.eq_ignore_ascii_case("host") && v.eq_ignore_ascii_case(authority))
         })
         .cloned()
         .collect();

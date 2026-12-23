@@ -263,9 +263,9 @@ fn har(text: &str) -> Result<Collection, ApiClientError> {
         let headers: Vec<Param> = rows(request, "headers")
             .into_iter()
             .filter(|h| {
-                !h.name.starts_with(':')
-                    && !h.name.eq_ignore_ascii_case("content-length")
-                    && !(h.name.eq_ignore_ascii_case("host")
+                !(h.name.starts_with(':')
+                    || h.name.eq_ignore_ascii_case("content-length")
+                    || h.name.eq_ignore_ascii_case("host")
                         && h.value.eq_ignore_ascii_case(&authority))
             })
             .collect();
