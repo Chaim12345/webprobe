@@ -1600,10 +1600,7 @@ mod tests {
             items.retain(|e| !is_in_branch(e, "http://app.local", "/admin")),
             2
         );
-        assert_eq!(
-            items.with_rows(|r| r.iter().map(|e| e.id).collect::<Vec<_>>()),
-            vec![2]
-        );
+        assert_eq!(items.ids(Which::All, |_| true), vec![2]);
         // Another origin's items are left alone.
         assert_eq!(
             items.retain(|e| !is_in_branch(e, "http://other.local", "/")),
@@ -1720,7 +1717,7 @@ mod tests {
         assert!(rows(Find::Technologies)[0].1.starts_with("Nginx 1.2"));
         assert_eq!(rows(Find::Secrets).len(), 1);
         let stop = AtomicBool::new(true);
-        let all = shared.history.rows();
+        let all = shared.history.every_row();
         for find in [Find::Comments, Find::Scripts, Find::References] {
             assert!(find.rows(&all, origin, "/", &stop).is_empty());
         }

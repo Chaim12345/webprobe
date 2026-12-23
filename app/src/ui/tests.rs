@@ -3312,7 +3312,7 @@ mod confirm_and_undo_tests {
     fn history_ids(app: &App) -> Vec<u64> {
         app.shared
             .history
-            .with_rows(|rows| rows.iter().map(|e| e.id).collect())
+            .ids(webprobe_core::history::Which::All, |_| true)
     }
 
     fn app_with_history(n: u64) -> App {
@@ -3605,8 +3605,9 @@ mod search_tool_tests {
             }));
         app.search.query = "same".into();
         let shared = app.shared.clone();
-        shared.history.with_rows(|rows| {
-            assert_eq!(rows.len(), 20_000);
+        // An edit of a row runs with the lock held, so the search cannot have
+        // read one yet.
+        let edited = shared.history.update(1, |_| {
             app.search.start(&app.shared);
             app.search.poll();
             assert!(
@@ -3618,6 +3619,7 @@ mod search_tool_tests {
             assert!(super::search_status(&app).starts_with("Searching"));
             app.search.cancel();
         });
+        assert!(edited);
         let ui_thread = std::thread::current().id();
         let job = app.search.job.as_mut().unwrap();
         job.wait();

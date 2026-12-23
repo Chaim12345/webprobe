@@ -2506,8 +2506,8 @@
       "title": "History readers go through one owned API (ADR 0002 state ownership)",
       "acceptance": "No reader outside the owning module takes the history lock directly; arch gate enforces it.",
       "effort": "L",
-      "status": "todo",
-      "notes": "Current state of ADR 0002 not audited."
+      "status": "done",
+      "notes": "2026-12-23: the lock was already private to ProxyHistory (app/session/src/history.rs); what leaked was the list, lent to closures under the lock (14 places) or copied whole (42, of which 6 needed every row). Readers now ask through walk, newest, select, ids, count, row and read_new, which run their code without the lock. arch-gate.py: history_lock_exposed 0, history_whole_copies down from 44 (2 of them WebSocket history) and only falling. Also fixed: counters changed outside the lock, and two walks of the whole history in a frame. See ADR 0002, section 8b."
     },
     {
       "id": "DL-6",
@@ -2538,6 +2538,16 @@
       "effort": "M",
       "status": "todo",
       "notes": "#1707. Needs a decision on scripts and outbound requests."
+    },
+    {
+      "id": "DL-9",
+      "epic": "DL — Data layer (ADR 0005)",
+      "priority": "P2",
+      "title": "WebSocket history readers go through one owned API",
+      "acceptance": "No reader outside WsHistory runs under its lock or copies the whole list except to save; arch gate enforces it.",
+      "effort": "S",
+      "status": "todo",
+      "notes": "Same leak as DL-5, left out of it. WsHistory (app/session/src/ws_history.rs) keeps at most 100,000 rows (MAX_WS_HISTORY_ROWS), so the cost is bounded. The 9 with_rows readers: core/src/bambda_rows.rs websocket_snapshot; core/src/ws_repeater.rs from_history; engine/src/ext_calls.rs proxy.ws-history; engine/src/project.rs recount_ids; engine/src/agent/artex/suite.rs websocket_list; src/ext_menu.rs ws_menu_context; src/repeater_ops.rs, three in the WebSockets history view (row ids for the keyboard, the handshake, the subscription's other messages), which run in frames."
     },
     {
       "id": "AC-1",

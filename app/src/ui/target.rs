@@ -3901,9 +3901,7 @@ mod site_selection_tests {
         site_rows_command(&mut app, &rows, "organizer");
         assert_eq!(shared.organizer().lock().items.len(), 2);
 
-        let ids = |s: &webprobe_core::history::ProxyHistory| {
-            s.with_rows(|r| r.iter().map(|e| e.id).collect::<Vec<_>>())
-        };
+        let ids = |s: &webprobe_core::history::ProxyHistory| s.ids(Which::All, |_| true);
         assert_eq!(history::delete_site_rows(&mut app, &[1], &[2]), 2);
         assert_eq!(
             (ids(&shared.history), ids(&shared.crawl.items)),
@@ -3929,11 +3927,9 @@ mod site_selection_tests {
         annotate_site_rows(&mut app, &keys, &Annotation::Highlight(Some(3)));
         annotate_site_rows(&mut app, &keys, &Annotation::Note(Some("seen".into())));
         let marks = |s: &webprobe_core::history::ProxyHistory| {
-            s.with_rows(|r| {
-                r.iter()
-                    .map(|e| (e.highlight, e.note.clone()))
-                    .collect::<Vec<_>>()
-            })
+            let rows = s.every_row().into_iter();
+            rows.map(|e| (e.highlight, e.note.clone()))
+                .collect::<Vec<_>>()
         };
         let marked = (Some(3), Some("seen".to_string()));
         assert_eq!(marks(&shared.history), [(None, None), marked.clone()]);

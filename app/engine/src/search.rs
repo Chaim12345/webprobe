@@ -465,8 +465,8 @@ impl Run<'_> {
     }
 
     fn proxy(&mut self, shared: &Shared) {
-        // A row deleted while the search runs is not skipped over, and no row
-        // is searched twice: the walk sees to it.
+        // Rows deleted while the search runs make it neither skip nor repeat
+        // others: the walk sees to that.
         shared.history.walk_by(BATCH, Which::All, |e| {
             if self
                 .opts
@@ -1317,14 +1317,16 @@ mod tests {
         shared
             .history
             .extend((1..=20_000u64).map(|i| entry(i, "big.example", "/big", "", "same")));
-        let mut job = shared.history.with_rows(|rows| {
-            assert_eq!(rows.len(), 20_000);
+        let mut started = None;
+        // An edit of a row runs with the lock held.
+        shared.history.update(1, |_| {
             let job = start(&shared, SearchOptions::text("same")).unwrap();
             assert!(!job.is_finished(), "start returned before the search ran");
             assert_eq!(job.progress().searched(), 0);
             job.cancel();
-            job
+            started = Some(job);
         });
+        let mut job = started.expect("the history has row 1");
         let summary = job.wait().unwrap().unwrap();
         assert!(summary.cancelled);
         assert!(summary.searched <= 1, "{summary:?}");

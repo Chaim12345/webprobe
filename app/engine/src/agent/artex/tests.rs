@@ -1934,7 +1934,7 @@ fn target_analyze_reports_capped_lists_and_sends_nothing() {
     assert_eq!(many["truncated"], true);
 
     assert_eq!(shared.history.len(), recorded, "history unchanged");
-    assert!(shared.crawl.items.rows().is_empty());
+    assert!(shared.crawl.items.is_empty());
     // What the Logger is fed from.
     assert!(shared.ui_events.tool_sends().is_empty(), "Logger unchanged");
 }

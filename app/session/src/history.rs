@@ -3,8 +3,8 @@
 //! The entries are private: every write goes through a method that moves the
 //! bodies into the on-disk store (`HistEntry::spilled`), so a path that
 //! forgets to spill no longer compiles. Readers get short, scoped access
-//! (`with_rows`, `get`, `snapshot`) and never hold the lock while doing UI or
-//! network work.
+//! (a row by id, or the questions in `walk`): none of them can run code of
+//! its own while the lock is held, or keep it.
 
 use crate::follow::{Change, Followed, Follower};
 use std::sync::Arc;
@@ -264,7 +264,7 @@ impl ProxyHistory {
         self.len() == 0
     }
 
-    /// How many entries are proxy traffic (see [`Self::proxied_snapshot`]).
+    /// How many entries are proxy traffic: [`Which::Proxied`].
     pub fn proxied_len(&self) -> usize {
         let rows = self.locked();
         rows.len()
@@ -317,41 +317,23 @@ impl ProxyHistory {
         index_of(&rows, id).map(|i| rows[i].clone())
     }
 
-    /// Every entry, oldest first, as handles.
-    pub fn rows(&self) -> Vec<Row> {
-        self.every_row()
-    }
-
     /// The newest entry.
     pub fn last(&self) -> Option<HistEntry> {
         self.locked().last().map(|e| HistEntry::clone(e))
     }
 
-    /// A copy of every entry, oldest first, for a caller that takes them
-    /// over or changes them; [`Self::rows`] is for one that reads.
+    /// A copy of every entry, oldest first. For tests: a reader asks for the
+    /// rows it needs, and a save takes [`Self::every_row`].
     pub fn snapshot(&self) -> Vec<HistEntry> {
-        self.rows().into_iter().map(Arc::unwrap_or_clone).collect()
-    }
-
-    /// The entries the proxy recorded, oldest first: every row whose
-    /// source is the proxy. Rows a tool's send added (#1666) are left
-    /// out, for readers that mean "what was browsed".
-    pub fn proxied_snapshot(&self) -> Vec<HistEntry> {
-        let rows = self.proxied_rows().into_iter();
+        let rows = self.every_row().into_iter();
         rows.map(Arc::unwrap_or_clone).collect()
     }
 
-    /// [`Self::proxied_snapshot`] as handles.
-    pub fn proxied_rows(&self) -> Vec<Row> {
-        let mut rows = self.rows();
-        rows.retain(|e| e.source.is_proxy());
-        rows
-    }
-
-    /// Read access for the length of `f`. Keep `f` short: proxy threads
-    /// wait for this lock to record traffic.
-    pub fn with_rows<R>(&self, f: impl FnOnce(&[Row]) -> R) -> R {
-        f(&self.locked())
+    /// [`Self::snapshot`] of the entries the proxy recorded, without the rows
+    /// a tool's send added (#1666).
+    pub fn proxied_snapshot(&self) -> Vec<HistEntry> {
+        let rows = self.select(Which::Proxied, |_| true).into_iter();
+        rows.map(Arc::unwrap_or_clone).collect()
     }
 
     /// Keep the entries `keep` accepts; returns how many were removed.
@@ -531,7 +513,7 @@ mod tests {
         );
         assert_eq!(copy.lock().keys().copied().collect::<Vec<_>>(), [2]);
         let same = |step: &str| {
-            let rows = h.rows();
+            let rows = h.every_row();
             let want: std::collections::BTreeMap<_, _> =
                 rows.iter().map(|e| (e.id, e.note.clone())).collect();
             assert_eq!(*copy.lock(), want, "{step}");
@@ -692,10 +674,7 @@ mod tests {
         assert_eq!(h.get(2).unwrap().note.as_deref(), Some("n"));
         assert_eq!(h.update_where(|e| e.id >= 2, |e| e.highlight = Some(1)), 2);
         assert_eq!(h.retain(|e| e.id != 3), 1);
-        assert_eq!(
-            h.with_rows(|r| r.iter().map(|e| e.id).collect::<Vec<_>>()),
-            [1, 2]
-        );
+        assert_eq!(h.ids(Which::All, |_| true), [1, 2]);
         h.replace_all([HistEntry {
             id: 7,
             ..Default::default()
@@ -714,7 +693,7 @@ mod tests {
                 ..Default::default()
             });
         }
-        let ids = |h: &ProxyHistory| h.with_rows(|r| r.iter().map(|e| e.id).collect::<Vec<_>>());
+        let ids = |h: &ProxyHistory| h.ids(Which::All, |_| true);
         let removed = h.remove_where(|e| matches!(e.id, 2 | 3 | 6));
         assert_eq!(ids(&h), [1, 4, 5]);
         assert_eq!(h.max_id(), 5);
@@ -810,7 +789,7 @@ mod tests {
         assert!(h.update(1, |e| e.note = Some("n".into())));
         assert_eq!(held.note, None);
         assert_eq!(h.row(1).unwrap().note.as_deref(), Some("n"));
-        assert!(Arc::ptr_eq(&h.rows()[0], &h.row(1).unwrap()));
+        assert!(Arc::ptr_eq(&h.every_row()[0], &h.row(1).unwrap()));
     }
 
     #[test]

@@ -1464,9 +1464,7 @@ mod tests {
         finish_restore_at_start(&mut app, &path, data, &StartupOverrides::default(), true).unwrap();
         assert_eq!(app.proj.path, here);
         assert!(
-            app.shared
-                .history
-                .with_rows(|h| h.iter().any(|e| e.id == 77)),
+            app.shared.history.row(77).is_some(),
             "the session keeps its own history"
         );
         let _ = std::fs::remove_dir_all(&dir);

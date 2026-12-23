@@ -291,14 +291,13 @@ fn alpn_negotiates_h2_and_streams_are_multiplexed() {
     assert_eq!(r[2].0, "200");
     // Each stream went through the ordinary pipeline into history.
     for _ in 0..500 {
-        if shared.history.with_rows(|rows| rows.len()) >= 3 {
+        if shared.history.len() >= 3 {
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    let paths: Vec<String> = shared
-        .history
-        .with_rows(|rows| rows.iter().map(|e| e.path.clone()).collect());
+    let rows = shared.history.every_row().into_iter();
+    let paths: Vec<String> = rows.map(|e| e.path.clone()).collect();
     for p in ["/get?a=1", "/post", "/get?b=2"] {
         assert!(paths.iter().any(|x| x == p), "{p} in {paths:?}");
     }
@@ -899,12 +898,10 @@ fn an_h2_request_from_the_listener_reaches_an_http1_upstream_as_http1() {
     while shared.history.is_empty() && std::time::Instant::now() < until {
         std::thread::yield_now();
     }
-    let first = shared.history.with_rows(|rows| {
-        String::from_utf8_lossy(&rows[0].req_raw)
-            .lines()
-            .next()
-            .unwrap_or("")
-            .to_string()
-    });
+    let first = String::from_utf8_lossy(&shared.history.every_row()[0].req_raw)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .to_string();
     assert_eq!(first, "GET /x HTTP/2");
 }
