@@ -2622,7 +2622,7 @@ fn a_new_project_takes_every_kind() {
     let written = |r: &ExportReport| [r.items, r.site_map, r.repeater_tabs, r.issues, r.organizer];
     assert_eq!(written(&report), [2, 2, 1, 1, 1], "{report:?}");
     assert!(burp.report.skipped.is_empty(), "{:?}", burp.report);
-    let rows: Vec<(u32, &[u8], Option<&str>, Option<u8>)> = burp
+    let rows: Vec<_> = burp
         .history
         .iter()
         .map(|h| {

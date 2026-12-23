@@ -1,0 +1,393 @@
+WEBPROBE PROJECT 2
+{
+  "version": 2,
+  "version_floor": 18,
+  "saved_at": 1798023652,
+  "project_id": "58507051-5087-46db-85ea-bba741479429",
+  "appearance": {
+    "palette": "light",
+    "density": "compact",
+    "font_scale": 1.0
+  },
+  "history": [],
+  "match_request": [],
+  "match_response": [],
+  "scope": [],
+  "scope_advanced_mode": false,
+  "scope_advanced": [],
+  "session_rules": [],
+  "cookie_jar": {
+    "cookies": [],
+    "update_from": [
+      "Proxy"
+    ],
+    "apply_to": [
+      "Scanner"
+    ]
+  },
+  "intercept_rules": [
+    {
+      "enabled": true,
+      "operator": "And",
+      "kind": "FileExtension",
+      "negate": true,
+      "condition": "(^gif$|^jpg$|^png$|^css$|^js$|^ico$|^svg$|^eot$|^woff$|^woff2$|^ttf$)"
+    },
+    {
+      "enabled": false,
+      "operator": "Or",
+      "kind": "HasParameters",
+      "negate": false,
+      "condition": ""
+    },
+    {
+      "enabled": false,
+      "operator": "Or",
+      "kind": "HttpMethod",
+      "negate": true,
+      "condition": "(get|post)"
+    },
+    {
+      "enabled": false,
+      "operator": "And",
+      "kind": "InScope",
+      "negate": false,
+      "condition": ""
+    }
+  ],
+  "macros": [],
+  "repeaters": [
+    {
+      "name": "1",
+      "host": "",
+      "port": 80,
+      "https": false,
+      "request": "",
+      "response": null,
+      "result_line": ""
+    }
+  ],
+  "repeater_groups": [],
+  "issues": [],
+  "websockets": [],
+  "logger": [],
+  "organizer": [],
+  "organizer_collections": [],
+  "intruder": {
+    "attack": "sniper",
+    "host": "",
+    "port": 0,
+    "https": false,
+    "base_request": "",
+    "payload_sets": [
+      ""
+    ],
+    "results": [],
+    "settings": {
+      "pool": {
+        "max_concurrent": 10,
+        "delay_enabled": false,
+        "delay_ms": 0,
+        "random": false,
+        "increment_enabled": false,
+        "increment_ms": 0
+      },
+      "retry": {
+        "retries": 0,
+        "pause_ms": 2000
+      },
+      "grep_match": {
+        "enabled": false,
+        "items": [
+          "error",
+          "exception",
+          "illegal",
+          "invalid",
+          "fail",
+          "stack",
+          "access",
+          "directory",
+          "file",
+          "not found",
+          "unknown",
+          "uid=",
+          "c:\\",
+          "varchar",
+          "ODBC",
+          "SQL",
+          "quotation mark",
+          "syntax",
+          "ORA-",
+          "111111"
+        ],
+        "regex": false,
+        "case_sensitive": false,
+        "exclude_headers": true
+      },
+      "grep_extract": {
+        "enabled": false,
+        "items": [],
+        "max_len": 100
+      },
+      "grep_payloads": {
+        "enabled": false,
+        "case_sensitive": false,
+        "exclude_headers": false,
+        "match_pre_encoded": true
+      },
+      "encoding": {
+        "enabled": true,
+        "chars": " ./\\=<>?+&*;:\"{}|^`#",
+        "hex": false
+      },
+      "auto_pause": {
+        "enabled": false,
+        "when_missing": false,
+        "items": [],
+        "regex": false,
+        "case_sensitive": false
+      },
+      "capture_filter": {
+        "enabled": false,
+        "status_2xx": true,
+        "status_3xx": true,
+        "status_4xx": true,
+        "status_5xx": true,
+        "search": "",
+        "regex": false,
+        "case_sensitive": false,
+        "negative": false,
+        "discard_without_response": false,
+        "mime_html": true,
+        "mime_script": true,
+        "mime_xml": true,
+        "mime_css": true,
+        "mime_other_text": true,
+        "mime_images": true,
+        "mime_flash": true,
+        "mime_other_binary": true
+      },
+      "custom_lists_dir": ""
+    },
+    "update_host": true,
+    "tab_name": "1"
+  },
+  "intruder_close": {
+    "running": 3,
+    "finished": 4
+  },
+  "decoder": {
+    "input": "",
+    "output": "",
+    "steps": []
+  },
+  "target": [],
+  "collaborator": {
+    "payloads": [],
+    "interactions": [],
+    "server": "oast.pro",
+    "poll_secs": 3,
+    "retention_secs": 0
+  },
+  "upstream": {
+    "kind": "None",
+    "host": "",
+    "port": "",
+    "username": "",
+    "password": ""
+  },
+  "listener_port": 8080,
+  "crawl_items": [],
+  "site_links": [],
+  "scanner": {
+    "speed": 1,
+    "accuracy": 1,
+    "extra_checks": false,
+    "crawl_max_depth": 4,
+    "crawl_max_locations": 1500,
+    "crawl_robots": true,
+    "crawl_sitemap": true,
+    "crawl_max_minutes": 150,
+    "crawl_max_requests": 0
+  },
+  "proxy": {
+    "listeners": [],
+    "ws_intercept_client": true,
+    "ws_intercept_server": true,
+    "response_rules": {
+      "enabled": false,
+      "rules": [
+        {
+          "enabled": true,
+          "operator": "Or",
+          "kind": "ContentType",
+          "negate": false,
+          "condition": "text"
+        },
+        {
+          "enabled": false,
+          "operator": "Or",
+          "kind": "WasModified",
+          "negate": false,
+          "condition": ""
+        },
+        {
+          "enabled": false,
+          "operator": "Or",
+          "kind": "WasIntercepted",
+          "negate": false,
+          "condition": ""
+        },
+        {
+          "enabled": false,
+          "operator": "And",
+          "kind": "StatusCode",
+          "negate": true,
+          "condition": "^304$"
+        },
+        {
+          "enabled": false,
+          "operator": "And",
+          "kind": "InScope",
+          "negate": false,
+          "condition": ""
+        }
+      ]
+    },
+    "streaming_responses": {
+      "urls": [],
+      "use_text_event_stream_header": true,
+      "store": true,
+      "strip_chunked_encoding_metadata": true
+    },
+    "enable_http2": true,
+    "http2_enabled": true,
+    "ws_match_replace_disable_out_of_scope": false,
+    "match_replace_disable_out_of_scope": false,
+    "ws_intercept_in_scope_only": false,
+    "strip_sec_websocket_extensions": true,
+    "response_modification": {
+      "convert_https_links_to_http": false,
+      "enable_disabled_form_fields": false,
+      "highlight_unhidden_fields": false,
+      "remove_all_javascript": false,
+      "remove_input_field_length_limits": false,
+      "remove_javascript_form_validation": false,
+      "remove_object_tags": false,
+      "remove_secure_flag_from_cookies": false,
+      "unhide_hidden_form_fields": false
+    }
+  },
+  "tasks": {
+    "live_passive_crawl": true,
+    "live_audit": true
+  },
+  "layout": {
+    "tab": "dashboard",
+    "proxy_sub": 0,
+    "target_sub": 0,
+    "target_view": 0,
+    "intruder_sub": 0,
+    "sequencer_sub": 0,
+    "dashboard_task": 1,
+    "dock": 0,
+    "split_detail": 260.0,
+    "rep_split": 0.5,
+    "map_split": 0.24,
+    "site_map_tabs": false,
+    "repeater_tab": 0
+  },
+  "editors": {
+    "intruder_target": "",
+    "comparer_items": [],
+    "macro_name": "Macro 1",
+    "macro_request": "",
+    "sequencer_manual": ""
+  },
+  "sequencer": {
+    "location": 0
+  },
+  "ca_fingerprint": "72:88:5D:DE:39:7C:13:E3:62:E4:22:D0:EE:54:CF:E1:0A:A8:6A:99:C2:C2:32:8E:A8:1E:D7:A8:F4:22:06:E4",
+  "repeater_options": {
+    "update_cl": true,
+    "follow": 0,
+    "process_cookies": false,
+    "h2_alpn_override": false,
+    "normalize_line_endings": true,
+    "enforce_protocol_in_redirections": false,
+    "reuse_h1": false,
+    "reuse_h2": true
+  },
+  "history_filter": {
+    "text": "",
+    "regex": false,
+    "method": "",
+    "status": "",
+    "mime": "",
+    "in_scope_only": false,
+    "enabled": true,
+    "show_html": true,
+    "show_script": true,
+    "show_xml": true,
+    "show_css": false,
+    "show_other_text": true,
+    "show_images": false,
+    "show_flash": true,
+    "show_other_binary": true,
+    "show_status": [
+      true,
+      true,
+      true,
+      true
+    ],
+    "hide_specific": true,
+    "hide_items": "js,gif,jpg,png,ico,css,woff,woff2,ttf,svg",
+    "hide_without_response": false,
+    "only_parameterized": false
+  },
+  "logger_filter": {
+    "text": "",
+    "mime": "",
+    "logging_on": true
+  },
+  "site_filter": {
+    "text": "",
+    "in_scope_only": false,
+    "hide_unrequested": false,
+    "rules": {
+      "show_status": [
+        true,
+        true,
+        false,
+        true
+      ],
+      "show_html": true,
+      "show_script": true,
+      "show_xml": true,
+      "show_css": false,
+      "show_other_text": true,
+      "show_images": false,
+      "show_flash": true,
+      "show_other_binary": false,
+      "hide_specific": false,
+      "hide_items": "js,gif,jpg,png,ico,css,woff,woff2,ttf,svg",
+      "hide_not_found": true,
+      "only_parameterized": false,
+      "only_commented": false,
+      "only_highlighted": false,
+      "hide_empty_folders": true
+    }
+  },
+  "organizer_view": {
+    "collection": 0,
+    "search": "",
+    "tab": 0
+  },
+  "comparer_view": {
+    "sync": false,
+    "unit": "Words",
+    "hex": false,
+    "bytes": false,
+    "window_open": false
+  }
+}
