@@ -895,7 +895,8 @@ fn history_rows(shared: &Arc<Shared>, args: &Value) -> ToolReply {
         e.id < before
             && source.is_none_or(|source| source == e.source)
             && q.as_deref().is_none_or(|q| {
-                e.host.to_ascii_lowercase().contains(q) || e.path.to_ascii_lowercase().contains(q)
+                e.host().to_ascii_lowercase().contains(q)
+                    || e.path().to_ascii_lowercase().contains(q)
             })
     });
     let rows: Vec<Value> = listed

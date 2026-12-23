@@ -668,7 +668,7 @@ fn a_history_item_is_drawn_through_the_worker() {
     shared
         .history
         .push(row(2, 5, "http://shop.test/s.css", "text/css", css));
-    let entry = shared.history.row(1).unwrap();
+    let entry = shared.history.entry(1).unwrap();
     let page = Page::recorded(&shared, &entry).unwrap();
     let pages = worker::Pages::patient();
     let drawn = pages.draw(page).expect("a picture");

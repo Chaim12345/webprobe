@@ -649,6 +649,7 @@ pub(super) fn recover(project: &Path, mut data: ProjectData) -> (ProjectData, bo
     if files.is_empty() || in_use(&files) {
         return (data, false);
     }
+    let read_from = data.history.file.clone();
     let mut history = Rows::new(
         std::mem::take(&mut data.history).into_iter().collect(),
         |r| r.id,
@@ -730,6 +731,7 @@ pub(super) fn recover(project: &Path, mut data: ProjectData) -> (ProjectData, bo
     }
     let (rows, new_history) = history.finish();
     data.history = rows.into();
+    data.history.file = read_from;
     let (rows, new_crawl) = crawl.finish();
     data.crawl_items = rows;
     let (rows, new_messages) = messages.finish();

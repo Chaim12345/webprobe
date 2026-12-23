@@ -144,12 +144,12 @@ fn save_current(app: &mut App) -> Result<(), String> {
 }
 
 /// What was read off the UI thread: the project, or why it could not be
-/// read. The restore at start also converts the history items there
-/// (`project_io::history_entries`); Open leaves that to the switch.
+/// read. The history items are converted there too
+/// (`project_io::history_entries`): for a long history that writes a lot.
 type Loaded = Result<
     (
         webprobe_core::project::ProjectData,
-        Option<Vec<webprobe_core::net::HistEntry>>,
+        Option<webprobe_core::history::Prepared>,
     ),
     String,
 >;
@@ -273,7 +273,10 @@ pub fn open_in_background(app: &mut App, path: &str) -> Result<(), String> {
     let file = std::path::PathBuf::from(path);
     let Ok(result) = read_in_background(move || {
         project_files::checked_load(&file)
-            .map(|(_, data)| (data, None))
+            .map(|(_, data)| {
+                let history = crate::project_io::history_entries(&data);
+                (data, Some(history))
+            })
             .map_err(String::from)
     }) else {
         // No thread to read on: open on this one.
@@ -383,7 +386,7 @@ fn finish_burp_import(
         let merged = webprobe_core::burp_project::merge(current, data, &mut summary);
         crate::project_io::apply_project(app, &merged, true);
     } else {
-        switch_to(app, path, data)?;
+        switch_to(app, path, data, None)?;
     }
     app.proj.import_summary = Some(summary.lines());
     Ok(())
@@ -484,7 +487,7 @@ pub fn poll_opening(app: &mut App) -> bool {
     }
     let done = match &opening.burp {
         Some(import) => finish_burp_import(app, &path, import, loaded),
-        None => loaded.and_then(|(data, _)| switch_to(app, &path, data)),
+        None => loaded.and_then(|(data, history)| switch_to(app, &path, data, history)),
     };
     match done {
         Ok(()) => {
@@ -584,7 +587,7 @@ fn restoring_progress(bytes: u64, elapsed: std::time::Duration) -> String {
 /// what the save just wrote, not the older on-disk state.
 pub fn open(app: &mut App, path: &str) -> Result<(), String> {
     let (_, checked) = project_files::checked_load(std::path::Path::new(path))?;
-    switch_to(app, path, checked)
+    switch_to(app, path, checked, None)
 }
 
 /// Leave the current session for the project at `path`, whose file was
@@ -593,6 +596,7 @@ fn switch_to(
     app: &mut App,
     path: &str,
     checked: webprobe_core::project::ProjectData,
+    history: Option<webprobe_core::history::Prepared>,
 ) -> Result<(), String> {
     let p = std::path::Path::new(path);
     // Saving the session being left can only change the file being opened
@@ -608,14 +612,15 @@ fn switch_to(
         _ => true,
     };
     save_current(app)?;
-    let data = if same_file {
-        drop(checked);
-        webprobe_core::project::load(p).map_err(|e| format!("{path}: {e}"))?
+    let (data, history) = if same_file {
+        drop((checked, history));
+        let data = webprobe_core::project::load(p).map_err(|e| format!("{path}: {e}"))?;
+        (data, None)
     } else {
-        checked
+        (checked, history)
     };
     app.proj.path = path.to_string();
-    crate::project_io::apply_project(app, &data, true);
+    crate::project_io::apply_project_with(app, &data, true, history);
     after_switch(app, path, "Opened project");
     Ok(())
 }

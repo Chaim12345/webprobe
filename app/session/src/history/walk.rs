@@ -2,21 +2,15 @@
 //! the questions the proxy history answers. How a walk goes over rows that
 //! come and go is in [`crate::rows`].
 
-use super::{Cursor, ProxyHistory, Row};
+use super::blocks::Blocks;
+use super::{Cursor, Entry, ProxyHistory, Row};
 use crate::rows::{self, BATCH};
 use std::ops::{ControlFlow, Deref};
-use webprobe_support::hist::HistEntry;
-
-impl rows::Numbered for HistEntry {
-    fn number(&self) -> u64 {
-        self.id
-    }
-}
 
 impl rows::Batched for ProxyHistory {
-    type Item = HistEntry;
+    type List = Blocks;
 
-    fn held(&self) -> impl Deref<Target = Vec<Row>> {
+    fn held(&self) -> impl Deref<Target = Blocks> {
         self.locked()
     }
 
@@ -35,15 +29,16 @@ pub enum Which {
 }
 
 impl Which {
-    fn has(self, e: &HistEntry) -> bool {
+    fn has(self, e: &Row) -> bool {
         self == Which::All || e.source.is_proxy()
     }
 }
 
 /// How each question about the history is asked. In all of them `keep` and
 /// `f` run with no lock held. `keep` should look only at what a table shows
-/// (host, path, status, ...), not at the messages: those may have to be read
-/// from disk.
+/// (host, path, status, ...), not at the messages: those are read from disk
+/// for each row. The rows accepted come back whole, so a list that is kept,
+/// or that may be long, asks for [`Self::ids`].
 impl ProxyHistory {
     /// Give `f` each row, oldest first, until it breaks or the rows there
     /// were at the start are done. The cursor returned stands after the last
@@ -89,13 +84,13 @@ impl ProxyHistory {
         &self,
         which: Which,
         limit: usize,
-        mut keep: impl FnMut(&HistEntry) -> bool,
-    ) -> Vec<Row> {
+        mut keep: impl FnMut(&Row) -> bool,
+    ) -> Vec<Entry> {
         let mut out = Vec::new();
         if limit > 0 {
             self.walk_newest(which, |e| {
                 if keep(e) {
-                    out.push(e.clone());
+                    out.push(e.entry());
                 }
                 if out.len() < limit {
                     ControlFlow::Continue(())
@@ -108,11 +103,11 @@ impl ProxyHistory {
     }
 
     /// The rows `keep` accepts, oldest first.
-    pub fn select(&self, which: Which, mut keep: impl FnMut(&HistEntry) -> bool) -> Vec<Row> {
+    pub fn select(&self, which: Which, mut keep: impl FnMut(&Row) -> bool) -> Vec<Entry> {
         let mut out = Vec::new();
         self.walk(which, |e| {
             if keep(e) {
-                out.push(e.clone());
+                out.push(e.entry());
             }
             ControlFlow::Continue(())
         });
@@ -121,7 +116,7 @@ impl ProxyHistory {
 
     /// The ids of the rows `keep` accepts, oldest first: what a list shown
     /// a page at a time keeps, with [`Self::row`] for the rows on the page.
-    pub fn ids(&self, which: Which, mut keep: impl FnMut(&HistEntry) -> bool) -> Vec<u64> {
+    pub fn ids(&self, which: Which, mut keep: impl FnMut(&Row) -> bool) -> Vec<u64> {
         let mut out = Vec::new();
         self.walk(which, |e| {
             if keep(e) {
@@ -133,7 +128,7 @@ impl ProxyHistory {
     }
 
     /// How many rows `keep` accepts.
-    pub fn count(&self, which: Which, mut keep: impl FnMut(&HistEntry) -> bool) -> usize {
+    pub fn count(&self, which: Which, mut keep: impl FnMut(&Row) -> bool) -> usize {
         let mut n = 0;
         self.walk(which, |e| {
             n += usize::from(keep(e));
@@ -142,18 +137,18 @@ impl ProxyHistory {
         n
     }
 
-    /// Every row as it was at one moment, oldest first: for a save or an
-    /// export, which must be of one state. It holds the lock for the whole
-    /// list, so every other reader uses one of the above.
-    pub fn every_row(&self) -> Vec<Row> {
-        self.locked().clone()
+    /// Every item as it was at one moment, oldest first, all of them whole:
+    /// for an export that works on the list. What goes through them once
+    /// uses [`Self::shot`].
+    pub fn every_row(&self) -> Vec<Entry> {
+        self.shot().entries().collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use webprobe_support::hist::HistSource;
+    use webprobe_support::hist::{HistEntry, HistSource};
 
     const N: u64 = BATCH as u64;
 
@@ -298,7 +293,7 @@ mod tests {
             },
             ..row(id)
         }));
-        let ids = |rows: Vec<Row>| rows.iter().map(|e| e.id).collect::<Vec<_>>();
+        let ids = |rows: Vec<Entry>| rows.iter().map(|e| e.id).collect::<Vec<_>>();
         assert_eq!(ids(h.newest(Which::All, 2, |_| true)), [6, 5]);
         assert_eq!(ids(h.newest(Which::Proxied, 2, |_| true)), [6, 4]);
         assert_eq!(ids(h.newest(Which::All, 1, |e| e.id < 4)), [3]);

@@ -35,11 +35,9 @@ impl<T> Followed<T> {
     }
 
     /// `follower` from now on, first told of `missed`.
-    pub(crate) fn set(&self, follower: Option<Follower<T>>, missed: &[Arc<T>]) {
+    pub(crate) fn set(&self, follower: Option<Follower<T>>, missed: impl Iterator<Item = Arc<T>>) {
         if let Some(follower) = &follower {
-            missed
-                .iter()
-                .for_each(|row| follower(Change::Put(row.clone())));
+            missed.for_each(|row| follower(Change::Put(row)));
         }
         *self.0.write() = follower;
     }

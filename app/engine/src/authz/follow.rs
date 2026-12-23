@@ -105,7 +105,7 @@ fn collect(shared: &Shared) {
     }
     let pick = |floor: u64| {
         move |e: &webprobe_session::history::Row| {
-            (e.source.is_proxy() && e.id > floor).then(|| e.clone())
+            (e.source.is_proxy() && e.id > floor).then(|| e.entry())
         }
     };
     let fresh = match shared.history.read_new(&mut follow.cursor, pick(0)) {

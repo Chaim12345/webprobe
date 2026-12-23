@@ -5,7 +5,7 @@
     "app_fields": 24,
     "console_prints_core": 0,
     "history_lock_exposed": 0,
-    "history_whole_copies": 7,
+    "history_whole_copies": 3,
     "path_mounts_core": 8,
     "result_string_core": 87,
     "shared_fields": 24,
@@ -13,6 +13,7 @@
     "test_ca_default_shared": 214,
     "thread_locals": 7,
     "thread_sleeps": 25,
-    "thread_spawns": 3
+    "thread_spawns": 3,
+    "whole_items_in_views": 4
   }
 }

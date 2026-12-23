@@ -100,6 +100,9 @@ pub struct IndexRow {
     method: u32,
     status: u32,
     content_type: u32,
+    /// One more than the diff count, 0 for none. Not stored: like the entry's
+    /// it is of one session.
+    diffs: u16,
     pub port: u16,
     pub listener_port: u16,
     /// The response's MIME type as a code of `webprobe_support::mime`.
@@ -107,6 +110,8 @@ pub struct IndexRow {
     pub https: bool,
     pub params: bool,
     pub edited: bool,
+    /// Not stored either.
+    pub audited: bool,
     pub has_response: bool,
     pub has_note: bool,
     pub has_title: bool,
@@ -115,7 +120,35 @@ pub struct IndexRow {
     pub source: HistSource,
 }
 
+impl IndexRow {
+    pub fn diffs(&self) -> Option<u32> {
+        self.diffs.checked_sub(1).map(u32::from)
+    }
+}
+
+/// The types of a response, for which it is read: apart, so that it is done
+/// before a lock is taken.
+pub struct Types {
+    mime: u16,
+    content_type: String,
+}
+
+impl Types {
+    /// Types worked out before.
+    pub fn known(mime: u16, content_type: String) -> Self {
+        Types { mime, content_type }
+    }
+
+    pub(super) fn of(e: &HistEntry) -> Self {
+        Types {
+            mime: e.mime_code(),
+            content_type: e.content_type(),
+        }
+    }
+}
+
 /// Some rows of a history, one after the other.
+#[derive(Clone)]
 pub struct Chunk {
     strings: Arc<Strings>,
     rows: Vec<IndexRow>,
@@ -195,26 +228,42 @@ impl Chunk {
         self.rows.get(at).map(|row| Line { chunk: self, row })
     }
 
+    /// Line `at`, which must be there.
+    pub(super) fn at(&self, at: usize) -> Line<'_> {
+        Line {
+            chunk: self,
+            row: &self.rows[at],
+        }
+    }
+
     pub fn lines(&self) -> impl Iterator<Item = Line<'_>> {
         self.rows.iter().map(|row| Line { chunk: self, row })
     }
 
-    /// Add the row of `e`, whose derived fields (title, cookies, ...) are
-    /// worked out.
-    pub fn push(&mut self, e: &HistEntry) {
+    /// Row `at`, which must be there.
+    pub(super) fn row(&self, at: usize) -> &IndexRow {
+        &self.rows[at]
+    }
+
+    /// Put a path into the text.
+    fn add_path(&mut self, text: &str) -> (u32, u32) {
         let at = u32::try_from(self.text.len());
         // A chunk's paths together stay far below 4 GB: one is a request
         // line, whose length the proxy bounds. One that would not fit is
         // left out rather than cut at a wrong place.
-        let path = match (at, u32::try_from(e.path.len())) {
+        match (at, u32::try_from(text.len())) {
             (Ok(at), Ok(len)) if at.checked_add(len).is_some() => {
-                self.text.push_str(&e.path);
+                self.text.push_str(text);
                 (at, len)
             }
             _ => (0, 0),
-        };
+        }
+    }
+
+    fn row_of(&self, e: &HistEntry, types: &Types, path: (u32, u32)) -> IndexRow {
         let number = |text: &str| self.strings.number(text);
-        self.rows.push(IndexRow {
+        let diffs = |n: u32| u16::try_from(n.saturating_add(1)).unwrap_or(u16::MAX);
+        IndexRow {
             id: e.id,
             ts: e.ts,
             path,
@@ -224,20 +273,85 @@ impl Chunk {
             extension: number(&e.extension),
             method: number(&e.method),
             status: number(&e.status),
-            content_type: number(&e.content_type()),
+            content_type: number(&types.content_type),
+            diffs: e.diffs.map_or(0, diffs),
             port: e.port,
             listener_port: e.listener_port,
-            mime: e.mime_code(),
+            mime: types.mime,
             https: e.https,
             params: e.params,
             edited: e.edited,
+            audited: e.audited,
             has_response: e.resp_raw.is_some(),
             has_note: e.note.is_some(),
             has_title: !e.title.is_empty(),
             has_cookies: !e.cookies.is_empty(),
             highlight: e.highlight,
             source: e.source,
-        });
+        }
+    }
+
+    /// Add the row of `e`, whose derived fields (title, cookies, ...) are
+    /// worked out.
+    pub fn push(&mut self, e: &HistEntry) {
+        self.push_with(e, &Types::of(e));
+    }
+
+    /// [`Self::push`] of an item whose response is not to be read again.
+    pub fn push_with(&mut self, e: &HistEntry, types: &Types) {
+        let path = self.add_path(&e.path);
+        self.rows.push(self.row_of(e, types, path));
+        self.fit();
+    }
+
+    /// A chunk that is full takes no more text.
+    fn fit(&mut self) {
+        if self.rows.len() == ROWS {
+            self.text.shrink_to_fit();
+        }
+    }
+
+    /// Add a row of another chunk, perhaps of another history.
+    pub(super) fn push_copy(&mut self, line: Line<'_>) {
+        let path = self.add_path(line.path());
+        let mut row = line.row.clone();
+        row.path = path;
+        if !Arc::ptr_eq(&self.strings, &line.chunk.strings) {
+            let number = |text: &str| self.strings.number(text);
+            row.host = number(line.host());
+            row.ip = number(line.ip());
+            row.extension = number(line.extension());
+            row.method = number(line.method());
+            row.status = number(line.status());
+            row.content_type = number(line.content_type());
+        }
+        self.rows.push(row);
+        self.fit();
+    }
+
+    /// Row `at` is what `e` says from now on.
+    pub(super) fn set(&mut self, at: usize, e: &HistEntry, types: &Types) {
+        let same = self.line(at).is_some_and(|line| line.path() == e.path);
+        let path = if same {
+            self.rows[at].path
+        } else {
+            self.add_path(&e.path)
+        };
+        self.rows[at] = self.row_of(e, types, path);
+    }
+
+    /// Give the rows of host `host` without an address the address `ip`
+    /// (numbers of this history's strings).
+    pub(super) fn set_ip(&mut self, host: u32, ip: u32) {
+        for row in &mut self.rows {
+            if row.host == host && row.ip == 0 {
+                row.ip = ip;
+            }
+        }
+    }
+
+    pub(super) fn lacks_ip(&self, host: u32) -> bool {
+        self.rows.iter().any(|row| row.host == host && row.ip == 0)
     }
 
     /// The chunk as a project stores it. It names no string of another
@@ -342,12 +456,14 @@ impl Chunk {
                 method,
                 status,
                 content_type,
+                diffs: 0,
                 port,
                 listener_port,
                 mime,
                 https: on(0),
                 params: on(1),
                 edited: on(2),
+                audited: false,
                 has_response: on(3),
                 has_note: on(4),
                 has_title: on(5),
@@ -503,6 +619,12 @@ mod tests {
         }
         assert_eq!(strings.get(5000), "", "not given out");
         assert_eq!(strings.get(u32::MAX), "");
+    }
+
+    /// A million of them are in memory (DL-6).
+    #[test]
+    fn an_index_row_takes_72_bytes() {
+        assert_eq!(std::mem::size_of::<IndexRow>(), 72);
     }
 
     #[test]

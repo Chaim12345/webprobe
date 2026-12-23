@@ -1,8 +1,7 @@
 //! What the Dashboard and the first-steps list count in the history, kept
 //! between frames: each frame counts only the rows that came in.
 
-use crate::net::HistEntry;
-use webprobe_core::history::{Cursor, ProxyHistory};
+use webprobe_core::history::{Cursor, ProxyHistory, Row};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Counts {
@@ -17,11 +16,11 @@ pub struct Counts {
 }
 
 impl Counts {
-    fn add(&mut self, e: &HistEntry) {
+    fn add(&mut self, e: &Row) {
         if e.source.is_proxy() {
             self.proxied += 1;
             self.audited += usize::from(e.audited);
-            self.no_response += usize::from(e.resp_raw.is_none());
+            self.no_response += usize::from(!e.has_response);
         }
         // Seeded test rows (the WEBPROBE_SEED_HISTORY hook) carry a tiny
         // counter as their timestamp and must not tick the first steps.
@@ -59,7 +58,7 @@ impl TrafficCounts {
 
     fn count_new(&mut self, history: &ProxyHistory) -> bool {
         let counts = &mut self.counts;
-        let count = |e: &std::sync::Arc<HistEntry>| -> Option<()> {
+        let count = |e: &Row| -> Option<()> {
             counts.add(e);
             None
         };
@@ -70,7 +69,7 @@ impl TrafficCounts {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::net::HistSource;
+    use crate::net::{HistEntry, HistSource};
 
     #[test]
     fn the_counts_follow_the_history() {
@@ -116,7 +115,7 @@ mod tests {
         // put in by hand stays until something counted does change.
         counts.counts.real = 77;
         history.fill_ip("", "127.0.0.1");
-        assert_eq!(history.row(1).unwrap().ip, "127.0.0.1");
+        assert_eq!(history.row(1).unwrap().ip(), "127.0.0.1");
         assert_eq!(counts.now(&history).real, 77);
         history.update(1, |e| e.note = Some("n".into()));
         assert_eq!(counts.now(&history).real, 4);

@@ -9,6 +9,7 @@ use eframe::egui::{self, RichText, Ui};
 
 use crate::App;
 use crate::net;
+use webprobe_core::history::Prepared;
 use crate::project;
 use crate::theme;
 use crate::tools::{burp_options_json, hint};
@@ -193,9 +194,9 @@ pub fn drain_save_results(app: &mut App) {
 /// The recorded messages of a snapshot, as handles: turning a long history
 /// into project rows takes longer than a frame.
 pub(crate) struct Recorded {
-    history: Vec<net::HistRow>,
+    history: webprobe_core::history::Shot,
     interim: Vec<(u64, webprobe_core::body::Body)>,
-    crawl_items: Vec<net::HistRow>,
+    crawl_items: webprobe_core::history::Shot,
     websockets: Vec<net::WsRow>,
     ws_services: std::collections::HashMap<u64, (bool, u16)>,
     issues: std::sync::Arc<Vec<crate::scan::ScanIssue>>,
@@ -216,9 +217,9 @@ type AttackRun = std::sync::Arc<webprobe_core::intruder_run::RunState>;
 impl Recorded {
     fn of(app: &App) -> Self {
         Recorded {
-            history: app.shared.history.every_row(),
+            history: app.shared.history.shot(),
             interim: net::interim::all(&app.shared),
-            crawl_items: app.shared.crawl.items.every_row(),
+            crawl_items: app.shared.crawl.items.shot(),
             websockets: app.shared.ws.history.every_row(),
             ws_services: app.shared.ws.known_services(),
             issues: app.shared.issues.snapshot(),
@@ -238,14 +239,14 @@ impl Recorded {
     }
 
     fn put_into(self, mut data: project::ProjectData) -> project::ProjectData {
-        let rows = |rows: Vec<net::HistRow>| -> Vec<_> {
-            (rows.iter())
-                .map(|e| project::ProjectHistory::from_entry(e))
+        let rows = |rows: webprobe_core::history::Shot| -> Vec<_> {
+            rows.rows()
+                .map(|e| project::ProjectHistory::from_row(&e))
                 .collect()
         };
-        let history = rows(self.history);
+        let history = project::HistoryItems::of_session(self.history);
         data.interim_responses = project::ProjectInterim::of_items(&self.interim, &history);
-        data.history = history.into();
+        data.history = history;
         data.crawl_items = rows(self.crawl_items);
         data.websockets = (self.websockets.iter())
             .map(|e| project::ProjectWebsocket::from_entry(e))
@@ -998,8 +999,8 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
 /// derived columns worked out: the slow part of putting a large project
 /// in, and one that needs nothing of the running session, so the restore
 /// at start does it on the thread that read the file.
-pub(crate) fn history_entries(data: &project::ProjectData) -> Vec<net::HistEntry> {
-    data.history.iter().map(|h| h.to_entry()).collect()
+pub(crate) fn history_entries(data: &project::ProjectData) -> Prepared {
+    project::prepare_history(data)
 }
 
 /// [`apply_project`], with `data`'s history items already converted
@@ -1008,7 +1009,7 @@ pub(crate) fn apply_project_with(
     app: &mut App,
     data: &project::ProjectData,
     content: bool,
-    history: Option<Vec<net::HistEntry>>,
+    history: Option<Prepared>,
 ) {
     // A scope that arrives with a project or a settings file is not the
     // user's first entry.
@@ -1030,7 +1031,7 @@ pub(crate) fn apply_project_with(
         }
         app.shared
             .history
-            .replace_all(history.unwrap_or_else(|| history_entries(data)));
+            .replace_with(history.unwrap_or_else(|| history_entries(data)));
         project::ProjectInterim::restore(&app.shared, &data.interim_responses);
         // #1329 r3, #1479: the crawl's record, queue, counters and log are
         // the replaced project's; the opened project starts its own.
@@ -1421,7 +1422,7 @@ pub fn restore_project(app: &mut App, quiet: bool) {
 pub(crate) fn finish_restore(
     app: &mut App,
     loaded: Result<&project::ProjectData, &str>,
-    history: Option<Vec<net::HistEntry>>,
+    history: Option<Prepared>,
     quiet: bool,
 ) {
     match loaded {

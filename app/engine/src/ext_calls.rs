@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::ext_host::{RedirectMode, SendOpts};
 use crate::net::{HistEntry, Shared};
-use webprobe_session::history::Which;
+use webprobe_session::history::{Row, Which};
 use webprobe_support::util;
 
 pub use webprobe_support::ext::ToolSend;
@@ -449,23 +449,26 @@ pub fn timing_json(t: webprobe_support::hist::Timing) -> Value {
 /// ignored, and a URL with a query also gets a node without a response for
 /// its path.
 pub fn site_map_add(shared: &Shared, mut e: HistEntry) {
-    fn same(a: &HistEntry, https: bool, host: &str, port: u16, path: &str) -> bool {
-        a.https == https && a.port == port && a.host.eq_ignore_ascii_case(host) && a.path == path
+    fn same(a: &Row, https: bool, host: &str, port: u16, path: &str) -> bool {
+        a.https == https
+            && a.port == port
+            && a.host().eq_ignore_ascii_case(host)
+            && a.path() == path
     }
     let held = |path: &str| {
         let mut found = None;
         shared.crawl.items.walk(Which::All, |r| {
             if same(r, e.https, &e.host, e.port, path) {
-                found = Some(r.clone());
+                found = Some((r.id, r.has_response));
                 return ControlFlow::Break(());
             }
             ControlFlow::Continue(())
         });
         found
     };
-    if let Some(old) = held(&e.path) {
-        if old.resp_raw.is_none() && e.resp_raw.is_some() {
-            shared.crawl.items.update(old.id, |r| {
+    if let Some((old, answered)) = held(&e.path) {
+        if !answered && e.resp_raw.is_some() {
+            shared.crawl.items.update(old, |r| {
                 let id = r.id;
                 *r = e;
                 r.id = id;
@@ -1199,7 +1202,7 @@ pub fn dispatch(
         "proxy.history" => {
             let mut items = Vec::new();
             shared.history.walk(Which::Proxied, |e| {
-                items.push(entry_json(e));
+                items.push(entry_json(&e.entry()));
                 ControlFlow::Continue(())
             });
             Ok(Value::Array(items))
@@ -1340,7 +1343,7 @@ pub fn dispatch(
                 (&shared.crawl.items, Which::All),
             ] {
                 store.walk(which, |e| {
-                    items.push(entry_json(e));
+                    items.push(entry_json(&e.entry()));
                     ControlFlow::Continue(())
                 });
             }

@@ -23,7 +23,7 @@ use crate::net::{HistEntry, HistRow, Shared};
 use crate::site_map::MapNode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use webprobe_core::history::{ProxyHistory, Which};
+use webprobe_core::history::{ProxyHistory, Row, Which};
 
 /// Everything this area keeps between frames. One field on `App` (`eng`).
 #[derive(Default)]
@@ -140,7 +140,7 @@ impl ToolJob {
                 let host = webprobe_core::discovery::parse_origin(&origin)
                     .map(|o| o.1)
                     .unwrap_or_default();
-                let on_host = |e: &HistEntry| e.host.eq_ignore_ascii_case(&host);
+                let on_host = |e: &Row| e.host().eq_ignore_ascii_case(&host);
                 let seen = shared.history.select(Which::All, on_host);
                 let mut words = pd::observed_names(&seen, &host);
                 words.extend(pd::default_param_words().iter().map(|w| w.to_string()));
@@ -869,9 +869,9 @@ pub fn issues_in_branch(issues: &[crate::scan::ScanIssue], origin: &str, prefix:
 }
 
 /// Whether `e` lies in the branch `prefix` of `origin`.
-pub fn is_in_branch(e: &HistEntry, origin: &str, prefix: &str) -> bool {
+pub fn is_in_branch(e: &impl crate::net::Listed, origin: &str, prefix: &str) -> bool {
     crate::net::history_host_is(e, origin)
-        && webprobe_core::sitemap_compare::path_in_branch(&e.path, prefix)
+        && webprobe_core::sitemap_compare::path_in_branch(e.path(), prefix)
 }
 
 /// Where the site map tree keeps whether the folder at `path` of `origin` is
@@ -1123,7 +1123,7 @@ pub(crate) fn run_engagement_tool(app: &mut crate::App, tool: Tool, origin: &str
             app.eng.job = Some(ToolJob::find(&app.shared, Find::References, origin, branch))
         }
         Tool::Analyze => {
-            let inside = |e: &HistEntry| webprobe_core::target_analysis::selects(e, origin, branch);
+            let inside = |e: &Row| webprobe_core::target_analysis::selects(e, origin, branch);
             let rows = site_entries(&app.shared, inside);
             app.eng.analyze.open_for(origin, branch, rows);
         }
@@ -1211,7 +1211,7 @@ pub fn site_map_menu(
     // with a response (Burp's Target > Site map context menu).
     // Asked for on every frame the menu is open, so kept until the rows change.
     let latest = |store: &ProxyHistory| {
-        let answered = |e: &HistEntry| e.resp_raw.is_some() && is_in_branch(e, origin, branch);
+        let answered = |e: &Row| e.has_response && is_in_branch(e, origin, branch);
         store.newest(Which::Proxied, 1, answered).pop()
     };
     let (history, crawl) = (&app.shared.history, &app.shared.crawl.items);

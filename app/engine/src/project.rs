@@ -302,6 +302,23 @@ pub struct ProjectHistory {
     /// The tool the item came from (#1666). Written only when it is not
     /// the proxy; a file without it loads as the proxy's.
     pub source: webprobe_support::hist::HistSource,
+    /// What the history had worked out from the messages, so that a save does
+    /// not read them again for its index. Not in the file, and `None` for an
+    /// item that does not come from a history. Whoever changes more of the
+    /// item than its id takes it away.
+    pub derived: Option<std::sync::Arc<DerivedFields>>,
+}
+
+/// See [`ProjectHistory::derived`].
+pub struct DerivedFields {
+    pub params: bool,
+    pub extension: String,
+    pub title: String,
+    pub cookies: String,
+    pub mime: u16,
+    pub content_type: String,
+    /// The row's [`webprobe_session::history::Row::mark`].
+    pub mark: u64,
 }
 
 /// The file form of [`ProjectHistory`] (unchanged since version 2):
@@ -517,6 +534,7 @@ impl<'de> Deserialize<'de> for ProjectHistory {
                     end_nanos: h.end_response_ns,
                 }),
             source: webprobe_support::hist::HistSource::from_saved(h.source.as_deref()),
+            derived: None,
         })
     }
 }
@@ -2980,25 +2998,76 @@ impl Default for ProjectComparerView {
 /// A project's history items: a `Vec` whose clone shares the items until one
 /// side changes them. A save copies the project to take it apart, and a copy
 /// of every item cost more than the rest of a save that adds a few (#1763).
+///
+/// Of a running session they are its rows ([`HistoryItems::of_session`]), and
+/// the `Vec` is made only when someone asks for the items: a save to a
+/// database reads the ones it writes, and no other (DL-6).
 #[derive(Clone, Default)]
-pub struct HistoryItems(std::sync::Arc<Vec<ProjectHistory>>);
+pub struct HistoryItems {
+    items: std::sync::OnceLock<std::sync::Arc<Vec<ProjectHistory>>>,
+    /// The rows the items are of, until one is changed.
+    session: Option<webprobe_session::history::Shot>,
+    /// The database the items were read from.
+    file: Option<std::sync::Arc<Path>>,
+}
+
+impl HistoryItems {
+    pub fn of_session(rows: webprobe_session::history::Shot) -> Self {
+        HistoryItems {
+            session: Some(rows),
+            ..Default::default()
+        }
+    }
+
+    fn made(&self) -> &std::sync::Arc<Vec<ProjectHistory>> {
+        self.items.get_or_init(|| {
+            let rows = self.session.iter().flat_map(|rows| rows.rows());
+            std::sync::Arc::new(rows.map(|row| ProjectHistory::from_row(&row)).collect())
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        match &self.session {
+            Some(rows) => rows.len(),
+            None => self.made().len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The ids of the items, in their order.
+    pub fn ids(&self) -> Vec<u64> {
+        match &self.session {
+            Some(rows) => rows.rows().map(|row| row.id).collect(),
+            None => self.made().iter().map(|item| item.id).collect(),
+        }
+    }
+}
 
 impl std::ops::Deref for HistoryItems {
     type Target = Vec<ProjectHistory>;
     fn deref(&self) -> &Vec<ProjectHistory> {
-        &self.0
+        self.made()
     }
 }
 
 impl std::ops::DerefMut for HistoryItems {
     fn deref_mut(&mut self) -> &mut Vec<ProjectHistory> {
-        std::sync::Arc::make_mut(&mut self.0)
+        self.made();
+        self.session = None;
+        let items = self.items.get_mut().expect("made above");
+        std::sync::Arc::make_mut(items)
     }
 }
 
 impl From<Vec<ProjectHistory>> for HistoryItems {
     fn from(items: Vec<ProjectHistory>) -> Self {
-        HistoryItems(std::sync::Arc::new(items))
+        HistoryItems {
+            items: std::sync::Arc::new(items).into(),
+            ..Default::default()
+        }
     }
 }
 
@@ -3012,7 +3081,12 @@ impl IntoIterator for HistoryItems {
     type Item = ProjectHistory;
     type IntoIter = std::vec::IntoIter<ProjectHistory>;
     fn into_iter(self) -> Self::IntoIter {
-        std::sync::Arc::unwrap_or_clone(self.0).into_iter()
+        self.made();
+        let items = self.items.into_inner();
+        items
+            .map(std::sync::Arc::unwrap_or_clone)
+            .unwrap_or_default()
+            .into_iter()
     }
 }
 
@@ -3020,7 +3094,7 @@ impl<'a> IntoIterator for &'a HistoryItems {
     type Item = &'a ProjectHistory;
     type IntoIter = std::slice::Iter<'a, ProjectHistory>;
     fn into_iter(self) -> Self::IntoIter {
-        self.0.iter()
+        self.made().iter()
     }
 }
 
@@ -3028,13 +3102,13 @@ impl<'a> IntoIterator for &'a mut HistoryItems {
     type Item = &'a mut ProjectHistory;
     type IntoIter = std::slice::IterMut<'a, ProjectHistory>;
     fn into_iter(self) -> Self::IntoIter {
-        std::sync::Arc::make_mut(&mut self.0).iter_mut()
+        std::ops::DerefMut::deref_mut(self).iter_mut()
     }
 }
 
 impl Serialize for HistoryItems {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        self.0.serialize(s)
+        self.made().serialize(s)
     }
 }
 
@@ -3042,6 +3116,17 @@ impl<'de> Deserialize<'de> for HistoryItems {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         Vec::deserialize(d).map(Into::into)
     }
+}
+
+/// The history of a project that was read, made ready for a session. Most of
+/// the work of opening a large one, and one that needs nothing of the
+/// session. A save to the file it came from then knows which rows the file
+/// has.
+pub fn prepare_history(data: &ProjectData) -> webprobe_session::history::Prepared {
+    let entries = data.history.iter().map(|item| item.to_entry());
+    let ready = webprobe_session::history::Prepared::of(entries);
+    db::adopt(&data.history, &ready.shot());
+    ready
 }
 
 /// Everything the application persists in a project file.
@@ -3266,12 +3351,12 @@ impl ProjectInterim {
     /// saved, since its id can be given out again once the project is opened.
     pub fn of_items(
         kept: &[(u64, webprobe_support::body::Body)],
-        history: &[ProjectHistory],
+        history: &HistoryItems,
     ) -> Vec<Self> {
         if kept.is_empty() {
             return Vec::new();
         }
-        let ids: std::collections::HashSet<u64> = history.iter().map(|h| h.id).collect();
+        let ids: std::collections::HashSet<u64> = history.ids().into_iter().collect();
         kept.iter()
             .filter(|(id, _)| ids.contains(id))
             .map(|(id, heads)| Self::new(*id, heads))
@@ -3420,6 +3505,25 @@ impl ProjectHistory {
             original_response: e.orig_resp.clone(),
             timing: e.timing,
             source: e.source,
+            derived: None,
+        }
+    }
+
+    /// The item of a history row, with what the row has worked out.
+    pub fn from_row(row: &webprobe_session::history::Row) -> Self {
+        use crate::net::Listed as _;
+        let e = row.entry();
+        ProjectHistory {
+            derived: Some(std::sync::Arc::new(DerivedFields {
+                params: e.params,
+                extension: e.extension.clone(),
+                title: e.title.clone(),
+                cookies: e.cookies.clone(),
+                mime: row.mime,
+                content_type: row.content_type(),
+                mark: row.mark(),
+            })),
+            ..Self::from_entry(&e)
         }
     }
 
@@ -3449,6 +3553,16 @@ impl ProjectHistory {
             source: self.source,
             ..Default::default()
         };
+        if let Some(known) = &self.derived {
+            e.params = known.params;
+            e.extension.clone_from(&known.extension);
+            e.title.clone_from(&known.title);
+            e.cookies.clone_from(&known.cookies);
+            if let Some(response) = &e.resp_raw {
+                e.mime_memo = webprobe_support::hist::MimeMemo::known(response, known.mime);
+            }
+            return e;
+        }
         let (params, extension, title, cookies) = crate::net::derive_history_fields(&e);
         e.params = params;
         e.extension = extension;
@@ -4120,15 +4234,10 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
         .collect();
     let websocket_services = ws_services_of(&shared.ws.known_services(), &websockets);
     let logger_rules = (*crate::net::log_store(shared).lock().rules).clone();
-    let history: Vec<ProjectHistory> = shared
-        .history
-        .every_row()
-        .iter()
-        .map(|e| ProjectHistory::from_entry(e))
-        .collect();
+    let history = HistoryItems::of_session(shared.history.shot());
     ProjectData {
         interim_responses: ProjectInterim::of_items(&crate::net::interim::all(shared), &history),
-        history: history.into(),
+        history,
         issues: shared
             .issues
             .snapshot()
@@ -4136,12 +4245,8 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
             .map(ProjectIssue::from_issue)
             .collect(),
         audit_log: ProjectAuditLogEntry::capture(shared),
-        crawl_items: shared
-            .crawl
-            .items
-            .every_row()
-            .iter()
-            .map(|e| ProjectHistory::from_entry(e))
+        crawl_items: (shared.crawl.items.shot().rows())
+            .map(|row| ProjectHistory::from_row(&row))
             .collect(),
         site_links: shared.crawl.links.lock().iter().cloned().collect(),
         websockets,
@@ -4417,7 +4522,7 @@ pub fn apply_engine_content(shared: &crate::net::Shared, data: &ProjectData) {
 pub(crate) fn apply_engine_traffic(shared: &crate::net::Shared, data: &ProjectData) {
     shared
         .history
-        .replace_all(data.history.iter().map(|h| h.to_entry()));
+        .replace_with(prepare_history(data));
     ProjectInterim::restore(shared, &data.interim_responses);
     // #1479: the live crawl's record, queue, counters and log were the
     // replaced history's.
@@ -5328,6 +5433,7 @@ mod tests {
                 original_response: None,
                 timing: None,
                 source: Default::default(),
+                derived: None,
             }]
             .into(),
             match_request: vec![ProjectRule {
@@ -5609,6 +5715,7 @@ mod tests {
                 original_response: None,
                 timing: None,
                 source: Default::default(),
+                derived: None,
             }],
             site_links: vec![("https://example.com".into(), "/unvisited".into())],
             scanner: ProjectScanner {
@@ -7444,6 +7551,7 @@ mod tests {
                 original_response: None,
                 timing: None,
                 source: Default::default(),
+                derived: None,
             })
             .collect();
 

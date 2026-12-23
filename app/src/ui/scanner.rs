@@ -187,13 +187,11 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
                                     .as_deref()
                                     .is_some_and(|uuid| crate::team_ui::add_note(app, uuid, body));
                                 if !handled {
-                                    app.shared.history.update(e.id, |h| h.note = text.clone());
-                                    // The filtered rows are cached copies:
-                                    // set the note in the one row. (Clearing
-                                    // the cache key here rebuilt, filtered
-                                    // and sorted the whole table for every
-                                    // key typed.)
-                                    crate::ui::history_patch_row(app, e.id, |h| h.note = text);
+                                    app.shared.history.update(e.id, |h| h.note = text);
+                                    // The table shows it in the next frame.
+                                    // Its key is left alone: clearing it
+                                    // rebuilt, filtered and sorted the whole
+                                    // table for every key typed.
                                 }
                             }
                         }
@@ -710,7 +708,7 @@ pub(crate) fn run_issue_action(
             // Issues keep host and path; the scheme and port come from the
             // item they were found on.
             let entries = crate::engagement::site_entries(&app.shared, |e| {
-                e.host == i.host && e.path.split('?').next() == Some(i.path.as_str())
+                e.host() == i.host && e.path().split('?').next() == Some(i.path.as_str())
             });
             let url = entries
                 .first()

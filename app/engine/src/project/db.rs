@@ -29,16 +29,17 @@
 //! The rollback journal is used (not WAL), so a closed project is a
 //! single file that can be copied.
 
-use super::{ProjectData, ProjectError, ProjectHistory};
+use super::{HistoryItems, ProjectData, ProjectError, ProjectHistory};
 use base64::Engine as _;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::io::Read as _;
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Range};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use webprobe_session::history::index::{self, Chunk, Strings};
+use webprobe_session::history::Shot;
+use webprobe_session::history::index::{self, Chunk, Strings, Types};
 use webprobe_support::body::Body;
 use webprobe_support::hist::HistEntry;
 use webprobe_support::sync::Mutex;
@@ -658,7 +659,7 @@ const INDEX_BLOCKS: usize = 64;
 fn write_index(
     tx: &rusqlite::Transaction<'_>,
     path: &Path,
-    history: &[ProjectHistory],
+    history: Source<'_>,
     keys: &[i64],
     changed: &[bool],
     old: (&[i64], &[IndexBlock]),
@@ -692,7 +693,7 @@ fn write_index(
     };
     let mut next_key = old_blocks.iter().map(|b| b.0).max().unwrap_or(0) + 1;
     let mut blocks = Vec::new();
-    let mut to_write: Vec<(i64, &[ProjectHistory])> = Vec::new();
+    let mut to_write: Vec<(i64, Range<usize>)> = Vec::new();
     let mut at = 0;
     while at < keys.len() {
         if let Some(block) = kept(at) {
@@ -705,7 +706,7 @@ fn write_index(
             .find(|at| kept(*at).is_some())
             .unwrap_or(limit);
         blocks.push(IndexBlock(next_key, end - at));
-        to_write.push((next_key, &history[at..end]));
+        to_write.push((next_key, at..end));
         next_key += 1;
         at = end;
     }
@@ -729,10 +730,19 @@ fn write_index(
         let made = par_map(
             some.to_vec(),
             || (),
-            |(), (key, items)| {
+            |(), (key, range)| {
+                let items = history.items(range);
                 let entries: Vec<HistEntry> = items.iter().map(|item| item.to_entry()).collect();
                 let mut chunk = Chunk::new(Default::default());
-                entries.iter().for_each(|e| chunk.push(e));
+                for (item, e) in items.iter().zip(&entries) {
+                    match &item.derived {
+                        Some(known) => {
+                            let types = Types::known(known.mime, known.content_type.clone());
+                            chunk.push_with(e, &types);
+                        }
+                        None => chunk.push(e),
+                    }
+                }
                 (key, chunk.encode(), index::encode_texts(&entries))
             },
         );
@@ -812,8 +822,15 @@ pub fn read_index(path: &Path) -> Result<Option<Vec<Chunk>>, ProjectError> {
     Ok(Some(chunks))
 }
 
+/// How often a project file was opened to be read, counted in debug builds
+/// only: the frame guard shows that the UI thread never does (DL-6).
+#[cfg(debug_assertions)]
+pub static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// A connection that only reads the project at `path`.
 fn open_to_read(path: &Path) -> Result<rusqlite::Connection, ProjectError> {
+    #[cfg(debug_assertions)]
+    READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let err = db_error(path);
     let conn = rusqlite::Connection::open_with_flags(
         path,
@@ -965,6 +982,9 @@ fn hash_body(h: &mut impl Hasher, body: &webprobe_support::body::Body) {
 
 /// A value that changes when the row's saved form would.
 fn signature(e: &ProjectHistory) -> u64 {
+    if let Some(known) = &e.derived {
+        return row_signature(e.id, known.mark);
+    }
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (e.id, e.timestamp, &e.method, &e.host, e.port, e.https).hash(&mut h);
     (&e.path, &e.status, &e.note, e.highlight, &e.item_uuid).hash(&mut h);
@@ -983,26 +1003,122 @@ fn signature(e: &ProjectHistory) -> u64 {
     h.finish()
 }
 
-/// The [`signature`] of each item, worked out on all cores, in no more
-/// memory than they take: they are kept.
-fn signatures(history: &[ProjectHistory]) -> Vec<u64> {
-    let items = history.iter().collect();
-    let mut all = par_map(items, || (), |(), item| signature(item));
-    all.shrink_to_fit();
-    all
+/// The [`signature`] of a session's row, for which its messages are not read.
+fn row_signature(id: u64, mark: u64) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    ("row", id, mark).hash(&mut h);
+    h.finish()
+}
+
+/// Where a save takes the history items from.
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    Items(&'a [ProjectHistory]),
+    Session(&'a Shot),
+}
+
+/// How many items are looked at together on one core.
+const SIGNED_ROWS: usize = 4096;
+
+impl<'a> Source<'a> {
+    fn of(history: &'a HistoryItems) -> Self {
+        match &history.session {
+            Some(rows) => Source::Session(rows),
+            None => Source::Items(history),
+        }
+    }
+
+    fn len(self) -> usize {
+        match self {
+            Source::Items(items) => items.len(),
+            Source::Session(rows) => rows.len(),
+        }
+    }
+
+    /// The items of a range of places. A session's are read from its store.
+    fn items(self, range: Range<usize>) -> Vec<Cow<'a, ProjectHistory>> {
+        match self {
+            Source::Items(items) => items[range].iter().map(Cow::Borrowed).collect(),
+            Source::Session(rows) => (rows.rows_in(range).iter())
+                .map(|row| Cow::Owned(ProjectHistory::from_row(row)))
+                .collect(),
+        }
+    }
+
+    /// The [`signature`] of each item, worked out on all cores, in no more
+    /// memory than they take: they are kept.
+    fn signatures(self) -> Vec<u64> {
+        let len = self.len();
+        let ranges: Vec<_> = (0..len)
+            .step_by(SIGNED_ROWS)
+            .map(|at| at..(at + SIGNED_ROWS).min(len))
+            .collect();
+        let signed = par_map(
+            ranges,
+            || (),
+            |(), range| -> Vec<u64> {
+                match self {
+                    Source::Items(items) => items[range].iter().map(signature).collect(),
+                    Source::Session(rows) => (rows.rows_in(range).iter())
+                        .map(|row| row_signature(row.id, row.mark()))
+                        .collect(),
+                }
+            },
+        );
+        let mut all = Vec::with_capacity(len);
+        signed.into_iter().for_each(|some| all.extend(some));
+        all
+    }
+}
+
+/// The session took the items of `history` over as `rows`: what is known of
+/// the file they were read from is told of the rows from now on, so that the
+/// first save after an open finds them in the file.
+pub(super) fn adopt(history: &HistoryItems, rows: &Shot) {
+    let Some(file) = history.file.as_deref() else {
+        return;
+    };
+    let mut written = written().lock();
+    let Some(known) = written.get_mut(file) else {
+        return;
+    };
+    let Some(signatures) = known.rows.as_mut() else {
+        return;
+    };
+    let mut places: HashMap<i64, usize> = HashMap::new();
+    let taken = history.iter().zip(rows.rows());
+    for (at, (item, row)) in taken.enumerate() {
+        let key = item.id.cast_signed();
+        // In its place, unless the recovery log took one out before it.
+        let place = if known.order.get(at) == Some(&key) {
+            Some(at)
+        } else {
+            if places.is_empty() {
+                let keys = known.order.iter().enumerate();
+                places = keys.map(|(at, key)| (*key, at)).collect();
+            }
+            places.get(&key).copied()
+        };
+        // An item the log changed stays unknown, and is written.
+        if let Some(held) = place.and_then(|place| signatures.get_mut(place))
+            && *held == signature(item)
+        {
+            *held = row_signature(row.id, row.mark());
+        }
+    }
 }
 
 /// Row keys: the item ids when they are unique, else positions.
-fn keys(history: &[ProjectHistory]) -> Vec<i64> {
+fn keys(ids: &[u64]) -> Vec<i64> {
     let unique = || {
-        let mut seen = std::collections::HashSet::with_capacity(history.len());
-        history.iter().all(|e| seen.insert(e.id))
+        let mut seen = std::collections::HashSet::with_capacity(ids.len());
+        ids.iter().all(|id| seen.insert(*id))
     };
     // Recorded items are in the order of their ids, which a glance shows.
-    if history.is_sorted_by(|a, b| a.id < b.id) || unique() {
-        history.iter().map(|e| e.id.cast_signed()).collect()
+    if ids.is_sorted_by(|a, b| a < b) || unique() {
+        ids.iter().map(|id| id.cast_signed()).collect()
     } else {
-        (0..history.len() as i64).collect()
+        (0..ids.len() as i64).collect()
     }
 }
 
@@ -1084,10 +1200,11 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
         })
         .ok()
         .and_then(|v| String::from_utf8(v).ok());
-    let keys = keys(&history);
-    let by_id = history
-        .first()
-        .is_none_or(|first| keys[0] == first.id.cast_signed());
+    let ids = history.ids();
+    let keys = keys(&ids);
+    let by_id = keys.first() == ids.first().map(|id| id.cast_signed()).as_ref();
+    drop(ids);
+    let source = Source::of(&history);
     // Rows this process wrote and nobody has changed since can be kept.
     let mut previous = written()
         .lock()
@@ -1095,7 +1212,7 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
         .filter(|w| on_disk.as_deref() == Some(w.generation.as_str()));
     // What each row is now, worked out on all cores: on a save that writes
     // little, this is most of the work.
-    let signatures = by_id.then(|| signatures(&history));
+    let signatures = by_id.then(|| source.signatures());
     let blocks: Vec<IndexBlock>;
     {
         let known = previous
@@ -1127,7 +1244,7 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
                     old != Some(now)
                 })
                 .collect(),
-            _ => vec![true; history.len()],
+            _ => vec![true; keys.len()],
         };
         let mut put = tx
             .prepare("INSERT OR REPLACE INTO history(key, row) VALUES (?1, ?2)")
@@ -1153,12 +1270,12 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
         let mut dropped: HashSet<BodyHash> = HashSet::new();
         // The bodies of the rows this save writes go in first, hashed and
         // compressed on all cores; `row` then finds each one there.
+        let to_write: Vec<(usize, Cow<ProjectHistory>)> = (0..keys.len())
+            .filter(|at| changed[*at])
+            .flat_map(|at| source.items(at..at + 1).into_iter().map(move |e| (at, e)))
+            .collect();
         let mut to_put: Vec<&[u8]> = Vec::new();
-        for (entry, _) in history
-            .iter()
-            .zip(&changed)
-            .filter(|(_, changed)| **changed)
-        {
+        for (_, entry) in &to_write {
             to_put.push(&entry.request);
             let others = [
                 &entry.response,
@@ -1168,21 +1285,19 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
             to_put.extend(others.into_iter().filter_map(|body| body.as_deref()));
         }
         bodies.add_all(to_put).map_err(&err)?;
-        for (at, entry) in history.iter().enumerate() {
-            if !changed[at] {
-                continue;
-            }
+        for (at, entry) in &to_write {
+            let key = keys[*at];
             let stored = bodies.row(entry).map_err(&err)?;
             if !fresh {
                 let now = stored.hashes();
-                let gone = named_before(keys[at])?.into_iter();
+                let gone = named_before(key)?.into_iter();
                 dropped.extend(gone.filter(|hash| !now.contains(&Some(*hash))));
             }
             let row =
                 serde_json::to_vec(&stored).map_err(|source| ProjectError::Serialize { source })?;
-            put.execute(rusqlite::params![keys[at], row])
-                .map_err(&err)?;
+            put.execute(rusqlite::params![key, row]).map_err(&err)?;
         }
+        drop(to_write);
         if !moved.is_empty() {
             let kept: HashSet<i64> = keys.iter().copied().collect();
             let mut drop_row = tx
@@ -1199,13 +1314,13 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
             write_index(
                 &tx,
                 path,
-                &history,
+                source,
                 &keys,
                 &changed,
                 (old_order, old_blocks),
             )?
         } else {
-            write_index(&tx, path, &[], &[], &[], (&[], &[]))?
+            write_index(&tx, path, Source::Items(&[]), &[], &[], (&[], &[]))?
         };
         // Bodies no row names any more. A file this process does not know
         // (every row was just written again) is always swept, unless it had
@@ -1363,7 +1478,7 @@ pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
     let known = with_bodies
         && in_place
         && ordered == order.len() as i64
-        && keys(&data.history) == order
+        && keys(&data.history.ids()) == order
         && generation.is_some()
         && meta("generation") == generation;
     if known && let Some(generation) = generation.and_then(|g| String::from_utf8(g).ok()) {
@@ -1374,7 +1489,7 @@ pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
             path.to_path_buf(),
             Written {
                 generation,
-                rows: by_id.then(|| signatures(&data.history)),
+                rows: by_id.then(|| Source::of(&data.history).signatures()),
                 blocks: index_blocks(meta)
                     .filter(|blocks| blocks.iter().map(|b| b.1).sum::<usize>() == order.len())
                     .unwrap_or_default(),
@@ -1382,6 +1497,7 @@ pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
                 sections,
             },
         );
+        data.history.file = Some(path.into());
     }
     Ok(data)
 }
@@ -1414,6 +1530,7 @@ mod tests {
             original_response: None,
             timing: None,
             source: Default::default(),
+            derived: None,
         }
     }
 
@@ -1924,6 +2041,51 @@ mod tests {
         assert_eq!(back.issues.len(), 3);
     }
 
+    /// The way of the app: the items become a session's rows, which are saved.
+    /// The rows have records of their own, and are still the file's.
+    #[test]
+    fn a_session_saves_only_what_changed_since_its_project_was_opened() {
+        let dir = TestDir::new();
+        let path = dir.0.join("p.wpdb");
+        let mut data = ProjectData {
+            history: (1..=5).map(|i| entry(i, "")).collect(),
+            ..Default::default()
+        };
+        data.history[0].response = Some(page().into());
+        save(&path, &data, false).unwrap();
+        watch_writes(&path);
+        written().lock().remove(&path);
+        let session = webprobe_session::history::ProxyHistory::default();
+        session.replace_with(super::super::prepare_history(&load(&path).unwrap()));
+        let save_session = || {
+            let data = ProjectData {
+                history: HistoryItems::of_session(session.shot()),
+                ..Default::default()
+            };
+            save(&path, &data, false).unwrap();
+            // The items that were not written were not read either.
+            assert!(data.history.items.get().is_none());
+            (touched(&path, "history"), touched(&path, "body"))
+        };
+        assert_eq!(save_session(), (0, 0), "nothing changed");
+        assert_eq!(block_keys(&path), [1]);
+        session.update(3, |e| e.note = Some("seen".into()));
+        assert_eq!(save_session(), (1, 0), "a note");
+        session.fill_ip("a.example", "127.0.0.1");
+        assert_eq!(save_session(), (6, 0), "the address of every item");
+        session.push(entry(6, "").to_entry());
+        assert_eq!(save_session(), (7, 2), "a new item and its messages");
+        session.retain(|e| e.id != 2);
+        assert_eq!(save_session(), (8, 4), "an item gone with its messages");
+        assert_eq!(save_session(), (8, 4), "nothing changed");
+        let ids = vec![1, 3, 4, 5, 6];
+        assert_eq!(indexed(&path), Some(ids));
+        let back = load(&path).unwrap().history;
+        assert_eq!(back[1].note.as_deref(), Some("seen"));
+        assert_eq!(back[1].ip, "127.0.0.1");
+        assert_eq!(back[0].response.as_deref(), Some(&page()[..]));
+    }
+
     #[test]
     fn a_file_saved_by_someone_else_since_it_was_opened_is_rewritten_whole() {
         let dir = TestDir::new();
@@ -2031,6 +2193,42 @@ mod tests {
         assert_eq!(block_keys(&path), [3, 5, 6, 7]);
         let ids: Vec<u64> = data.history.iter().map(|e| e.id).collect();
         assert_eq!(indexed(&path), Some(ids));
+    }
+
+    /// A save of a session's rows takes what they have worked out, and does not
+    /// read their messages again for the index.
+    #[test]
+    fn the_index_of_a_sessions_rows_is_made_from_the_rows() {
+        let dir = TestDir::new();
+        let path = dir.0.join("p.wpdb");
+        let history = webprobe_session::history::ProxyHistory::default();
+        history.extend((1..=3).map(|i| entry(i, "n").to_entry()));
+        let row = history.row(2).unwrap();
+        let mut item = ProjectHistory::from_row(&row);
+        let known = item.derived.as_deref().expect("worked out by the history");
+        assert_eq!((known.mime, known.params), (row.mime, row.params));
+        // Told apart from what the messages say.
+        item.derived = Some(Arc::new(super::super::DerivedFields {
+            params: true,
+            extension: "told".into(),
+            title: "Told".into(),
+            cookies: String::new(),
+            mime: 260,
+            content_type: "application/told".into(),
+            mark: 1,
+        }));
+        let data = ProjectData {
+            history: vec![item].into(),
+            ..Default::default()
+        };
+        save(&path, &data, false).unwrap();
+        let chunks = read_index(&path).unwrap().expect("an index");
+        let line = chunks[0].line(0).expect("a line");
+        assert_eq!((line.extension(), line.mime), ("told", 260));
+        assert_eq!(line.content_type(), "application/told");
+        assert!(line.params && line.has_title);
+        // Not in the file itself.
+        assert!(load(&path).unwrap().history[0].derived.is_none());
     }
 
     #[test]

@@ -121,6 +121,12 @@ impl Clone for MimeMemo {
 }
 
 impl MimeMemo {
+    /// The memo of `resp` whose code is known already.
+    pub fn known(resp: &[u8], code: u16) -> Self {
+        let kept = (Self::signature(resp) << 16) | u64::from(code);
+        MimeMemo(std::sync::atomic::AtomicU64::new(kept))
+    }
+
     /// The 48-bit signature of `resp`, never zero.
     fn signature(resp: &[u8]) -> u64 {
         // Asked for every row of a table being built, so eight bytes at a
@@ -222,6 +228,196 @@ pub struct HistEntry {
     pub source: HistSource,
     /// The response's MIME type once worked out (`net::burp_mime_of`).
     pub mime_memo: MimeMemo,
+}
+
+/// What a table shows, sorts and filters an item by. An entry has it, and so
+/// has a row of the history's index, for which no message is read.
+pub trait Listed {
+    fn id(&self) -> u64;
+    fn ts(&self) -> u64;
+    fn method(&self) -> &str;
+    fn host(&self) -> &str;
+    fn port(&self) -> u16;
+    fn https(&self) -> bool;
+    fn path(&self) -> &str;
+    fn status(&self) -> &str;
+    fn extension(&self) -> &str;
+    fn ip(&self) -> &str;
+    fn resp_len(&self) -> usize;
+    fn has_response(&self) -> bool;
+    /// The response's MIME type, as a code of [`crate::mime`].
+    fn mime_code(&self) -> u16;
+    /// See [`HistEntry::content_type`].
+    fn content_type(&self) -> String;
+    fn params(&self) -> bool;
+    fn edited(&self) -> bool;
+    fn audited(&self) -> bool;
+    fn listener_port(&self) -> u16;
+    fn diffs(&self) -> Option<u32>;
+    fn highlight(&self) -> Option<u8>;
+    fn source(&self) -> HistSource;
+    /// The index only knows whether there is a title, a cookie or a note:
+    /// the texts are read from the store.
+    fn title(&self) -> String;
+    fn cookies(&self) -> String;
+    fn note(&self) -> Option<String>;
+}
+
+/// A reference to an item, or a shared one, is listed as the item is.
+macro_rules! listed_through {
+    ($pointer:ty) => {
+        impl<T: Listed + ?Sized> Listed for $pointer {
+            fn id(&self) -> u64 {
+                T::id(self)
+            }
+            fn ts(&self) -> u64 {
+                T::ts(self)
+            }
+            fn method(&self) -> &str {
+                T::method(self)
+            }
+            fn host(&self) -> &str {
+                T::host(self)
+            }
+            fn port(&self) -> u16 {
+                T::port(self)
+            }
+            fn https(&self) -> bool {
+                T::https(self)
+            }
+            fn path(&self) -> &str {
+                T::path(self)
+            }
+            fn status(&self) -> &str {
+                T::status(self)
+            }
+            fn extension(&self) -> &str {
+                T::extension(self)
+            }
+            fn ip(&self) -> &str {
+                T::ip(self)
+            }
+            fn resp_len(&self) -> usize {
+                T::resp_len(self)
+            }
+            fn has_response(&self) -> bool {
+                T::has_response(self)
+            }
+            fn mime_code(&self) -> u16 {
+                T::mime_code(self)
+            }
+            fn content_type(&self) -> String {
+                T::content_type(self)
+            }
+            fn params(&self) -> bool {
+                T::params(self)
+            }
+            fn edited(&self) -> bool {
+                T::edited(self)
+            }
+            fn audited(&self) -> bool {
+                T::audited(self)
+            }
+            fn listener_port(&self) -> u16 {
+                T::listener_port(self)
+            }
+            fn diffs(&self) -> Option<u32> {
+                T::diffs(self)
+            }
+            fn highlight(&self) -> Option<u8> {
+                T::highlight(self)
+            }
+            fn source(&self) -> HistSource {
+                T::source(self)
+            }
+            fn title(&self) -> String {
+                T::title(self)
+            }
+            fn cookies(&self) -> String {
+                T::cookies(self)
+            }
+            fn note(&self) -> Option<String> {
+                T::note(self)
+            }
+        }
+    };
+}
+listed_through!(&T);
+listed_through!(std::sync::Arc<T>);
+
+impl Listed for HistEntry {
+    fn id(&self) -> u64 {
+        self.id
+    }
+    fn ts(&self) -> u64 {
+        self.ts
+    }
+    fn method(&self) -> &str {
+        &self.method
+    }
+    fn host(&self) -> &str {
+        &self.host
+    }
+    fn port(&self) -> u16 {
+        self.port
+    }
+    fn https(&self) -> bool {
+        self.https
+    }
+    fn path(&self) -> &str {
+        &self.path
+    }
+    fn status(&self) -> &str {
+        &self.status
+    }
+    fn extension(&self) -> &str {
+        &self.extension
+    }
+    fn ip(&self) -> &str {
+        &self.ip
+    }
+    fn resp_len(&self) -> usize {
+        self.resp_len
+    }
+    fn has_response(&self) -> bool {
+        self.resp_raw.is_some()
+    }
+    fn mime_code(&self) -> u16 {
+        HistEntry::mime_code(self)
+    }
+    fn content_type(&self) -> String {
+        HistEntry::content_type(self)
+    }
+    fn params(&self) -> bool {
+        self.params
+    }
+    fn edited(&self) -> bool {
+        self.edited
+    }
+    fn audited(&self) -> bool {
+        self.audited
+    }
+    fn listener_port(&self) -> u16 {
+        self.listener_port
+    }
+    fn diffs(&self) -> Option<u32> {
+        self.diffs
+    }
+    fn highlight(&self) -> Option<u8> {
+        self.highlight
+    }
+    fn source(&self) -> HistSource {
+        self.source
+    }
+    fn title(&self) -> String {
+        self.title.clone()
+    }
+    fn cookies(&self) -> String {
+        self.cookies.clone()
+    }
+    fn note(&self) -> Option<String> {
+        self.note.clone()
+    }
 }
 
 impl HistEntry {

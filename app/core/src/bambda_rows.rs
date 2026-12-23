@@ -91,7 +91,7 @@ pub fn history_snapshot(history: &ProxyHistory, cap: usize) -> Snapshot {
 
 fn log_row(entry: &LogEntry, history: &ProxyHistory) -> Option<Exchange> {
     // Proxy rows keep their messages in the history; tool rows carry their own.
-    let mirrored = entry.hist_id.and_then(|id| history.row(id));
+    let mirrored = entry.hist_id.and_then(|id| history.entry(id));
     let request = match (&entry.request, mirrored.as_ref().map(|h| &h.req_raw)) {
         (Some(bytes), _) => bytes.to_vec(),
         (None, Some(bytes)) => bytes.to_vec(),

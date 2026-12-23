@@ -3,8 +3,8 @@
 //! traffic does not make a long table be sorted again.
 
 use crate::background_view::Stop;
-use crate::net::HistRow;
-use crate::site_map::{SiteContents, node_holds};
+use crate::net::Listed;
+use crate::site_map::{ItemKey, Items, SiteContents, node_holds};
 use std::cmp::Ordering;
 
 pub const SITE_KEY_CRAWL: u64 = 1 << 63;
@@ -12,24 +12,24 @@ pub const SITE_KEY_CRAWL: u64 = 1 << 63;
 /// #1335: one site map Contents row as a single `u64` for the table's
 /// multi-row selection. Proxy history and crawler items number
 /// independently, so the crawl flag takes the top bit.
-pub fn site_key((is_crawl, id): (bool, u64)) -> u64 {
+pub fn site_key((is_crawl, id): ItemKey) -> u64 {
     if is_crawl { id | SITE_KEY_CRAWL } else { id }
 }
 
 /// What a site map Contents column sorts by: every column sorts (#952),
 /// numbers and times by value.
-pub fn site_sort_key(e: &crate::net::HistEntry, col: usize) -> String {
+pub fn site_sort_key(e: &impl Listed, col: usize) -> String {
     match col {
         0 => crate::net::history_host(e),
-        1 => e.method.clone(),
-        2 => e.path.clone(),
-        3 => e.params.to_string(),
-        4 => e.status.clone(),
-        5 => format!("{:020}", e.resp_len),
+        1 => e.method().to_string(),
+        2 => e.path().to_string(),
+        3 => e.params().to_string(),
+        4 => e.status().to_string(),
+        5 => format!("{:020}", e.resp_len()),
         6 => crate::history_filter::HistoryFilter::burp_mime_of(e).to_string(),
-        7 => e.title.clone(),
-        8 => e.note.clone().unwrap_or_default(),
-        9 => format!("{:020}", e.ts),
+        7 => e.title(),
+        8 => e.note().unwrap_or_default(),
+        9 => format!("{:020}", e.ts()),
         _ => String::new(),
     }
 }
@@ -45,23 +45,23 @@ pub struct Shown {
 }
 
 impl Shown {
-    fn holds(&self, e: &HistRow) -> bool {
+    fn holds(&self, e: &impl Listed) -> bool {
         self.origin.is_empty()
-            || (node_holds(&e.path, &self.prefix) && crate::net::history_host_is(e, &self.origin))
+            || (node_holds(e.path(), &self.prefix) && crate::net::history_host_is(e, &self.origin))
     }
 
-    fn sort_text(&self, row: &SiteRow) -> String {
+    fn sort_text(&self, items: &Items, row: &SiteRow) -> String {
         if self.sort_col == usize::MAX {
             return String::new();
         }
-        site_sort_key(&row.entry, self.sort_col)
+        let item = items.row(row.key);
+        item.map_or_else(String::new, |e| site_sort_key(&e, self.sort_col))
     }
 }
 
 #[derive(Clone)]
 pub struct SiteRow {
-    pub crawled: bool,
-    pub entry: HistRow,
+    pub key: ItemKey,
     /// Its place among the site map's items of its kind.
     place: usize,
 }
@@ -79,13 +79,13 @@ pub struct SiteRows {
 }
 
 impl SiteRows {
-    pub fn new(shown: Shown, contents: &SiteContents, stop: &Stop) -> Self {
+    pub fn new(shown: Shown, contents: &SiteContents, items: &Items, stop: &Stop) -> Self {
         let mut rows = SiteRows {
             shown,
             made: Some(contents.made),
             ..Default::default()
         };
-        rows.take_in(contents, stop);
+        rows.take_in(contents, items, stop);
         rows
     }
 
@@ -98,18 +98,19 @@ impl SiteRows {
     }
 
     /// Put the items added since the last call at their places.
-    pub fn take_in(&mut self, contents: &SiteContents, stop: &Stop) {
+    /// `items` were taken after the contents, so an item of these that is not
+    /// there was deleted.
+    pub fn take_in(&mut self, contents: &SiteContents, items: &Items, stop: &Stop) {
         let shown = &self.shown;
         let mut new: Vec<(String, SiteRow)> = contents
             .after(self.seen)
-            .filter(|(_, _, e)| !stop.is_set() && shown.holds(e))
-            .map(|(crawled, place, entry)| {
-                let row = SiteRow {
-                    crawled,
-                    entry: entry.clone(),
-                    place,
-                };
-                (shown.sort_text(&row), row)
+            .take_while(|_| !stop.is_set())
+            .filter(|(_, key)| {
+                shown.origin.is_empty() || items.row(*key).is_some_and(|e| shown.holds(&e))
+            })
+            .map(|(place, key)| {
+                let row = SiteRow { key, place };
+                (shown.sort_text(items, &row), row)
             })
             .collect();
         self.seen = contents.counts();
@@ -120,7 +121,7 @@ impl SiteRows {
             } else {
                 by_text.reverse()
             };
-            by_text.then_with(|| (a.1.crawled, a.1.place).cmp(&(b.1.crawled, b.1.place)))
+            by_text.then_with(|| (a.1.key.0, a.1.place).cmp(&(b.1.key.0, b.1.place)))
         };
         new.sort_by(|a, b| order((&a.0, &a.1), (&b.0, &b.1)));
         if new.is_empty() {
@@ -131,7 +132,7 @@ impl SiteRows {
             .iter()
             .map(|(text, row)| {
                 self.rows.partition_point(|old| {
-                    order((&shown.sort_text(old), old), (text, row)) == Ordering::Less
+                    order((&shown.sort_text(items, old), old), (text, row)) == Ordering::Less
                 })
             })
             .collect();
@@ -146,7 +147,7 @@ impl SiteRows {
         rows.extend(old);
         self.keys = rows
             .iter()
-            .map(|r| site_key((r.crawled, r.entry.id)))
+            .map(|r| site_key(r.key))
             .collect();
         self.rows = rows;
     }
@@ -196,7 +197,8 @@ mod tests {
                     sort_col,
                     sort_asc,
                 };
-                let mut rows = SiteRows::new(shown.clone(), &contents, &Stop::default());
+                let items = Items::of(&shared);
+                let mut rows = SiteRows::new(shown.clone(), &contents, &items, &Stop::default());
                 for id in 1..=60 {
                     if id % 7 == 0 {
                         shared.crawl.items.push(item(id));
@@ -208,9 +210,10 @@ mod tests {
                     }
                     contents.follow(&shared, &SiteFilter::default(), &|_| true);
                     assert!(rows.unread(&shown, &contents).unwrap() > 0);
-                    rows.take_in(&contents, &Stop::default());
+                    let items = Items::of(&shared);
+                    rows.take_in(&contents, &items, &Stop::default());
                     assert_eq!(rows.unread(&shown, &contents), Some(0));
-                    let anew = SiteRows::new(shown.clone(), &contents, &Stop::default());
+                    let anew = SiteRows::new(shown.clone(), &contents, &items, &Stop::default());
                     assert_eq!(rows.keys, anew.keys, "{shown:?} at {id}");
                 }
                 assert_eq!(rows.rows.len(), rows.keys.len());
