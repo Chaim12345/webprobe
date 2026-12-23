@@ -24,6 +24,11 @@
 //!         (WebSocket tabs, tab groups) is saved back untouched. `--scan-concurrency`, `--speed` and `--config-file`
 //!         apply to this run and are not written back into the project,
 //!         and neither is a client certificate used for the run.
+//!         While another WebProbe has FILE open, a command that saves to it
+//!         (proxy, scan, collection run, authz) stops at the start with
+//!         status 1. One that only reads a project goes on: fast --project,
+//!         scan --baseline, and api --project, where the project_save tool
+//!         is refused.
 //!
 //!         --client-cert HOST=CERT.pem[,KEY.pem] or HOST=FILE.p12[,PASSWORD]
 //!         (proxy and scan, repeatable): the client TLS certificate for hosts
@@ -942,7 +947,8 @@ fn collection_cmd(mut args: Vec<String>) {
     }
     let shared = net::Shared::new();
     let mut loaded_certs = None;
-    let opened = open_project_with(&shared, project_file.as_deref(), &mut loaded_certs);
+    let opened =
+        open_project_with(&shared, project_file.as_deref(), true, &mut loaded_certs);
     apply_config_message_options(&shared, &flags);
     add_client_certs(&shared, certs);
     apply_scope_lists(&shared, &scope_lists);
@@ -1336,7 +1342,7 @@ fn add_config_certs(shared: &net::Shared, config: Vec<net::ClientCertRule>) {
 #[cfg(test)]
 fn open_project(shared: &Arc<net::Shared>, path: Option<&str>) -> Option<project::ProjectData> {
     let mut certs = None;
-    let data = open_project_with(shared, path, &mut certs);
+    let data = open_project_with(shared, path, true, &mut certs);
     print_client_cert_notes(shared, certs.as_ref());
     data
 }
@@ -1384,19 +1390,40 @@ fn project_exists(path: &str) -> bool {
     file.exists() || recovery_log::exists(file)
 }
 
+/// End the run: it would save to a project it is not allowed to save to, and
+/// what it did would be lost. Nothing was sent so far.
+fn project_is_held(path: &str) -> ! {
+    eprintln!(
+        "webprobe-headless: {path} is open in another WebProbe, and this run would save to it. Close the other one, or name another file with --project"
+    );
+    std::process::exit(1)
+}
+
 /// [`open_project`] that hands back the client-certificate load in `certs`
-/// instead of printing its notes.
+/// instead of printing its notes. A run that `saves` to the project ends here
+/// when another WebProbe has it open; one that only reads it goes on.
 fn open_project_with(
     shared: &Arc<net::Shared>,
     path: Option<&str>,
+    saves: bool,
     certs: &mut Option<project::ClientCertLoad>,
 ) -> Option<project::ProjectData> {
     let path = path?;
     let file = std::path::Path::new(path);
+    // Before the file is read, which takes long for a large one.
+    if saves && project::hold::check_save(file).is_err() {
+        project_is_held(path);
+    }
     // #1771: what the run records before it saves outlives a crash.
     let keep_log = |known: recovery_log::Known| {
-        if let Err(e) = recovery_log::start(shared, file, known) {
-            eprintln!("{e}");
+        match recovery_log::start(shared, file, known) {
+            Ok(()) => {}
+            // Opened by another one since it was looked at above.
+            Err(recovery_log::RecoveryError::InUse(_)) if saves => project_is_held(path),
+            Err(recovery_log::RecoveryError::InUse(_)) => eprintln!(
+                "{path} is open in another WebProbe: it is read as last saved, and this run does not save to it"
+            ),
+            Err(e) => eprintln!("{e}"),
         }
     };
     if !project_exists(path) {
@@ -1723,7 +1750,7 @@ fn proxy(mut args: Vec<String>) {
     let shared = net::Shared::new();
     // The project's settings first; options given on the command line win.
     let mut cert_load = None;
-    let opened = open_project_with(&shared, project_file.as_deref(), &mut cert_load);
+    let opened = open_project_with(&shared, project_file.as_deref(), true, &mut cert_load);
     // #1313: Burp pauses the scanner when it opens an existing project,
     // unless --unpause-spider-and-scanner is given (R-15 research notes).
     if proxy_starts_paused(opened.is_some(), flags.unpause_spider_and_scanner) {
@@ -2413,7 +2440,7 @@ fn scan_urls(mut args: Vec<String>) {
     let shared = net::Shared::new();
     // The project's settings first; options given on the command line win.
     let mut cert_load = None;
-    let opened = open_project_with(&shared, project_file.as_deref(), &mut cert_load);
+    let opened = open_project_with(&shared, project_file.as_deref(), true, &mut cert_load);
     // Upstream and SOCKS proxies from --user-config-file, over the project's.
     for f in &flags.user_config_files {
         if let Some(json) = std::fs::read_to_string(f)
@@ -3503,7 +3530,7 @@ fn fast_cmd(mut args: Vec<String>) {
                 fail(format!("{path} does not exist"));
             }
             let mut loaded_certs = None;
-            open_project_with(&shared, Some(path), &mut loaded_certs);
+            open_project_with(&shared, Some(path), false, &mut loaded_certs);
             print_client_cert_notes(&shared, loaded_certs.as_ref());
         }
         None => {
@@ -3954,7 +3981,7 @@ fn authz_cmd(mut args: Vec<String>) {
     }
     let shared = net::Shared::new();
     let mut loaded_certs = None;
-    let opened = open_project_with(&shared, Some(&project_file), &mut loaded_certs);
+    let opened = open_project_with(&shared, Some(&project_file), true, &mut loaded_certs);
     apply_config_message_options(&shared, &flags);
     add_client_certs(&shared, certs);
     print_client_cert_notes(&shared, loaded_certs.as_ref());
