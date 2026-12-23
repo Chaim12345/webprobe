@@ -52,7 +52,27 @@ final class Bridge {
 
     static <T> Object register(List<T> list, T item) {
         list.add(item);
-        return Api.registration(() -> list.remove(item));
+        boolean messages = list == HTTP_HANDLERS || list == PROXY_REQUEST || list == PROXY_RESPONSE;
+        if (messages) tellHandlers();
+        return Api.registration(() -> { list.remove(item); if (messages) tellHandlers(); });
+    }
+
+    private static final Object TELLING = new Object();
+
+    /** Tell WebProbe how many message handlers there are, and wait until it
+     *  knows: it sends no message to a stage that has none (MX-5). The lists
+     *  here decide. They are counted and sent under one lock, so the last
+     *  count WebProbe gets is the newest, and a handler counts before its
+     *  registration returns. Before the first count WebProbe sends all. */
+    static void tellHandlers() {
+        synchronized (TELLING) {
+            try {
+                Wire.call("handlers", "{\"http\":" + HTTP_HANDLERS.size() + ",\"proxyRequest\":" + PROXY_REQUEST.size()
+                        + ",\"proxyResponse\":" + PROXY_RESPONSE.size() + "}");
+            } catch (IllegalStateException e) {
+                Logs.error("[bridge] handler registration: " + e.getMessage());
+            }
+        }
     }
 
     static void unloadHandlers() {

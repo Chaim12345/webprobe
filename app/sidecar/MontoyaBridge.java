@@ -191,6 +191,8 @@ public class MontoyaBridge {
             Wire.out.flush();
             System.exit(3);
         }
+        // Also when there is none, which nothing has said yet.
+        Bridge.tellHandlers();
         Logs.output("[bridge] ready: " + Bridge.HTTP_HANDLERS.size() + " HTTP handler(s), " + Bridge.PROXY_REQUEST.size()
                 + " proxy request handler(s), " + Bridge.PROXY_RESPONSE.size() + " proxy response handler(s)");
         while (true) {
