@@ -856,6 +856,30 @@ fn suite_tools_control_the_proxy_settings_and_stores() {
     let (ok, read) = call("history_read", json!({"id": 7, "base64": true}));
     assert!(ok && read["request"]["base64"] == "", "{read}");
     assert!(!call("history_read", json!({"id": 8})).0);
+    // A picture of a response: refused with the reason, before any browser.
+    for (args, why) in [
+        (json!({}), "needs an id"),
+        (json!({"id": 8}), "does not exist"),
+        (json!({"id": 7}), "has no response"),
+    ] {
+        let (ok, refused) = call("render_response", args);
+        assert!(!ok && refused.to_string().contains(why), "{refused}");
+    }
+    shared.history.push(crate::net::HistEntry {
+        id: 9,
+        host: "render.test".into(),
+        resp_raw: Some(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{}"
+                .to_vec()
+                .into(),
+        ),
+        ..Default::default()
+    });
+    let (ok, refused) = call("render_response", json!({"id": 9}));
+    assert!(
+        !ok && refused.to_string().contains("not an HTML or SVG page"),
+        "{refused}"
+    );
     let (ok, scope) = call("target_scope_list", json!({}));
     assert!(ok && scope["rules"] == json!([]), "{scope}");
     let (ok, added) = call(

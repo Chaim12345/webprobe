@@ -1053,6 +1053,7 @@ optional `delay_ms` between them).
 | `recon` | Subdomains, live sites, technologies, endpoints, secrets and (optionally) content in one run. A domain is sent to Cert Spotter and crt.sh. |
 | `record_fact` | Write one exploration fact back to the graph (summary + detail + confidence + evidence). |
 | `request_convert_body` | Convert a request body between URL-encoded form, JSON and XML; refused with the reason when something would be lost. |
+| `render_response` | A picture (PNG, base64) of one history item's response, drawn by a browser from the project alone; sends nothing. What the page loads is answered from the history where it was recorded and left out otherwise. HTML and SVG only; needs Chromium. `scripts` runs the page's scripts, still without a network, and is refused where the browser has no sandbox. |
 | `repeater_create` | Create a Repeater tab with a raw request. Returns the tab id. |
 | `repeater_delete` | Delete a Repeater tab by id. |
 | `repeater_list` | Open Repeater tabs and their targets. |

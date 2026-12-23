@@ -8,7 +8,8 @@
 //! - the process has no way out. Its only proxy has a name it is told not to
 //!   resolve, as every name, and loopback is not exempt from the proxy;
 //! - every request is held through DevTools. The stored response answers the
-//!   first navigation, and everything else is refused.
+//!   first navigation. What the page loads is answered from the project's
+//!   own history where that has the exact address, and refused otherwise.
 //!
 //! The page keeps its real URL, so its relative links read as they did, but
 //! it is given an opaque origin (a CSP sandbox): it has no storage and no
@@ -20,18 +21,21 @@
 //! to once every one of them has been accepted.
 
 mod browser;
+pub mod recorded;
 #[cfg(test)]
 mod tests;
 pub mod worker;
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use webprobe_codec::codec;
 use webprobe_support::browser_sandbox::{self, Off};
 use webprobe_support::{mime, util};
 
 use browser::Browser;
+use recorded::{History, Recorded};
 
 /// The largest body that is drawn, as stored and decoded.
 pub const MAX_BODY: usize = 4 * 1024 * 1024;
@@ -53,6 +57,10 @@ pub struct Page {
     pub response: Vec<u8>,
     /// Where it came from, when known.
     pub url: Option<String>,
+    /// When it was recorded (seconds), to pick what was recorded with it.
+    pub at: Option<u64>,
+    /// Where to look for what the page loads; None leaves all of it out.
+    pub history: Option<History>,
     /// Run the page's scripts (still without a network).
     pub scripts: bool,
     /// The width the page is laid out for.
@@ -71,6 +79,8 @@ pub struct Picture {
     pub cut: bool,
     /// The page's address was known, so its relative links resolved.
     pub url_known: bool,
+    /// How many of the files it loads were recorded, and used.
+    pub recorded: u32,
 }
 
 /// Why there is no picture. The text completes "Text view: ...".
@@ -158,44 +168,11 @@ struct Document {
 fn document(page: &Page) -> Result<Document, RenderError> {
     let parts = util::parse_http(&page.response);
     let raw = &page.response[parts.head_len.min(page.response.len())..];
-    let header = |name: &str| util::get_header(&parts.headers, name);
     if raw.is_empty() {
         return Err(RenderError::Empty);
     }
-    if raw.len() > MAX_BODY {
-        return Err(RenderError::TooLarge);
-    }
-    let chunked =
-        header("Transfer-Encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
-    let body = if chunked {
-        match codec::decode_chunked(raw) {
-            Some((body, _)) => body,
-            None if starts_with_a_chunk(raw) => return Err(RenderError::Truncated),
-            // Stored with the chunks already joined.
-            None => raw.to_vec(),
-        }
-    } else {
-        let declared = header("Content-Length").and_then(|v| v.trim().parse::<usize>().ok());
-        if declared.is_some_and(|n| n > raw.len()) {
-            return Err(RenderError::Truncated);
-        }
-        raw.to_vec()
-    };
-    let stated = header("Content-Type");
-    let body = match header("Content-Encoding").filter(|e| !e.trim().is_empty()) {
-        Some(encoding) if !encoding.trim().eq_ignore_ascii_case("identity") => {
-            let plain = codec::decode_content(&body, &encoding);
-            // Unchanged: it was stored decoded, or it cannot be decoded.
-            if plain == body && page_type(None, &body).is_none() {
-                return Err(RenderError::Encoding);
-            }
-            plain
-        }
-        _ => body,
-    };
-    if body.len() > MAX_BODY {
-        return Err(RenderError::TooLarge);
-    }
+    let body = decoded(&parts, raw)?;
+    let stated = util::get_header(&parts.headers, "Content-Type");
     let kind = page_type(stated.as_deref(), &body).ok_or(RenderError::NotAPage)?;
     let mut headers = vec![("Content-Type".to_string(), kind)];
     for (name, value) in &parts.headers {
@@ -220,6 +197,73 @@ fn document(page: &Page) -> Result<Document, RenderError> {
         headers,
         body,
     })
+}
+
+/// A stored body as the server meant it: whole, and with its transfer and
+/// content codings undone.
+fn decoded(parts: &util::HttpParts, raw: &[u8]) -> Result<Vec<u8>, RenderError> {
+    let header = |name: &str| util::get_header(&parts.headers, name);
+    if raw.len() > MAX_BODY {
+        return Err(RenderError::TooLarge);
+    }
+    let chunked =
+        header("Transfer-Encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
+    let body = if chunked {
+        match codec::decode_chunked(raw) {
+            Some((body, _)) => body,
+            None if starts_with_a_chunk(raw) => return Err(RenderError::Truncated),
+            // Stored with the chunks already joined.
+            None => raw.to_vec(),
+        }
+    } else {
+        let declared = header("Content-Length").and_then(|v| v.trim().parse::<usize>().ok());
+        if declared.is_some_and(|n| n > raw.len()) {
+            return Err(RenderError::Truncated);
+        }
+        raw.to_vec()
+    };
+    let body = match header("Content-Encoding").filter(|e| !e.trim().is_empty()) {
+        Some(encoding) if !encoding.trim().eq_ignore_ascii_case("identity") => {
+            let plain = codec::decode_content(&body, &encoding);
+            // Unchanged: it was stored decoded, or it cannot be decoded.
+            if plain == body
+                && std::str::from_utf8(&body).is_err()
+                && page_type(None, &body).is_none()
+            {
+                return Err(RenderError::Encoding);
+            }
+            plain
+        }
+        _ => body,
+    };
+    if body.len() > MAX_BODY {
+        return Err(RenderError::TooLarge);
+    }
+    Ok(body)
+}
+
+/// A recorded response as the page is given it for a request of the
+/// DevTools resource type `kind`: its body, and the headers that decide how
+/// it is used. None when it was not stored whole.
+///
+/// The page has an opaque origin, and a font is only used across origins
+/// with the server's leave, so a font gets that here. Nothing else does
+/// unless it was recorded as open to all: a script could otherwise read
+/// what the project holds of another site.
+fn subresource(response: &[u8], kind: &str) -> Option<(Vec<(String, String)>, Vec<u8>)> {
+    const OPEN: &str = "Access-Control-Allow-Origin";
+    let parts = util::parse_http(response);
+    let body = decoded(&parts, &response[parts.head_len.min(response.len())..]).ok()?;
+    let mut headers: Vec<(String, String)> = ["Content-Type", "X-Content-Type-Options"]
+        .into_iter()
+        .filter_map(|name| Some((name.to_string(), util::get_header(&parts.headers, name)?)))
+        .filter(|(_, value)| sendable(value))
+        .collect();
+    let open = util::get_header(&parts.headers, OPEN).is_some_and(|v| v.trim() == "*");
+    if open || kind == "Font" {
+        headers.push((OPEN.into(), "*".into()));
+    }
+    Some((headers, body))
 }
 
 /// Whether a body begins with a chunk size line.
@@ -270,11 +314,39 @@ fn without_reports(value: &str) -> String {
         .join(", ")
 }
 
+/// How long each part of a drawing may take. Running out of any but the
+/// last two means no picture.
+#[derive(Clone, Copy, Debug)]
+struct Limits {
+    /// For the browser to start.
+    start: Duration,
+    /// For one page, from the first command to its picture.
+    page: Duration,
+    /// For the load event. Nothing comes from a network, so a page that has
+    /// not loaded by then is drawn as far as it got.
+    load: Duration,
+    /// For the browser to clear up after a page. One that takes longer is
+    /// ended; the picture is there already.
+    dispose: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            start: Duration::from_secs(15),
+            page: Duration::from_secs(8),
+            load: Duration::from_secs(3),
+            dispose: Duration::from_secs(1),
+        }
+    }
+}
+
 /// How a page is drawn. Only tests change it.
 #[derive(Clone, Copy, Debug)]
 struct Setup {
     /// Tell the page's network stack it is offline, as a further layer.
     offline: bool,
+    limits: Limits,
     /// Tests of what a script can reach run where the browser has no
     /// sandbox too (CI and root): the page is the test's own.
     #[cfg(test)]
@@ -285,6 +357,7 @@ impl Default for Setup {
     fn default() -> Self {
         Self {
             offline: true,
+            limits: Limits::default(),
             #[cfg(test)]
             trust_scripts: false,
         }
@@ -313,31 +386,36 @@ pub fn scripts_refused() -> bool {
 }
 
 /// Draws pages, one at a time, in a browser it keeps between them.
-pub struct Renderer {
+struct Renderer {
     browser: Option<Browser>,
     stop: Arc<AtomicBool>,
 }
 
 impl Renderer {
     /// A renderer that gives up soon after `stop` is set.
-    pub fn new(stop: Arc<AtomicBool>) -> Self {
+    fn new(stop: Arc<AtomicBool>) -> Self {
         Self {
             browser: None,
             stop,
         }
     }
 
-    /// End the browser, if one runs. The next page starts a new one.
-    pub fn close(&mut self) {
-        self.browser = None;
+    /// Draw `page` with what `recorded` has of the files it loads. Blocks
+    /// until it is drawn or has failed, within seconds.
+    fn draw(
+        &mut self,
+        page: &Page,
+        recorded: &mut dyn Recorded,
+    ) -> Result<Picture, RenderError> {
+        self.draw_with(page, recorded, Setup::default())
     }
 
-    /// Draw `page`. Blocks until it is drawn or has failed, within seconds.
-    pub fn draw(&mut self, page: &Page) -> Result<Picture, RenderError> {
-        self.draw_with(page, Setup::default())
-    }
-
-    fn draw_with(&mut self, page: &Page, setup: Setup) -> Result<Picture, RenderError> {
+    fn draw_with(
+        &mut self,
+        page: &Page,
+        recorded: &mut dyn Recorded,
+        setup: Setup,
+    ) -> Result<Picture, RenderError> {
         setup.admit(page.scripts, browser_sandbox::off_without_trial())?;
         let document = document(page)?;
         let bin = webprobe_support::paths::chromium().map_err(|_| RenderError::NoBrowser)?;
@@ -349,13 +427,13 @@ impl Renderer {
         }
         let browser = match &mut self.browser {
             Some(browser) => browser,
-            none => none.insert(Browser::start(&bin, off, &self.stop)?),
+            none => none.insert(Browser::start(&bin, off, setup.limits.start, &self.stop)?),
         };
-        let drawn = browser.draw(page, &document, setup, &self.stop);
-        if drawn.is_err() {
+        let drawn = browser.draw(page, &document, recorded, setup, &self.stop);
+        if !matches!(&drawn, Ok(drawn) if drawn.cleared) {
             // Whatever state it is in, the next page does not inherit it.
             self.browser = None;
         }
-        drawn
+        drawn.map(|drawn| drawn.picture)
     }
 }

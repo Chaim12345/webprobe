@@ -12,16 +12,12 @@ use serde_json::{Value, json};
 use webprobe_support::browser_sandbox::{self, Off};
 use webprobe_support::util;
 
-use super::{Document, MAX_PIXELS, MAX_SIDE, Page, Picture, RenderError, Setup};
+use super::recorded::Recorded;
+use super::{Document, MAX_PIXELS, MAX_SIDE, Page, Picture, RenderError, Setup, subresource};
 use crate::cdp;
 
-/// How long the browser may take to start.
-const START: Duration = Duration::from_secs(15);
-/// How long one page may take, from the first command to the picture.
-const PAGE: Duration = Duration::from_secs(8);
-/// How long to wait for the load event. Nothing comes from a network, so a
-/// page that has not loaded by then is drawn as far as it got.
-const LOAD: Duration = Duration::from_secs(3);
+/// How long a write to the browser may take.
+const WRITE: Duration = Duration::from_secs(8);
 /// What a page gets after its load event, without and with scripts.
 const SETTLE: Duration = Duration::from_millis(100);
 const SETTLE_SCRIPTS: Duration = Duration::from_millis(1000);
@@ -80,6 +76,7 @@ impl Browser {
     pub(super) fn start(
         bin: &Path,
         off: Option<Off>,
+        limit: Duration,
         stop: &AtomicBool,
     ) -> Result<Browser, RenderError> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -104,7 +101,7 @@ impl Browser {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| RenderError::browser("start", e))?;
-        let connected = endpoint(&mut child, stop).and_then(|url| Link::open(&url));
+        let connected = endpoint(&mut child, limit, stop).and_then(|url| Link::open(&url));
         match connected {
             Ok(link) => Ok(Browser {
                 child,
@@ -129,10 +126,11 @@ impl Browser {
         &mut self,
         page: &Page,
         document: &Document,
+        recorded: &mut dyn Recorded,
         setup: Setup,
         stop: &AtomicBool,
-    ) -> Result<Picture, RenderError> {
-        self.link.draw(page, document, setup, PAGE, stop)
+    ) -> Result<Finished, RenderError> {
+        self.link.draw(page, document, recorded, setup, stop)
     }
 
     #[cfg(test)]
@@ -143,7 +141,7 @@ impl Browser {
     /// Navigate a page that has none of the DevTools guards, to show what
     /// the process layer holds by itself; the navigation's error.
     #[cfg(test)]
-    pub(super) fn open_unguarded(&mut self, url: &str) -> Option<String> {
+    pub(super) fn open_unguarded(&mut self, url: &str, limit: Duration) -> Option<String> {
         let document = Document {
             url: url.to_string(),
             url_known: true,
@@ -153,9 +151,11 @@ impl Browser {
         let mut page = Drawing {
             link: &mut self.link,
             session: None,
-            deadline: Instant::now() + PAGE,
+            deadline: Instant::now() + limit,
             stop: &AtomicBool::new(false),
             guard: Guard::new(&document),
+            recorded: &mut super::recorded::Nothing,
+            used: 0,
             loaded: false,
         };
         let target = page
@@ -196,7 +196,7 @@ fn end(child: &mut Child, profile: &Path) {
 }
 
 /// The DevTools address the browser prints when it is ready.
-fn endpoint(child: &mut Child, stop: &AtomicBool) -> Result<String, RenderError> {
+fn endpoint(child: &mut Child, limit: Duration, stop: &AtomicBool) -> Result<String, RenderError> {
     let failed = |why: &str| RenderError::browser("start", why);
     let stderr = child.stderr.take().ok_or_else(|| failed("no output"))?;
     let (tx, rx) = channel();
@@ -210,9 +210,10 @@ fn endpoint(child: &mut Child, stop: &AtomicBool) -> Result<String, RenderError>
         }
     })
     .map_err(|e| RenderError::browser("start", e))?;
-    let deadline = Instant::now() + START;
+    let deadline = Instant::now() + limit;
     loop {
-        match rx.recv_timeout(Duration::from_millis(200)) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left.min(Duration::from_millis(200))) {
             Ok(url) => return Ok(url),
             Err(RecvTimeoutError::Disconnected) => return Err(failed("it ended at once")),
             Err(RecvTimeoutError::Timeout) => {}
@@ -226,6 +227,14 @@ fn endpoint(child: &mut Child, stop: &AtomicBool) -> Result<String, RenderError>
     }
 }
 
+/// A page's picture, and whether the browser is fit for another page: not
+/// when it has not confirmed that this one is gone.
+#[derive(Debug)]
+pub(super) struct Finished {
+    pub(super) picture: Picture,
+    pub(super) cleared: bool,
+}
+
 /// The connection to a browser.
 pub(super) struct Link {
     socket: cdp::Socket,
@@ -237,7 +246,7 @@ impl Link {
         let mut socket = cdp::open(url).map_err(|e| RenderError::browser("connect", e))?;
         socket
             .get_ref()
-            .set_write_timeout(Some(PAGE))
+            .set_write_timeout(Some(WRITE))
             .map_err(|e| RenderError::browser("connect", e))?;
         socket.set_config(|c| {
             c.max_frame_size = Some(MAX_MESSAGE);
@@ -246,31 +255,38 @@ impl Link {
         Ok(Link { socket, next: 1 })
     }
 
-    /// Draw `document` in a context of its own, within `limit`.
+    /// Draw `document` in a context of its own.
     pub(super) fn draw(
         &mut self,
         page: &Page,
         document: &Document,
+        recorded: &mut dyn Recorded,
         setup: Setup,
-        limit: Duration,
         stop: &AtomicBool,
-    ) -> Result<Picture, RenderError> {
+    ) -> Result<Finished, RenderError> {
         let mut drawing = Drawing {
             link: self,
             session: None,
-            deadline: Instant::now() + limit,
+            deadline: Instant::now() + setup.limits.page,
             stop,
             guard: Guard::new(document),
+            recorded,
+            used: 0,
             loaded: false,
         };
         let context = drawing.arm(page, setup)?;
-        let picture = drawing.shoot(page, document)?;
+        let picture = drawing.shoot(page, document, setup.limits.load)?;
+        // The page is done with: a browser slow to clear it away does not
+        // take the picture with it.
         drawing.session = None;
-        drawing.call(
-            "Target.disposeBrowserContext",
-            json!({"browserContextId": context}),
-        )?;
-        Ok(picture)
+        drawing.deadline = Instant::now() + setup.limits.dispose;
+        let cleared = drawing
+            .call(
+                "Target.disposeBrowserContext",
+                json!({"browserContextId": context}),
+            )
+            .is_ok();
+        Ok(Finished { picture, cleared })
     }
 }
 
@@ -279,14 +295,27 @@ impl Link {
 pub(super) enum Verdict {
     /// The stored response: the page itself, once.
     Serve,
+    /// Something the page loads: the recorded response, or refused.
+    Recorded,
     /// Let through: the bytes are in the URL, there is nothing to send.
     Inline,
     /// Refused, with the DevTools reason.
     Refuse(&'static str),
 }
 
-/// Decides on every request of the page. Recorded responses for the page's
-/// own subresources would be answered here.
+/// What a page loads that a recorded response can answer. Frames and
+/// workers are not among them: they would be pages of their own.
+const LOADED: &[&str] = &[
+    "Stylesheet",
+    "Image",
+    "Font",
+    "Script",
+    "Media",
+    "XHR",
+    "Fetch",
+];
+
+/// Decides on every request of the page.
 pub(super) struct Guard<'a> {
     document: &'a Document,
     pub(super) main_frame: String,
@@ -319,6 +348,11 @@ impl<'a> Guard<'a> {
             Verdict::Refuse("Aborted")
         } else if url.starts_with("data:") || url.starts_with("blob:") {
             Verdict::Inline
+        } else if held["request"]["method"] == "GET"
+            && LOADED.iter().any(|kind| held["resourceType"] == *kind)
+            && (url.starts_with("http://") || url.starts_with("https://"))
+        {
+            Verdict::Recorded
         } else {
             Verdict::Refuse("BlockedByClient")
         }
@@ -332,6 +366,9 @@ struct Drawing<'a> {
     deadline: Instant,
     stop: &'a AtomicBool,
     guard: Guard<'a>,
+    recorded: &'a mut dyn Recorded,
+    /// How many recorded responses the page was given.
+    used: u32,
     loaded: bool,
 }
 
@@ -433,21 +470,20 @@ impl Drawing<'_> {
         match self.guard.verdict(held) {
             Verdict::Serve => {
                 let document = self.guard.document;
-                let headers: Vec<Value> = document
-                    .headers
-                    .iter()
-                    .map(|(name, value)| json!({"name": name, "value": value}))
-                    .collect();
-                let params = json!({
-                    "requestId": request,
-                    // Always 200: a stored redirect or error page is drawn
-                    // as the page it carries.
-                    "responseCode": 200,
-                    "responseHeaders": headers,
-                    "body": util::b64_encode(&document.body),
-                });
-                let id = self.send(session, "Fetch.fulfillRequest", params)?;
+                let id = self.fulfil(session, request, &document.headers, &document.body)?;
                 self.guard.served = Some(id);
+            }
+            Verdict::Recorded => {
+                let url = held["request"]["url"].as_str().unwrap_or("");
+                let kind = held["resourceType"].as_str().unwrap_or("");
+                let answer = self.recorded.answer(url);
+                match answer.and_then(|response| subresource(&response, kind)) {
+                    Some((headers, body)) => {
+                        self.fulfil(session, request, &headers, &body)?;
+                        self.used += 1;
+                    }
+                    None => self.refuse(session, request, "BlockedByClient")?,
+                }
             }
             Verdict::Inline => {
                 self.send(
@@ -456,14 +492,45 @@ impl Drawing<'_> {
                     json!({"requestId": request}),
                 )?;
             }
-            Verdict::Refuse(reason) => {
-                self.send(
-                    session,
-                    "Fetch.failRequest",
-                    json!({"requestId": request, "errorReason": reason}),
-                )?;
-            }
+            Verdict::Refuse(reason) => self.refuse(session, request, reason)?,
         }
+        Ok(())
+    }
+
+    /// Answer a held request with stored bytes; the command's id.
+    fn fulfil(
+        &mut self,
+        session: Option<&str>,
+        request: &Value,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<u64, RenderError> {
+        let headers: Vec<Value> = headers
+            .iter()
+            .map(|(name, value)| json!({"name": name, "value": value}))
+            .collect();
+        let params = json!({
+            "requestId": request,
+            // Always 200: a stored redirect or error page is drawn as the
+            // page it carries.
+            "responseCode": 200,
+            "responseHeaders": headers,
+            "body": util::b64_encode(body),
+        });
+        self.send(session, "Fetch.fulfillRequest", params)
+    }
+
+    fn refuse(
+        &mut self,
+        session: Option<&str>,
+        request: &Value,
+        reason: &str,
+    ) -> Result<(), RenderError> {
+        self.send(
+            session,
+            "Fetch.failRequest",
+            json!({"requestId": request, "errorReason": reason}),
+        )?;
         Ok(())
     }
 
@@ -543,7 +610,12 @@ impl Drawing<'_> {
     }
 
     /// Load the page, let it settle and take its picture.
-    fn shoot(&mut self, page: &Page, document: &Document) -> Result<Picture, RenderError> {
+    fn shoot(
+        &mut self,
+        page: &Page,
+        document: &Document,
+        load: Duration,
+    ) -> Result<Picture, RenderError> {
         self.loaded = false;
         // Without the request guard this would meet the proxy that is not
         // there and fail: the page comes from us or not at all.
@@ -551,7 +623,7 @@ impl Drawing<'_> {
         if let Some(error) = navigated["errorText"].as_str().filter(|e| !e.is_empty()) {
             return Err(RenderError::browser("Page.navigate", error));
         }
-        self.settle(Instant::now() + LOAD, true)?;
+        self.settle(Instant::now() + load, true)?;
         let settle = if page.scripts { SETTLE_SCRIPTS } else { SETTLE };
         self.settle(Instant::now() + settle, false)?;
         // What is on screen is the page that was served, not one it went to
@@ -592,6 +664,7 @@ impl Drawing<'_> {
             height,
             cut,
             url_known: document.url_known,
+            recorded: self.used,
         })
     }
 

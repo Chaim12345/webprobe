@@ -14,7 +14,10 @@ use webprobe_support::sync::Mutex;
 use webprobe_support::util;
 
 use super::browser::{Guard, Link, Verdict};
+use super::recorded::testing::row;
+use super::recorded::{Index, Lookup, Nothing};
 use super::*;
+use crate::net::Shared;
 
 fn no_stop() -> Arc<AtomicBool> {
     Arc::new(AtomicBool::new(false))
@@ -24,6 +27,8 @@ fn page(response: impl Into<Vec<u8>>) -> Page {
     Page {
         response: response.into(),
         url: Some("http://shop.test/a/b.html".into()),
+        at: None,
+        history: None,
         scripts: false,
         width: 640,
         max_side: MAX_SIDE,
@@ -38,16 +43,38 @@ fn html(extra: &str, body: &str) -> String {
     )
 }
 
-/// Test pages may run scripts without the browser's sandbox (CI, root).
-fn trusted() -> Setup {
+/// Time enough on a machine busy with other tests.
+const PATIENT: Limits = Limits {
+    start: Duration::from_secs(60),
+    page: Duration::from_secs(30),
+    load: Duration::from_secs(20),
+    dispose: Duration::from_secs(10),
+};
+
+pub(super) fn patient() -> Setup {
     Setup {
-        trust_scripts: true,
+        limits: PATIENT,
         ..Setup::default()
     }
 }
 
-fn have_browser() -> bool {
-    crate::crawl::chromium_binary().is_some()
+/// Test pages may run scripts without the browser's sandbox (CI, root).
+fn trusted() -> Setup {
+    Setup {
+        trust_scripts: true,
+        ..patient()
+    }
+}
+
+/// The turn to run a browser, or None where there is none to run. One at a
+/// time: this lock sees to it within a process, and the `browser` group in
+/// .config/nextest.toml between nextest's. A browser shared by the tests
+/// would outlive them, since nothing in a static is dropped.
+fn browser_turn() -> Option<webprobe_support::sync::MutexGuard<'static, ()>> {
+    static TURN: Mutex<()> = Mutex::new(());
+    crate::crawl::chromium_binary()
+        .is_some()
+        .then(|| TURN.lock())
 }
 
 // ---- what is given to the browser ----
@@ -146,6 +173,61 @@ fn a_page_without_a_web_address_gets_one_that_leads_nowhere() {
     }
 }
 
+#[test]
+fn a_recorded_file_is_given_whole_decoded_and_open_only_where_it_was() {
+    let of = |response: &str, kind| subresource(response.as_bytes(), kind);
+    let css = "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nSet-Cookie: a=1\r\n\
+               Content-Length: 3\r\n\r\na{}";
+    let (headers, body) = of(css, "Stylesheet").unwrap();
+    assert_eq!(headers, [("Content-Type".to_string(), "text/css".to_string())]);
+    assert_eq!(body, b"a{}");
+    let open = |headers: Vec<(String, String)>| {
+        headers
+            .iter()
+            .any(|(name, value)| name == "Access-Control-Allow-Origin" && value == "*")
+    };
+    assert!(open(of(css, "Font").unwrap().0), "fonts need it");
+    let head = "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin:";
+    assert!(open(of(&format!("{head} *\r\n\r\nx"), "Fetch").unwrap().0));
+    let other = format!("{head} http://shop.test\r\n\r\nx");
+    assert!(!open(of(&other, "Fetch").unwrap().0));
+    let short = "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\na{}";
+    assert!(of(short, "Stylesheet").is_none(), "cut short");
+}
+
+#[test]
+fn only_a_get_for_a_file_of_the_page_is_looked_up() {
+    let doc = document(&page(html("", "<p>x"))).unwrap();
+    let guard = Guard::new(&doc);
+    let verdict = |kind: &str, method: &str, url: &str| {
+        guard.verdict(&json!({
+            "resourceType": kind, "frameId": "f",
+            "request": {"url": url, "method": method},
+        }))
+    };
+    let url = "http://shop.test/a.css";
+    for kind in ["Stylesheet", "Image", "Font", "Script", "Media", "XHR", "Fetch"] {
+        assert_eq!(verdict(kind, "GET", url), Verdict::Recorded, "{kind}");
+        assert_eq!(
+            verdict(kind, "POST", url),
+            Verdict::Refuse("BlockedByClient"),
+            "{kind}"
+        );
+        assert_eq!(
+            verdict(kind, "GET", "file:///a.css"),
+            Verdict::Refuse("BlockedByClient"),
+            "{kind}"
+        );
+    }
+    for kind in ["Document", "Ping", "EventSource", "Prefetch", "Other"] {
+        assert_eq!(
+            verdict(kind, "GET", url),
+            Verdict::Refuse("BlockedByClient"),
+            "{kind}"
+        );
+    }
+}
+
 // ---- the guards ----
 
 #[test]
@@ -170,7 +252,7 @@ fn the_renderer_itself_refuses_scripts_without_a_sandbox() {
     let mut renderer = Renderer::new(no_stop());
     let mut p = page(html("", "<p>x"));
     p.scripts = true;
-    assert_eq!(renderer.draw(&p), Err(RenderError::ScriptsNeedSandbox));
+    assert_eq!(renderer.draw(&p, &mut Nothing), Err(RenderError::ScriptsNeedSandbox));
     assert!(renderer.browser.is_none());
 }
 
@@ -227,9 +309,24 @@ fn devtools(refused: &'static str, silent: bool) -> (String, Arc<Mutex<Vec<Strin
                 "Page.getFrameTree" => {
                     json!({"frameTree": {"frame": {"id": "f", "loaderId": "l"}}})
                 }
+                "Page.navigate" => json!({"frameId": "f", "loaderId": "l"}),
+                "Page.getLayoutMetrics" => json!({"cssContentSize": {"height": 900}}),
+                "Page.captureScreenshot" => json!({"data": util::b64_encode(b"picture")}),
                 _ => json!({}),
             };
             let failing = method == refused;
+            if method == "Page.navigate" && !failing {
+                // The browser holds the navigation and, answered, loads it.
+                for event in [
+                    json!({"method": "Fetch.requestPaused", "sessionId": "s", "params": {
+                        "requestId": "r", "frameId": "f", "resourceType": "Document",
+                        "request": {"url": "http://shop.test/", "method": "GET"}}}),
+                    json!({"method": "Page.loadEventFired", "sessionId": "s", "params": {}}),
+                ] {
+                    ws.send(tungstenite::Message::text(event.to_string()))
+                        .unwrap();
+                }
+            }
             log.lock().push(method);
             let answer = if failing && silent {
                 continue;
@@ -277,7 +374,7 @@ fn a_guard_the_browser_refuses_means_the_page_is_never_loaded() {
         let (url, sent) = devtools(guard, false);
         let error = Link::open(&url)
             .unwrap()
-            .draw(&p, &doc, trusted(), Duration::from_secs(5), &no_stop())
+            .draw(&p, &doc, &mut Nothing, trusted(), &no_stop())
             .unwrap_err();
         assert!(
             matches!(&error, RenderError::Browser { step, .. } if step == guard),
@@ -291,7 +388,7 @@ fn a_guard_the_browser_refuses_means_the_page_is_never_loaded() {
     let (url, sent) = devtools("Page.navigate", false);
     let _ = Link::open(&url)
         .unwrap()
-        .draw(&p, &doc, trusted(), Duration::from_secs(5), &no_stop());
+        .draw(&p, &doc, &mut Nothing, trusted(), &no_stop());
     let mut expected: Vec<&str> = GUARDS.to_vec();
     expected.push("Page.navigate");
     assert_eq!(*sent.lock(), expected);
@@ -301,22 +398,64 @@ fn a_guard_the_browser_refuses_means_the_page_is_never_loaded() {
 fn a_guard_that_is_never_confirmed_means_the_page_is_never_loaded() {
     let p = page(html("", "<p>x"));
     let doc = document(&p).unwrap();
+    let mut setup = patient();
+    setup.limits.page = Duration::from_millis(600);
     let (url, sent) = devtools("Fetch.enable", true);
     let error = Link::open(&url)
         .unwrap()
-        .draw(
-            &p,
-            &doc,
-            Setup::default(),
-            Duration::from_millis(600),
-            &no_stop(),
-        )
+        .draw(&p, &doc, &mut Nothing, setup, &no_stop())
         .unwrap_err();
     assert_eq!(error, RenderError::Timeout("Fetch.enable".into()));
     assert!(!sent.lock().contains(&"Page.navigate".to_string()));
 }
 
+#[test]
+fn a_browser_slow_to_clear_up_does_not_cost_the_picture() {
+    let p = page(html("", "<p>x"));
+    let doc = document(&p).unwrap();
+    let draw = |refused, silent| {
+        let mut setup = patient();
+        setup.limits.dispose = Duration::from_millis(300);
+        let (url, _) = devtools(refused, silent);
+        Link::open(&url)
+            .unwrap()
+            .draw(&p, &doc, &mut Nothing, setup, &no_stop())
+            .expect("the picture was taken")
+    };
+    for silent in [true, false] {
+        let finished = draw("Target.disposeBrowserContext", silent);
+        assert_eq!(finished.picture.png, b"picture");
+        assert!(!finished.cleared, "the browser is not used again");
+    }
+    assert!(draw("nothing", false).cleared);
+}
+
 // ---- with a real browser ----
+
+/// The product's limits are too long to run into here, so these are tiny:
+/// no picture, and no browser left behind.
+#[test]
+fn a_drawing_that_runs_out_of_time_gives_no_picture() {
+    let Some(_turn) = browser_turn() else {
+        return;
+    };
+    let p = page(html("", "<p>x"));
+    let mut renderer = Renderer::new(no_stop());
+    let mut setup = patient();
+    setup.limits.start = Duration::ZERO;
+    assert_eq!(
+        renderer.draw_with(&p, &mut Nothing, setup),
+        Err(RenderError::Timeout("start".into()))
+    );
+    assert!(renderer.browser.is_none());
+    setup = patient();
+    setup.limits.page = Duration::ZERO;
+    assert!(matches!(
+        renderer.draw_with(&p, &mut Nothing, setup),
+        Err(RenderError::Timeout(_))
+    ));
+    assert!(renderer.browser.is_none());
+}
 
 /// The network a page must not reach: a TCP and a UDP socket on loopback.
 struct Network {
@@ -429,20 +568,22 @@ p.createDataChannel("c"); p.createOffer().then(o => p.setLocalDescription(o));</
 }
 
 fn draw_reaching_out(scripts: bool) {
-    if !have_browser() {
+    let Some(_turn) = browser_turn() else {
         return;
-    }
+    };
     let net = Network::new();
     let mut p = page(reaching_out(&net));
     // The page's own origin is the server, so nothing is cross-origin.
     p.url = Some(format!("http://{}/page", net.at()));
     p.scripts = scripts;
     let mut renderer = Renderer::new(no_stop());
-    let picture = renderer.draw_with(&p, trusted()).expect("a picture");
+    let picture = renderer
+        .draw_with(&p, &mut Nothing, trusted())
+        .expect("a picture");
     // The page really was the one drawn, and its scripts ran or did not.
     assert_eq!(picture.height, if scripts { RAN } else { QUIET });
     assert!(picture.png.starts_with(b"\x89PNG"));
-    renderer.close();
+    drop(renderer);
     assert_eq!(net.arrivals(), 0, "the page reached the network");
     net.assert_it_can_be_reached();
 }
@@ -457,19 +598,87 @@ fn a_drawn_page_reaches_nothing_with_its_scripts_running_either() {
     draw_reaching_out(true);
 }
 
+/// The same page and server, but its style sheet is in the history: it is
+/// drawn with it, and still nothing is sent.
+#[test]
+fn a_recorded_style_sheet_is_used_and_nothing_reaches_the_network() {
+    let Some(_turn) = browser_turn() else {
+        return;
+    };
+    const STYLED: u32 = 2200;
+    let net = Network::new();
+    let shared = Shared::in_memory();
+    let mut p = page(reaching_out(&net));
+    p.url = Some(format!("http://{}/page", net.at()));
+    p.at = Some(100);
+    p.history = Some(History::of(&shared));
+    let mut renderer = Renderer::new(no_stop());
+    let mut draw = |p: &Page| {
+        let mut index = Index::default();
+        let history = p.history.as_ref().unwrap();
+        index.follow(history);
+        let mut lookup = Lookup::new(&index, Some(history), p.at);
+        renderer
+            .draw_with(p, &mut lookup, patient())
+            .expect("a picture")
+    };
+    let without = draw(&p);
+    assert_eq!((without.height, without.recorded), (QUIET, 0));
+    shared.history.push(row(
+        7,
+        101,
+        &format!("http://{}/sheet.css", net.at()),
+        "text/css",
+        &format!("#tall {{ height: {STYLED}px !important; background: #0a0 }}"),
+    ));
+    let with = draw(&p);
+    assert_eq!((with.height, with.recorded), (STYLED, 1));
+    assert_ne!(with.png, without.png);
+    drop(renderer);
+    assert_eq!(net.arrivals(), 0, "the page reached the network");
+    net.assert_it_can_be_reached();
+}
+
+/// The way a tool call goes: from a history item to its picture, through
+/// the worker.
+#[test]
+fn a_history_item_is_drawn_through_the_worker() {
+    let Some(_turn) = browser_turn() else {
+        return;
+    };
+    let shared = Shared::in_memory();
+    let body = "<link rel=stylesheet href=/s.css><body style='margin:0'><div id=d>x</div>";
+    let url = "http://shop.test/page";
+    shared.history.push(row(1, 5, url, "text/html", body));
+    let css = "#d { height: 1700px }";
+    shared
+        .history
+        .push(row(2, 5, "http://shop.test/s.css", "text/css", css));
+    let entry = shared.history.row(1).unwrap();
+    let page = Page::recorded(&shared, &entry).unwrap();
+    let pages = worker::Pages::patient();
+    let drawn = pages.draw(page).expect("a picture");
+    assert_eq!(
+        (drawn.picture.height, drawn.picture.recorded),
+        (1700, 1),
+        "drawn with its recorded style sheet"
+    );
+    pages.stop();
+}
+
 /// Without the DevTools guard the process alone must hold: a browser
 /// started as the renderer's, asked for the server's address directly.
 #[test]
 fn the_browser_process_has_no_way_out_even_unguarded() {
-    if !have_browser() {
+    let Some(_turn) = browser_turn() else {
         return;
-    }
+    };
     let net = Network::new();
     let bin = webprobe_support::paths::chromium().unwrap();
     let off = browser_sandbox::off_for(&bin);
-    let mut browser = Browser::start(&bin, off, &AtomicBool::new(false)).unwrap();
+    let mut browser = Browser::start(&bin, off, PATIENT.start, &AtomicBool::new(false)).unwrap();
     let error = browser
-        .open_unguarded(&format!("http://{}/", net.at()))
+        .open_unguarded(&format!("http://{}/", net.at()), PATIENT.page)
         .expect("the navigation must fail");
     assert!(error.contains("ERR_"), "{error}");
     drop(browser);
@@ -481,9 +690,9 @@ fn the_browser_process_has_no_way_out_even_unguarded() {
 /// the stored response, or something else.
 #[test]
 fn the_offline_emulation_does_not_stop_the_stored_response() {
-    if !have_browser() {
+    let Some(_turn) = browser_turn() else {
         return;
-    }
+    };
     let p = page(html(
         "",
         "<body style='margin:0'><div style='height:1234px'>x</div>",
@@ -491,10 +700,10 @@ fn the_offline_emulation_does_not_stop_the_stored_response() {
     let draw = |offline| {
         let setup = Setup {
             offline,
-            ..Setup::default()
+            ..patient()
         };
         Renderer::new(no_stop())
-            .draw_with(&p, setup)
+            .draw_with(&p, &mut Nothing, setup)
             .map(|picture| picture.height)
     };
     let online = draw(false);
@@ -521,16 +730,16 @@ fn height_after(script: &str) -> u32 {
     let mut p = page(html("", &body));
     p.scripts = true;
     Renderer::new(no_stop())
-        .draw_with(&p, trusted())
+        .draw_with(&p, &mut Nothing, trusted())
         .expect("a picture")
         .height
 }
 
 #[test]
 fn a_page_that_goes_elsewhere_is_drawn_as_it_was_stored() {
-    if !have_browser() {
+    let Some(_turn) = browser_turn() else {
         return;
-    }
+    };
     assert_eq!(
         height_after("say(1100); location.href = 'http://shop.test/other';"),
         1100
@@ -539,9 +748,9 @@ fn a_page_that_goes_elsewhere_is_drawn_as_it_was_stored() {
 
 #[test]
 fn a_page_has_no_storage_and_no_cookies() {
-    if !have_browser() {
+    let Some(_turn) = browser_turn() else {
         return;
-    }
+    };
     assert_eq!(
         height_after(
             "let refused = 0;\
@@ -555,9 +764,9 @@ fn a_page_has_no_storage_and_no_cookies() {
 
 #[test]
 fn a_page_cannot_read_a_local_file() {
-    if !have_browser() {
+    let Some(_turn) = browser_turn() else {
         return;
-    }
+    };
     let path = std::env::temp_dir().join(format!(
         "webprobe-render-test-{}-{:x}.svg",
         std::process::id(),
@@ -579,13 +788,15 @@ fn a_page_cannot_read_a_local_file() {
 
 #[test]
 fn a_tall_page_is_cut_and_says_so() {
-    if !have_browser() {
+    let Some(_turn) = browser_turn() else {
         return;
-    }
+    };
     let mut p = page(html("", "<div style='height:90000px'>x</div>"));
     p.max_side = 2000;
     let mut renderer = Renderer::new(no_stop());
-    let picture = renderer.draw(&p).expect("a picture");
+    let picture = renderer
+        .draw_with(&p, &mut Nothing, patient())
+        .expect("a picture");
     assert_eq!(
         (picture.width, picture.height, picture.cut),
         (640, 2000, true)
@@ -593,6 +804,7 @@ fn a_tall_page_is_cut_and_says_so() {
     // The next page is drawn by the same browser.
     let pid = renderer.browser.as_ref().map(Browser::pid);
     p.response = html("", "<div style='height:1000px'>x</div>").into_bytes();
-    assert!(!renderer.draw(&p).expect("a second picture").cut);
+    let second = renderer.draw_with(&p, &mut Nothing, patient());
+    assert!(!second.expect("a second picture").cut);
     assert_eq!(renderer.browser.as_ref().map(Browser::pid), pid);
 }

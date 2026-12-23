@@ -6,16 +6,18 @@ use crate::dialog::WindowExt as _;
 
 /// Where the response a tab shows came from: the request that was sent for
 /// it, which the editor's text and target may have moved on from.
-fn response_url(tab: &net::RepTab) -> Option<String> {
-    let url = |https, host: &str, port, request: &str| {
-        crate::render_tab::url_of(https, host, port, request.as_bytes())
+fn response_source(tab: &net::RepTab) -> Option<crate::render_tab::Source> {
+    // Just sent, for all the tab knows: the newest recorded files fit it.
+    let from = |https, host: &str, port, request: &str| crate::render_tab::Source {
+        url: crate::render_tab::url_of(https, host, port, request.as_bytes()),
+        at: None,
     };
     if let Some(Some(source)) = tab.response_sources.get(tab.hist_pos) {
         let to = &source.service;
-        return Some(url(to.secure, &to.host, to.port, &source.request));
+        return Some(from(to.secure, &to.host, to.port, &source.request));
     }
     let sent = tab.history.get(tab.hist_pos)?;
-    Some(url(tab.https, &tab.host, tab.port, &sent.request))
+    Some(from(tab.https, &tab.host, tab.port, &sent.request))
 }
 
 pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
@@ -414,7 +416,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                     app.repeater.resp_pane.for_page(|| {
                         let reps = shared.repeaters.lock();
                         let r = reps.get(sel.min(reps.len().saturating_sub(1)))?;
-                        response_url(r)
+                        response_source(r)
                     });
                     crate::msgpane::message_pane(
                         ui,

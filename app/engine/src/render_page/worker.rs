@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, PoisonError};
 use std::time::Duration;
 
@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 use webprobe_support::sync::Mutex;
 use webprobe_support::util;
 
+use super::recorded::{Asked, Index, Lookup, Recorded};
 use super::{Page, Picture, RenderError, Renderer};
 use crate::net::Shared;
 
@@ -37,12 +38,20 @@ type Make = Arc<dyn Fn(Arc<AtomicBool>) -> Box<dyn Draw> + Send + Sync>;
 
 /// What draws a page: the browser, or a stand-in under test.
 trait Draw {
-    fn draw(&mut self, page: &Page) -> Result<Picture, RenderError>;
+    fn draw(
+        &mut self,
+        page: &Page,
+        recorded: &mut dyn Recorded,
+    ) -> Result<Picture, RenderError>;
 }
 
 impl Draw for Renderer {
-    fn draw(&mut self, page: &Page) -> Result<Picture, RenderError> {
-        Renderer::draw(self, page)
+    fn draw(
+        &mut self,
+        page: &Page,
+        recorded: &mut dyn Recorded,
+    ) -> Result<Picture, RenderError> {
+        Renderer::draw(self, page, recorded)
     }
 }
 
@@ -72,10 +81,17 @@ struct Job {
 
 type Key = [u8; 32];
 
-/// Everything a picture depends on.
+/// Everything a picture depends on but the recorded files it was drawn
+/// with, which are kept with it ([`Held::asked`]).
 fn key(page: &Page) -> Key {
     let mut hash = Sha256::new();
-    hash.update([u8::from(page.scripts), u8::from(page.url.is_some())]);
+    hash.update([
+        u8::from(page.scripts),
+        u8::from(page.url.is_some()),
+        u8::from(page.history.is_some()),
+        u8::from(page.at.is_some()),
+    ]);
+    hash.update(page.at.unwrap_or(0).to_le_bytes());
     hash.update(page.width.to_le_bytes());
     hash.update(page.max_side.to_le_bytes());
     let url = page.url.as_deref().unwrap_or("");
@@ -85,30 +101,43 @@ fn key(page: &Page) -> Key {
     hash.finalize().into()
 }
 
+/// A picture and what its page asked the history for. The picture is good
+/// for as long as the history would answer the same.
+#[derive(Clone)]
+struct Held {
+    picture: Arc<Picture>,
+    asked: Arc<Asked>,
+}
+
 /// The pictures drawn last, the oldest first.
 #[derive(Default)]
 struct Cache {
-    held: VecDeque<(Key, Arc<Picture>)>,
+    held: VecDeque<(Key, Held)>,
     bytes: usize,
 }
 
 impl Cache {
-    fn get(&mut self, key: &Key) -> Option<Arc<Picture>> {
+    fn get(&mut self, key: &Key) -> Option<Held> {
         let at = self.held.iter().position(|(k, _)| k == key)?;
         let entry = self.held.remove(at)?;
-        let picture = entry.1.clone();
+        let held = entry.1.clone();
         self.held.push_back(entry);
-        Some(picture)
+        Some(held)
     }
 
-    fn put(&mut self, key: Key, picture: Arc<Picture>) {
-        self.bytes += picture.png.len();
-        self.held.push_back((key, picture));
+    fn put(&mut self, key: Key, new: Held) {
+        if let Some(at) = self.held.iter().position(|(k, _)| *k == key)
+            && let Some((_, old)) = self.held.remove(at)
+        {
+            self.bytes -= old.picture.png.len();
+        }
+        self.bytes += new.picture.png.len();
+        self.held.push_back((key, new));
         while self.bytes > CACHE_BYTES || self.held.len() > CACHE_PICTURES {
             let Some((_, oldest)) = self.held.pop_front() else {
                 break;
             };
-            self.bytes -= oldest.png.len();
+            self.bytes -= oldest.picture.png.len();
         }
     }
 }
@@ -134,6 +163,8 @@ struct State {
 struct Inner {
     state: Mutex<State>,
     asked: Condvar,
+    /// A page is done, for [`Pages::draw`].
+    finished: Condvar,
     stop: Arc<AtomicBool>,
 }
 
@@ -169,8 +200,25 @@ impl Pages {
                 no_sandbox: false,
             }),
             asked: Condvar::new(),
+            finished: Condvar::new(),
             stop: Arc::new(AtomicBool::new(false)),
         }))
+    }
+
+    /// With the tests' time limits.
+    #[cfg(test)]
+    pub(super) fn patient() -> Self {
+        struct Patient(Renderer);
+        impl Draw for Patient {
+            fn draw(
+                &mut self,
+                page: &Page,
+                recorded: &mut dyn Recorded,
+            ) -> Result<Picture, RenderError> {
+                self.0.draw_with(page, recorded, super::tests::patient())
+            }
+        }
+        Self::with(Arc::new(|stop| Box::new(Patient(Renderer::new(stop)))), IDLE)
     }
 
     /// Give the viewer's decoder and its wake-up call.
@@ -239,6 +287,29 @@ impl Pages {
         }
     }
 
+    /// Have `page` drawn and wait for it: for a tool call, never for a
+    /// frame. Each step has its time limit, so this ends.
+    pub fn draw(&self, page: Page) -> Result<Drawn, RenderError> {
+        static CALLS: AtomicU64 = AtomicU64::new(0);
+        let pane = format!("call-{}", CALLS.fetch_add(1, Ordering::Relaxed));
+        let ticket = self.ask(&pane, page);
+        loop {
+            match self.take(&pane, ticket) {
+                Progress::Done(outcome) => return outcome,
+                Progress::Gone => return Err(RenderError::Stopped),
+                Progress::Waiting => {}
+            }
+            // It may be done since the look above: hence the short wait.
+            let state = self.0.state.lock();
+            drop(
+                self.0
+                    .finished
+                    .wait_timeout(state, Duration::from_millis(100))
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+        }
+    }
+
     /// End the worker and its browser, for when the program exits.
     pub fn stop(&self) {
         self.0.stop.store(true, Ordering::SeqCst);
@@ -256,8 +327,9 @@ fn next_job(inner: &Inner) -> Option<Job> {
     loop {
         if inner.stop.load(Ordering::SeqCst) || (idle && state.jobs.is_empty()) {
             state.running = false;
-            // Pages nobody came back for.
+            // Pages nobody came back for, and at a stop those not begun.
             state.done.clear();
+            state.jobs.clear();
             return None;
         }
         if let Some(job) = state.jobs.pop_front() {
@@ -274,15 +346,31 @@ fn next_job(inner: &Inner) -> Option<Job> {
     }
 }
 
+/// What the worker keeps between pages, and drops when it goes idle.
+#[derive(Default)]
+struct Desk {
+    drawer: Option<Box<dyn Draw>>,
+    index: Index,
+}
+
 fn work(inner: &Inner) {
-    let mut drawer: Option<Box<dyn Draw>> = None;
+    let mut desk = Desk::default();
     while let Some(job) = next_job(inner) {
-        let outcome = catch_unwind(AssertUnwindSafe(|| draw(inner, &mut drawer, &job.page)))
+        let outcome = catch_unwind(AssertUnwindSafe(|| draw(inner, &mut desk, &job.page)))
             .unwrap_or_else(|_| {
                 // Its browser is ended with it.
-                drawer = None;
+                desk = Desk::default();
                 Err(RenderError::browser("drawing", "it stopped unexpectedly"))
             });
+        // Without a viewer this is a command that may exit as soon as it has
+        // its picture, and a browser kept for later would outlive it.
+        let last = {
+            let state = inner.state.lock();
+            state.wake.is_none() && state.jobs.is_empty()
+        };
+        if last {
+            desk.drawer = None;
+        }
         let wake = {
             let mut state = inner.state.lock();
             state.current = None;
@@ -297,6 +385,7 @@ fn work(inner: &Inner) {
             }
             state.wake.clone()
         };
+        inner.finished.notify_all();
         if let Some(wake) = wake {
             wake();
         }
@@ -304,22 +393,33 @@ fn work(inner: &Inner) {
 }
 
 /// One page, from the cache or the browser, with its pixels.
-fn draw(
-    inner: &Inner,
-    drawer: &mut Option<Box<dyn Draw>>,
-    page: &Page,
-) -> Result<Drawn, RenderError> {
+fn draw(inner: &Inner, desk: &mut Desk, page: &Page) -> Result<Drawn, RenderError> {
     let key = key(page);
+    let Desk { drawer, index } = desk;
+    if let Some(history) = &page.history {
+        index.follow(history);
+    }
     let (cached, decode, make) = {
         let mut state = inner.state.lock();
         (state.cache.get(&key), state.decode, state.make.clone())
     };
-    let picture = match cached {
-        Some(picture) => picture,
+    let current = |held: &Held| {
+        let mut asked = held.asked.iter();
+        asked.all(|(url, found)| index.find(url, page.at) == *found)
+    };
+    let picture = match cached.filter(current) {
+        Some(held) => held.picture,
         None => {
             let drawer = drawer.get_or_insert_with(|| make(inner.stop.clone()));
-            let picture = Arc::new(drawer.draw(page)?);
-            inner.state.lock().cache.put(key, picture.clone());
+            let mut lookup = Lookup::new(index, page.history.as_ref(), page.at);
+            let picture = Arc::new(drawer.draw(page, &mut lookup)?);
+            if let Some(asked) = lookup.into_asked() {
+                let held = Held {
+                    picture: picture.clone(),
+                    asked: Arc::new(asked),
+                };
+                inner.state.lock().cache.put(key, held);
+            }
             picture
         }
     };
@@ -334,9 +434,13 @@ fn draw(
 
 #[cfg(test)]
 mod tests {
+    use super::super::recorded::{History, testing::row};
     use super::*;
     use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc::{Receiver, Sender, channel};
+
+    /// What every page of these tests loads.
+    const CSS: &str = "http://a.test/x.css";
 
     /// Draws a one-byte picture per page. With a gate, each page waits for
     /// a word from the test; `boom` in a page makes it panic.
@@ -347,7 +451,12 @@ mod tests {
     }
 
     impl Draw for Stub {
-        fn draw(&mut self, page: &Page) -> Result<Picture, RenderError> {
+        fn draw(
+            &mut self,
+            page: &Page,
+            recorded: &mut dyn Recorded,
+        ) -> Result<Picture, RenderError> {
+            recorded.answer(CSS);
             let name = String::from_utf8_lossy(&page.response).into_owned();
             self.drawn.lock().push(name.clone());
             if let Some(gate) = &self.gate {
@@ -371,6 +480,14 @@ mod tests {
             height: 1,
             cut: false,
             url_known: true,
+            recorded: 0,
+        }
+    }
+
+    fn held(size: usize) -> Held {
+        Held {
+            picture: Arc::new(picture(size)),
+            asked: Arc::default(),
         }
     }
 
@@ -425,6 +542,8 @@ mod tests {
         Page {
             response: name.as_bytes().to_vec(),
             url: None,
+            at: None,
+            history: None,
             scripts: false,
             width: 640,
             max_side: 100,
@@ -478,6 +597,28 @@ mod tests {
         assert_eq!(b.drawn.lock().len(), 1);
     }
 
+    /// A picture drawn before its style sheet was recorded is drawn again
+    /// once there is one, and other traffic leaves it alone.
+    #[test]
+    fn a_cached_picture_is_used_until_the_history_has_other_files_for_it() {
+        let shared = Shared::in_memory();
+        let b = bench(None, LONG);
+        let mut p = page("p");
+        p.history = Some(History::of(&shared));
+        let draws = || {
+            let ticket = b.pages.ask("a", p.clone());
+            b.wait();
+            assert!(done(b.pages.take("a", ticket)).is_ok());
+            b.drawn.lock().len()
+        };
+        assert_eq!((draws(), draws()), (1, 1));
+        let other = "http://a.test/other";
+        shared.history.push(row(1, 1, other, "text/css", ""));
+        assert_eq!(draws(), 1);
+        shared.history.push(row(2, 1, CSS, "text/css", ""));
+        assert_eq!((draws(), draws()), (2, 2));
+    }
+
     #[test]
     fn a_picture_depends_on_the_page_the_address_the_scripts_and_the_width() {
         let base = page("x");
@@ -487,6 +628,7 @@ mod tests {
             |p| p.width = 800,
             |p| p.url = Some(String::new()),
             |p| p.url = Some("http://a.test/".into()),
+            |p| p.at = Some(0),
         ] {
             let mut p = base.clone();
             change(&mut p);
@@ -496,7 +638,7 @@ mod tests {
         keys.push(key(&base));
         keys.sort_unstable();
         keys.dedup();
-        assert_eq!(keys.len(), 6);
+        assert_eq!(keys.len(), 7);
         assert_eq!(key(&base), key(&base.clone()));
     }
 
@@ -505,14 +647,14 @@ mod tests {
         let mut cache = Cache::default();
         let name = |i: usize| -> Key { Sha256::digest(i.to_le_bytes()).into() };
         for i in 0..CACHE_PICTURES + 5 {
-            cache.put(name(i), Arc::new(picture(1)));
+            cache.put(name(i), held(1));
             assert!(cache.get(&name(0)).is_some(), "the one in use stays");
         }
         assert_eq!(cache.held.len(), CACHE_PICTURES);
         assert!(cache.get(&name(1)).is_none(), "the least used one went");
-        cache.put(name(1000), Arc::new(picture(CACHE_BYTES)));
+        cache.put(name(1000), held(CACHE_BYTES));
         assert_eq!(cache.held.len(), 1, "a large picture takes the room");
-        cache.put(name(1001), Arc::new(picture(CACHE_BYTES + 1)));
+        cache.put(name(1001), held(CACHE_BYTES + 1));
         assert_eq!((cache.held.len(), cache.bytes), (0, 0));
     }
 
@@ -529,6 +671,26 @@ mod tests {
         b.pages.ask("a", page("2"));
         b.wait();
         assert_eq!(*b.drawn.lock(), ["1", "2"]);
+    }
+
+    #[test]
+    fn a_caller_can_wait_for_its_page() {
+        let b = bench(None, LONG);
+        assert!(b.pages.draw(page("1")).is_ok());
+        assert!(b.pages.draw(page("boom")).is_err());
+        b.pages.0.stop.store(true, Ordering::SeqCst);
+        assert_eq!(b.pages.draw(page("2")).unwrap_err(), RenderError::Stopped);
+    }
+
+    /// A command that draws a page and exits leaves no browser behind.
+    #[test]
+    fn without_a_viewer_the_browser_has_ended_when_the_page_is_done() {
+        let b = bench(None, LONG);
+        b.pages.0.state.lock().wake = None;
+        for name in ["1", "2"] {
+            assert!(b.pages.draw(page(name)).is_ok());
+            assert_eq!(b.alive.load(Ordering::SeqCst), 0);
+        }
     }
 
     #[test]

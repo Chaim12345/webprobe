@@ -76,9 +76,9 @@ pub struct PaneState {
     /// equal identity, equal bytes). Set before each call; the call takes
     /// it. Without it the pane fingerprints the bytes on every frame.
     pub stable: Option<(usize, usize)>,
-    /// The address of the page the next `message_pane` call shows, for the
+    /// Where the page the next `message_pane` call shows came from, for the
     /// Render tab ([`Self::for_page`]). The call takes it.
-    pub(crate) page_url: Option<String>,
+    pub(crate) page_from: Option<crate::render_tab::Source>,
     /// The Render tab shows a page's text, not its picture.
     pub(crate) render_as_text: bool,
     /// What the last frame of a read-only pane cost (#1693).
@@ -106,7 +106,7 @@ impl Default for PaneState {
             jwt: Default::default(),
             gql: None,
             stable: None,
-            page_url: None,
+            page_from: None,
             render_as_text: false,
             work: FrameWork::default(),
         }
@@ -114,10 +114,13 @@ impl Default for PaneState {
 }
 
 impl PaneState {
-    /// Say where the response shown next came from. The address is only made
+    /// Say where the response shown next came from. It is only worked out
     /// when the Render tab, which needs it, is the one on screen.
-    pub(crate) fn for_page(&mut self, url: impl FnOnce() -> Option<String>) {
-        self.page_url = if self.view == 3 { url() } else { None };
+    pub(crate) fn for_page(
+        &mut self,
+        from: impl FnOnce() -> Option<crate::render_tab::Source>,
+    ) {
+        self.page_from = if self.view == 3 { from() } else { None };
     }
 }
 
@@ -2175,7 +2178,7 @@ pub fn message_pane_ex(
 ) {
     let width = ui.available_width();
     st.work = FrameWork::default();
-    let page_url = st.page_url.take();
+    let page_from = st.page_from.take();
     ui.allocate_ui_with_layout(
         egui::vec2(width, height),
         egui::Layout::top_down(egui::Align::Min),
@@ -2269,7 +2272,7 @@ pub fn message_pane_ex(
                             ui,
                             id,
                             full_bytes,
-                            page_url,
+                            page_from,
                             &mut st.render_as_text,
                             &mut cache.page,
                         );

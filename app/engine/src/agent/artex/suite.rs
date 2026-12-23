@@ -324,6 +324,7 @@ pub fn specs() -> Vec<ToolSpec> {
             ),
         ).changes(),
     ];
+    specs.push(super::render::spec());
     specs.extend(extra().iter().map(|(spec, _)| spec.clone()));
     specs
 }
@@ -337,6 +338,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
         "options_import" => options_import(ctx.shared, args),
         "history_rows" => history_rows(ctx.shared, args),
         "history_read" => history_read(ctx.shared, args),
+        super::render::NAME => super::render::run(ctx.shared, args),
         "target_scope_list" => {
             let scope = ctx.shared.scope.lock();
             let rules: Vec<Value> = scope
