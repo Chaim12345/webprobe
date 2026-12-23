@@ -1435,9 +1435,8 @@ fn project_save(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let Some(path) = as_str(args.get("path")) else {
         return ToolOutcome::err("project_save needs a path".into());
     };
-    let shared = ctx.shared.as_ref();
-    let rest = crate::project::capture_engine_rest(shared);
-    match crate::project::recording::save(shared, std::path::Path::new(path), rest) {
+    let data = crate::project::capture_engine(ctx.shared.as_ref());
+    match crate::project::save(std::path::Path::new(path), &data) {
         Ok(()) => ToolOutcome::ok(json!({"saved": path}).to_string()),
         Err(e) => ToolOutcome::err(format!("project_save: {e}")),
     }
@@ -1447,9 +1446,8 @@ fn project_open(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let Some(path) = as_str(args.get("path")) else {
         return ToolOutcome::err("project_open needs a path".into());
     };
-    let file = std::path::Path::new(path);
-    match crate::project::recording::load(ctx.shared.as_ref(), file) {
-        Ok(mut data) => {
+    match crate::project::load(std::path::Path::new(path)) {
+        Ok(data) => {
             // #1482: the outgoing project's scans report nothing into this
             // one, as in the desktop app.
             if !crate::tasks::fence_for_project_switch(
@@ -1459,36 +1457,16 @@ fn project_open(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
                 ctx.shared
                     .log("Project switch: a scan was still stopping when the project was replaced");
             }
-            // The file being left gets its last items, and none of this
-            // project's.
-            if let Err(e) = crate::project::recording::stop(ctx.shared.as_ref()) {
-                return ToolOutcome::err(format!(
-                    "project_open: the project that is open was not written out: {e}. Nothing was opened: save the session with project_save, or open again to go on without"
-                ));
-            }
             let _ = crate::project::apply_engine_settings(ctx.shared.as_ref(), &data);
             crate::project::apply_engine_content(ctx.shared.as_ref(), &data);
-            let mut opened = json!({
-                "opened": path,
-                "history": ctx.shared.history.len(),
-                "issues": ctx.shared.issues.lock().len(),
-            });
-            let history = std::mem::take(&mut data.history);
-            let recorded =
-                crate::project::recording::start(ctx.shared.as_ref(), file, history, || {
-                    // The file keeps what this session does not hold.
-                    let project_id = data.project_id.clone();
-                    let rest = crate::project::capture_engine_rest_over(ctx.shared.as_ref(), data);
-                    crate::project::ProjectData { project_id, ..rest }
-                });
-            match recorded {
-                Ok(recorded) => opened["recorded"] = json!(recorded),
-                Err(e) => {
-                    opened["recorded"] = json!(false);
-                    opened["note"] = json!(e.to_string());
-                }
-            }
-            ToolOutcome::ok(opened.to_string())
+            ToolOutcome::ok(
+                json!({
+                    "opened": path,
+                    "history": ctx.shared.history.len(),
+                    "issues": ctx.shared.issues.lock().len(),
+                })
+                .to_string(),
+            )
         }
         Err(e) => ToolOutcome::err(format!("project_open: {e}")),
     }
@@ -1518,12 +1496,6 @@ fn burp_project_import(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             .log("Burp import: a scan was still stopping when the session was replaced");
     }
     if into_new {
-        // The new session is not the project that is open.
-        if let Err(e) = crate::project::recording::stop(ctx.shared.as_ref()) {
-            return ToolOutcome::err(format!(
-                "burp_project_import: the project that is open was not written out: {e}. Nothing was imported: save the session with project_save, or import again to go on without"
-            ));
-        }
         crate::burp_project::replace_session(ctx.shared.as_ref(), &imported);
     } else {
         if summary.scope_rules > 0 {

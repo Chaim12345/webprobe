@@ -57,28 +57,9 @@
 Each step is useful alone and can be reverted alone.
 
 1. **Row-level storage for the rest.** Issues, WebSocket messages, Logger rows and Repeater tabs get their own tables. `document` keeps only settings. A save then writes what changed, for every kind of row. *Done when* a save after one new issue in a 100,000-row project takes under 50 ms.
-2. **Write as recorded (WAL, one writer thread).** *(Status below.)* The proxy thread hands a finished exchange to a queue; the writer commits in batches every 50 to 100 ms. Bodies go into a `body` table keyed by a content hash (the same response served 1,000 times is stored once) with zstd compression above a size threshold. The mmap segment store stays as the read cache in front of it. On clean close the WAL is checkpointed, so a closed project is still one file. *Done when* killing the process at 760 requests/s loses at most the last 100 ms, and the proxy's added latency stays under the current figure.
+2. **Write as recorded (WAL, one writer thread).** The proxy thread hands a finished exchange to a queue; the writer commits in batches every 50 to 100 ms. Bodies go into a `body` table keyed by a content hash (the same response served 1,000 times is stored once) with zstd compression above a size threshold. The mmap segment store stays as the read cache in front of it. On clean close the WAL is checkpointed, so a closed project is still one file. *Done when* killing the process at 760 requests/s loses at most the last 100 ms, and the proxy's added latency stays under the current figure.
 3. **Memory becomes an index.** `HistEntry` in memory shrinks to what tables sort and filter on (id, method, host id, path, status, length, MIME, flags: about 100 bytes, with hosts and methods interned). Everything else is read on demand through the caches in section 3. *Done when* a million-row project holds under 250 MB of heap and opens in under a second.
 4. **Search and filters in SQL where it pays.** FTS5 over headers (and optionally bodies, per project, because it roughly doubles the file) for the Search tool; plain indexes for the filter bar's host, status and MIME terms. Bambda filters stay in process. *Done when* a search over 100,000 messages answers in under 300 ms without holding the history lock.
-
-### Status (2026-12-22)
-
-- Step 1 is in the code (format 2). Step 2's body table is too (format 3),
-  with deflate in place of zstd, which needs no new dependency.
-- Step 2's "write as recorded" is written, not yet measured:
-  `engine/src/project/db/writer.rs`, with `project/recording.rs` as the
-  session's side of it. It is on in `webprobe-headless proxy` and `api`. The
-  desktop app still saves once a minute. How it behaves is in
-  `docs/PROJECT-DATABASE.md`, "While a project is open".
-- The queue between the proxy and the writer has no hard limit. The rows in
-  it are in memory anyway while step 3 is open, so a limit would save nothing
-  and would mean blocking the proxy or dropping items. Step 3 has to decide
-  this again, because the queue is then the only holder of a new item's
-  messages.
-- For step 3: every change to the history now goes through one place that
-  can be listened to (`ProxyHistory::attach`, the `Journal` trait), in order
-  and with nothing missed between the rows at the start and the first change.
-  Readers still take the rows from memory.
 
 Kept as they are: the JSON form (export and small projects), `rusqlite` with the bundled SQLite, the rollback-safe single file on close.
 

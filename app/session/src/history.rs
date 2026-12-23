@@ -9,39 +9,13 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use webprobe_support::hist::HistEntry;
-use webprobe_support::sync::{Mutex, MutexGuard, RwLock};
+use webprobe_support::sync::{Mutex, MutexGuard};
 
 /// One entry as the history holds it. A reader keeps the handle, not a copy:
 /// an entry has a dozen strings, and copying them for every row was most of
 /// the time a table took to open. An edit makes a new entry when a reader
 /// still holds the old one, so what a reader holds never changes under it.
 pub type Row = Arc<HistEntry>;
-
-/// One change to the history, as a [`Journal`] is told of it.
-pub enum Change {
-    /// A new entry at the end.
-    Added(Row),
-    /// An entry that is already there, in its new form: a note, a highlight,
-    /// a response or an IP address that arrived later.
-    Edited(Row),
-    /// The entries with these ids are gone.
-    Removed(Vec<u64>),
-    /// Removed entries are back where they were; `order` is the id of
-    /// every entry, in order.
-    Restored { rows: Vec<Row>, order: Vec<u64> },
-    /// These are the entries now (a project load, a clear).
-    Replaced(Vec<Row>),
-}
-
-/// Told of every change to the history, in the order the changes were made:
-/// see [`ProxyHistory::attach`].
-///
-/// It is called with the history locked, from the thread that made the
-/// change, which is usually a proxy connection. An implementation only takes
-/// note: it does no work, waits for nothing and does not use the history.
-pub trait Journal: Send + Sync {
-    fn record(&self, change: Change);
-}
 
 #[derive(Default)]
 pub struct ProxyHistory {
@@ -67,8 +41,6 @@ pub struct ProxyHistory {
     /// history, #1666), so [`Self::proxied_len`] is O(1). A row's source
     /// never changes once it is stored.
     tool_rows: AtomicUsize,
-    /// Who is told of every change; read and set with the rows locked.
-    journal: RwLock<Option<Arc<dyn Journal>>>,
     /// How often the rows' lock was taken, counted in debug builds only:
     /// the frame guard shows a frame takes it a fixed number of times.
     #[cfg(debug_assertions)]
@@ -128,33 +100,6 @@ impl ProxyHistory {
         self.locks.load(Ordering::Relaxed)
     }
 
-    /// Tell `journal` of every change from now on. The rows it starts from
-    /// are returned: no change is in neither, and none is in both. `None`
-    /// when another journal is attached.
-    pub fn attach(&self, journal: Arc<dyn Journal>) -> Option<Vec<Row>> {
-        let rows = self.locked();
-        let mut slot = self.journal.write();
-        if slot.is_some() {
-            return None;
-        }
-        *slot = Some(journal);
-        Some(rows.clone())
-    }
-
-    /// Stop telling the attached journal, if there is one.
-    pub fn detach(&self) {
-        let _rows = self.locked();
-        *self.journal.write() = None;
-    }
-
-    /// Tell the journal of a change. Called with the rows locked, so it hears
-    /// of changes in the order they were made.
-    fn tell(&self, change: impl FnOnce() -> Change) {
-        if let Some(journal) = &*self.journal.read() {
-            journal.record(change());
-        }
-    }
-
     /// Append one entry (bodies spilled).
     pub fn push(&self, e: HistEntry) {
         let e = e.spilled();
@@ -163,9 +108,7 @@ impl ProxyHistory {
             self.tool_rows.fetch_add(1, Ordering::SeqCst);
         }
         let e = Arc::new(e);
-        let mut rows = self.locked();
-        self.tell(|| Change::Added(e.clone()));
-        rows.push(e);
+        self.locked().push(e);
     }
 
     /// Append several entries (bodies spilled), in order.
@@ -176,11 +119,7 @@ impl ProxyHistory {
         }
         self.tool_rows
             .fetch_add(tool_rows_in(&entries), Ordering::SeqCst);
-        let mut rows = self.locked();
-        for e in &entries {
-            self.tell(|| Change::Added(e.clone()));
-        }
-        rows.extend(entries);
+        self.locked().extend(entries);
     }
 
     /// Replace every entry (project load), bodies spilled.
@@ -192,7 +131,6 @@ impl ProxyHistory {
             .store(tool_rows_in(&entries), Ordering::SeqCst);
         let mut rows = self.locked();
         *rows = entries;
-        self.tell(|| Change::Replaced(rows.clone()));
         self.loads.fetch_add(1, Ordering::SeqCst);
         self.responses.fetch_add(1, Ordering::SeqCst);
         drop(rows);
@@ -202,7 +140,6 @@ impl ProxyHistory {
     pub fn clear(&self) {
         let mut rows = self.locked();
         rows.clear();
-        self.tell(|| Change::Replaced(Vec::new()));
         self.loads.fetch_add(1, Ordering::SeqCst);
         self.responses.fetch_add(1, Ordering::SeqCst);
         drop(rows);
@@ -358,17 +295,10 @@ impl ProxyHistory {
     /// Keep the entries `keep` accepts; returns how many were removed.
     pub fn retain(&self, mut keep: impl FnMut(&HistEntry) -> bool) -> usize {
         let mut rows = self.locked();
-        let mut gone = Vec::new();
-        rows.retain(|e| {
-            let kept = keep(e);
-            if !kept {
-                gone.push(e.id);
-            }
-            kept
-        });
-        let removed = gone.len();
+        let before = rows.len();
+        rows.retain(|e| keep(e));
+        let removed = before - rows.len();
         if removed > 0 {
-            self.tell(|| Change::Removed(gone));
             let max = rows.iter().map(|e| e.id).max().unwrap_or(0);
             self.max_id.store(max, Ordering::SeqCst);
             self.tool_rows.store(tool_rows_in(&rows), Ordering::SeqCst);
@@ -392,7 +322,6 @@ impl ProxyHistory {
         }
         *rows = kept;
         if !removed.is_empty() {
-            self.tell(|| Change::Removed(removed.iter().map(|(_, e)| e.id).collect()));
             let max = rows.iter().map(|e| e.id).max().unwrap_or(0);
             self.max_id.store(max, Ordering::SeqCst);
             self.tool_rows.store(tool_rows_in(&rows), Ordering::SeqCst);
@@ -416,30 +345,25 @@ impl ProxyHistory {
             .peekable();
         let mut current = std::mem::take(&mut *rows).into_iter().peekable();
         let mut out = Vec::with_capacity(current.len() + removed.size_hint().0);
-        let mut restored = Vec::new();
+        let mut restored = 0;
         loop {
             let due = removed.peek().is_some_and(|(i, _)| *i <= out.len());
             if due || current.peek().is_none() {
                 let Some((_, e)) = removed.next() else { break };
                 self.max_id.fetch_max(e.id, Ordering::SeqCst);
-                restored.push(e.clone());
                 out.push(e);
+                restored += 1;
             } else if let Some(e) = current.next() {
                 out.push(e);
             }
         }
         *rows = out;
-        let count = restored.len();
-        if count > 0 {
-            self.tell(|| Change::Restored {
-                rows: restored,
-                order: rows.iter().map(|e| e.id).collect(),
-            });
+        if restored > 0 {
             self.tool_rows.store(tool_rows_in(&rows), Ordering::SeqCst);
             self.responses.fetch_add(1, Ordering::SeqCst);
             self.edited();
         }
-        count
+        restored
     }
 
     fn edit(&self, e: &mut Row, f: impl FnOnce(&mut HistEntry)) {
@@ -463,7 +387,6 @@ impl ProxyHistory {
             return false;
         };
         self.edit(&mut rows[i], f);
-        self.tell(|| Change::Edited(rows[i].clone()));
         self.edited();
         true
     }
@@ -476,7 +399,6 @@ impl ProxyHistory {
         let late = |e: &&mut Row| e.host == host && e.ip.is_empty();
         for e in rows.iter_mut().filter(late) {
             Arc::make_mut(e).ip = ip.to_string();
-            self.tell(|| Change::Edited(e.clone()));
             n += 1;
         }
         if n > 0 {
@@ -494,7 +416,6 @@ impl ProxyHistory {
         let mut n = 0;
         for e in rows.iter_mut().filter(|e| pick(e)) {
             self.edit(e, &mut f);
-            self.tell(|| Change::Edited(e.clone()));
             n += 1;
         }
         if n > 0 {
@@ -533,69 +454,6 @@ mod tests {
         assert_eq!(read(&mut at), Some(vec![9]));
         h.clear();
         assert_eq!(read(&mut at), None);
-    }
-
-    /// Every write reaches the journal, in order, and a journal attached
-    /// later starts from the rows it was given.
-    #[test]
-    fn a_journal_hears_of_every_change_in_order() {
-        #[derive(Default)]
-        struct Heard(Mutex<Vec<String>>);
-        impl Journal for Heard {
-            fn record(&self, change: Change) {
-                let ids = |rows: &[Row]| rows.iter().map(|e| e.id).collect::<Vec<_>>();
-                self.0.lock().push(match change {
-                    Change::Added(e) => format!("added {}", e.id),
-                    Change::Edited(e) => format!("edited {} {:?} {}", e.id, e.note, e.ip),
-                    Change::Removed(gone) => format!("removed {gone:?}"),
-                    Change::Restored { rows, order } => {
-                        format!("restored {:?} in {order:?}", ids(&rows))
-                    }
-                    Change::Replaced(rows) => format!("replaced {:?}", ids(&rows)),
-                });
-            }
-        }
-        let row = |id: u64| HistEntry {
-            id,
-            host: "a.test".into(),
-            ..Default::default()
-        };
-        let h = ProxyHistory::default();
-        h.push(row(1));
-        let heard = Arc::new(Heard::default());
-        assert_eq!(h.attach(heard.clone()).map(|rows| rows.len()), Some(1));
-        assert!(h.attach(heard.clone()).is_none(), "one journal at a time");
-        h.push(row(2));
-        h.extend([row(3), row(4)]);
-        h.update(2, |e| e.note = Some("n".into()));
-        h.update_where(|e| e.id == 3, |e| e.ip = "::1".into());
-        h.fill_ip("a.test", "127.0.0.1");
-        let gone = h.remove_where(|e| e.id == 2);
-        h.restore(gone);
-        h.retain(|e| e.id != 1);
-        // Nothing changed: nothing is said.
-        h.retain(|_| true);
-        h.update(99, |_| {});
-        h.replace_all([row(9)]);
-        h.clear();
-        h.detach();
-        h.push(row(10));
-        let want = [
-            "added 2",
-            "added 3",
-            "added 4",
-            "edited 2 Some(\"n\") ",
-            "edited 3 None ::1",
-            "edited 1 None 127.0.0.1",
-            "edited 2 Some(\"n\") 127.0.0.1",
-            "edited 4 None 127.0.0.1",
-            "removed [2]",
-            "restored [2] in [1, 2, 3, 4]",
-            "removed [1]",
-            "replaced [9]",
-            "replaced []",
-        ];
-        assert_eq!(*heard.0.lock(), want);
     }
 
     #[test]

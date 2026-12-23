@@ -1,16 +1,8 @@
 //! Save and load times and file sizes of a project as JSON, as a format 2
 //! database (whole messages in each history row) and as a format 3 one (the
-//! body table), and what it costs to write history to an open format 3
-//! database as it is recorded. The tables in docs/PROJECT-DATABASE.md come
-//! from this:
+//! body table). The table in docs/PROJECT-DATABASE.md comes from this:
 //!
-//! `cargo run --release -p webprobe-engine --example proj_bench -- N DIR [RATE]`
-//!
-//! "recorded live" pushes N items into a history that has a writer, as fast
-//! as they come or RATE a second, then saves after 100 more. `longest_wait`
-//! is the longest time from an item being recorded to the end of the commit
-//! that holds it: what a killed process would lose. It means that only with
-//! a RATE; without one the queue is as long as the disk is slow.
+//! `cargo run --release -p webprobe-engine --example proj_bench -- N DIR`
 //!
 //! The traffic is made up but shaped like a session: HTML and JSON
 //! responses of a few KB built from repeated words, 20% of responses exact
@@ -19,12 +11,9 @@
 //! save did besides writing rows.
 
 use std::path::Path;
-use std::time::{Duration, Instant};
-use webprobe_engine::project::db::writer::HistoryWriter;
+use std::time::Instant;
 use webprobe_engine::project::{self, ProjectData, ProjectHistory};
-use webprobe_session::history::ProxyHistory;
 use webprobe_support::body::{Body, spill};
-use webprobe_support::hist::HistEntry;
 
 const WORDS: &[&str] = &[
     "account", "active", "address", "amount", "button", "cart", "class", "content", "count",
@@ -189,93 +178,12 @@ fn save_format_2(path: &Path, history: &[ProjectHistory], changed: &[usize]) {
     tx.commit().unwrap();
 }
 
-/// Push `items`, `rate` a second when it is given. The time spent in the
-/// pushes, and the longest one: what recording costs a proxy thread.
-fn push_all(
-    history: &ProxyHistory,
-    items: Vec<HistEntry>,
-    rate: Option<u32>,
-) -> (Duration, Duration) {
-    let start = Instant::now();
-    let (mut spent, mut longest) = (Duration::ZERO, Duration::ZERO);
-    for (at, item) in items.into_iter().enumerate() {
-        if let Some(rate) = rate {
-            let due = Duration::from_secs_f64(at as f64 / f64::from(rate));
-            std::thread::sleep(due.saturating_sub(start.elapsed()));
-        }
-        let pushed = Instant::now();
-        history.push(item);
-        let took = pushed.elapsed();
-        spent += took;
-        longest = longest.max(took);
-    }
-    (spent, longest)
-}
-
-/// The "recorded live" mode; see the top of this file.
-fn recorded_live(n: u64, dir: &str, rate: Option<u32>) {
-    let entries =
-        |from: u64, to: u64| -> Vec<HistEntry> { (from..to).map(|i| item(i).to_entry()).collect() };
-    // The same pushes with nobody listening.
-    let alone = push_all(&ProxyHistory::default(), entries(0, n), rate);
-
-    let path = Path::new(dir).join("bench-live.wpdb");
-    let _ = std::fs::remove_file(&path);
-    let rest = ProjectData::default();
-    let history = ProxyHistory::default();
-    let writer = HistoryWriter::start(&history, &path, None, || rest.clone()).unwrap();
-    let items = entries(0, n);
-    let start = Instant::now();
-    let pushes = push_all(&history, items, rate);
-    writer.flush().unwrap();
-    let written = start.elapsed();
-    let stats = writer.stats();
-
-    push_all(&history, entries(n, n + 100), None);
-    history.update(6, |e| e.note = Some("x".into()));
-    let start = Instant::now();
-    writer.save(&rest).unwrap();
-    let save = start.elapsed();
-    let start = Instant::now();
-    writer.save(&rest).unwrap();
-    let save_again = start.elapsed();
-    history.detach();
-    let start = Instant::now();
-    writer.close().unwrap();
-    let close = start.elapsed();
-
-    let start = Instant::now();
-    let loaded = project::load(&path).unwrap().history.len();
-    let load = start.elapsed();
-    let per_push = |(spent, longest): (Duration, Duration)| {
-        format!(
-            "{:.1}us (longest {longest:?})",
-            spent.as_secs_f64() * 1e6 / n.max(1) as f64
-        )
-    };
-    println!(
-        "n={n} recorded live: push={} push_without_writer={} written_in={written:?} ({:.0} items/s) commits={} longest_wait={:?} most_waiting={} late={}",
-        per_push(pushes),
-        per_push(alone),
-        n as f64 / written.as_secs_f64(),
-        stats.commits,
-        stats.longest_wait,
-        stats.most_waiting,
-        stats.late,
-    );
-    println!(
-        "n={n} recorded live: save_after_100_new={save:?} save_again={save_again:?} close={close:?} load={load:?} loaded={loaded} file={:.1}MB",
-        std::fs::metadata(&path).unwrap().len() as f64 / 1e6
-    );
-}
-
 fn main() {
     let n: u64 = std::env::args()
         .nth(1)
         .and_then(|s| s.parse().ok())
         .unwrap_or(20000);
     let dir = std::env::args().nth(2).unwrap();
-    let rate: Option<u32> = std::env::args().nth(3).and_then(|s| s.parse().ok());
     let data = ProjectData {
         history: (0..n).map(item).collect(),
         ..Default::default()
@@ -317,5 +225,4 @@ fn main() {
             std::fs::metadata(&path).unwrap().len() as f64 / 1e6
         );
     }
-    recorded_live(n, &dir, rate.filter(|rate| *rate > 0));
 }
