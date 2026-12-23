@@ -38,6 +38,11 @@ impl Prepared {
         }
         Prepared(rows)
     }
+
+    /// The rows as the history will have them.
+    pub fn shot(&self) -> Shot {
+        Shot(self.0.clone())
+    }
 }
 
 #[derive(Default)]

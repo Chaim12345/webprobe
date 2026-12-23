@@ -244,9 +244,9 @@ impl Recorded {
                 .map(|e| project::ProjectHistory::from_row(&e))
                 .collect()
         };
-        let history = rows(self.history);
+        let history = project::HistoryItems::of_session(self.history);
         data.interim_responses = project::ProjectInterim::of_items(&self.interim, &history);
-        data.history = history.into();
+        data.history = history;
         data.crawl_items = rows(self.crawl_items);
         data.websockets = (self.websockets.iter())
             .map(|e| project::ProjectWebsocket::from_entry(e))
@@ -1000,7 +1000,7 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
 /// in, and one that needs nothing of the running session, so the restore
 /// at start does it on the thread that read the file.
 pub(crate) fn history_entries(data: &project::ProjectData) -> Prepared {
-    Prepared::of(data.history.iter().map(|h| h.to_entry()))
+    project::prepare_history(data)
 }
 
 /// [`apply_project`], with `data`'s history items already converted

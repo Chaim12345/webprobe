@@ -58,6 +58,18 @@ impl Row {
         Arc::new(self.record().entry(self.line()))
     }
 
+    /// A value that changes when anything of the item does that a project
+    /// saves. No message is read for it: an edit writes another record.
+    pub fn mark(&self) -> u64 {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut h = std::hash::DefaultHasher::new();
+        (self.id, self.ts, self.method(), self.host(), self.path()).hash(&mut h);
+        (self.status(), self.ip(), self.port, self.https).hash(&mut h);
+        (self.edited, self.highlight, self.listener_port, self.source).hash(&mut h);
+        self.record().name(&mut h);
+        h.finish()
+    }
+
     pub fn request(&self) -> Body {
         self.record().request()
     }
@@ -411,6 +423,12 @@ impl Shot {
     /// The rows, oldest first.
     pub fn rows(&self) -> impl Iterator<Item = Row> {
         self.0.iter()
+    }
+
+    /// The rows of a range of places, as far as there are any.
+    pub fn rows_in(&self, range: Range<usize>) -> Vec<Row> {
+        let end = range.end.min(self.len());
+        self.0.take(range.start.min(end)..end)
     }
 
     /// The whole items, oldest first, each made when it is asked for.

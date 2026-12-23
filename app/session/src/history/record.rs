@@ -89,6 +89,19 @@ impl Record {
         }
     }
 
+    /// Give `h` what tells this record from any other of the process: where
+    /// it is, without reading it, or its bytes when they are in memory.
+    pub(super) fn name(&self, h: &mut impl std::hash::Hasher) {
+        use std::hash::Hash as _;
+        let large = self.large.iter().flat_map(|large| &large.0);
+        for bytes in std::iter::once(&self.bytes).chain(large) {
+            match bytes.stored_key() {
+                Some(key) => (1u8, key).hash(h),
+                None => (0u8, &bytes[..]).hash(h),
+            }
+        }
+    }
+
     fn slot(&self, n: usize) -> (u8, usize) {
         let at = 8 + n * 9;
         let kind = self.bytes.get(at).copied().unwrap_or(ABSENT);

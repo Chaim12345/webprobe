@@ -228,7 +228,7 @@ impl Recorded for Lookup<'_> {
         if !usable(found.table, &row) || url_of(&row) != url {
             return None;
         }
-        let response = row.resp_raw.as_ref()?;
+        let response = row.response()?;
         let size = response.len();
         // A little over the body's limit, for the head.
         if size > MAX_BODY + 64 * 1024 || self.given + size > MAX_GIVEN {

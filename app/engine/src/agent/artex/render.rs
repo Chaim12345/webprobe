@@ -47,7 +47,7 @@ pub fn run(shared: &Arc<Shared>, args: &Value) -> ToolReply {
         .ok_or_else(|| format!("{NAME} needs an id"))?;
     let row = shared
         .history
-        .row(id)
+        .entry(id)
         .ok_or_else(|| format!("history id {id} does not exist"))?;
     let mut page =
         Page::recorded(shared, &row).ok_or_else(|| format!("history id {id} has no response"))?;

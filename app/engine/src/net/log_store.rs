@@ -184,6 +184,7 @@ impl LoggerState {
                 ..Default::default()
             });
         }
+        true
     }
 }
 

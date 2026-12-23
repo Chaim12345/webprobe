@@ -32,7 +32,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::Instant;
 use webprobe_engine::net::Shared;
-use webprobe_engine::project::{self, ProjectData, ProjectHistory};
+use webprobe_engine::project::{self, HistoryItems, ProjectData, ProjectHistory};
 use webprobe_engine::search::{SearchOptions, SearchSource, SearchTools, search_all};
 use webprobe_session::history::{Prepared, ProxyHistory, Row, Which};
 use webprobe_support::body::{Body, spill};
@@ -328,9 +328,29 @@ fn resident() -> String {
     }
 }
 
+/// What the process has waited for the disk so far: the page faults that had to
+/// read, and the bytes read and written. It tells a step that does much from
+/// one whose pages were no longer in memory. `None` where there is no `/proc`.
+fn disk() -> Option<[u64; 3]> {
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    // After the name, which may hold spaces: the 12th field is majflt.
+    let faults = stat.rsplit_once(')')?.1.split_whitespace().nth(9)?;
+    let io = std::fs::read_to_string("/proc/self/io").ok()?;
+    let bytes = |name: &str| -> Option<u64> {
+        let line = io.lines().find_map(|l| l.strip_prefix(name))?;
+        line.trim().parse().ok()
+    };
+    Some([
+        faults.parse().ok()?,
+        bytes("read_bytes:")?,
+        bytes("write_bytes:")?,
+    ])
+}
+
 /// Run one step and print what it took and what is held after it.
 fn step<T>(what: &str, run: impl FnOnce() -> T) -> T {
     PEAK.store(LIVE.load(Ordering::Relaxed), Ordering::Relaxed);
+    let before = disk();
     let start = Instant::now();
     let out = run();
     let took = start.elapsed();
@@ -340,7 +360,16 @@ fn step<T>(what: &str, run: impl FnOnce() -> T) -> T {
     } else {
         String::new()
     };
-    println!("  {what}: {took:?}{heap}{}", resident());
+    let used = disk().zip(before);
+    let used = used.map_or_else(String::new, |(now, before)| {
+        let [faults, read, written] = [0, 1, 2].map(|n| now[n].saturating_sub(before[n]));
+        format!(
+            " disk_faults={faults} read={:.0}MB written={:.0}MB",
+            read as f64 / 1e6,
+            written as f64 / 1e6
+        )
+    });
+    println!("  {what}: {took:?}{heap}{}{used}", resident());
     out
 }
 
@@ -381,11 +410,14 @@ fn open_bench(n: u64, path: &Path) {
     let entries: Vec<HistEntry> = step("to_entry", || {
         data.history.iter().map(|h| h.to_entry()).collect()
     });
-    let shared = Shared::in_memory();
     // Until a project opens from its index, its messages are copied once more
     // here, into the records of the session's rows.
-    let ready = step("copy the items into the session's store", || {
-        Prepared::of(entries)
+    step("copy the items into a session's store", || {
+        drop(Prepared::of(entries));
+    });
+    let shared = Shared::in_memory();
+    let ready = step("the two together, as the app does", || {
+        project::prepare_history(&data)
     });
     step("replace_with", || shared.history.replace_with(ready));
     step("drop what was read", || drop(data));
@@ -406,16 +438,20 @@ fn open_bench(n: u64, path: &Path) {
     // As the app does it: from the session's rows, not from what was read.
     let save = |what: &str| {
         step(what, || {
-            let rows = shared.history.shot();
-            let history: Vec<ProjectHistory> =
-                rows.rows().map(|e| ProjectHistory::from_row(&e)).collect();
-            drop(rows);
             let data = ProjectData {
-                history: history.into(),
+                history: HistoryItems::of_session(shared.history.shot()),
                 ..Default::default()
             };
             project::save(path, &data).unwrap();
         });
+        let index = rusqlite::Connection::open(path).unwrap().query_row(
+            "SELECT count(*), max(key) FROM history_index",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        );
+        // A block that is written gets the next number.
+        let (blocks, newest) = index.unwrap();
+        println!("    index: {blocks} blocks, the newest is number {newest}");
     };
     save("first save, nothing changed");
     save("second save, nothing changed");
