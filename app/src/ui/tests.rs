@@ -6333,4 +6333,53 @@ mod api_tab_layout_tests {
         assert!(others.lock().unwrap().is_empty());
         assert!(seen.lock().unwrap().is_empty());
     }
+
+    #[test]
+    fn a_folders_scripts_are_typed_saved_after_a_pause_and_survive_export() {
+        let mut app = shop("https://api.test/me");
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, "Orders");
+        click(&mut app, &ctx, "Scripts: Orders");
+        click(&mut app, &ctx, "pm.environment.set(\"ts\", Date.now());");
+        let held = |app: &App| match &engine::current(&app.shared).collections[0].items[1] {
+            Item::Folder(f) => f.pre_request_script.clone(),
+            Item::Request(_) => panic!("a folder"),
+        };
+        let before = engine::revision(&app.shared);
+        let typed = "console.log(1)";
+        painted_frame(&ctx, vec![egui::Event::Text(typed.into())], &mut app, show);
+        painted_frame(&ctx, Vec::new(), &mut app, show);
+        assert_eq!(engine::revision(&app.shared), before, "written at a key");
+        // Past the pause.
+        for _ in 0..45 {
+            painted_frame(&ctx, Vec::new(), &mut app, show);
+        }
+        assert_eq!(held(&app), typed);
+
+        let section = engine::current(&app.shared);
+        let doc = engine::export_without_secrets(&section, &section.collections[0]);
+        let again = engine::import_postman(&doc.to_string()).unwrap();
+        let Item::Folder(f) = &again.items[1] else {
+            panic!("a folder")
+        };
+        assert_eq!(f.pre_request_script, typed);
+    }
+
+    #[test]
+    fn leaving_a_levels_scripts_saves_them_at_once() {
+        let mut app = shop("https://api.test/me");
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, "Shop API");
+        click(&mut app, &ctx, "Scripts: Shop API");
+        click(&mut app, &ctx, "pm.test(\"ok\", () => pm.response.to.have.status(200));");
+        painted_frame(
+            &ctx,
+            vec![egui::Event::Text("x".into())],
+            &mut app,
+            show,
+        );
+        click(&mut app, &ctx, "Builder");
+        let section = engine::current(&app.shared);
+        assert_eq!(section.collections[0].post_response_script, "x");
+    }
 }

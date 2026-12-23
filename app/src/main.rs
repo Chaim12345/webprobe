@@ -447,6 +447,8 @@ impl eframe::App for App {
         // A toast's Undo, whichever tab is shown.
         ui::poll_history_undo(self);
         api_client::poll_undo(&self.shared, &mut self.shell.toasts);
+        // Scripts typed for a collection or folder, if the tab was left.
+        api_client::save_level_scripts(&mut self.rops.api, &self.shared, ctx);
         // After the UI: frame-time stats cover the whole build, highlights
         // draw on top.
         self.diag.mcp.frame(ctx);
