@@ -790,6 +790,14 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         {
                             app.dash.items_sel = None;
                         }
+                        table::keyboard_select(
+                            ui.ctx(),
+                            &rows[..],
+                            &mut app.dash.items_sel,
+                            &mut st,
+                            20,
+                            |e| e.id,
+                        );
                         let selected = app.dash.items_sel;
                         let mut clicked = None;
                         let full = ui.available_height();
@@ -1703,6 +1711,14 @@ fn audit_log_tab(app: &mut App, ui: &mut Ui) {
     let live: std::collections::HashMap<u64, &crate::scan::ScanIssue> =
         issues.iter().map(|i| (i.id, i)).collect();
     let mut selected = app.dash.audit_sel;
+    table::keyboard_select(
+        ui.ctx(),
+        &rows[..],
+        &mut selected,
+        &mut app.dash.audit_table,
+        20,
+        |(e, _, _)| e.n,
+    );
     let mut comment: Option<(u64, String)> = None;
     let mut action: Option<(u64, crate::issue_view::IssueAction)> = None;
     let table_h = if selected.is_some() {
@@ -2516,6 +2532,23 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                 return;
                             }
                             let mut st = app.target.table.clone();
+                            if table::keyboard_select(
+                                ui.ctx(),
+                                &rows.rows,
+                                &mut app.target.entry,
+                                &mut st,
+                                20,
+                                |r| (r.crawled, r.entry.id),
+                            ) && let Some(entry) = app.target.entry
+                            {
+                                let shift = ui.input(|i| i.modifiers.shift);
+                                app.target.site_multi.click(
+                                    &rows.keys,
+                                    site_key(entry),
+                                    false,
+                                    shift,
+                                );
+                            }
                             let multi = std::mem::take(&mut app.target.site_multi);
                             let mut tab_view = app.target.site_tabs;
                             let team = crate::team_ui::row_map(app);

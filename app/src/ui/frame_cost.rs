@@ -135,9 +135,14 @@ fn a_tree_of_2000_requests_draws_in_under_2_ms() {
 
 /// A frame, its build and its tessellation in ms, and how many shapes it has.
 fn frame(app: &mut App, ctx: &egui::Context) -> (f64, f64, usize) {
+    frame_with(app, ctx, Vec::new())
+}
+
+fn frame_with(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) -> (f64, f64, usize) {
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
     let raw = egui::RawInput {
         screen_rect: Some(screen),
+        events,
         ..Default::default()
     };
     let t = std::time::Instant::now();
@@ -234,6 +239,94 @@ fn a_long_history_is_not_gone_through_in_a_frame() {
     frame(&mut app, &ctx);
     assert!(!app.target.site_build.is_running());
     assert_eq!(app.target.site_cache.version, version);
+}
+
+/// Down, Up and End move the selection of whichever table has the keyboard,
+/// the same way in each (#1683).
+#[test]
+fn navigation_keys_move_the_selection_in_every_table() {
+    fn press(app: &mut App, ctx: &egui::Context, key: egui::Key) {
+        let event = egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame_with(app, ctx, vec![event]);
+    }
+    type Selection = fn(&App) -> Option<u64>;
+    type Focus = fn(&mut App);
+    let mut app = full_app(200);
+    app.shared
+        .history
+        .update_where(|_| true, |e| e.audited = true);
+    for n in 0..30 {
+        app.shared.log(&format!("scan event {n}"));
+    }
+    let ctx = egui::Context::default();
+    let tables: [(&str, Tab, u8, Focus, Selection); 5] = [
+        (
+            "Proxy history",
+            Tab::Proxy,
+            0,
+            |a| a.hist.table.has_keys = true,
+            |a| a.hist.sel,
+        ),
+        (
+            "Site map contents",
+            Tab::Target,
+            0,
+            |a| a.target.table.has_keys = true,
+            |a| a.target.entry.map(|e| e.1),
+        ),
+        (
+            "Audit items",
+            Tab::Dashboard,
+            1,
+            |a| a.dash.items_table.has_keys = true,
+            |a| a.dash.items_sel,
+        ),
+        (
+            "Event log",
+            Tab::Dashboard,
+            3,
+            |a| a.dash.events.table.has_keys = true,
+            |a| a.dash.events.sel,
+        ),
+        (
+            "Organizer",
+            Tab::Organizer,
+            0,
+            |a| a.org.table.has_keys = true,
+            |a| a.org.sel,
+        ),
+    ];
+    for (name, tab, sub, focus, selection) in tables {
+        app.tab = tab;
+        app.hist.proxy_sub = 1;
+        app.dash.sub = if tab == Tab::Dashboard { sub as _ } else { 0 };
+        settle(&mut app, &ctx);
+        app.hist.sel = None;
+        let before = selection(&app);
+        press(&mut app, &ctx, egui::Key::ArrowDown);
+        assert_eq!(selection(&app), before, "{name}: without the keyboard");
+        focus(&mut app);
+        press(&mut app, &ctx, egui::Key::Home);
+        press(&mut app, &ctx, egui::Key::ArrowUp);
+        let first = selection(&app);
+        assert!(first.is_some(), "{name}: Home selects the first row");
+        press(&mut app, &ctx, egui::Key::ArrowDown);
+        let second = selection(&app);
+        assert!(second.is_some() && second != first, "{name}: Down");
+        press(&mut app, &ctx, egui::Key::ArrowUp);
+        assert_eq!(selection(&app), first, "{name}: Up");
+        press(&mut app, &ctx, egui::Key::End);
+        let last = selection(&app);
+        assert!(last != first && last != second, "{name}: End");
+        press(&mut app, &ctx, egui::Key::ArrowDown);
+        assert_eq!(selection(&app), last, "{name}: End is the last row");
+    }
 }
 
 /// The rows of the guard's lists.
@@ -439,6 +532,48 @@ fn frame_cost() {
             "{name:20} {first:8.2}  {worst:8.2}  {ready:8.1}  {build:8.2}  {mesh:8.2}  {shapes:6}"
         );
         check(format!("opening {name}"), worst);
+    }
+    // Traffic coming in while a view is open: 1,000 items a second for three
+    // seconds, drawn at 60 frames a second (#1690 measured at 760).
+    println!("live traffic         usual ms    p95 ms  worst ms  frames");
+    for (name, tab, sub) in [tabs[0], tabs[1], tabs[3], tabs[10]] {
+        app.tab = tab;
+        app.hist.proxy_sub = sub;
+        settle(&mut app, &ctx);
+        let running = std::sync::atomic::AtomicBool::new(true);
+        let shared = std::sync::Arc::clone(&app.shared);
+        let mut runs: Vec<f64> = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let like = shared.history.get(5).unwrap();
+                while running.load(std::sync::atomic::Ordering::Relaxed) {
+                    for _ in 0..10 {
+                        let mut row = like.clone();
+                        row.id = shared.history.max_id() + 1;
+                        row.path = format!("/live/{}", row.id);
+                        shared.history.push(row);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            });
+            let start = std::time::Instant::now();
+            let mut runs = Vec::new();
+            while start.elapsed().as_secs() < 3 {
+                let (build, mesh, _) = frame(&mut app, &ctx);
+                runs.push(build + mesh);
+                let left = (BUDGET_MS - build - mesh).max(0.0);
+                std::thread::sleep(std::time::Duration::from_secs_f64(left / 1e3));
+            }
+            running.store(false, std::sync::atomic::Ordering::Relaxed);
+            runs
+        });
+        runs.sort_by(f64::total_cmp);
+        let at = |part: f64| runs[((runs.len() - 1) as f64 * part) as usize];
+        let (usual, p95, worst) = (at(0.5), at(0.95), at(1.0));
+        println!(
+            "{name:20} {usual:8.2}  {p95:8.2}  {worst:8.2}  {:6}",
+            runs.len()
+        );
+        check(format!("{name} with live traffic"), worst);
     }
     // What the autosave takes from a frame.
     let t = std::time::Instant::now();

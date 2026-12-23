@@ -243,8 +243,9 @@ pub fn show(state: &mut CollaboratorState, ui: &mut egui::Ui, shared: &webprobe_
                     4 => i.source.clone(),
                     _ => i.headline(),
                 });
+                crate::table::keyboard_select(ui.ctx(), &rows, &mut selected, &mut tbl, 20, |i| i.id);
                 let h = ui.available_height();
-let view = tbl.view();
+                let view = tbl.view();
                 crate::table::table_body(ui, "collab_rows", &cols, &rows, &mut tbl, 19.0, h, &mut |i, ui| {
                     let rr = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), 19.0));
                     if selected == Some(i.id) {

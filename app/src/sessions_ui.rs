@@ -6,6 +6,7 @@ use crate::App;
 use crate::net;
 use crate::theme::{self};
 use crate::tools::hint;
+use crate::widgets::{RowAct, RowMenu};
 
 /// The macro editor: the name being edited and the request text.
 pub struct MacroEditor {
@@ -99,6 +100,7 @@ fn cookie_jar_panel(app: &mut App, ui: &mut Ui) {
     });
     let mut remove = None;
     if !jar.cookies.is_empty() {
+        let mut menu = RowMenu::new("cookie_jar");
         egui::ScrollArea::vertical()
             .id_salt("cookie_jar_rows")
             .max_height(180.0)
@@ -167,10 +169,14 @@ fn cookie_jar_panel(app: &mut App, ui: &mut Ui) {
                             if ui.small_button("Remove").clicked() {
                                 remove = Some(i);
                             }
+                            menu.row(ui, i, || format!("{}={}", cookie.name, cookie.value));
                             ui.end_row();
                         }
                     });
             });
+        if let Some(chosen) = menu.show(ui, jar.cookies.len(), RowAct::PLAIN) {
+            remove = Some(chosen.row);
+        }
     }
     if let Some(i) = remove {
         jar.cookies.remove(i);
@@ -451,6 +457,7 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
             .strong(),
     );
     let macros = app.shared.session.macros.lock().clone();
+    let mut menu = RowMenu::new("macros");
     egui::Grid::new("macros")
         .striped(crate::ui_prefs::striped())
         .num_columns(4)
@@ -489,9 +496,13 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                 if ui.button("x").clicked() {
                     app.shared.session.macros.lock().remove(i);
                 }
+                menu.row(ui, i, || m.name.clone());
                 ui.end_row();
             }
         });
+    if let Some(chosen) = menu.show(ui, macros.len(), RowAct::PLAIN) {
+        chosen.apply(&mut app.shared.session.macros.lock(), |_| {});
+    }
     ui.horizontal(|ui| {
         ui.add(
             egui::TextEdit::singleline(&mut app.shell.macro_ed.name)

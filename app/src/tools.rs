@@ -3,6 +3,7 @@
 // local Collaborator, project persistence, and the extension blocker.
 
 use crate::dialog::WindowExt as _;
+use crate::widgets::{RowAct, RowMenu};
 use std::sync::atomic::Ordering;
 
 use eframe::egui::{self, RichText, Ui};
@@ -404,6 +405,7 @@ fn scope_table(
                     .font(egui::TextStyle::Monospace),
             );
         };
+        let mut menu = RowMenu::new(("scope_adv", include));
         egui::Grid::new(("scope_adv_grid", include))
             .striped(crate::ui_prefs::striped())
             .num_columns(6)
@@ -429,6 +431,9 @@ fn scope_table(
                     field(ui, &mut rule.host, 170.0, "regex or 10.0.0.0/24");
                     field(ui, &mut rule.port, 60.0, "regex");
                     field(ui, &mut rule.file, 150.0, "regex");
+                    menu.row(ui, i, || {
+                        [rule.protocol.label(), &rule.host, &rule.port, &rule.file].join("\t")
+                    });
                     ui.end_row();
                 }
                 if rows.is_empty() {
@@ -441,6 +446,13 @@ fn scope_table(
                     ui.end_row();
                 }
             });
+        if let Some(chosen) = menu.show(ui, rules.len(), RowAct::SWITCHED) {
+            chosen.apply(rules, |r| r.enabled = !r.enabled);
+            if chosen.act != RowAct::Toggle {
+                st.picked = [None, None];
+                st.editing = None;
+            }
+        }
     });
     if let Some(i) = remove {
         rules.remove(i);
@@ -574,6 +586,7 @@ fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
     let saved = app.shared.scope.lock().rules().to_vec();
     let mut rules = saved.clone();
     let mut remove = None;
+    let mut menu = RowMenu::new("scope");
     egui::Grid::new("scope_grid")
         .striped(crate::ui_prefs::striped())
         .num_columns(5)
@@ -612,11 +625,15 @@ fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
                 if ui.button("x").clicked() {
                     remove = Some(i);
                 }
+                menu.row(ui, i, || rule.pattern.clone());
                 ui.end_row();
             }
         });
     if let Some(i) = remove {
         rules.remove(i);
+    }
+    if let Some(chosen) = menu.show(ui, rules.len(), RowAct::SWITCHED) {
+        chosen.apply(&mut rules, |r| r.enabled = !r.enabled);
     }
     // A blank rule selects nothing and an invalid regex never matches: say
     // so, or the rule silently does nothing.
@@ -695,6 +712,7 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
     let rules = app.shared.egress.client_certs.lock().clone();
     let mut remove = None;
     if !rules.is_empty() {
+        let mut menu = RowMenu::new("client_certs");
         egui::Grid::new("client_certs")
             .num_columns(4)
             .striped(crate::ui_prefs::striped())
@@ -707,6 +725,7 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
                 for (i, r) in rules.iter().enumerate() {
                     let (name, fingerprint) = crate::tls::describe_certificate(&r.cert_pem)
                         .unwrap_or_else(|| ("(unreadable certificate)".into(), String::new()));
+                    let text = format!("{}\t{name}\t{fingerprint}", r.host_pattern);
                     ui.label(&r.host_pattern);
                     ui.label(name);
                     ui.label(
@@ -718,9 +737,13 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
                     if ui.small_button("Remove").clicked() {
                         remove = Some(i);
                     }
+                    menu.row(ui, i, || text);
                     ui.end_row();
                 }
             });
+        if let Some(chosen) = menu.show(ui, rules.len(), RowAct::PLAIN) {
+            remove = Some(chosen.row);
+        }
     }
     if let Some(i) = remove {
         let mut certs = app.shared.egress.client_certs.lock();
@@ -1075,6 +1098,7 @@ pub fn platform_authentication(app: &mut App, ui: &mut Ui) {
         "Do platform authentication",
     );
     let mut remove = None;
+    let mut menu = RowMenu::new("platform_authentication");
     egui::Grid::new("platform_authentication")
         .num_columns(6)
         .spacing([8.0, 4.0])
@@ -1109,11 +1133,18 @@ pub fn platform_authentication(app: &mut App, ui: &mut Ui) {
                 if ui.small_button("Remove").clicked() {
                     remove = Some(i);
                 }
+                // Without the password.
+                menu.row(ui, i, || {
+                    [&*row.destination_host, &row.auth_type, &row.username].join("\t")
+                });
                 ui.end_row();
             }
         });
     if let Some(i) = remove {
         now.credentials.remove(i);
+    }
+    if let Some(chosen) = menu.show(ui, now.credentials.len(), RowAct::SWITCHED) {
+        chosen.apply(&mut now.credentials, |r| r.enabled = !r.enabled);
     }
     if ui.button("Add").clicked() {
         now.credentials.push(platform_auth::Credential::default());
@@ -1202,6 +1233,7 @@ pub fn hostname_resolution(ui: &mut Ui) {
     let before = dns::hostname_overrides();
     let mut rows = before.clone();
     let mut remove = None;
+    let mut menu = RowMenu::new("hostname_resolution");
     egui::Grid::new("hostname_resolution")
         .num_columns(4)
         .spacing([8.0, 4.0])
@@ -1241,11 +1273,15 @@ pub fn hostname_resolution(ui: &mut Ui) {
                 if ui.small_button("Remove").clicked() {
                     remove = Some(i);
                 }
+                menu.row(ui, i, || format!("{}\t{}", row.hostname, row.ip_address));
                 ui.end_row();
             }
         });
     if let Some(i) = remove {
         rows.remove(i);
+    }
+    if let Some(chosen) = menu.show(ui, rows.len(), RowAct::SWITCHED) {
+        chosen.apply(&mut rows, |r| r.enabled = !r.enabled);
     }
     if ui.button("Add").clicked() {
         rows.push(dns::HostnameOverride {
@@ -1353,6 +1389,7 @@ pub fn upstream_options(app: &mut App, ui: &mut Ui) {
     let mut rules = app.shared.egress.rules.lock().clone();
     let mut remove = None;
     let mut swap = None;
+    let mut menu = RowMenu::new("upstream_rules");
     egui::Grid::new("upstream_rules")
         .num_columns(9)
         .spacing([8.0, 4.0])
@@ -1415,6 +1452,11 @@ pub fn upstream_options(app: &mut App, ui: &mut Ui) {
                 if ui.small_button("Remove").clicked() {
                     remove = Some(i);
                 }
+                // Without the password.
+                menu.row(ui, i, || {
+                    let c = &r.config;
+                    [&*r.destination, &c.host, &c.port, &c.username].join("\t")
+                });
                 ui.end_row();
             }
         });
@@ -1423,6 +1465,9 @@ pub fn upstream_options(app: &mut App, ui: &mut Ui) {
     }
     if let Some(i) = remove {
         rules.remove(i);
+    }
+    if let Some(chosen) = menu.show(ui, rules.len(), RowAct::RULES) {
+        chosen.apply(&mut rules, |r| r.enabled = !r.enabled);
     }
     if ui.small_button("Add rule").clicked() {
         rules.push(crate::upstream::UpstreamRule {

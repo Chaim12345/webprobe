@@ -3,6 +3,7 @@
 // interception rules table.
 
 use crate::dialog::WindowExt as _;
+use crate::widgets::{RowAct, RowMenu};
 use eframe::egui::{self, RichText, Ui};
 
 use crate::App;
@@ -651,6 +652,7 @@ pub fn intercept_rules_table(app: &mut App, ui: &mut Ui) {
     let mut selected: Option<usize> = ui.data_mut(|d| d.get_temp(sel_id)).unwrap_or(None);
     let mut rules = app.shared.intercept.rules.lock().rules().to_vec();
     let before = rules.clone();
+    let mut menu = RowMenu::new("intercept_rules");
     egui::Grid::new("intercept_rules")
         .striped(crate::ui_prefs::striped())
         .num_columns(6)
@@ -713,9 +715,16 @@ pub fn intercept_rules_table(app: &mut App, ui: &mut Ui) {
                 } else {
                     ui.label("");
                 }
+                menu.row(ui, i, || {
+                    let relationship = rule.kind.relationship(rule.negate);
+                    [rule.kind.match_type(), relationship, &rule.condition].join("\t")
+                });
                 ui.end_row();
             }
         });
+    if let Some(chosen) = menu.show(ui, rules.len(), RowAct::RULES) {
+        selected = chosen.apply(&mut rules, |r| r.enabled = !r.enabled);
+    }
     ui.horizontal(|ui| {
         if ui.button("Add").clicked() {
             rules.push(InterceptRule {
@@ -960,6 +969,7 @@ pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
     let mut action: Option<(usize, i32)> = None;
     let edit_id = egui::Id::unique("ws_mr_edit");
     let mut editing: Option<(usize, WsRule)> = ui.data(|d| d.get_temp(edit_id)).flatten();
+    let mut menu = RowMenu::new("ws_mr_rules");
     egui::Grid::new("ws_mr_rules")
         .striped(crate::ui_prefs::striped())
         .num_columns(7)
@@ -1018,9 +1028,19 @@ pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
                         action = Some((i, 0));
                     }
                 });
+                menu.row(ui, i, || {
+                    [&*r.string_match, &r.string_replace, &r.comment].join("\t")
+                });
                 ui.end_row();
             }
         });
+    if let Some(chosen) = menu.show(ui, rules.len(), RowAct::RULES) {
+        chosen.apply(&mut rules, |r| r.enabled = !r.enabled);
+        // The open dialog names its rule by place.
+        if chosen.act != RowAct::Toggle {
+            editing = None;
+        }
+    }
     if ui
         .button("Add")
         .on_hover_text("Add a new match/replace rule")

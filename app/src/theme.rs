@@ -1084,7 +1084,6 @@ pub fn apply_current(ctx: &egui::Context) {
     // colour and text style and makes egui recompute what depends on it, so
     // it only runs when an input changed, or when something else replaced
     // the style since this last set it.
-    let prefs = crate::ui_prefs::get();
     let key = (palette as u8, density as u8, scale.to_bits());
     let style_ptr = std::sync::Arc::as_ptr(&ctx.global_style()) as usize;
     {
@@ -1092,11 +1091,14 @@ pub fn apply_current(ctx: &egui::Context) {
         if let Some((k, p, ptr)) = last.as_ref()
             && *k == key
             && *ptr == style_ptr
-            && *p == prefs
+            // Compared where they are: a copy of them here was made and
+            // dropped every frame (#1684).
+            && crate::ui_prefs::with(|now| p == now)
         {
             return;
         }
     }
+    let prefs = crate::ui_prefs::get();
     apply_as(ctx, palette, density, scale);
     let style_ptr = std::sync::Arc::as_ptr(&ctx.global_style()) as usize;
     *LAST_APPLIED.lock().unwrap_or_else(|p| p.into_inner()) = Some((key, prefs, style_ptr));

@@ -1034,7 +1034,7 @@ fn organizer_task_engine_and_bcheck_tools() {
 #[test]
 fn a_registered_extra_tool_is_listed_and_called() {
     super::suite::register_extra(
-        super::model::ToolSpec::new("test_extra_echo", "Echo.", json!({"type": "object"})),
+        super::model::ToolSpec::new("test_extra_echo", "Echo.", json!({"type": "object"})).reads(),
         |_, args| Ok(args.to_string()),
     );
     assert!(

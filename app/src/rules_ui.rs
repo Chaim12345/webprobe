@@ -9,6 +9,7 @@ use eframe::egui;
 
 use crate::rules::{MrRule, MrScope, RuleEdit, apply_rules, edit_rules};
 use crate::theme;
+use crate::widgets::{RowAct, RowMenu};
 
 /// Edit one list of match-and-replace rules. `request_side` controls the
 /// heading, the default scope that new rules get, and the add button label.
@@ -27,6 +28,7 @@ pub fn rules_editor(ui: &mut egui::Ui, rules: &mut Vec<MrRule>, request_side: bo
     let count = rules.len();
     let dialog_id = egui::Id::unique(("mr_rule_dialog", request_side));
     let mut open: Option<RuleDialog> = None;
+    let mut menu = RowMenu::new(("mr_rules", request_side));
     egui::ScrollArea::horizontal().id_salt(("mr_scroll", request_side)).show(ui, |scroll_ui| {
         egui::Grid::new(("mr_rules", request_side))
             .striped(crate::ui_prefs::striped())
@@ -178,6 +180,9 @@ pub fn rules_editor(ui: &mut egui::Ui, rules: &mut Vec<MrRule>, request_side: bo
                             }
                         });
                     }
+                    menu.row(grid_ui, index, || {
+                        [&*rule.match_, &rule.replacement, &rule.comment].join("\t")
+                    });
                     grid_ui.end_row();
                 }
 
@@ -186,6 +191,9 @@ pub fn rules_editor(ui: &mut egui::Ui, rules: &mut Vec<MrRule>, request_side: bo
                 }
             });
     });
+    if let Some(chosen) = menu.show(ui, rules.len(), RowAct::RULES) {
+        chosen.apply(rules, |r| r.enabled = !r.enabled);
+    }
 
     ui.add_space(4.0);
     let add_label = if request_side {

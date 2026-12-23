@@ -111,6 +111,14 @@ pub(crate) fn event_log_table(
         table::Column::new("Message", 520.0),
     ];
     let mut selected = view.sel;
+    table::keyboard_select(
+        ui.ctx(),
+        &rows[..],
+        &mut selected,
+        &mut view.table,
+        20,
+        |e| e.n,
+    );
     let table_h = if selected.is_some() {
         (ui.available_height() * 0.6).max(120.0)
     } else {
