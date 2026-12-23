@@ -103,8 +103,15 @@ pub(super) fn a_registered_handler_is_never_left_out() {
             launch: Launch::default(),
         });
     });
-    exchange(&exts, b"GET /a HTTP/1.1\r\nHost: qa.test\r\nX-Go: 1\r\n\r\n");
-    let verdict = || sc.errors().into_iter().find(|l| l.contains("handler count: "));
+    exchange(
+        &exts,
+        b"GET /a HTTP/1.1\r\nHost: qa.test\r\nX-Go: 1\r\n\r\n",
+    );
+    let verdict = || {
+        sc.errors()
+            .into_iter()
+            .find(|l| l.contains("handler count: "))
+    };
     let until = Instant::now() + Duration::from_secs(120);
     std::thread::scope(|s| {
         for _ in 0..3 {

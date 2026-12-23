@@ -132,7 +132,10 @@ impl MimeMemo {
     /// The signature of `resp`; of one in a project file its hash, so that
     /// it is not read.
     fn signature_of(resp: &Body) -> u64 {
-        match resp.filed_as().and_then(|(named, _)| named.hash.first_chunk()) {
+        match resp
+            .filed_as()
+            .and_then(|(named, _)| named.hash.first_chunk())
+        {
             Some(start) => (u64::from_le_bytes(*start) & 0xFFFF_FFFF_FFFE) | 1,
             None => Self::signature(resp),
         }

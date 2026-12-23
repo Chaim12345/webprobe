@@ -4216,8 +4216,7 @@ pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
 /// (DL-6). A project another WebProbe has open is read whole, and saves of this
 /// one to it are refused ([`hold`]).
 pub fn open(path: &Path) -> Result<ProjectData, ProjectError> {
-    if !hold::may_open(path)
-        || !db::is_db_file(path) || recovery_log::is_open_elsewhere(path) {
+    if !hold::may_open(path) || !db::is_db_file(path) || recovery_log::is_open_elsewhere(path) {
         return load(path);
     }
     with_recovery(path, db::open(path))

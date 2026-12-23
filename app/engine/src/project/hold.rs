@@ -281,13 +281,12 @@ mod tests {
         let lock = lock_path(&key(&path));
         let session = Shared::in_memory();
         let data = project::open(&path).unwrap();
-        session.history.replace_with(project::prepare_history(&data));
+        session
+            .history
+            .replace_with(project::prepare_history(&data));
         drop(data);
         let another = File::open(&lock).unwrap();
-        assert!(matches!(
-            another.try_lock(),
-            Err(TryLockError::WouldBlock)
-        ));
+        assert!(matches!(another.try_lock(), Err(TryLockError::WouldBlock)));
         // Its own saves go on.
         session.history.remove_where(|e| e.id == 2);
         project::save(&path, &captured(&session)).unwrap();

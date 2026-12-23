@@ -190,7 +190,9 @@ impl Body {
     pub fn same_place(&self, other: &Body) -> bool {
         match (self.filed_as(), other.filed_as()) {
             (Some((a, _)), Some((b, _))) => a.hash == b.hash,
-            (None, None) => std::ptr::eq(self.as_ptr(), other.as_ptr()) && self.len() == other.len(),
+            (None, None) => {
+                std::ptr::eq(self.as_ptr(), other.as_ptr()) && self.len() == other.len()
+            }
             _ => false,
         }
     }

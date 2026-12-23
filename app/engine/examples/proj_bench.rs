@@ -472,7 +472,8 @@ fn open_bench(n: u64, path: &Path, words: &[String]) {
     let ready = step("make the rows ready", || project::prepare_history(&data));
     step("replace_with", || shared.history.replace_with(ready));
     step("drop what was read", || drop(data));
-    let from_index = (shared.history.row(n / 2)).is_some_and(|row| row.request().filed_as().is_some());
+    let from_index =
+        (shared.history.row(n / 2)).is_some_and(|row| row.request().filed_as().is_some());
     println!("  opened from its index: {from_index}");
     let read_some = || {
         for id in (0..1000).map(|i| i * n / 1000) {
@@ -516,7 +517,10 @@ fn open_bench(n: u64, path: &Path, words: &[String]) {
             project::save(path, &data).unwrap();
         });
         if let Some((now, before)) = given_to_disk(dir).zip(before) {
-            println!("    to_disk={:.1}MB", now.saturating_sub(before) as f64 / 1e6);
+            println!(
+                "    to_disk={:.1}MB",
+                now.saturating_sub(before) as f64 / 1e6
+            );
         }
         let index = rusqlite::Connection::open(path).unwrap().query_row(
             "SELECT count(*), max(key) FROM history_index",

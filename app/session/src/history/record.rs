@@ -107,7 +107,9 @@ impl FiledRecords {
         let mut parts = Parts(&records.bytes, 1);
         let fits = records.bytes.first() == Some(&VERSION)
             && parts.number() == ids.len() as u64
-            && (0..).zip(ids).all(|(at, id)| records.item(at).number() == id);
+            && (0..)
+                .zip(ids)
+                .all(|(at, id)| records.item(at).number() == id);
         fits.then_some(records)
     }
 

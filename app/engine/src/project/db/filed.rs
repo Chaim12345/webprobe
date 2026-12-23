@@ -20,7 +20,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
-use webprobe_support::body::{self, Bodies, Body, Named, Packed, Unreadable, store_all, store_slice};
+use webprobe_support::body::{
+    self, Bodies, Body, Named, Packed, Unreadable, store_all, store_slice,
+};
 use webprobe_support::sync::Mutex;
 
 /// A message this long is put into the store when it is read, not into
@@ -468,7 +470,9 @@ impl Bodies for ProjectFile {
             if stopped() {
                 return None;
             }
-            let rows = self.with(|conn| rows_after(conn, &after, SEARCH_BYTES)).ok()?;
+            let rows = self
+                .with(|conn| rows_after(conn, &after, SEARCH_BYTES))
+                .ok()?;
             match rows.last() {
                 Some((last, _)) => after = last.to_vec(),
                 None => return Some(matching),
@@ -548,4 +552,3 @@ pub(super) fn check_in_background(file: &Arc<ProjectFile>, closed: Receiver<()>)
         tracing::warn!(target: "webprobe", event_code = "project.check.failed", error = %e, "No thread to check the project file on");
     }
 }
-

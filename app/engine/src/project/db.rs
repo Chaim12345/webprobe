@@ -41,8 +41,8 @@ use std::ops::{ControlFlow, Range};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
-use webprobe_session::history::{Prepared, Shot, Stored};
 use webprobe_session::history::index::{self, Chunk, Strings, Types};
+use webprobe_session::history::{Prepared, Shot, Stored};
 use webprobe_support::body::{Body, Packed};
 use webprobe_support::hist::HistEntry;
 use webprobe_support::sync::Mutex;
@@ -1721,7 +1721,11 @@ fn open_listed(
     };
     let ids = history.ids();
     // Listed by their ids, as a save lists them.
-    if !keys(&ids).iter().zip(&ids).all(|(key, id)| *key == id.cast_signed()) {
+    if !keys(&ids)
+        .iter()
+        .zip(&ids)
+        .all(|(key, id)| *key == id.cast_signed())
+    {
         return Ok(None);
     }
     filed::check_in_background(&file, closed);
@@ -2496,7 +2500,10 @@ mod tests {
         // And once more from what this session wrote.
         let again = opened(&path);
         assert_eq!(again.get(4).unwrap().note.as_deref(), Some("seen"));
-        assert_eq!(again.get(3).unwrap().orig_req, data.history[2].original_request);
+        assert_eq!(
+            again.get(3).unwrap().orig_req,
+            data.history[2].original_request
+        );
         assert_eq!(again.get(10).unwrap().req_raw, entry(10, "").request);
     }
 
@@ -2526,7 +2533,10 @@ mod tests {
         let back = load(&path).unwrap().history;
         assert_eq!(back.len(), 5);
         for (item, was) in back.iter().zip(&data.history) {
-            assert_eq!((&item.request, &item.response), (&was.request, &was.response));
+            assert_eq!(
+                (&item.request, &item.response),
+                (&was.request, &was.response)
+            );
         }
     }
 

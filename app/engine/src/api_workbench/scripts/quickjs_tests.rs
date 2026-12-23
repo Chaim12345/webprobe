@@ -197,8 +197,14 @@ fn memory_is_capped_without_the_engines_own_limit() {
 fn an_error_that_says_nothing_still_gets_a_reason() {
     for (script, says) in [
         ("throw null;", "it threw null. The engine also ends"),
-        ("throw '';", "it threw a value with no text. The engine also ends"),
-        ("throw new Error();", "line 1: Error with no message. The engine also"),
+        (
+            "throw '';",
+            "it threw a value with no text. The engine also ends",
+        ),
+        (
+            "throw new Error();",
+            "line 1: Error with no message. The engine also",
+        ),
         ("throw undefined;", "it threw undefined"),
         ("throw 'why';", "why"),
     ] {

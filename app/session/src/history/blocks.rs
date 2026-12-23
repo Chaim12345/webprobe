@@ -330,10 +330,7 @@ impl Blocks {
     /// The rows of a project's index: its chunks, whose strings are among the
     /// same ones, each with what [`super::encode_records`] wrote of it.
     /// `None` when the two do not go together.
-    pub(super) fn of_index(
-        chunks: Vec<(Chunk, Body)>,
-        bodies: &Arc<dyn Bodies>,
-    ) -> Option<Self> {
+    pub(super) fn of_index(chunks: Vec<(Chunk, Body)>, bodies: &Arc<dyn Bodies>) -> Option<Self> {
         let mut out = Blocks::default();
         if let Some((first, _)) = chunks.first() {
             out.strings = first.strings().clone();

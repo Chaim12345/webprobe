@@ -509,8 +509,7 @@ impl Run<'_> {
                 let (request, response) = (e.request(), e.response());
                 let messages = [Some(&request), response.as_ref()];
                 read += 1;
-                let looked =
-                    read <= READ_ONE_BY_ONE || self.worth_reading(messages, &mut found);
+                let looked = read <= READ_ONE_BY_ONE || self.worth_reading(messages, &mut found);
                 let hit = looked
                     .then(|| {
                         find_in_exchange(self.matcher, self.opts, &request, response.as_deref())
@@ -1260,13 +1259,23 @@ mod tests {
     #[test]
     fn an_opened_project_is_searched_like_the_session_that_saved_it() {
         let shared = Shared::in_memory();
-        shared.history.extend((1..=2 * READ_ONE_BY_ONE as u64).map(|id| {
-            let word = if id.is_multiple_of(1000) { "needle" } else { "hay" };
-            let mut e = entry(id, "a.example", "/n", "x=1", &format!("{word} {id}"));
-            e.resp_len = e.resp_raw.as_ref().map_or(0, |r| r.len());
-            e
-        }));
-        let name = format!("wp-search-{}-{:016x}.wpdb", std::process::id(), rand::random::<u64>());
+        shared
+            .history
+            .extend((1..=2 * READ_ONE_BY_ONE as u64).map(|id| {
+                let word = if id.is_multiple_of(1000) {
+                    "needle"
+                } else {
+                    "hay"
+                };
+                let mut e = entry(id, "a.example", "/n", "x=1", &format!("{word} {id}"));
+                e.resp_len = e.resp_raw.as_ref().map_or(0, |r| r.len());
+                e
+            }));
+        let name = format!(
+            "wp-search-{}-{:016x}.wpdb",
+            std::process::id(),
+            rand::random::<u64>()
+        );
         let path = std::env::temp_dir().join(name);
         crate::project::save(&path, &crate::project::capture_engine(&shared)).unwrap();
         let opened = Shared::in_memory();
