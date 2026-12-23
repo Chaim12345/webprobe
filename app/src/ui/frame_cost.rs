@@ -323,16 +323,22 @@ fn guard_screens() {
     while net::sync_logger_for_a_frame(&app.shared) {}
     let ctx = egui::Context::default();
 
-    // (screen, tab, Proxy or Dashboard sub-tab, the cache it draws from)
+    // (screen, tab, Proxy or Dashboard sub-tab, the cache it draws from;
+    // the summary draws from the running traffic counts, which have none)
     let screens = [
-        ("Proxy history", Tab::Proxy, 1, "HTTP history"),
-        ("Site map", Tab::Target, 0, "site map"),
-        ("Logger", Tab::Logger, 0, "Logger"),
-        ("Dashboard summary", Tab::Dashboard, 0, "live task counts"),
-        ("Dashboard audit items", Tab::Dashboard, 1, "Audit items"),
-        ("Dashboard issues", Tab::Dashboard, 2, "Issues"),
-        ("Dashboard audit log", Tab::Dashboard, 5, "Audit log"),
-        ("Organizer", Tab::Organizer, 0, "Organizer"),
+        ("Proxy history", Tab::Proxy, 1, Some("HTTP history")),
+        ("Site map", Tab::Target, 0, Some("site map")),
+        ("Logger", Tab::Logger, 0, Some("Logger")),
+        ("Dashboard summary", Tab::Dashboard, 0, None),
+        (
+            "Dashboard audit items",
+            Tab::Dashboard,
+            1,
+            Some("Audit items"),
+        ),
+        ("Dashboard issues", Tab::Dashboard, 2, Some("Issues")),
+        ("Dashboard audit log", Tab::Dashboard, 5, Some("Audit log")),
+        ("Organizer", Tab::Organizer, 0, Some("Organizer")),
     ];
     let mut failed = Vec::new();
     for (screen, tab, sub, cache) in screens {
@@ -343,7 +349,7 @@ fn guard_screens() {
         frame(&mut app, &ctx);
         let built = rebuilds(&app);
         assert!(
-            built.iter().any(|(name, n)| *name == cache && *n > 0),
+            cache.is_none_or(|cache| built.iter().any(|(name, n)| *name == cache && *n > 0)),
             "{screen} did not draw from its row cache: {built:?}"
         );
         for n in 1..=20 {
