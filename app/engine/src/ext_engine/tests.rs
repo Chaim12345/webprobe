@@ -367,6 +367,86 @@ fn a_cancel_ends_the_wait_for_a_turn() {
     assert_eq!(rig.sent().len(), 1);
 }
 
+/// Turns go by ticket, whoever asks first, and one that gives up lets the
+/// next one through.
+#[test]
+fn turns_are_taken_in_the_order_of_the_tickets() {
+    let mut pools = pool::Pools::default();
+    pools.add(&json!({"pool": 1, "throttleNanos": 1_000_000}));
+    let pool = pools.get(1);
+    let tickets: Vec<_> = (0..6).map(|_| pool.line_up()).collect();
+    let (tx, rx) = mpsc::channel();
+    // The last in line asks first.
+    for (i, ticket) in tickets.into_iter().enumerate().rev() {
+        let (pool, tx) = (pool.clone(), tx.clone());
+        std::thread::spawn(move || {
+            let granted = pool.turn(None, ticket, || i == 2).is_ok();
+            tx.send((i, granted)).unwrap();
+        });
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut order: Vec<(usize, bool)> = (0..6).map(|_| rx.recv_timeout(WAIT).unwrap()).collect();
+    order.retain(|(i, granted)| {
+        assert_eq!(*granted, *i != 2);
+        *granted
+    });
+    let order: Vec<usize> = order.into_iter().map(|(i, _)| i).collect();
+    assert_eq!(order, [0, 1, 3, 4, 5]);
+}
+
+/// A pool of the project whose starts are `millis` apart.
+fn project_with_delay(name: &str, millis: u64) -> Arc<Shared> {
+    let shared = project_with(name, 4);
+    set_delay(&shared, name, millis);
+    shared
+}
+
+fn set_delay(shared: &Shared, name: &str, millis: u64) {
+    let mut pool = crate::resource_pool::find_pool(shared, name).unwrap();
+    pool.options.throttle_interval_enabled = true;
+    pool.options.throttle_interval_millis = millis;
+    crate::resource_pool::save_pool(shared, &pool);
+}
+
+#[test]
+fn a_throttled_run_sends_in_the_order_of_its_queue() {
+    let names: Vec<String> = (0..6).map(|i| format!("now {i}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    // The extension's own throttle, then the delay of a project's pool.
+    let throttled = json!({"pool": 1, "limit": 4, "throttleNanos": 100_000_000});
+    let named = json!({"pool": 1, "name": "Slow"});
+    for pool in [throttled, named] {
+        let rig = Rig::with(project_with_delay("Slow", 100));
+        rig.engines.frame("engine.pool", &pool);
+        rig.start(1, &names, json!({"pool": 1}));
+        while rig.line()["type"] != "engine.done" {}
+        assert_eq!(rig.sent(), names);
+    }
+}
+
+/// The user changes a pool while a run waits for its turn in it: the run
+/// still answers and can be cancelled.
+#[test]
+fn a_pool_changed_during_the_wait_for_a_turn_does_not_block_the_run() {
+    let shared = project_with_delay("Slow", 3_000_000);
+    let rig = Rig::with(shared.clone());
+    rig.engines
+        .frame("engine.pool", &json!({"pool": 1, "name": "Slow"}));
+    let names: Vec<String> = (0..8).map(|i| format!("now {i}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    rig.start(1, &names, json!({"pool": 1}));
+    rig.sent_exactly(1);
+    set_delay(&shared, "Slow", 1);
+    let mut told = Vec::new();
+    for _ in 0..20 {
+        rig.call("engine.stats", json!({"run": 1}), &mut told);
+    }
+    told.extend(rig.control(1, "cancel"));
+    while !told.iter().any(|line| line["type"] == "engine.done") {
+        told.push(rig.line());
+    }
+}
+
 #[test]
 fn a_run_that_starts_while_unloading_sends_nothing() {
     let rig = Rig::new();
