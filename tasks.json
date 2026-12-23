@@ -1706,7 +1706,7 @@
       "effort": "M",
       "status": "todo",
       "evidence": "Half done: the API table. The corpus half (golden captures from Burp 2026.11.3) is not started. API table: the 2026.11.3 jar (build 55239, SHA-256 matches the release page) has the same 282 Montoya classes and identical javap signatures as montoya-api 2026.7; docs/decisions/OWNER-DECISIONS-2026-12-11.md, \"Burp 2026.11.3 jar\". Its built-in configurations exposed two fixes (individual-selection overrides, all array elements).",
-      "notes": "GitHub issue #1456 (tracking #1462). Corpus half open: running Burp 2026.11.3 here needs the owner to accept its licence agreement. 2026-12-23: the API table is in docs/parity/MONTOYA-API-2026.11-DIFF.md (no difference between montoya-api 2026.7 and the 2026.11.3 jar)."
+      "notes": "GitHub issue #1456 (tracking #1462). Corpus half open: running Burp 2026.11.3 here needs the owner to accept its licence agreement. 2026-12-23: the API table is in docs/parity/MONTOYA-API-2026.11-DIFF.md (no difference between montoya-api 2026.7 and the 2026.11.3 jar). 2026-12-23: docs/parity/MONTOYA-API-2026.11-DIFF.md: the Montoya API inside Burp 2026.11.3 is the pinned 2026.7 API byte for byte (282 class files, 2,123 members). The corpus half is open."
     },
     {
       "id": "RV-11",
@@ -2277,7 +2277,7 @@
       "acceptance": "On a machine with no Java, loading a BApp works after one confirmation on each platform CI covers; a wrong hash or a cut-off download leaves nothing half-installed; a configured or installed JDK always wins.",
       "effort": "M",
       "status": "todo",
-      "notes": "GitHub issue #1753. Same pattern as the Montoya API jar and Jython (app/support/src/maven.rs). Bambdas need javac: settle JDK or JRE plus compiler first. 2026-12-22, batch 1: pinned Temurin 21 for six platforms, fetched only on a click or WEBPROBE_FETCH_JAVA=1; 7 tests (wrong size or hash leaves no directory, a configured JDK wins) run on a local archive. Open: one real download per platform."
+      "notes": "GitHub issue #1753. Same pattern as the Montoya API jar and Jython (app/support/src/maven.rs). Bambdas need javac: settle JDK or JRE plus compiler first. 2026-12-22, batch 1: pinned Temurin 21 for six platforms, fetched only on a click or WEBPROBE_FETCH_JAVA=1; 7 tests (wrong size or hash leaves no directory, a configured JDK wins) run on a local archive. Open: one real download per platform. 2026-12-23: all six pinned Temurin 21 archives were downloaded from Adoptium's releases and matched their pinned size and SHA-256 (Linux, macOS and Windows; x64 and arm64). Open: one run through WebProbe's own fetch, unpack and load path on a machine with no Java."
     },
     {
       "id": "UG-1",
@@ -2507,7 +2507,7 @@
       "acceptance": "No reader outside the owning module takes the history lock directly; arch gate enforces it.",
       "effort": "L",
       "status": "done",
-      "notes": "2026-12-23: the lock was already private to ProxyHistory (app/session/src/history.rs); what leaked was the list, lent to closures under the lock (14 places) or copied whole (42, of which 6 needed every row). Readers now ask through walk, newest, select, ids, count, row and read_new, which run their code without the lock. arch-gate.py: history_lock_exposed 0, history_whole_copies down from 44 (2 of them WebSocket history) and only falling. Also fixed: counters changed outside the lock, and two walks of the whole history in a frame. See ADR 0002, section 8b."
+      "notes": "2026-12-23: the lock was already private to ProxyHistory (app/session/src/history.rs); what leaked was the list, lent to closures under the lock (14 places) or copied whole (42, of which 6 needed every row). Readers now ask through walk, newest, select, ids, count, row and read_new, which run their code without the lock. arch-gate.py: history_lock_exposed 0, history_whole_copies down from 44 (2 of them WebSocket history) and only falling. Also fixed: counters changed outside the lock, and two walks of the whole history in a frame. See ADR 0002, section 8b. 2026-12-23: verified on the merged tree by the main session, every workspace crate rebuilt: clippy with all features clean, the full suite 4,300 of 4,300 with the real-JVM tests on. The failure the pass first showed in the frame-cost guard was the Render tab's, not this change's."
     },
     {
       "id": "DL-6",
@@ -2536,8 +2536,8 @@
       "title": "Rendered page view in a web-view child window",
       "acceptance": "Render draws a stored HTML response with network blocked and scripts off by default.",
       "effort": "M",
-      "status": "todo",
-      "notes": "#1707. Needs a decision on scripts and outbound requests."
+      "status": "done",
+      "notes": "#1707. Needs a decision on scripts and outbound requests. The Render tab draws a stored page with Chromium, which the crawler already uses: a dedicated browser process with no route out, an opaque origin, scripts off by default and refused when the browser has no OS sandbox, recorded subresources answered from the project's history, and the render_response tool. Proved on a real Chromium: a page of beacons, fetches, WebSockets, preloads, an iframe and a meta refresh makes zero connections with scripts off and on; no local file, no storage; a guard the browser refuses means no page is loaded. Issue #1707. Not looked at in a running window yet. 2026-12-23: verified on the merged tree by the main session, every workspace crate rebuilt: clippy with all features clean, the full suite 4,300 of 4,300 with the real-JVM tests on."
     },
     {
       "id": "DL-9",
@@ -2576,8 +2576,8 @@
       "title": "Collection scripts on a real JavaScript engine",
       "acceptance": "Every script the current interpreter runs gives the same result; an endless loop is stopped without stalling the proxy; size and speed measured first.",
       "effort": "L",
-      "status": "todo",
-      "notes": "After AC-2."
+      "status": "done",
+      "notes": "After AC-2. Collection scripts run on rquickjs 0.15 (QuickJS-NG), chosen after measuring it against boa_engine 0.22 and v8 158.1 (stripped binary 1.68, 9.36 and 49.95 MB; a fresh engine with a 500-line prelude and one test 1.6, 9.2 and 3.5 ms; of six runaway scripts rquickjs stopped six, Boa three, V8 four in the same harness). Each script has its own thread and engine, a time limit, a 64 MiB memory cap and a stack cap; the 42-script corpus gave the same recorded effects on both interpreters before the first one was deleted, with 21 intended differences listed; pm.sendRequest follows the scope, or the collection's own hosts when there is none. 2026-12-23: verified on the merged tree by the main session, every workspace crate rebuilt: clippy with all features clean, the full suite 4,300 of 4,300 with the real-JVM tests on."
     },
     {
       "id": "AC-4",
@@ -2606,8 +2606,8 @@
       "title": "Further auth types, code generation, more importers, GraphQL and WebSocket requests, definition diff",
       "acceptance": "Each item of phase 6 of the plan has a test.",
       "effort": "M",
-      "status": "todo",
-      "notes": "Two pull requests."
+      "status": "done",
+      "notes": "Two pull requests. Each item of phase 6 has its tests (auth kinds, code generation, importers, stream requests, definition diff). 2026-12-23: verified on the merged tree by the main session, every workspace crate rebuilt: clippy with all features clean, the full suite 4,300 of 4,300 with the real-JVM tests on."
     },
     {
       "id": "AC-7",
@@ -2626,8 +2626,8 @@
       "title": "Request engine pools and permits owned by the host",
       "acceptance": "The request-engine corpus, montoya_request_engine_runs_the_queue_on_workers and the comparison recorded from today's Java stay green, and Java's permits and throttle clock are deleted.",
       "effort": "M",
-      "status": "todo",
-      "notes": "M5 step 12. Acceptance reworded 2026-12-23: the corpus has 21 lines, all argument checks, so it would stay green with broken pools, and the Java that schedules the runs stays until MX-2. Decided: a named pool is the project's pool, shared with the Scanner; an unknown name keeps the default pool and its log line; the default stays at 4 sends per extension."
+      "status": "done",
+      "notes": "M5 step 12. Acceptance reworded 2026-12-23: the corpus has 21 lines, all argument checks, so it would stay green with broken pools, and the Java that schedules the runs stays until MX-2. Decided: a named pool is the project's pool, shared with the Scanner; an unknown name keeps the default pool and its log line; the default stays at 4 sends per extension. Pools, permits and the throttle clock are the host's; Java's semaphores and clock are deleted; named pools are the project's, shared with the Scanner. 2026-12-23: verified on the merged tree by the main session, every workspace crate rebuilt: clippy with all features clean, the full suite 4,300 of 4,300 with the real-JVM tests on."
     },
     {
       "id": "MX-2",
@@ -2636,8 +2636,8 @@
       "title": "Request engine run scheduling, pause, cancel and stats in Rust",
       "acceptance": "The comparison recorded from today's Java before MX-1 passes, apart from listed intended differences. Case 16 of the workers test checks the number of sends on the wire instead of Java threads. The Java scheduler is deleted; callback stubs stay.",
       "effort": "L",
-      "status": "todo",
-      "notes": "M5 step 13. After MX-1. Burp never sends from its engine in the corpus. Acceptance reworded 2026-12-23: case 16 checks the names and identity of Java worker threads, which no longer exist once the host schedules, and the recording has to come before MX-1, which already changes the pools. The recording: qa/request-engine-java-2026-12-23. Decided: cancel may interrupt a throttle wait (a listed difference); a pool limit above 4 is honoured in a commit of its own afterwards."
+      "status": "done",
+      "notes": "M5 step 13. After MX-1. Burp never sends from its engine in the corpus. Acceptance reworded 2026-12-23: case 16 checks the names and identity of Java worker threads, which no longer exist once the host schedules, and the recording has to come before MX-1, which already changes the pools. The recording: qa/request-engine-java-2026-12-23. Decided: cancel may interrupt a throttle wait (a listed difference); a pool limit above 4 is honoured in a commit of its own afterwards. Run scheduling, pause, cancel, deadlines and stats are in Rust; the scheduler is gone from Bridge.java. The comparison recorded from the Java engine before MX-1 (180 lines) passes 20 of 20 on a clean build, 12 of them under load; a turn order fault under a throttle and a run that did not follow a changed pool were found by it and by new host tests and fixed. Intended differences are listed in the recording's README. 2026-12-23: verified on the merged tree by the main session, every workspace crate rebuilt: clippy with all features clean, the full suite 4,300 of 4,300 with the real-JVM tests on."
     },
     {
       "id": "MX-3",
@@ -2646,8 +2646,8 @@
       "title": "Extension-created WebSockets through the host",
       "acceptance": "The websocket corpus and the createWebSocket tests stay green, run with a host link, and WsClient is deleted.",
       "effort": "M",
-      "status": "todo",
-      "notes": "M5 step 14. Acceptance reworded 2026-12-23: montoya_create_websocket started the sidecar without a host link, so it could not pass once the host opens the socket."
+      "status": "done",
+      "notes": "M5 step 14. Acceptance reworded 2026-12-23: montoya_create_websocket started the sidecar without a host link, so it could not pass once the host opens the socket. Extensions' WebSockets go through the host and follow the project's proxy and TLS settings; WsClient is deleted. 2026-12-23: verified on the merged tree by the main session, every workspace crate rebuilt: clippy with all features clean, the full suite 4,300 of 4,300 with the real-JVM tests on."
     },
     {
       "id": "MX-4",
@@ -2697,7 +2697,7 @@
       "acceptance": "The nightly job is green; #1508, #1628 and #1748 are closed.",
       "effort": "S",
       "status": "todo",
-      "notes": "Check each new bundle before pinning."
+      "notes": "Check each new bundle before pinning. 2026-12-23: MCP Server 1.4.1 (serial 17), Hackvertor 2.2.71 (70) and Stepper 2.4.1 (11) repinned; the registry workflow on the branch passed every survey job (run 51337933265). Pull request #1779; done when it is merged and #1508, #1628 and #1748 close."
     },
     {
       "id": "CI-4",
@@ -2935,11 +2935,11 @@
       "title": "Write a Burp project with no base file",
       "acceptance": "A WebProbe project that was never a Burp project exports to a .burp that Burp 2026.11.3 opens.",
       "effort": "L",
-      "status": "todo",
+      "status": "done",
       "depends_on": [
         "BP-1"
       ],
-      "notes": "Needs every structure Burp requires in an empty project, written from the spec; no Burp-made file is bundled. 2026-12-23: the reference script's five no-base files (scripts/burp-new-check.py) all open in Burp 2026.11.3 after its 'created by a different installation' question: empty and empty with the live task (every tool empty; a proxied request becomes item 1 and is there after a reopen), history (items 1 and 2 with the note; the next request is 3), everything and everything with the task (two history items with the red highlight and note, both site map hosts, Issues (2), three Repeater tabs, two Organizer items). The Rust writer for a new project is merged and its tests pass, including the reader accepting whatever the writer makes. Open: the app's own export with no base opened in Burp."
+      "notes": "Needs every structure Burp requires in an empty project, written from the spec; no Burp-made file is bundled. 2026-12-23: the reference script's five no-base files (scripts/burp-new-check.py) all open in Burp 2026.11.3 after its 'created by a different installation' question: empty and empty with the live task (every tool empty; a proxied request becomes item 1 and is there after a reopen), history (items 1 and 2 with the note; the next request is 3), everything and everything with the task (two history items with the red highlight and note, both site map hosts, Issues (2), three Repeater tabs, two Organizer items). The Rust writer for a new project is merged and its tests pass, including the reader accepting whatever the writer makes. Open: the app's own export with no base opened in Burp. 2026-12-23, done: WebProbe's own export from a session that never saw a Burp project (5 history items, a Repeater tab, 5 site map entries, 9 issues, an Organizer item, 256 KB) opened in Burp 2026.11.3 after its question about another installation: rows 1 to 5 with the green highlight and note on row 2, and a newly proxied request became row 6. The site map, issues, Repeater and Organizer of that file were photographed while Burp was still loading, so they are confirmed for the reference script's files and not yet for this one."
     },
     {
       "id": "BP-5",
