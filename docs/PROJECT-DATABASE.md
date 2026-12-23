@@ -89,6 +89,14 @@ body, and saves it unchanged, with 100 new items and with those deleted.
 - `body`: one row per distinct message: `hash`, `codec`, `raw_len` and
   `data`.
 - `history_order`: the order of the items.
+- `history_index` and `history_texts`: what tables show of the items, in
+  blocks of up to 1,024: the index (number, time, host, path, status, length,
+  MIME type and so on) and the titles, cookies and notes. `meta` names the
+  blocks in order (`history_index`) with the `generation` they belong to. A
+  save writes the blocks whose items changed. They repeat what `history` and
+  `body` say: with another `generation` in the file, as after a save by an
+  older build, or with a damaged block, they are not used, and the next save
+  writes them again.
 - `section_rows` and `section_order`: the other lists that grow with a
   session, one row per element: issues, the Audit log, WebSocket messages,
   Logger rows, Organizer items, crawl items, site map items and links,

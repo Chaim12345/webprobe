@@ -391,13 +391,7 @@ impl HistoryFilter {
     /// The Content-Type of the recorded response, reduced to `type/subtype`
     /// (so "json" matches `application/json; charset=utf-8`).
     pub fn mime_of(entry: &HistEntry) -> String {
-        let Some(resp) = &entry.resp_raw else {
-            return String::new();
-        };
-        let parts = crate::util::parse_http(resp);
-        let value = crate::util::get_header(&parts.headers, "Content-Type").unwrap_or_default();
-
-        value.split(';').next().unwrap_or("").trim().to_lowercase()
+        entry.content_type()
     }
 
     /// Compile the filter once, outside the history lock: the UI rebuilds it

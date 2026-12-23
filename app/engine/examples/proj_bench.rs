@@ -365,6 +365,10 @@ fn build_bench(n: u64, path: &Path) {
 /// The `open` mode: see the top of the file.
 fn open_bench(n: u64, path: &Path) {
     println!("n={n} open");
+    let index = step("read the index alone", || project::db::read_index(path).unwrap());
+    let listed: usize = index.iter().flatten().map(|chunk| chunk.len()).sum();
+    println!("  the index lists {listed} items");
+    drop(index);
     let data = step("load", || project::load(path).unwrap());
     assert_eq!(
         data.history.len() as u64,

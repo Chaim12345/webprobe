@@ -19,6 +19,11 @@
 //! (ADR 0005, step 2.2), so the same response served a thousand times costs
 //! one copy.
 //!
+//! A save also writes what tables show of the items ([`write_index`], task
+//! DL-6), so that a long history can be listed without reading its messages.
+//! It belongs to one save: a build that does not know it leaves it behind,
+//! and it is then not used.
+//!
 //! A path ending in `.wpdb` is saved in this form; a file is loaded in
 //! this form when it starts with SQLite's header, whatever its name.
 //! The rollback journal is used (not WAL), so a closed project is a
@@ -32,8 +37,10 @@ use std::hash::{Hash, Hasher};
 use std::io::Read as _;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
+use webprobe_session::history::index::{self, Chunk, Strings};
 use webprobe_support::body::Body;
+use webprobe_support::hist::HistEntry;
 use webprobe_support::sync::Mutex;
 
 /// The extension that selects the database form on save.
@@ -623,8 +630,204 @@ struct Written {
     rows: Option<Vec<u64>>,
     /// The history row keys, in order.
     order: Vec<i64>,
+    /// The blocks of the file's index, in order; none when it has no index
+    /// that fits the rows.
+    blocks: Vec<IndexBlock>,
     /// Each section's row hashes, in order.
     sections: HashMap<&'static str, Vec<RowHash>>,
+}
+
+/// A block of the stored index: its key, and how many items it lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct IndexBlock(i64, usize);
+
+/// The stored index as `meta` names it: the save it was written by and its
+/// blocks, in the order of the items.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct IndexList {
+    generation: String,
+    blocks: Vec<IndexBlock>,
+}
+
+/// How many blocks are put together at a time, all cores working on them.
+const INDEX_BLOCKS: usize = 64;
+
+/// Write the index of `history`: the blocks whose items changed, came or
+/// went, and nothing else. `old` is the order and the blocks this process
+/// knows the file to have. Returns the blocks there are now.
+fn write_index(
+    tx: &rusqlite::Transaction<'_>,
+    path: &Path,
+    history: &[ProjectHistory],
+    keys: &[i64],
+    changed: &[bool],
+    old: (&[i64], &[IndexBlock]),
+) -> Result<Vec<IndexBlock>, ProjectError> {
+    let err = db_error(path);
+    let (old_order, old_blocks) = old;
+    if old_blocks.is_empty() {
+        tx.execute_batch("DELETE FROM history_index; DELETE FROM history_texts;")
+            .map_err(&err)?;
+    }
+    // The blocks there are, by the key of their first item.
+    let mut at = 0;
+    let mut starts: HashMap<i64, (IndexBlock, &[i64])> = HashMap::with_capacity(old_blocks.len());
+    for block in old_blocks {
+        if let Some(items) = old_order.get(at..at + block.1)
+            && let Some(first) = items.first()
+        {
+            starts.insert(*first, (*block, items));
+        }
+        at += block.1;
+    }
+    let last_old = old_blocks.last().copied();
+    // The block that lists the items from `at` on as they are.
+    let kept = |at: usize| -> Option<IndexBlock> {
+        let (block, items) = starts.get(keys.get(at)?)?;
+        let end = at + items.len();
+        // The last one is filled up before another is begun.
+        let to_fill = Some(*block) == last_old && block.1 < index::ROWS && end < keys.len();
+        let same = keys[at..].starts_with(items) && !changed[at..end].contains(&true);
+        (same && !to_fill).then_some(*block)
+    };
+    let mut next_key = old_blocks.iter().map(|b| b.0).max().unwrap_or(0) + 1;
+    let mut blocks = Vec::new();
+    let mut to_write: Vec<(i64, &[ProjectHistory])> = Vec::new();
+    let mut at = 0;
+    while at < keys.len() {
+        if let Some(block) = kept(at) {
+            blocks.push(block);
+            at += block.1;
+            continue;
+        }
+        let limit = (at + index::ROWS).min(keys.len());
+        let end = (at + 1..limit)
+            .find(|at| kept(*at).is_some())
+            .unwrap_or(limit);
+        blocks.push(IndexBlock(next_key, end - at));
+        to_write.push((next_key, &history[at..end]));
+        next_key += 1;
+        at = end;
+    }
+    let live: HashSet<i64> = blocks.iter().map(|b| b.0).collect();
+    for table in ["history_index", "history_texts"] {
+        let mut delete = tx
+            .prepare(&format!("DELETE FROM {table} WHERE key = ?1"))
+            .map_err(&err)?;
+        for block in old_blocks.iter().filter(|b| !live.contains(&b.0)) {
+            delete.execute([block.0]).map_err(&err)?;
+        }
+    }
+    let insert = |table: &str| {
+        tx.prepare(&format!(
+            "INSERT INTO {table}(key, crc, data) VALUES (?1, ?2, ?3)"
+        ))
+        .map_err(&err)
+    };
+    let (mut put_lines, mut put_texts) = (insert("history_index")?, insert("history_texts")?);
+    for some in to_write.chunks(INDEX_BLOCKS) {
+        let made = par_map(
+            some.to_vec(),
+            || (),
+            |(), (key, items)| {
+                let entries: Vec<HistEntry> = items.iter().map(|item| item.to_entry()).collect();
+                let mut chunk = Chunk::new(Default::default());
+                entries.iter().for_each(|e| chunk.push(e));
+                (key, chunk.encode(), index::encode_texts(&entries))
+            },
+        );
+        for (key, lines, texts) in made {
+            put_lines
+                .execute(rusqlite::params![key, crc(&lines), lines])
+                .map_err(&err)?;
+            put_texts
+                .execute(rusqlite::params![key, crc(&texts), texts])
+                .map_err(&err)?;
+        }
+    }
+    Ok(blocks)
+}
+
+fn crc(bytes: &[u8]) -> u32 {
+    let mut crc = flate2::Crc::new();
+    crc.update(bytes);
+    crc.sum()
+}
+
+/// The blocks of the index in the file, when it was written by the save the
+/// file is from.
+fn index_blocks(meta: impl Fn(&str) -> Option<Vec<u8>>) -> Option<Vec<IndexBlock>> {
+    let list: IndexList = serde_json::from_slice(&meta("history_index")?).ok()?;
+    (Some(list.generation.as_bytes()) == meta("generation").as_deref()).then_some(list.blocks)
+}
+
+/// The index of the project at `path`, in the order of its items. `None`
+/// when it has none that belongs to its last save, or a damaged one: the
+/// items are then to be read themselves.
+pub fn read_index(path: &Path) -> Result<Option<Vec<Chunk>>, ProjectError> {
+    let err = db_error(path);
+    let conn = open_to_read(path)?;
+    // One state of the file for all that follows.
+    let tx = conn.unchecked_transaction().map_err(&err)?;
+    let meta = |key: &str| meta_value(&tx, key);
+    let known_form = meta("format").as_deref() == Some(FORMAT.as_bytes());
+    let Some(blocks) = index_blocks(meta).filter(|_| known_form) else {
+        return Ok(None);
+    };
+    let items: i64 = tx
+        .query_row("SELECT count(*) FROM history_order", [], |r| r.get(0))
+        .map_err(&err)?;
+    if blocks.iter().map(|b| b.1).sum::<usize>() as i64 != items {
+        return Ok(None);
+    }
+    let strings = Arc::new(Strings::default());
+    let mut read = tx
+        .prepare("SELECT crc, data FROM history_index WHERE key = ?1")
+        .map_err(&err)?;
+    let mut chunks = Vec::with_capacity(blocks.len());
+    for some in blocks.chunks(INDEX_BLOCKS) {
+        let mut stored: Vec<(usize, u32, Vec<u8>)> = Vec::with_capacity(some.len());
+        for block in some {
+            use rusqlite::OptionalExtension as _;
+            let row = read
+                .query_row([block.0], |r| Ok((block.1, r.get(0)?, r.get(1)?)))
+                .optional()
+                .map_err(&err)?;
+            let Some(row) = row else { return Ok(None) };
+            stored.push(row);
+        }
+        let read = par_map(
+            stored,
+            || (),
+            |(), (rows, sum, data)| {
+                let chunk = (crc(&data) == sum).then(|| Chunk::decode(&strings, &data))??;
+                (chunk.len() == rows).then_some(chunk)
+            },
+        );
+        for chunk in read {
+            let Some(chunk) = chunk else { return Ok(None) };
+            chunks.push(chunk);
+        }
+    }
+    Ok(Some(chunks))
+}
+
+/// A connection that only reads the project at `path`.
+fn open_to_read(path: &Path) -> Result<rusqlite::Connection, ProjectError> {
+    let err = db_error(path);
+    let conn = rusqlite::Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(&err)?;
+    conn.busy_timeout(std::time::Duration::from_secs(10))
+        .map_err(&err)?;
+    Ok(conn)
+}
+
+fn meta_value(conn: &rusqlite::Connection, key: &str) -> Option<Vec<u8>> {
+    conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+        .ok()
 }
 
 /// Write one section: the rows the file does not hold yet, the order when
@@ -868,7 +1071,11 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
          CREATE TABLE IF NOT EXISTS section_order(section TEXT NOT NULL, seq INTEGER NOT NULL,
              hash BLOB NOT NULL, PRIMARY KEY(section, seq)) WITHOUT ROWID;
          CREATE TABLE IF NOT EXISTS body(hash BLOB PRIMARY KEY, codec INTEGER NOT NULL,
-             raw_len INTEGER NOT NULL, data BLOB NOT NULL) WITHOUT ROWID;",
+             raw_len INTEGER NOT NULL, data BLOB NOT NULL) WITHOUT ROWID;
+         CREATE TABLE IF NOT EXISTS history_index(key INTEGER PRIMARY KEY, crc INTEGER NOT NULL,
+             data BLOB NOT NULL);
+         CREATE TABLE IF NOT EXISTS history_texts(key INTEGER PRIMARY KEY, crc INTEGER NOT NULL,
+             data BLOB NOT NULL);",
     )
     .map_err(&err)?;
     let on_disk: Option<String> = tx
@@ -889,6 +1096,7 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
     // What each row is now, worked out on all cores: on a save that writes
     // little, this is most of the work.
     let signatures = by_id.then(|| signatures(&history));
+    let blocks: Vec<IndexBlock>;
     {
         let known = previous
             .as_mut()
@@ -985,6 +1193,20 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
                 drop_row.execute([key]).map_err(&err)?;
             }
         }
+        // Items kept by position have no index: it finds them by their ids.
+        let old_blocks = previous.as_ref().map_or(&[][..], |w| &w.blocks);
+        blocks = if by_id {
+            write_index(
+                &tx,
+                path,
+                &history,
+                &keys,
+                &changed,
+                (old_order, old_blocks),
+            )?
+        } else {
+            write_index(&tx, path, &[], &[], &[], (&[], &[]))?
+        };
         // Bodies no row names any more. A file this process does not know
         // (every row was just written again) is always swept, unless it had
         // none.
@@ -1038,6 +1260,19 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
             .map_err(&err)?;
         meta.execute(rusqlite::params!["generation", generation.as_bytes()])
             .map_err(&err)?;
+        let list = IndexList {
+            generation: generation.clone(),
+            blocks: blocks.clone(),
+        };
+        if by_id {
+            let list =
+                serde_json::to_vec(&list).map_err(|source| ProjectError::Serialize { source })?;
+            meta.execute(rusqlite::params!["history_index", list])
+                .map_err(&err)?;
+        } else {
+            tx.execute("DELETE FROM meta WHERE key = 'history_index'", [])
+                .map_err(&err)?;
+        }
     }
     tx.commit().map_err(&err)?;
     written().lock().insert(
@@ -1046,6 +1281,7 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
             generation,
             rows: signatures,
             order: keys,
+            blocks,
             sections: section_hashes,
         },
     );
@@ -1056,17 +1292,8 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
 pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
     let err = db_error(path);
     let label = path.display().to_string();
-    let conn = rusqlite::Connection::open_with_flags(
-        path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(&err)?;
-    conn.busy_timeout(std::time::Duration::from_secs(10))
-        .map_err(&err)?;
-    let meta = |key: &str| -> Option<Vec<u8>> {
-        conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
-            .ok()
-    };
+    let conn = open_to_read(path)?;
+    let meta = |key: &str| meta_value(&conn, key);
     let format = meta("format");
     let with_bodies = format.as_deref() == Some(FORMAT.as_bytes());
     let with_sections = with_bodies || format.as_deref() == Some(FORMAT_2.as_bytes());
@@ -1148,6 +1375,9 @@ pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
             Written {
                 generation,
                 rows: by_id.then(|| signatures(&data.history)),
+                blocks: index_blocks(meta)
+                    .filter(|blocks| blocks.iter().map(|b| b.1).sum::<usize>() == order.len())
+                    .unwrap_or_default(),
                 order,
                 sections,
             },
@@ -1735,6 +1965,99 @@ mod tests {
         save(&path, &data, false).unwrap();
         assert_eq!(row_count(&path), 2);
         assert_eq!(body_rows(&path), 6);
+    }
+
+    /// The ids the stored index lists, and whether each of its lines says
+    /// what the item itself does.
+    fn indexed(path: &Path) -> Option<Vec<u64>> {
+        let chunks = read_index(path).unwrap()?;
+        let items = load(path).unwrap().history;
+        let lines: Vec<_> = chunks.iter().flat_map(|c| c.lines()).collect();
+        assert_eq!(lines.len(), items.len());
+        for (line, item) in lines.iter().zip(&items) {
+            let e = item.to_entry();
+            assert_eq!((line.id, line.path()), (e.id, e.path.as_str()));
+            assert_eq!((line.host(), line.status()), (e.host.as_str(), "200"));
+            assert_eq!((line.has_note, line.has_title), (e.note.is_some(), !e.title.is_empty()));
+            assert_eq!((line.resp_len(), line.mime), (e.resp_len, e.mime_code()));
+        }
+        Some(lines.iter().map(|line| line.id).collect())
+    }
+
+    fn block_keys(path: &Path) -> Vec<i64> {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        let keys = |table: &str| -> Vec<i64> {
+            conn.prepare(&format!("SELECT key FROM {table} ORDER BY key"))
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let lines = keys("history_index");
+        assert_eq!(lines, keys("history_texts"));
+        lines
+    }
+
+    #[test]
+    fn a_save_writes_only_the_index_blocks_that_changed() {
+        let dir = TestDir::new();
+        let path = dir.0.join("p.wpdb");
+        let n = index::ROWS as u64;
+        let mut data = ProjectData {
+            history: (1..=3 * n + 10).map(|i| entry(i, "")).collect(),
+            ..Default::default()
+        };
+        save(&path, &data, false).unwrap();
+        assert_eq!(block_keys(&path), [1, 2, 3, 4]);
+        // Nothing changed, also for a process that only opened the file.
+        written().lock().remove(&path);
+        load(&path).unwrap();
+        save(&path, &data, false).unwrap();
+        assert_eq!(block_keys(&path), [1, 2, 3, 4]);
+        // New items go into the block that has room.
+        data.history.push(entry(3 * n + 11, ""));
+        save(&path, &data, false).unwrap();
+        assert_eq!(block_keys(&path), [1, 2, 3, 5]);
+        // A note in the second block, an item gone from the first.
+        data.history[n as usize + 7].note = Some("seen".into());
+        save(&path, &data, false).unwrap();
+        assert_eq!(block_keys(&path), [1, 3, 5, 6]);
+        data.history.remove(3);
+        save(&path, &data, false).unwrap();
+        assert_eq!(block_keys(&path), [3, 5, 6, 7]);
+        let ids: Vec<u64> = data.history.iter().map(|e| e.id).collect();
+        assert_eq!(indexed(&path), Some(ids));
+    }
+
+    #[test]
+    fn an_index_is_used_only_with_the_save_it_belongs_to() {
+        let dir = TestDir::new();
+        let path = dir.0.join("p.wpdb");
+        let mut data = ProjectData {
+            history: (1..=5).map(|i| entry(i, "")).collect(),
+            ..Default::default()
+        };
+        save(&path, &data, false).unwrap();
+        assert_eq!(indexed(&path), Some(vec![1, 2, 3, 4, 5]));
+        let change = |sql: &str| {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(sql).unwrap();
+        };
+        // A build that does not know the index saved the file.
+        change("UPDATE meta SET value = x'00' WHERE key = 'generation'");
+        assert_eq!(indexed(&path), None);
+        // The next save of this one makes it anew.
+        save(&path, &data, false).unwrap();
+        assert_eq!(indexed(&path), Some(vec![1, 2, 3, 4, 5]));
+        // Damage is seen, and the items themselves still open.
+        change("UPDATE history_index SET data = zeroblob(length(data))");
+        assert_eq!(indexed(&path), None);
+        // Items with the same id are kept by position, without an index.
+        data.history.push(entry(5, "again"));
+        save(&path, &data, false).unwrap();
+        assert_eq!(indexed(&path), None);
+        assert!(block_keys(&path).is_empty());
     }
 
     #[test]
