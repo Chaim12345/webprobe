@@ -57,6 +57,9 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
     let req = shown_message(req, orig_req, app.detail.req_original);
     let resp = shown_message(resp, orig_resp, app.detail.resp_original);
     app.detail.resp_pane.stable = resp.as_ref().and_then(|b| b.stored_identity());
+    app.detail
+        .resp_pane
+        .for_page(|| entry.as_ref().map(history_url));
     // The editors' "Record an issue" submenu (burp.Zgmp), for a message with
     // a request and a response.
     let has_pair = req.is_some() && resp.is_some();

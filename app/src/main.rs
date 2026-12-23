@@ -103,6 +103,7 @@ mod project_io;
 mod project_start;
 mod proxy_settings;
 mod recovery;
+mod render_tab;
 mod repaint;
 mod repeater_groups;
 mod repeater_ops;
@@ -319,6 +320,8 @@ impl eframe::App for App {
         webprobe_core::logger_export::stop(&self.shared);
         crate::browser_launch_task::wait_for_pending_launch(&self.shared);
         browser_launch::close_launched_browsers(&self.shared);
+        // The Render tab's browser (#1707).
+        webprobe_core::render_page::worker::Pages::of(&self.shared).stop();
         // A background save still writing finishes first: the process must
         // not end in the middle of it, nor race the save below (AR-06).
         webprobe_core::util::wait_for_workers(
@@ -422,6 +425,8 @@ impl eframe::App for App {
         self.shell.toasts.tick(std::time::Instant::now());
         // The message panes reach the project's JWT keys through this.
         jwt_tab::publish(ctx, &self.shared);
+        // And have pages drawn for the Render tab (#1707).
+        render_tab::publish(ctx, &self.shared, msgpane::decode_image);
         // Mirror new proxy traffic before drawing, so the Logger view and the
         // history table show the same frame's entries.
         if net::sync_logger_for_a_frame(&self.shared) {

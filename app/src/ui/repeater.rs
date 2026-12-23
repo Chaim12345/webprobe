@@ -4,6 +4,20 @@
 use super::*;
 use crate::dialog::WindowExt as _;
 
+/// Where the response a tab shows came from: the request that was sent for
+/// it, which the editor's text and target may have moved on from.
+fn response_url(tab: &net::RepTab) -> Option<String> {
+    let url = |https, host: &str, port, request: &str| {
+        crate::render_tab::url_of(https, host, port, request.as_bytes())
+    };
+    if let Some(Some(source)) = tab.response_sources.get(tab.hist_pos) {
+        let to = &source.service;
+        return Some(url(to.secure, &to.host, to.port, &source.request));
+    }
+    let sent = tab.history.get(tab.hist_pos)?;
+    Some(url(tab.https, &tab.host, tab.port, &sent.request))
+}
+
 pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
     // Burp's Repeater: a strip of numbered tabs (close cross, "+"), a toolbar
     // (orange Send, settings, Cancel, history arrows ... Target on the
@@ -395,6 +409,13 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                         egui::Stroke::new(1.0, theme::line()),
                     );
                     let used = interim_line(ui, "rep_interim", interim.as_ref());
+                    let shared = &app.shared;
+                    let sel = app.repeater.sel;
+                    app.repeater.resp_pane.for_page(|| {
+                        let reps = shared.repeaters.lock();
+                        let r = reps.get(sel.min(reps.len().saturating_sub(1)))?;
+                        response_url(r)
+                    });
                     crate::msgpane::message_pane(
                         ui,
                         "rep_resp",
