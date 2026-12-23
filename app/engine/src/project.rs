@@ -3981,6 +3981,11 @@ fn written_too_large(len: u64) -> bool {
 
 fn save_impl(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), ProjectError> {
     hold::check_save(path)?;
+    // What is still being read of a project just opened is not left out.
+    if let Some(rows) = &data.history.session {
+        rows.read_in()
+            .map_err(|e| ProjectError::Unreadable { reason: e.0 })?;
+    }
     if db::is_db_path(path) {
         return db::save(path, data, new_only);
     }

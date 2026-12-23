@@ -3,12 +3,14 @@
 //! one handle, and the disk space goes back when the last handle does.
 //!
 //! The items of a project that was opened from its index have their texts in
-//! the store, a thousand items in one piece ([`encode_records`]), and their
-//! messages in the project file until someone asks for them.
+//! the store, a thousand items in one piece ([`encode_records`]), which comes
+//! after the index rows, and their messages in the project file until someone
+//! asks for them.
 
 use super::index::Line;
 use std::sync::Arc;
-use webprobe_support::body::{Bodies, Body, BodyHash, Named, store_all};
+use std::sync::atomic::{AtomicU64, Ordering};
+use webprobe_support::body::{Bodies, Body, BodyHash, Named, Unreadable, store_all};
 use webprobe_support::hist::{HistEntry, MimeMemo, Timing};
 
 /// A message this long that is in the store already is not copied into the
@@ -29,10 +31,11 @@ pub(super) enum Record {
 
 /// The records of a block of a project's items.
 pub(super) struct FiledRecords {
-    /// What [`encode_records`] wrote.
-    bytes: Body,
-    /// Where the messages are.
+    /// Where the messages are, and what [`encode_records`] wrote, as block `n`.
     bodies: Arc<dyn Bodies>,
+    n: usize,
+    /// Its own among all blocks of the process.
+    number: u64,
 }
 
 /// A message of an item as a project stores it.
@@ -96,27 +99,27 @@ pub fn messages_in(bytes: &[u8]) -> Vec<Named> {
     out
 }
 
+/// Whether `bytes` are the records of `count` items.
+pub fn are_records(bytes: &[u8], count: usize) -> bool {
+    bytes.first() == Some(&VERSION) && Parts(bytes, 1).number() == count as u64
+}
+
 impl FiledRecords {
-    /// The records in `bytes`, which must be those of the items `ids`.
-    pub(super) fn new(
-        bytes: Body,
-        bodies: Arc<dyn Bodies>,
-        ids: impl ExactSizeIterator<Item = u64>,
-    ) -> Option<Self> {
-        let records = FiledRecords { bytes, bodies };
-        let mut parts = Parts(&records.bytes, 1);
-        let fits = records.bytes.first() == Some(&VERSION)
-            && parts.number() == ids.len() as u64
-            && (0..)
-                .zip(ids)
-                .all(|(at, id)| records.item(at).number() == id);
-        fits.then_some(records)
+    pub(super) fn new(bodies: Arc<dyn Bodies>, n: usize) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        FiledRecords { bodies, n, number }
     }
 
-    /// The parts of item `at`, from its id on.
+    /// The parts of item `at`, from its id on. Nothing when they cannot be
+    /// read, which was reported.
     fn item(&self, at: u32) -> Parts<'_> {
-        let start = Parts(&self.bytes, 1 + 8 + 8 * at as usize).number();
-        Parts(&self.bytes, start as usize)
+        let bytes: &[u8] = match self.bodies.records(self.n) {
+            Ok(bytes) => bytes,
+            Err(_) => &[],
+        };
+        let start = Parts(bytes, 1 + 8 + 8 * at as usize).number();
+        Parts(bytes, start as usize)
     }
 
     fn message(&self, at: u32, wanted: usize) -> Option<Body> {
@@ -155,6 +158,7 @@ const RESPONSE: usize = 1;
 const ORIGINAL_REQUEST: usize = 2;
 const ORIGINAL_RESPONSE: usize = 3;
 
+#[derive(Default)]
 struct Rest {
     title: String,
     cookies: String,
@@ -227,9 +231,25 @@ impl Record {
                     .for_each(|bytes| bytes.identify(h));
             }
             Record::Filed { block, at } => {
-                block.bytes.identify(h);
-                at.hash(h);
+                ("filed", block.number, at).hash(h);
             }
+        }
+    }
+
+    /// Whether everything of the item can be had without waiting for the rest
+    /// of a project's index.
+    pub(super) fn is_in(&self) -> bool {
+        match self {
+            Record::Own { .. } => true,
+            Record::Filed { block, .. } => block.bodies.has_records(block.n),
+        }
+    }
+
+    /// Have it in, or say why that cannot be.
+    pub(super) fn read_in(&self) -> Result<(), Unreadable> {
+        match self {
+            Record::Own { .. } => Ok(()),
+            Record::Filed { block, .. } => block.bodies.records(block.n).map(|_| ()),
         }
     }
 
@@ -326,41 +346,64 @@ impl Record {
 
     /// The whole entry, with what `line` says of it.
     pub(super) fn entry(&self, line: Line<'_>) -> HistEntry {
-        let rest = self.rest();
-        let resp_raw = self.response();
-        HistEntry {
-            id: line.id,
-            ts: line.ts,
-            method: line.method().into(),
-            host: line.host().into(),
-            port: line.port,
-            https: line.https,
-            path: line.path().into(),
-            status: line.status().into(),
-            resp_len: rest.resp_len,
-            req_raw: self.request(),
-            note: rest.note,
-            highlight: line.highlight,
-            audited: line.audited,
-            params: line.params,
-            edited: line.edited,
-            orig_req: self.message(ORIGINAL_REQUEST),
-            orig_resp: self.message(ORIGINAL_RESPONSE),
-            extension: line.extension().into(),
-            title: rest.title,
-            cookies: rest.cookies,
-            listener_port: line.listener_port,
-            ip: line.ip().into(),
-            diffs: line.diffs(),
-            item_uuid: rest.item_uuid,
-            timing: rest.timing,
-            source: line.source,
-            mime_memo: resp_raw
-                .as_ref()
-                .map(|resp| MimeMemo::known(resp, line.mime))
-                .unwrap_or_default(),
-            resp_raw,
-        }
+        let messages = [
+            Some(self.request()),
+            self.response(),
+            self.message(ORIGINAL_REQUEST),
+            self.message(ORIGINAL_RESPONSE),
+        ];
+        entry_of(line, self.rest(), messages)
+    }
+
+    /// What the index row alone says of the item: no title, cookies, note or
+    /// message.
+    pub(super) fn listed(line: Line<'_>) -> HistEntry {
+        let rest = Rest {
+            resp_len: line.resp_len(),
+            ..Default::default()
+        };
+        let response = line.has_response.then(Body::default);
+        entry_of(line, rest, [None, response, None, None])
+    }
+}
+
+fn entry_of(
+    line: Line<'_>,
+    rest: Rest,
+    [req_raw, resp_raw, orig_req, orig_resp]: [Option<Body>; 4],
+) -> HistEntry {
+    HistEntry {
+        id: line.id,
+        ts: line.ts,
+        method: line.method().into(),
+        host: line.host().into(),
+        port: line.port,
+        https: line.https,
+        path: line.path().into(),
+        status: line.status().into(),
+        resp_len: rest.resp_len,
+        req_raw: req_raw.unwrap_or_default(),
+        note: rest.note,
+        highlight: line.highlight,
+        audited: line.audited,
+        params: line.params,
+        edited: line.edited,
+        orig_req,
+        orig_resp,
+        extension: line.extension().into(),
+        title: rest.title,
+        cookies: rest.cookies,
+        listener_port: line.listener_port,
+        ip: line.ip().into(),
+        diffs: line.diffs(),
+        item_uuid: rest.item_uuid,
+        timing: rest.timing,
+        source: line.source,
+        mime_memo: resp_raw
+            .as_ref()
+            .map(|resp| MimeMemo::known(resp, line.mime))
+            .unwrap_or_default(),
+        resp_raw,
     }
 }
 

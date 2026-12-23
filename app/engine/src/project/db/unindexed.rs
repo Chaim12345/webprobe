@@ -195,6 +195,40 @@ impl Known {
     }
 }
 
+/// The records of the `count` items from place `start` on, made from their rows
+/// and messages: what the file has of them is damaged. `None` when the rows
+/// are too.
+pub(super) fn records(
+    conn: &rusqlite::Connection,
+    start: usize,
+    count: usize,
+) -> Result<Option<Body>, rusqlite::Error> {
+    let mut some = conn.prepare(
+        "SELECT h.row FROM history_order o JOIN history h ON h.key = o.key
+         WHERE o.seq >= ?1 AND o.seq < ?2 ORDER BY o.seq",
+    )?;
+    let range = [start as i64, (start + count) as i64];
+    let rows: Vec<Vec<u8>> = some
+        .query_map(range, |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let read: Option<Vec<StoredRow>> = (rows.iter())
+        .map(|bytes| serde_json::from_slice(bytes).ok())
+        .collect();
+    let Some(read) = read.filter(|read| read.len() == count) else {
+        return Ok(None);
+    };
+    let empty = BodyHash::of(&[]);
+    let mut known = Known::default();
+    let mut listed = Vec::with_capacity(count);
+    for row in read {
+        known.complete(conn, &row.hashes())?;
+        let (e, _, stored) = known.listed(row, &empty);
+        listed.push((e, stored));
+    }
+    let records = encode_records(listed.iter().map(|(e, stored)| (e, *stored)));
+    Ok(Some(store_all(&records)))
+}
+
 /// The items of the file in their order: the lines and the records of each
 /// block, as they would be stored. `None` when they are not listed by their
 /// ids, or a row is damaged: the project is then read whole, which says what

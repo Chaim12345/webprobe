@@ -1499,8 +1499,7 @@ crate::table::copy_menu(ui);
                 let item = row
                     .as_ref()
                     .and_then(|r| r.hist_id)
-                    .and_then(|id| app.shared.history.get(id))
-                    .filter(|e| crate::detail_view::at_hand(&app.shared, e));
+                    .and_then(|id| crate::detail_view::item_at_hand(&app.shared, id));
                 // The history response is held as the stored Body (a cheap
                 // handle), never copied: the pane previews a bounded prefix.
                 let req = match (&item, &row) {

@@ -527,6 +527,13 @@ impl SiteContents {
             .chain(crawl.map(move |(i, id)| (c + i, (true, *id))))
     }
 
+    /// [`Self::find`] for a frame: not while a project just opened has yet to
+    /// read the item.
+    pub fn find_shown(&self, shared: &Shared, key: ItemKey) -> Option<HistRow> {
+        let row = Items::of(shared).row(key)?;
+        row.is_in().then(|| self.find(shared, key)).flatten()
+    }
+
     /// The item a selection points at, while it is among these.
     pub fn find(&self, shared: &Shared, key: ItemKey) -> Option<HistRow> {
         let (crawled, id) = key;

@@ -755,6 +755,10 @@ fn proxy_history_with_browser_launcher(
     // `None`: rows the view was made from are gone.
     let unread = app.shared.history.unread(&app.hist.cache_at);
     let behind = unread.is_none_or(|n| n > crate::background_view::FRAME_ROWS);
+    // A project opened just now has its rows, and the titles, notes and cookies
+    // follow. New rows wait for them when the table is in their order.
+    let reading = webprobe_core::project::db::loading();
+    let in_order_of_texts = matches!(app.hist.table.sort_col, 10 | 11 | 14);
     let loading = if !app.hist.cache.is_current(&key) || behind {
         let tables = &app.bambdas.tables.history;
         let (bambda_filter, bambda_column) =
@@ -797,7 +801,7 @@ fn proxy_history_with_browser_launcher(
             hist.multi.retain_visible(hist.cache.rows());
         }
         loading
-    } else if unread != Some(0) {
+    } else if unread != Some(0) && !(in_order_of_texts && reading.is_some()) {
         let filter = app.hist.filter.compile(scope.as_ref());
         let keep = |e: &Row| filter.matches(e) && app.bambdas.tables.history.keeps(e.id);
         let fresh = history_new_rows(&app.shared.history, &mut app.hist.cache_at, keep);
@@ -841,6 +845,18 @@ fn proxy_history_with_browser_launcher(
         .hist
         .filter
         .ui(ui, &app.shared, rows.len(), total, empty_scope);
+    if let Some((done, all)) = reading {
+        ui.label(
+            RichText::new(format!(
+                "{total} items. Reading their titles, notes and cookies: {} %",
+                done * 100 / all.max(1)
+            ))
+            .size(12.0)
+            .color(theme::ink_dim()),
+        );
+        let soon = std::time::Duration::from_millis(100);
+        ui.ctx().request_repaint_after(soon);
+    }
     if regex_broken {
         ui.label(
             RichText::new("That is not a valid regular expression.")
@@ -1007,9 +1023,10 @@ fn proxy_history_with_browser_launcher(
         row_height,
         table_h,
         &mut |id, ui| {
-            let Some(entry) = shot.entry(*id) else {
+            let Some(item) = shot.row(*id) else {
                 return missing_row(ui, row_height);
             };
+            let (entry, is_in) = (item.listed(), item.is_in());
             let e = &entry;
             let row_rect = egui::Rect::from_min_size(
                 ui.cursor().min,
@@ -1148,6 +1165,10 @@ fn proxy_history_with_browser_launcher(
             // than pretended away. App-touching commands are queued as
             // pending_menu and applied after table_body, because the row closure
             // must not capture `app` while `app.hist_table` is mutably borrowed.
+            if !is_in {
+                // A command would act on an item without its messages.
+                return;
+            }
             row.context_menu(|ui| {
                 ui.set_min_width(260.0);
                 // Swing menu density: ~22 px items.
@@ -1295,13 +1316,15 @@ fn proxy_history_with_browser_launcher(
                 }
                 // Montoya extensions' items (the history is read-only: a
                 // message an action sets is not applied here).
-                let ctx = webprobe_core::ext_host::MenuContext {
-                    tool: "Proxy".into(),
-                    invocation: "PROXY_HISTORY".into(),
-                    messages: vec![crate::ext_menu::message_of(e)],
-                    editor: None,
-                };
-                crate::ext_menu::submenu(ui, &ext_shared, &ctx, None);
+                if crate::detail_view::at_hand(&ext_shared, e) {
+                    let ctx = webprobe_core::ext_host::MenuContext {
+                        tool: "Proxy".into(),
+                        invocation: "PROXY_HISTORY".into(),
+                        messages: vec![crate::ext_menu::message_of(e)],
+                        editor: None,
+                    };
+                    crate::ext_menu::submenu(ui, &ext_shared, &ctx, None);
+                }
                 ui.separator();
                 crate::table::copy_menu(ui);
             });

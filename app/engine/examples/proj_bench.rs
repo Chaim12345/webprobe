@@ -16,7 +16,10 @@
 //! - `-- N DIR build` writes the project, 50,000 items a save.
 //! - `-- N DIR open` opens it as the app does, searches the response bodies
 //!   and saves it again, with the time and the resident memory of each step.
-//!   Run it in a process of its own. The file is as it was at the end.
+//!   Run it in a process of its own, with the cache dropped before it for a
+//!   cold start: nothing of the file is read before. It says when the table can
+//!   be used, and when the titles and notes behind it are in too. The file is
+//!   as it was at the end.
 //! - `-- N DIR open settle` lets the disk catch up (`sync`) before the saves.
 //! - `-- N DIR open now` saves right after opening, without the reads and the
 //!   searches between them, in which the disk catches up too.
@@ -451,13 +454,8 @@ fn open_bench(n: u64, path: &Path, words: &[String]) {
     let asked = |word: &str| words.iter().any(|w| w == word);
     let (settle, now, whole) = (asked("settle"), asked("now"), asked("whole"));
     println!("n={n} {}", words.join(" "));
-    let index = step("read the index alone", || {
-        project::db::read_index(path).unwrap()
-    });
-    let listed: usize = index.iter().flatten().map(|chunk| chunk.len()).sum();
-    println!("  the index lists {listed} items");
-    drop(index);
-    let data = step("open", || {
+    let opening = Instant::now();
+    let data = step("open: the rows", || {
         let read = if whole { project::load } else { project::open };
         read(path).unwrap()
     });
@@ -472,6 +470,26 @@ fn open_bench(n: u64, path: &Path, words: &[String]) {
     let ready = step("make the rows ready", || project::prepare_history(&data));
     step("replace_with", || shared.history.replace_with(ready));
     step("drop what was read", || drop(data));
+    // The ids in the table's order, as the first view of it is built.
+    let listed = step("list the rows", || {
+        shared.history.ids(Which::All, |row| !row.path().is_empty())
+    });
+    assert_eq!(listed.len() as u64, n);
+    drop(listed);
+    println!("  the table can be used after {:?}", opening.elapsed());
+    let rest = step("the rest of the index", project::db::load_rest);
+    rest.unwrap();
+    println!("  everything of the index is in after {:?}", opening.elapsed());
+    let sizes = rusqlite::Connection::open(path).unwrap().query_row(
+        "SELECT (SELECT sum(length(data)) FROM history_index),
+                (SELECT sum(length(data)) FROM history_texts)",
+        [],
+        |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<i64>>(1)?)),
+    );
+    if let (Some(rows), Some(rest)) = sizes.unwrap_or_default() {
+        let mb = |bytes: i64| bytes as f64 / 1e6;
+        println!("  the index has {:.1}MB of rows and {:.1}MB of the rest", mb(rows), mb(rest));
+    }
     let from_index =
         (shared.history.row(n / 2)).is_some_and(|row| row.request().filed_as().is_some());
     println!("  opened from its index: {from_index}");

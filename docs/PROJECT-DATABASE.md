@@ -78,6 +78,23 @@ benchmark as `-- N DIR build` and then `-- N DIR open`, or `open heap` to
 count the heap. It opens the project as the app does, searches every response
 body, and saves it unchanged, with 100 new items and with those deleted.
 
+### Why a save after opening could take ten seconds
+
+A save ends when the disk has it, and on ext4 a commit also waits for what else
+is on its way to the same disk. Opening a project used to copy every message to
+the temporary files. Measured on 2026-12-23 with a million items (3.6 GB), the
+saves straight after opening:
+
+| Opened | Not written yet before the save | First save, nothing changed | Of it the commit |
+|---|---:|---:|---:|
+| with the messages copied | 825 MB | 10.6 s | 6.4 s |
+| the same, second save | 108 MB, and 533 MB given to the disk during it | 10.8 s | 10.7 s |
+| from the index | 169 MB | 0.30 s | 0.10 s |
+| the same, second save | 169 MB | 0.17 s | 0.02 s |
+
+The rollback journal was empty each time, so the save itself had next to
+nothing to write. A JSON project still copies its messages when it is opened.
+
 ## What is in the file
 
 - `meta`: `format`, `document` (the same JSON document as the file form,
@@ -91,13 +108,13 @@ body, and saves it unchanged, with 100 new items and with those deleted.
 - `history_order`: the order of the items.
 - `history_index` and `history_texts`: what tables show of the items, in
   blocks of up to 1,024: the index (number, time, host, path, status, length,
-  MIME type and so on), and the titles, cookies, notes, timing and the hashes
+  MIME type and so on; deflated), and the titles, cookies, notes, timing and the hashes
   of the messages. `meta` names the
   blocks in order (`history_index`) with the `generation` they belong to. A
   save writes the blocks whose items changed. They repeat what `history` and
   `body` say: with another `generation` in the file, as after a save by an
-  older build, or with a damaged block, they are not used, and the next save
-  writes them again.
+  older build, or in another form, they are not used, and the next save writes
+  them again. A damaged block of titles and notes is made anew from the two.
 - `section_rows` and `section_order`: the other lists that grow with a
   session, one row per element: issues, the Audit log, WebSocket messages,
   Logger rows, Organizer items, crawl items, site map items and links,
@@ -134,7 +151,11 @@ later saves, and nothing rewrites the whole file on a save.
 The desktop app and a headless run open a project from its index: what
 tables show of the items is read, and the messages stay in the file. A
 message is read when something asks for it (a pane, a scan, a search), and
-its length and hash are checked then. Nothing is copied to the temporary
+its length and hash are checked then. The rows come first, and the table can
+be used with them: they are deflated and lie one after the other in the file.
+The titles, cookies, notes and hashes follow behind it, the newest 2,048 items'
+at once; until they are in, the table says so, their cells are empty and an
+item has no menu. A save waits for them. Nothing is copied to the temporary
 files but the titles, cookies, notes and hashes, about 150 bytes an item. A search
 of the history reads the body table once from end to end after the first
 2,048 items.

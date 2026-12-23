@@ -21,7 +21,7 @@ mod record;
 mod walk;
 
 pub use blocks::{Row, Shot};
-pub use record::{Stored, encode_records, messages_in};
+pub use record::{Stored, are_records, encode_records, messages_in};
 pub use walk::Which;
 
 /// A whole item read from the history ([`Row::entry`]), shared by whoever
@@ -41,10 +41,10 @@ impl Prepared {
         Prepared(rows)
     }
 
-    /// The items of a project as its index lists them: `chunks`, each with
-    /// what [`encode_records`] wrote of it. No message is read; they are in
-    /// `bodies`. `None` when the parts do not go together.
-    pub fn of_index(chunks: Vec<(index::Chunk, Body)>, bodies: Arc<dyn Bodies>) -> Option<Self> {
+    /// The items of a project as its index lists them: `chunks`, whose records
+    /// and messages are in `bodies` and are not read. `None` when the chunks
+    /// do not have the same strings.
+    pub fn of_index(chunks: Vec<index::Chunk>, bodies: Arc<dyn Bodies>) -> Option<Self> {
         Blocks::of_index(chunks, &bodies).map(Prepared)
     }
 
@@ -986,6 +986,9 @@ mod tests {
     #[derive(Default)]
     struct Kept {
         messages: std::collections::HashMap<[u8; 32], Body>,
+        records: Vec<Body>,
+        /// Their records are not in yet.
+        late: std::sync::atomic::AtomicBool,
         reads: AtomicU64,
     }
 
@@ -997,6 +1000,13 @@ mod tests {
         }
         fn read_ahead(&self, named: &webprobe_support::body::Named) -> Result<Body, Unreadable> {
             self.read(named)
+        }
+        fn records(&self, n: usize) -> Result<&Body, Unreadable> {
+            self.late.store(false, Ordering::SeqCst);
+            self.records.get(n).ok_or(Unreadable("no records".into()))
+        }
+        fn has_records(&self, _: usize) -> bool {
+            !self.late.load(Ordering::SeqCst)
         }
         fn packed(
             &self,
@@ -1046,7 +1056,9 @@ mod tests {
                 ]);
             }
             let bytes = encode_records(part.iter().zip(messages));
-            chunks.push((chunk, webprobe_support::body::store_all(&bytes)));
+            assert!(are_records(&bytes, part.len()) && !are_records(&bytes, 1 + part.len()));
+            kept.records.push(webprobe_support::body::store_all(&bytes));
+            chunks.push(chunk);
         }
         let kept = Arc::new(kept);
         let ready = Prepared::of_index(chunks, kept.clone()).expect("they go together");
@@ -1110,22 +1122,30 @@ mod tests {
         assert_eq!(shot.len(), 1);
     }
 
+    /// A table shows the rows of a project that is still being read, and a
+    /// save of them asks for the rest.
     #[test]
-    fn records_of_other_items_are_not_taken_for_a_chunks() {
-        let e = full(1);
+    fn rows_can_be_listed_before_their_records_are_in() {
+        let (h, kept) = opened(1..8);
+        kept.late.store(true, Ordering::SeqCst);
+        let row = h.row(2).unwrap();
+        let mark = row.mark();
+        let listed = row.listed();
+        assert!(!row.is_in(), "not read for the table");
+        assert_eq!((&listed.host, &listed.path), (&full(2).host, &full(2).path));
+        assert_eq!((listed.resp_len, listed.mime_code()), (77, full(2).mime_code()));
+        assert!(listed.title.is_empty() && listed.note.is_none() && listed.req_raw.is_empty());
+        assert!(listed.resp_raw.is_some(), "there is a response");
+        assert_eq!(h.shot().read_in(), Ok(()));
+        assert!(row.is_in());
+        assert_same_entry(&row.listed(), &full(2));
+        assert_eq!(row.mark(), mark, "the item did not change");
+
+        let nothing = Arc::new(Kept::default());
         let mut chunk = index::Chunk::new(Default::default());
-        chunk.push(&e);
-        let kept: Arc<dyn Bodies> = Arc::new(Kept::default());
-        let absent = [Stored::Absent; 4];
-        let of = |entries: &[HistEntry]| {
-            let bytes = encode_records(entries.iter().map(|e| (e, absent)));
-            Prepared::of_index(vec![(chunk.clone(), bytes.into())], kept.clone())
-        };
-        assert!(of(&[full(1)]).is_some());
-        assert!(of(&[full(2)]).is_none());
-        assert!(of(&[full(1), full(2)]).is_none());
-        let torn = vec![(chunk.clone(), Body::from("no record"))];
-        assert!(Prepared::of_index(torn, kept.clone()).is_none());
+        chunk.push(&full(1));
+        let ready = Prepared::of_index(vec![chunk], nothing).expect("one chunk");
+        assert!(ready.shot().read_in().is_err());
     }
 
     /// Rows go and come back across the blocks they are kept in, and what was

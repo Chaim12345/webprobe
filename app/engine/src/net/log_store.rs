@@ -139,7 +139,12 @@ impl LoggerState {
             // #1666: a Scanner or crawl request listed in history has its
             // own row, from the send; its history row would list it twice.
             (on && e.id > known && e.source.is_proxy())
-                .then(|| (e.entry(), webprobe_support::hist::Listed::content_type(e)))
+                .then(|| {
+                    // Not waited for in a frame when a project was opened just
+                    // now: only the item's identity is then missing.
+                    let content_type = webprobe_support::hist::Listed::content_type(e);
+                    (e.listed(), e.is_in(), content_type)
+                })
         };
         let new = shared.history.read_some(&mut self.at, limit, &mut pick);
         self.seen = newest;
@@ -147,12 +152,13 @@ impl LoggerState {
             return false;
         };
         let filter = self.filtering();
-        for (e, content_type) in new {
+        for (e, is_in, content_type) in new {
             // The messages of an opened project are in its file (DL-6). They
             // are not read for a row, and not for every row at once: this
             // runs in a frame.
             let messages = [Some(&e.req_raw), e.resp_raw.as_ref()];
-            let in_file = (messages.into_iter().flatten()).any(|body| body.filed_as().is_some());
+            let in_file =
+                !is_in || (messages.into_iter().flatten()).any(|body| body.filed_as().is_some());
             let mime = if !in_file {
                 response_mime(&e)
             } else if content_type.is_empty() {

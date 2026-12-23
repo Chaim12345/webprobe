@@ -10,7 +10,7 @@ use crate::rows::{self, List, Numbered};
 use std::collections::HashSet;
 use std::ops::{Deref, Range};
 use std::sync::Arc;
-use webprobe_support::body::{Bodies, Body};
+use webprobe_support::body::{Bodies, Body, Unreadable};
 use webprobe_support::hist::{HistEntry, HistSource, Listed};
 
 #[derive(Clone)]
@@ -62,6 +62,24 @@ impl Row {
     /// The whole item, its messages as handles into the store.
     pub fn entry(&self) -> Entry {
         Arc::new(self.record().entry(self.line()))
+    }
+
+    /// Whether everything of the item can be had without waiting. Not so for a
+    /// moment after a project was opened: the rows are there first, and the
+    /// titles, notes and messages' names come after ([`Self::entry`] and
+    /// they read the piece they need from the file).
+    pub fn is_in(&self) -> bool {
+        self.record().is_in()
+    }
+
+    /// The item for a table in a frame, which does not wait: while
+    /// [`Self::is_in`] is false, without title, cookies, note and messages.
+    pub fn listed(&self) -> Entry {
+        if self.is_in() {
+            self.entry()
+        } else {
+            Arc::new(Record::listed(self.line()))
+        }
     }
 
     /// A value that changes when anything of the item does that a project
@@ -328,19 +346,18 @@ impl Blocks {
     }
 
     /// The rows of a project's index: its chunks, whose strings are among the
-    /// same ones, each with what [`super::encode_records`] wrote of it.
-    /// `None` when the two do not go together.
-    pub(super) fn of_index(chunks: Vec<(Chunk, Body)>, bodies: &Arc<dyn Bodies>) -> Option<Self> {
+    /// same ones. What [`super::encode_records`] wrote of each is asked of
+    /// `bodies` by its number. `None` when the strings are not the same.
+    pub(super) fn of_index(chunks: Vec<Chunk>, bodies: &Arc<dyn Bodies>) -> Option<Self> {
         let mut out = Blocks::default();
-        if let Some((first, _)) = chunks.first() {
+        if let Some(first) = chunks.first() {
             out.strings = first.strings().clone();
         }
-        for (lines, bytes) in chunks {
+        for (n, lines) in chunks.into_iter().enumerate() {
             if !Arc::ptr_eq(lines.strings(), &out.strings) {
                 return None;
             }
-            let ids = (0..lines.len()).map(|at| lines.row(at).id);
-            let block = Arc::new(FiledRecords::new(bytes, bodies.clone(), ids)?);
+            let block = Arc::new(FiledRecords::new(bodies.clone(), n));
             let records = (0..lines.len() as u32)
                 .map(|at| Record::Filed {
                     block: block.clone(),
@@ -477,6 +494,13 @@ impl Shot {
     /// The row at a place.
     pub fn at(&self, at: usize) -> Option<Row> {
         (at < self.len()).then(|| self.0.row(at))
+    }
+
+    /// Have everything of the rows but their messages in, or say why that cannot
+    /// be: for a writer, which must not take what is missing for empty.
+    pub fn read_in(&self) -> Result<(), Unreadable> {
+        let records = self.0.blocks.iter().flat_map(|block| &block.records);
+        records.into_iter().try_for_each(Record::read_in)
     }
 
     /// Bring the rows up to date with what a recovery log says: the rows

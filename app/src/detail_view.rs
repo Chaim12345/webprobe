@@ -104,6 +104,14 @@ pub(crate) fn at_hand(shared: &std::sync::Arc<net::Shared>, e: &net::HistEntry) 
     missing.iter().all(Body::is_at_hand)
 }
 
+/// The history item `id` with its messages, or `None` in the frames before
+/// they are at hand.
+pub(crate) fn item_at_hand(shared: &std::sync::Arc<net::Shared>, id: u64) -> Option<net::HistEntry> {
+    let row = shared.history.row(id).filter(|row| row.is_in())?;
+    let entry = std::sync::Arc::unwrap_or_clone(row.entry());
+    at_hand(shared, &entry).then_some(entry)
+}
+
 impl DetailView {
     /// The history item `sel`, from the kept copy when it is current; `None`
     /// while its messages are being read.
@@ -118,8 +126,7 @@ impl DetailView {
         };
         let key = (id, shared.history.edits());
         if self.shown.as_ref().is_none_or(|s| s.key != key) {
-            let entry = shared.history.get(id);
-            let entry = entry.filter(|entry| at_hand(shared, entry));
+            let entry = item_at_hand(shared, id);
             self.shown = entry.map(|entry| ShownEntry {
                 key,
                 req: util::origin_form(&entry.req_raw).into_owned().into(),

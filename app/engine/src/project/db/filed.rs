@@ -16,9 +16,9 @@ use super::{
 use crate::project::hold::Hold;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 use webprobe_support::body::{
     self, Bodies, Body, Named, Packed, Unreadable, store_all, store_slice,
@@ -62,13 +62,35 @@ pub(super) struct ProjectFile {
     remembered: Mutex<Remembered>,
     /// The messages that are damaged or gone, which the user was told of.
     reported: Mutex<HashSet<Hash>>,
-    /// What the index says of the items, block by block, for the check.
-    records: Vec<Body>,
+    /// The blocks of the index, whose records come after the rows.
+    parts: Vec<Part>,
+    /// How many of the records are in.
+    loaded: AtomicUsize,
+    /// Some records in the file were damaged and made anew from the rows: the
+    /// next save writes the index again.
+    rebuilt: AtomicBool,
+    /// Nobody goes on reading the records that are not in.
+    given_up: AtomicBool,
     /// Goes with this, which ends the check at once.
     _open: Sender<()>,
     /// Keeps another WebProbe from saving over the file meanwhile.
     _hold: Hold,
 }
+
+/// A block of the project's index.
+pub(super) struct Part {
+    /// Its key in the file.
+    pub(super) key: i64,
+    /// The place of its first item, and how many it lists.
+    pub(super) start: usize,
+    pub(super) rows: usize,
+    /// Its records, once they are in the store.
+    pub(super) records: OnceLock<Body>,
+}
+
+/// So many of the newest items have their records at once, so that what a table
+/// shows first is complete.
+const NEWEST: usize = 2 * webprobe_session::history::index::ROWS;
 
 #[derive(Default)]
 struct Remembered {
@@ -208,11 +230,11 @@ fn connect(path: &Path) -> Result<rusqlite::Connection, ProjectError> {
 }
 
 impl ProjectFile {
-    /// The file at `path`, whose index says `records` of its items, and
-    /// what tells the check that it was closed.
+    /// The file at `path`, whose index has `parts`, and what tells the check
+    /// that it was closed.
     pub(super) fn open(
         path: &Path,
-        records: Vec<Body>,
+        parts: Vec<Part>,
         hold: Hold,
     ) -> Result<(Arc<Self>, Receiver<()>), ProjectError> {
         let (open, closed) = std::sync::mpsc::channel();
@@ -224,7 +246,10 @@ impl ProjectFile {
             removed: Default::default(),
             remembered: Default::default(),
             reported: Default::default(),
-            records,
+            loaded: AtomicUsize::new(parts.iter().filter(|p| p.records.get().is_some()).count()),
+            parts,
+            rebuilt: Default::default(),
+            given_up: Default::default(),
             _open: open,
             _hold: hold,
         });
@@ -293,7 +318,7 @@ impl ProjectFile {
         found.map(|(_, body)| body.clone())
     }
 
-    fn load(&self, named: &Named) -> Result<Body, ProjectError> {
+    fn message(&self, named: &Named) -> Result<Body, ProjectError> {
         let error = |reason| wrong(&self.path, named, reason);
         let packed = self.find(&named.hash, None)?.ok_or_else(|| error(None))?;
         let bytes = decode_body(packed, BodyHash(named.hash)).map_err(|e| error(Some(e)))?;
@@ -315,6 +340,62 @@ impl ProjectFile {
         Unreadable(text)
     }
 
+    /// The records of a part from the file, or made anew from its rows and
+    /// their messages when they are damaged there.
+    fn read_records(&self, part: &Part) -> Result<Body, ProjectError> {
+        let stored = self.with(|conn| {
+            use rusqlite::OptionalExtension as _;
+            conn.prepare_cached("SELECT crc, data FROM history_texts WHERE key = ?1")?
+                .query_row([part.key], |row| {
+                    Ok((row.get::<_, u32>(0)?, row.get::<_, Vec<u8>>(1)?))
+                })
+                .optional()
+        })?;
+        let sound = stored.filter(|(sum, bytes)| {
+            super::crc(bytes) == *sum && webprobe_session::history::are_records(bytes, part.rows)
+        });
+        if let Some((_, bytes)) = sound {
+            return Ok(store_all(&bytes));
+        }
+        let made = self.with(|conn| super::unindexed::records(conn, part.start, part.rows))?;
+        self.rebuilt.store(true, Ordering::SeqCst);
+        made.ok_or_else(|| ProjectError::Unreadable {
+            reason: format!(
+                "the titles and notes of {} items of {} are damaged",
+                part.rows,
+                self.path.display()
+            ),
+        })
+    }
+
+    /// Have all records in: a save is about to remove some from the file, or
+    /// writes them to another.
+    pub(super) fn load(&self) -> Result<(), ProjectError> {
+        for n in 0..self.parts.len() {
+            self.records(n)
+                .map_err(|e| ProjectError::Unreadable { reason: e.0 })?;
+        }
+        Ok(())
+    }
+
+    /// Have those of the newest items in.
+    pub(super) fn load_newest(&self) {
+        let mut rows = 0;
+        for n in (0..self.parts.len()).rev() {
+            if rows >= NEWEST {
+                return;
+            }
+            // An error is reported there, and the item says it again.
+            let _ = self.records(n);
+            rows += self.parts[n].rows;
+        }
+    }
+
+    /// Whether the file's index has to be written again, which is asked once.
+    pub(super) fn take_rebuilt(&self) -> bool {
+        self.rebuilt.swap(false, Ordering::SeqCst)
+    }
+
     /// The next step of the check; false when it is done.
     fn check_some(&self, check: &mut Check) -> Result<bool, ProjectError> {
         if !check.read {
@@ -331,8 +412,9 @@ impl ProjectFile {
             }
             return Ok(true);
         }
-        let blocks = self.records.iter().skip(check.blocks).take(CHECK_BLOCKS);
-        let named: Vec<Named> = blocks
+        let end = (check.blocks + CHECK_BLOCKS).min(self.parts.len());
+        let named: Vec<Named> = (check.blocks..end)
+            .filter_map(|n| self.records(n).ok())
             .flat_map(|records| webprobe_session::history::messages_in(records))
             .collect();
         check.blocks += CHECK_BLOCKS;
@@ -357,7 +439,7 @@ impl ProjectFile {
                 check.found.push((named, None));
             }
         }
-        Ok(check.blocks < self.records.len())
+        Ok(check.blocks < self.parts.len())
     }
 
     /// The whole check at once: what it would show for each message.
@@ -411,18 +493,45 @@ fn wrong(path: &Path, named: &Named, reason: Option<&'static str>) -> ProjectErr
 }
 
 impl Bodies for ProjectFile {
+    fn records(&self, n: usize) -> Result<&Body, Unreadable> {
+        let Some(part) = self.parts.get(n) else {
+            return Err(Unreadable("the project has no such block".into()));
+        };
+        if let Some(records) = part.records.get() {
+            return Ok(records);
+        }
+        let records = self.read_records(part).map_err(|e| {
+            // Named by the block: its items have no other name here.
+            let mut name = [0; 32];
+            name[..8].copy_from_slice(&part.key.to_le_bytes());
+            if self.reported.lock().insert(name) {
+                tell(&e.to_string());
+            }
+            Unreadable(e.to_string())
+        })?;
+        // Someone else may have read them meanwhile.
+        if part.records.set(records).is_ok() {
+            self.loaded.fetch_add(1, Ordering::SeqCst);
+        }
+        part.records.get().ok_or(Unreadable("not read".into()))
+    }
+
+    fn has_records(&self, n: usize) -> bool {
+        (self.parts.get(n)).is_none_or(|part| part.records.get().is_some())
+    }
+
     fn read(&self, named: &Named) -> Result<Body, Unreadable> {
         if let Some(body) = self.remembered(&named.hash) {
             return Ok(body);
         }
-        self.load(named).map_err(|e| self.report(named, &e))
+        self.message(named).map_err(|e| self.report(named, &e))
     }
 
     fn read_ahead(&self, named: &Named) -> Result<Body, Unreadable> {
         if let Some(body) = self.remembered(&named.hash) {
             return Ok(body);
         }
-        let body = self.load(named).map_err(|e| self.report(named, &e))?;
+        let body = self.message(named).map_err(|e| self.report(named, &e))?;
         self.remembered.lock().add(named.hash, body.clone());
         Ok(body)
     }
@@ -515,6 +624,49 @@ impl Drop for Saving {
     fn drop(&mut self) {
         SAVING.fetch_sub(1, Ordering::SeqCst);
     }
+}
+
+/// How far the open projects are in reading the records of their items: how many
+/// blocks are in, and how many there are. `None` when all are.
+pub(super) fn loading() -> Option<(usize, usize)> {
+    let mut sum = (0, 0);
+    for file in all() {
+        let loaded = file.loaded.load(Ordering::SeqCst);
+        if loaded < file.parts.len() && !file.given_up.load(Ordering::SeqCst) {
+            sum = (sum.0 + loaded, sum.1 + file.parts.len());
+        }
+    }
+    (sum.1 > 0).then_some(sum)
+}
+
+/// Read the records of all items of `file`, a block at a time, while its rows
+/// are shown already. It ends when the project is closed.
+pub(super) fn load_in_background(file: &Arc<ProjectFile>) {
+    let parts = file.parts.len();
+    if file.loaded.load(Ordering::SeqCst) == parts {
+        return;
+    }
+    let weak = Arc::downgrade(file);
+    let run = move || {
+        for n in 0..parts {
+            let Some(file) = weak.upgrade() else { return };
+            // Reported there. The others may be readable.
+            let _ = file.records(n);
+        }
+        if let Some(file) = weak.upgrade() {
+            file.given_up.store(true, Ordering::SeqCst);
+        }
+    };
+    if let Err(e) = webprobe_support::util::try_spawn_named("project-index", run) {
+        // Each block is then read when it is asked for.
+        file.given_up.store(true, Ordering::SeqCst);
+        tracing::warn!(target: "webprobe", event_code = "project.index.failed", error = %e, "No thread to read the project's index on");
+    }
+}
+
+/// [`load_in_background`], and wait for it.
+pub(super) fn load_all() -> Result<(), ProjectError> {
+    all().iter().try_for_each(|file| file.load())
 }
 
 /// Read every message of `file` once and tell the user of those that are

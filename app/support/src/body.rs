@@ -71,6 +71,11 @@ pub trait Bodies: Send + Sync {
     /// [`Self::read`], and remember the message for a while: it is shown,
     /// and will be asked for again.
     fn read_ahead(&self, named: &Named) -> Result<Body, Unreadable>;
+    /// The records of block `n` of the project's items: titles, notes, the
+    /// names of their messages. Read from the file when they are not in yet.
+    fn records(&self, n: usize) -> Result<&Body, Unreadable>;
+    /// Whether [`Self::records`] returns without reading.
+    fn has_records(&self, n: usize) -> bool;
     /// A message as it is stored, unchecked, from any file that has it but
     /// `except` (without symbolic links), which is being written. `None` when
     /// none has it.
@@ -753,6 +758,12 @@ mod tests {
         }
         fn read_ahead(&self, named: &Named) -> Result<Body, Unreadable> {
             self.read(named)
+        }
+        fn records(&self, _: usize) -> Result<&Body, Unreadable> {
+            Err(Unreadable("none".into()))
+        }
+        fn has_records(&self, _: usize) -> bool {
+            true
         }
         fn packed(&self, _: &BodyHash, _: &Path) -> Result<Option<Packed>, Unreadable> {
             Ok(None)

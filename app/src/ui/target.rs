@@ -2601,7 +2601,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                             }
                             let e = app.target.entry;
                             let e = e
-                                .and_then(|key| contents.find(&app.shared, key))
+                                .and_then(|key| contents.find_shown(&app.shared, key))
                                 .filter(|e| crate::detail_view::at_hand(&app.shared, e));
                             let (req, resp) = site_messages(e.as_deref());
                             // #1693: stored bodies are known by their place in
@@ -3008,9 +3008,10 @@ fn site_contents_table(
     let h = ui.available_height();
     let view = st.view();
     table::table_body(ui, id, &cols, rows, st, 19.0, h, &mut |row, ui| {
-        let Some(entry) = items.entry(row.key) else {
+        let Some(item) = items.row(row.key) else {
             return missing_row(ui, 19.0);
         };
+        let (entry, is_in) = (item.listed(), item.is_in());
         let (is_crawl, e) = (row.key.0, &*entry);
         let rr = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), 19.0));
         let key = site_key((is_crawl, e.id));
@@ -3069,6 +3070,10 @@ fn site_contents_table(
             out.pick = Some((is_crawl, e.id));
             let m = ui.input(|i| i.modifiers);
             out.click = Some((key, m.command, m.shift));
+        }
+        if !is_in {
+            // A command would act on an item without its messages.
+            return;
         }
         row.context_menu(|ui| {
             ui.set_min_width(240.0);
@@ -3595,7 +3600,7 @@ fn site_window_contents(
                     return;
                 }
                 let e = (w.entry)
-                    .and_then(|key| contents.find(&app.shared, key))
+                    .and_then(|key| contents.find_shown(&app.shared, key))
                     .filter(|e| crate::detail_view::at_hand(&app.shared, e));
                 let (req, resp) = site_messages(e.as_deref());
                 w.req_pane.stable = e.as_ref().and_then(|e| e.req_raw.stored_identity());

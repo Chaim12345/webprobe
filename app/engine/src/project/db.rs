@@ -726,15 +726,36 @@ struct IndexBlock(i64, usize);
 struct IndexList {
     generation: String,
     blocks: Vec<IndexBlock>,
-    /// The form of the blocks' records ([`RECORDS`]); 0 in a file of a build
-    /// that stored only the texts there, whose index is made anew.
+    /// The form of the index ([`RECORDS`]). One of another form, from an
+    /// earlier build, is not used and made anew.
     #[serde(default)]
     records: u8,
 }
 
-/// The form of `history_texts` this build writes: what
-/// [`webprobe_session::history::encode_records`] makes of a block.
-const RECORDS: u8 = 2;
+/// The form of the index this build writes. `history_index` has the lines of
+/// each block, deflated, one block after the other in the file: they are all
+/// that is read before the table is shown. `history_texts` has what
+/// [`webprobe_session::history::encode_records`] makes of each block.
+const RECORDS: u8 = 3;
+
+fn pack_lines(lines: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+    let level = flate2::Compression::new(4);
+    let mut out = flate2::write::DeflateEncoder::new(Vec::new(), level);
+    // Writing to memory does not fail.
+    let _ = out.write_all(lines);
+    out.finish().unwrap_or_default()
+}
+
+/// What [`pack_lines`] was given; `None` for other bytes.
+fn unpack_lines(packed: &[u8]) -> Option<Vec<u8>> {
+    // A thousand lines are a hundred kilobytes; this is for a damaged one.
+    const MOST: u64 = 1 << 30;
+    let mut out = Vec::with_capacity(packed.len() * 4);
+    let read = flate2::read::DeflateDecoder::new(packed);
+    read.take(MOST).read_to_end(&mut out).ok()?;
+    Some(out)
+}
 
 /// How many blocks are put together at a time, all cores working on them.
 const INDEX_BLOCKS: usize = 64;
@@ -851,6 +872,9 @@ fn write_index(
         .prepare("SELECT row FROM history WHERE key = ?1")
         .map_err(&err)?;
     let empty = BodyHash::of(&[]);
+    // Written after the records, so that they are next to each other in the
+    // file: about 25 bytes an item meanwhile.
+    let mut all_lines: Vec<(i64, Vec<u8>)> = Vec::with_capacity(to_write.len());
     for some in to_write.chunks(INDEX_BLOCKS) {
         let mut blocks = Vec::with_capacity(some.len());
         for (key, range) in some {
@@ -889,17 +913,20 @@ fn write_index(
                         None => chunk.push(e),
                     }
                 }
-                (key, chunk.encode(), records)
+                (key, pack_lines(&chunk.encode()), records)
             },
         );
         for (key, lines, texts) in made {
-            put_lines
-                .execute(rusqlite::params![key, crc(&lines), lines])
-                .map_err(&err)?;
+            all_lines.push((key, lines));
             put_texts
                 .execute(rusqlite::params![key, crc(&texts), texts])
                 .map_err(&err)?;
         }
+    }
+    for (key, lines) in all_lines {
+        put_lines
+            .execute(rusqlite::params![key, crc(&lines), lines])
+            .map_err(&err)?;
     }
     Ok(blocks)
 }
@@ -927,17 +954,14 @@ pub fn read_index(path: &Path) -> Result<Option<Vec<Chunk>>, ProjectError> {
     // One state of the file for all that follows.
     let tx = conn.unchecked_transaction().map_err(&err)?;
     let listed = listed_in(&tx).map_err(&err)?;
-    Ok(listed.map(|(chunks, _)| chunks.into_iter().map(|(chunk, _)| chunk).collect()))
+    Ok(listed.map(|(chunks, _)| chunks))
 }
 
-/// A block of the index as it is stored: how many items it lists, then the
-/// checksum and the bytes of its lines and of its records.
-type StoredBlock = (usize, (u32, Vec<u8>), (u32, Vec<u8>));
-/// The index of a file: each block's lines and records, and the blocks.
-type Listed = (Vec<(Chunk, Body)>, Vec<IndexBlock>);
+/// The index of a file: each block's lines, and the blocks.
+type Listed = (Vec<Chunk>, Vec<IndexBlock>);
 
-/// [`read_index`], with the records, on a connection that sees one state of
-/// the file.
+/// [`read_index`] on a connection that sees one state of the file. The order of
+/// the items is not looked at: it was written by the save the index belongs to.
 fn listed_in(conn: &rusqlite::Connection) -> Result<Option<Listed>, rusqlite::Error> {
     use rusqlite::OptionalExtension as _;
     let meta = |key: &str| meta_value(conn, key);
@@ -945,47 +969,29 @@ fn listed_in(conn: &rusqlite::Connection) -> Result<Option<Listed>, rusqlite::Er
     let Some(blocks) = index_blocks(meta).filter(|_| known_form) else {
         return Ok(None);
     };
-    // As many places as items, from 0 on: a save adds to them.
-    let (items, end): (i64, i64) = conn.query_row(
-        "SELECT count(*), coalesce(max(seq), -1) + 1 FROM history_order WHERE seq >= 0",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    let listed: usize = blocks.iter().map(|b| b.1).sum();
-    if (items, end) != (listed as i64, listed as i64) {
-        return Ok(None);
-    }
     let strings = Arc::new(Strings::default());
-    let mut read = conn.prepare(
-        "SELECT i.crc, i.data, t.crc, t.data FROM history_index i
-         JOIN history_texts t ON t.key = i.key WHERE i.key = ?1",
-    )?;
-    let mut parts = Vec::with_capacity(blocks.len());
+    let mut read = conn.prepare("SELECT crc, data FROM history_index WHERE key = ?1")?;
+    let mut chunks = Vec::with_capacity(blocks.len());
     for some in blocks.chunks(INDEX_BLOCKS) {
-        let mut stored: Vec<StoredBlock> = Vec::with_capacity(some.len());
+        let mut stored: Vec<(usize, u32, Vec<u8>)> = Vec::with_capacity(some.len());
         for block in some {
             let row = read
-                .query_row([block.0], |r| {
-                    let (lines, records) = ((r.get(0)?, r.get(1)?), (r.get(2)?, r.get(3)?));
-                    Ok((block.1, lines, records))
-                })
+                .query_row([block.0], |r| Ok((block.1, r.get(0)?, r.get(1)?)))
                 .optional()?;
             let Some(row) = row else { return Ok(None) };
             stored.push(row);
         }
-        let read = par_map_all(stored, |(rows, lines, records)| {
-            let sound = crc(&lines.1) == lines.0 && crc(&records.1) == records.0;
-            let chunk = sound.then(|| Chunk::decode(&strings, &lines.1))??;
-            // In the store, not in memory: a thousand items in one piece.
-            let records = webprobe_support::body::store_all(&records.1);
-            (chunk.len() == rows).then_some((chunk, records))
+        let read = par_map_all(stored, |(rows, sum, data)| {
+            let lines = (crc(&data) == sum).then(|| unpack_lines(&data))??;
+            let chunk = Chunk::decode(&strings, &lines)?;
+            (chunk.len() == rows).then_some(chunk)
         });
-        for part in read {
-            let Some(part) = part else { return Ok(None) };
-            parts.push(part);
+        for chunk in read {
+            let Some(chunk) = chunk else { return Ok(None) };
+            chunks.push(chunk);
         }
     }
-    Ok(Some((parts, blocks)))
+    Ok(Some((chunks, blocks)))
 }
 
 /// How often each thread read a project file.
@@ -1423,8 +1429,11 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
 
     let err = db_error(path);
     let _saving = filed::Saving::begin();
-    // Who reads messages from this very file.
+    // Who reads messages from this very file. What they have not read of its
+    // index yet may be gone after this save.
     let readers = filed::readers_of(path);
+    readers.iter().try_for_each(|file| file.load())?;
+    let rebuilt = readers.iter().filter(|file| file.take_rebuilt()).count() > 0;
     let mut times = SaveTimes::default();
     let mut clock = Instant::now();
     let mut conn = rusqlite::Connection::open(path).map_err(&err)?;
@@ -1574,7 +1583,8 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
         // Items kept by position have no index: it finds them by their ids.
         // It is made before the bodies are written, while `wanted` is in the
         // order of the items.
-        let old_blocks = previous.as_ref().map_or(&[][..], |w| &w.blocks);
+        let old_blocks = previous.as_ref().filter(|_| !rebuilt);
+        let old_blocks = old_blocks.map_or(&[][..], |w| &w.blocks);
         blocks = if by_id {
             let old = (old_order, old_blocks);
             write_index(&tx, path, source, &keys, &changed, &wanted, old)?
@@ -1690,6 +1700,19 @@ pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
     read(path, false)
 }
 
+/// How far the projects opened last are in: the rows of their history are there
+/// when [`open`] returns, and titles, cookies, notes and the names of the
+/// messages follow. The blocks of items that are in, and all; `None` when
+/// nothing is missing.
+pub fn loading() -> Option<(usize, usize)> {
+    filed::loading()
+}
+
+/// Wait until nothing of the open projects is missing.
+pub fn load_rest() -> Result<(), ProjectError> {
+    filed::load_all()
+}
+
 /// Read the database at `path` for a session: the history from its index,
 /// with the messages left in the file until they are asked for. They are
 /// checked in the background. A file of an older format is read as [`load`]
@@ -1708,18 +1731,42 @@ fn open_listed(
     let Ok(hold) = super::hold::take(path) else {
         return Ok(None);
     };
-    let (parts, blocks) = match listed_in(conn).map_err(db_error(path))? {
-        Some(listed) => listed,
-        None => match unindexed::list(conn).map_err(db_error(path))? {
-            Some(parts) => (parts, Vec::new()),
-            None => return Ok(None),
-        },
+    let mut start = 0;
+    let mut part = |key: i64, rows: usize, records: Option<Body>| {
+        let records = records.map(std::sync::OnceLock::from).unwrap_or_default();
+        start += rows;
+        filed::Part {
+            key,
+            start: start - rows,
+            rows,
+            records,
+        }
     };
-    let records = parts.iter().map(|(_, records)| records.clone()).collect();
-    let (file, closed) = filed::ProjectFile::open(path, records, hold)?;
-    let Some(rows) = Prepared::of_index(parts, file.clone()) else {
+    let (chunks, parts, blocks): (Vec<Chunk>, Vec<_>, _) = match listed_in(conn)
+        .map_err(db_error(path))?
+    {
+        Some((chunks, blocks)) => {
+            let parts = blocks.iter().map(|b| part(b.0, b.1, None)).collect();
+            (chunks, parts, blocks)
+        }
+        None => {
+            let Some(listed) = unindexed::list(conn).map_err(db_error(path))? else {
+                return Ok(None);
+            };
+            let (chunks, parts) = (listed.into_iter())
+                .map(|(chunk, records)| {
+                    let part = part(0, chunk.len(), Some(records));
+                    (chunk, part)
+                })
+                .unzip();
+            (chunks, parts, Vec::new())
+        }
+    };
+    let (file, closed) = filed::ProjectFile::open(path, parts, hold)?;
+    let Some(rows) = Prepared::of_index(chunks, file.clone()) else {
         return Ok(None);
     };
+    file.load_newest();
     let history = HistoryItems {
         file: Some(path.into()),
         ..HistoryItems::of_session(rows.shot())
@@ -1733,6 +1780,7 @@ fn open_listed(
     {
         return Ok(None);
     }
+    filed::load_in_background(&file);
     filed::check_in_background(&file, closed);
     Ok(Some((history, blocks)))
 }
@@ -1820,13 +1868,15 @@ fn read(path: &Path, for_session: bool) -> Result<ProjectData, ProjectError> {
         }
         for_each_section!(read_section);
     }
-    let ordered: i64 = conn
-        .query_row("SELECT count(*) FROM history_order", [], |r| r.get(0))
-        .map_err(&err)?;
+    let in_file = || -> Result<i64, ProjectError> {
+        conn.query_row("SELECT count(*) FROM history_order", [], |r| r.get(0))
+            .map_err(&err)
+    };
+    // Of an index both are so: a save wrote it with the order.
+    let listed_all = from_index
+        || in_place && order.len() as i64 == in_file()? && keys(&data.history.ids()) == order;
     let known = with_bodies
-        && in_place
-        && ordered == order.len() as i64
-        && keys(&data.history.ids()) == order
+        && listed_all
         && generation.is_some()
         && meta("generation") == generation;
     if known && let Some(generation) = generation.and_then(|g| String::from_utf8(g).ok()) {
@@ -2640,7 +2690,7 @@ mod tests {
         before.extend(recorded.iter().map(|e| e.to_entry()));
         for change in [
             "DELETE FROM meta WHERE key = 'history_index'",
-            "UPDATE meta SET value = CAST(replace(CAST(value AS TEXT), '\"records\":2',
+            "UPDATE meta SET value = CAST(replace(CAST(value AS TEXT), '\"records\":3',
                  '\"records\":0') AS BLOB) WHERE key = 'history_index'",
             "DELETE FROM history_texts",
             "UPDATE history_texts SET data = zeroblob(length(data))",
@@ -2666,8 +2716,50 @@ mod tests {
             assert_eq!(session.len(), 6);
             save_rows(&path, &session);
             assert_eq!(indexed_ids(&path), [1, 2, 3, 4, 5, 6], "{change}");
+            let sound = "SELECT count(*) FROM history_texts WHERE data != zeroblob(length(data))";
+            assert_eq!(count(&path, sound), 1, "{change}: written again");
             drop(session);
             std::fs::remove_file(&path).unwrap();
+        }
+    }
+
+    /// The rows are there when a project is open, and the rest of its index
+    /// follows; what asks for more sooner gets it, and a save leaves nothing
+    /// out.
+    #[test]
+    fn the_records_of_a_long_history_follow_its_rows() {
+        let dir = TestDir::new();
+        let path = dir.0.join("p.wpdb");
+        let n = 5 * index::ROWS as u64;
+        let data = ProjectData {
+            history: (1..=n).map(|i| entry(i, &format!("note {i}"))).collect(),
+            ..Default::default()
+        };
+        save(&path, &data, false).unwrap();
+        let session = opened(&path);
+        assert_eq!(session.len() as u64, n);
+        // The newest are complete at once, for the table's first frame.
+        assert!(session.row(n).unwrap().is_in());
+        assert_eq!(session.get(7).unwrap().note.as_deref(), Some("note 7"));
+        assert!(session.row(7).unwrap().is_in());
+        session.update(9, |e| e.note = Some("changed".into()));
+        let json = dir.0.join("p.json");
+        let rows = ProjectData {
+            history: HistoryItems::of_session(session.shot()),
+            ..Default::default()
+        };
+        super::super::save(&json, &rows).unwrap();
+        save_rows(&path, &session);
+        load_rest().unwrap();
+        assert!(session.shot().rows().all(|row| row.is_in()));
+        for file in [&path, &json] {
+            let back = super::super::load(file).unwrap().history;
+            assert_eq!(back.len() as u64, n);
+            for (item, was) in back.iter().zip(&data.history) {
+                assert_eq!((item.id, &item.request), (was.id, &was.request));
+                let note = if was.id == 9 { Some("changed") } else { was.note.as_deref() };
+                assert_eq!(item.note.as_deref(), note);
+            }
         }
     }
 
