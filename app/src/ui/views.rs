@@ -1500,6 +1500,8 @@ crate::table::copy_menu(ui);
                     (None, None) => None,
                 };
                 let hist_resp = item.as_ref().and_then(|e| e.resp_raw.clone());
+                let interim = (item.as_ref())
+                    .and_then(|e| crate::net::interim::of_history(&app.shared, e.id));
                 let tool_resp = row.as_ref().and_then(|r| r.response.clone());
                 let resp = logger_response(&hist_resp, &tool_resp);
                 // #1693: a stored history body is known without reading it.
@@ -1537,6 +1539,7 @@ crate::table::copy_menu(ui);
                             )
                         });
                         s2.cell(|ui| {
+                            let used = interim_line(ui, "log_interim", interim.as_ref());
                             crate::msgpane::message_pane(
                                 ui,
                                 "log_resp",
@@ -1544,7 +1547,7 @@ crate::table::copy_menu(ui);
                                 resp,
                                 &mut app.log.resp_pane,
                                 true,
-                                h,
+                                h - used,
                             )
                         });
                     });

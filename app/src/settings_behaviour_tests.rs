@@ -280,6 +280,96 @@ fn the_pause_switch_decides_whether_an_opened_project_is_paused() {
     }
 }
 
+const INTERIM: &[u8] = b"HTTP/1.1 103 Early Hints\r\nX-Early: yes\r\n\r\n";
+const FINAL: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+const INTERIM_LINE: &str = "Interim responses: 103 Early Hints";
+
+/// Two history items with a response, the first with an interim one before
+/// it.
+fn app_with_an_interim_response() -> App {
+    let app = App::new(net::Shared::in_memory());
+    for id in [1, 2] {
+        app.shared.history.push(net::HistEntry {
+            id,
+            method: "GET".into(),
+            host: "a.example".into(),
+            port: 80,
+            path: "/".into(),
+            status: "200".into(),
+            req_raw: b"GET / HTTP/1.1\r\nHost: a.example\r\n\r\n".to_vec().into(),
+            resp_raw: Some(FINAL.to_vec().into()),
+            ..Default::default()
+        });
+    }
+    net::interim::keep(&app.shared, 1, INTERIM);
+    app
+}
+
+/// UG-13: the line is there for the item that had one, and opens to the head.
+#[test]
+fn the_history_pane_names_interim_responses_and_opens_to_their_heads() {
+    let mut app = app_with_an_interim_response();
+    let ctx = egui::Context::default();
+    app.hist.sel = Some(2);
+    let none = draw(&ctx, &mut |ui| crate::ui::detail(&mut app, ui));
+    assert!(!shows(&none, "Interim responses"));
+    app.hist.sel = Some(1);
+    let closed = draw(&ctx, &mut |ui| crate::ui::detail(&mut app, ui));
+    assert!(shows(&closed, INTERIM_LINE) && !shows(&closed, "X-Early"));
+    click(&ctx, INTERIM_LINE, &mut |ui| {
+        crate::ui::detail(&mut app, ui);
+    });
+    // It opens over a few frames.
+    let mut open = Vec::new();
+    for _ in 0..20 {
+        open = draw(&ctx, &mut |ui| crate::ui::detail(&mut app, ui));
+    }
+    assert!(shows(&open, "X-Early: yes"));
+}
+
+#[test]
+fn the_logger_names_the_interim_responses_of_a_proxied_row() {
+    let mut app = app_with_an_interim_response();
+    let ctx = egui::Context::default();
+    draw(&ctx, &mut |ui| crate::ui::logger_view(&mut app, ui));
+    let row = (net::log_store(&app.shared).lock().logger.entries.iter())
+        .find(|e| e.hist_id == Some(1))
+        .map(|e| e.id);
+    assert!(row.is_some(), "the proxied item is a Logger row");
+    app.log.sel = row;
+    let painted = draw(&ctx, &mut |ui| crate::ui::logger_view(&mut app, ui));
+    assert!(shows(&painted, INTERIM_LINE));
+}
+
+/// The line follows the request shown, stepped through with < and >.
+#[test]
+fn a_repeater_tab_names_the_interim_responses_of_the_request_shown() {
+    let mut app = App::new(net::Shared::in_memory());
+    let ctx = egui::Context::default();
+    let tab = {
+        let mut tabs = app.shared.repeaters.lock();
+        let tab = &mut tabs[0];
+        tab.host = "a.example".into();
+        tab.response = Some(FINAL.to_vec());
+        for _ in 0..2 {
+            let sent = net::RepHistoryEntry {
+                request: tab.request.clone(),
+                response: tab.response.clone(),
+                status: String::new(),
+                request_body: None,
+            };
+            tab.history.push(sent.into());
+        }
+        tab.id
+    };
+    net::interim::keep_sent(&app.shared, tab, 1, INTERIM);
+    for (at, named) in [(0, false), (1, true)] {
+        app.shared.repeaters.lock()[0].hist_pos = at;
+        let painted = draw(&ctx, &mut |ui| crate::ui::repeater(&mut app, ui));
+        assert_eq!(shows(&painted, INTERIM_LINE), named, "request {at}");
+    }
+}
+
 /// UG-13: the check box on Network > HTTP is the engine's switch.
 #[test]
 fn keep_interim_responses_is_set_on_the_http_page() {

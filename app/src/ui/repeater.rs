@@ -215,11 +215,16 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
         egui::Stroke::new(1.0, theme::line()),
     );
 
-    let resp = {
+    let (resp, shown) = {
         let reps = app.shared.repeaters.lock();
         let i = app.repeater.sel.min(reps.len().saturating_sub(1));
-        reps[i].response.clone()
+        (reps[i].response.clone(), (reps[i].id, reps[i].hist_pos))
     };
+    // A streaming response shows in the tab before its request is in the
+    // tab's history: until then the heads are the request before's.
+    let interim = (!busy)
+        .then(|| net::interim::of_sent(&app.shared, shown.0, shown.1))
+        .flatten();
     let status_h = 26.0;
     let body_h = (ui.available_height() - status_h).max(120.0);
     let dock_w = 32.0;
@@ -389,6 +394,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                         r.y_range(),
                         egui::Stroke::new(1.0, theme::line()),
                     );
+                    let used = interim_line(ui, "rep_interim", interim.as_ref());
                     crate::msgpane::message_pane(
                         ui,
                         "rep_resp",
@@ -396,7 +402,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                         resp.as_deref(),
                         &mut app.repeater.resp_pane,
                         true,
-                        body_h,
+                        body_h - used,
                     );
                 });
                 if side_w > 0.0 {
