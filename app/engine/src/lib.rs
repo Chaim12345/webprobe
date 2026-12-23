@@ -28,6 +28,7 @@ pub mod ext_ai;
 pub mod ext_calls;
 pub mod ext_host;
 mod ext_send_pool;
+mod ext_ws;
 pub mod fast_send;
 pub mod forbidden_bypass;
 pub mod fuzz;
