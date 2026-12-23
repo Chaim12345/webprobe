@@ -1,8 +1,9 @@
 //! Typical collection scripts and what each does: the variables, headers,
 //! tests and notes it leaves, one line each.
 //!
-//! `was` is what the first interpreter did. The JavaScript engine must do
-//! the same, unless `now` says otherwise and why.
+//! `was` is what the first interpreter did, recorded while it was here: a
+//! hand-written subset that ran one statement at a time. The JavaScript
+//! engine must do the same, unless `now` says otherwise and why.
 
 use super::*;
 
@@ -51,13 +52,6 @@ fn run(engine: &dyn ScriptEngine, case: &Case) -> Vec<String> {
         rules: ScriptRules::within(Duration::from_secs(30)),
     };
     lines(engine.run(case.script, input, &mut NoSending))
-}
-
-#[test]
-fn the_interpreter_leaves_what_is_recorded_for_each_script() {
-    for case in CASES {
-        assert_eq!(run(&legacy::Legacy, case), case.was, "{}", case.name);
-    }
 }
 
 #[test]

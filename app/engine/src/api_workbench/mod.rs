@@ -13,9 +13,9 @@
 //!   lines. Each sets the value of that parameter wherever it appears in a
 //!   request: the query string, a form body, or a JSON body at any depth.
 //!   Bulk headers (`Name: value` lines) are added to or replace headers.
-//! - **Pre-request and post-response scripts**, in a subset of Postman's
-//!   `pm` API: see [`scripts`]. They run in the order Postman runs them
-//!   (workspace, then the request's own), and the variables they set carry
+//! - **Pre-request and post-response scripts**, in JavaScript with
+//!   Postman's `pm` API: see [`scripts`]. They run from the outside in
+//!   (collection, workspace, folders, then the request's own), and the variables they set carry
 //!   on to the requests after them, so a login request's post-response
 //!   script can hand its token to every request that follows.
 //!

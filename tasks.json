@@ -2610,6 +2610,16 @@
       "notes": "Two pull requests."
     },
     {
+      "id": "AC-7",
+      "epic": "AC — API client (docs/specs/API-CLIENT-plan.md)",
+      "priority": "P2",
+      "title": "Scripts on a request sent by hand, and a script editor in the API tab",
+      "acceptance": "Send in the API tab runs the collection's, folders' and request's scripts as the runner does, with their tests, notes and console beside the response; pre-request and post-response scripts can be edited on a collection, a folder and a request, and survive save, export and import.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "After AC-3. Found while designing it: only the runner, collection scans and API scans run scripts, and the API tab has no place to see or edit them. pm.sendRequest needs a place to allow hosts there too (the Runner's Script hosts)."
+    },
+    {
       "id": "MX-1",
       "epic": "MX — Montoya, what stays planned (docs/specs/M5-status-2026-12-22.md)",
       "priority": "P2",

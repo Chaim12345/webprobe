@@ -14,8 +14,6 @@ mod corpus;
 mod host;
 #[cfg(test)]
 mod host_tests;
-#[cfg(test)]
-mod legacy;
 mod quickjs;
 #[cfg(test)]
 mod quickjs_tests;
@@ -266,7 +264,7 @@ pub enum TestOutcome {
     Passed,
     /// An assertion failed, with its message.
     Failed(String),
-    /// A statement in it was not understood, so it could not be judged.
+    /// It uses something scripts are not offered here, so it was not judged.
     NotRun(String),
 }
 
