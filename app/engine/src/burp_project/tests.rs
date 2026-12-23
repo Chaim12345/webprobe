@@ -2438,6 +2438,7 @@ fn a_session_exports_its_tabs_issues_and_organizer() {
 }
 
 /// Call a tool on a session, as the REST API and a headless run do.
+#[cfg(feature = "agent")]
 fn call(shared: &std::sync::Arc<Shared>, name: &str, args: serde_json::Value) -> serde_json::Value {
     let reply = crate::agent::artex::catalog::call(shared, 1, "test", "goal", &[], name, args);
     assert_eq!(reply["ok"], true, "{reply}");
@@ -2446,6 +2447,7 @@ fn call(shared: &std::sync::Arc<Shared>, name: &str, args: serde_json::Value) ->
 
 /// Imported tabs and items are the session's, an export does not write them
 /// again, and what the session adds goes out once.
+#[cfg(feature = "agent")]
 #[test]
 fn the_import_tool_brings_tabs_and_organizer_items() {
     use serde_json::json;
