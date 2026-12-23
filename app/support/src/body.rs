@@ -28,7 +28,9 @@ enum Repr {
     Inline(Arc<[u8]>),
     Stored {
         seg: Arc<Segment>,
-        off: usize,
+        /// Segments are [`SEGMENT`] long, and a body longer than that starts
+        /// its own, so an offset fits (#1696: a history row has four bodies).
+        off: u32,
         len: usize,
     },
 }
@@ -46,7 +48,9 @@ impl Body {
     pub fn stored_identity(&self) -> Option<(usize, usize)> {
         match &self.0 {
             Repr::Inline(_) => None,
-            Repr::Stored { seg, off, len } => Some((seg.map.as_ptr() as usize + off, *len)),
+            Repr::Stored { seg, off, len } => {
+                Some((seg.map.as_ptr() as usize + *off as usize, *len))
+            }
         }
     }
 }
@@ -60,7 +64,7 @@ impl Deref for Body {
             // created and is never written again (segments are append-only);
             // the Arc keeps the mapping alive.
             Repr::Stored { seg, off, len } => unsafe {
-                std::slice::from_raw_parts(seg.map.as_ptr().add(*off), *len)
+                std::slice::from_raw_parts(seg.map.as_ptr().add(*off as usize), *len)
             },
         }
     }
@@ -381,6 +385,7 @@ fn stash(store: &Mutex<Store>, body: &[u8]) -> Option<Body> {
     let Ok((seg, off, retry)) = reserved else {
         return None;
     };
+    let at = u32::try_from(off).ok()?;
     #[cfg(not(test))]
     let written = write_at(&seg, off, body);
     #[cfg(test)]
@@ -390,7 +395,7 @@ fn stash(store: &Mutex<Store>, body: &[u8]) -> Option<Body> {
             if retry {
                 store.lock().retry_at = None;
             }
-            Some(Body(Repr::Stored { seg, off, len }))
+            Some(Body(Repr::Stored { seg, off: at, len }))
         }
         Err(_e) => {
             store.lock().failed(Some(&seg));
@@ -527,6 +532,15 @@ mod tests {
         } else {
             assert!(store_dir().is_none(), "both bodies are stored");
         }
+    }
+
+    /// A history row holds four of these, so their size is most of the row's
+    /// (#1696): no larger than a `Vec`, and `Option` adds nothing.
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn a_body_handle_takes_24_bytes() {
+        assert_eq!(std::mem::size_of::<Body>(), 24);
+        assert_eq!(std::mem::size_of::<Option<Body>>(), 24);
     }
 
     /// A write that fails after its range was reserved, on a store of its

@@ -128,8 +128,10 @@ fn heap_per_proxied_exchange_besides_the_bodies() {
         (after_snapshot.saturating_sub(before + per_row * ROWS)) / ROWS
     );
     // A regression guard, not a target. It was 1755 bytes when the issue
-    // was filed and 816 after the diff tracker stopped keeping strings and
-    // the table stopped doubling. The engine alone is measured here: the
+    // was filed, 816 after the diff tracker stopped keeping strings and
+    // the table stopped doubling, and 786 after body handles and the
+    // tracker's fingerprints got smaller. The engine alone is measured
+    // here: the
     // app's passive audit and live crawl add their own state on top.
     assert!(
         per_row < LIMIT,
@@ -137,4 +139,4 @@ fn heap_per_proxied_exchange_besides_the_bodies() {
     );
 }
 
-const LIMIT: usize = 1200;
+const LIMIT: usize = 900;
