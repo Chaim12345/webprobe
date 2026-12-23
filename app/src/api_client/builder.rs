@@ -225,7 +225,9 @@ pub fn show(view: &mut ApiView, shared: &Arc<net::Shared>, ui: &mut Ui) {
         view.dialogs.open_code(shared, tab);
     }
     let names: &[&str] = if stream_kind == Some(StreamKind::WebSocket) {
-        &["Params", "Auth", "Headers", "Body", "Raw", "Messages", "Scripts"]
+        &[
+            "Params", "Auth", "Headers", "Body", "Raw", "Messages", "Scripts",
+        ]
     } else {
         // The request may have been a WebSocket one a moment ago.
         tab.sub = tab.sub.min(5);

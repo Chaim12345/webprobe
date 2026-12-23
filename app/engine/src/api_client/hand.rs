@@ -28,7 +28,16 @@ const SEARCHED: usize = 1 << 20;
 const MIN_SECRET: usize = 6;
 /// Words in a name that say its value is a secret.
 const SECRET_WORDS: [&str; 11] = [
-    "token", "secret", "passw", "pwd", "key", "session", "auth", "cookie", "jwt", "bearer",
+    "token",
+    "secret",
+    "passw",
+    "pwd",
+    "key",
+    "session",
+    "auth",
+    "cookie",
+    "jwt",
+    "bearer",
     "credential",
 ];
 
@@ -420,7 +429,12 @@ pub fn send_by_hand(
     let inherited = inherited_auth(c, &selected.folders).clone();
     let destinations = Destinations::of(c, job, &inherited, &before);
     let mut allowed = job.script_hosts.clone();
-    allowed.extend(destinations.unscripted.iter().map(|(_, host, _)| host.clone()));
+    allowed.extend(
+        destinations
+            .unscripted
+            .iter()
+            .map(|(_, host, _)| host.clone()),
+    );
 
     let read = |path: &str| {
         if job.allowed_files.contains(path) {
@@ -526,8 +540,7 @@ pub fn send_by_hand(
                 None => held.get(&name).and_then(Option::as_ref).map(|v| v.secret),
             };
             let secret = kept.unwrap_or_else(|| {
-                secret_name(&name)
-                    || value.as_deref().is_some_and(|v| came_as_secret(v, &seen))
+                secret_name(&name) || value.as_deref().is_some_and(|v| came_as_secret(v, &seen))
             });
             (name, value, secret)
         })
@@ -537,7 +550,12 @@ pub fn send_by_hand(
         .into_iter()
         .map(|(_, value)| value.to_string())
         .collect();
-    to_hide.extend(held.values().flatten().filter(|v| v.secret).map(|v| v.value.clone()));
+    to_hide.extend(
+        held.values()
+            .flatten()
+            .filter(|v| v.secret)
+            .map(|v| v.value.clone()),
+    );
     to_hide.extend(
         changes
             .iter()
@@ -583,7 +601,13 @@ pub fn send_by_hand(
             .into_iter()
             .map(|(name, value, secret)| VarChange {
                 name,
-                value: value.map(|v| if secret { MASK.to_string() } else { masks.hide(&v) }),
+                value: value.map(|v| {
+                    if secret {
+                        MASK.to_string()
+                    } else {
+                        masks.hide(&v)
+                    }
+                }),
                 secret,
             })
             .collect(),

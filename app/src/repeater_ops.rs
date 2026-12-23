@@ -5884,7 +5884,9 @@ mod tests {
             .collect();
         cols.push(crate::table::Column::new("Mine", 160.0));
         let mut st = State {
-            ws_rows: crate::row_cache::RowCache::holding((0..2000).map(|k| (k as usize, k + 1)).collect()),
+            ws_rows: crate::row_cache::RowCache::holding(
+                (0..2000).map(|k| (k as usize, k + 1)).collect(),
+            ),
             ..Default::default()
         };
         let ctx = egui::Context::default();

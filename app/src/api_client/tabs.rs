@@ -217,8 +217,7 @@ impl RequestTab {
     /// The request, its collection or a folder above has a script.
     pub fn has_scripts(&self) -> bool {
         let r = &self.draft;
-        self.context.inherited_scripts
-            || has_script(&r.pre_request_script, &r.post_response_script)
+        self.context.inherited_scripts || has_script(&r.pre_request_script, &r.post_response_script)
     }
 
     /// Send runs them.

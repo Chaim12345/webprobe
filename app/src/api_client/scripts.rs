@@ -69,9 +69,7 @@ impl Report {
                     (Tone::Good, format!("PASS  {}", test.name))
                 }
                 TestOutcome::Failed(why) => (Tone::Bad, format!("FAIL  {}: {why}", test.name)),
-                TestOutcome::NotRun(why) => {
-                    (Tone::Warn, format!("NOT RUN  {}: {why}", test.name))
-                }
+                TestOutcome::NotRun(why) => (Tone::Warn, format!("NOT RUN  {}: {why}", test.name)),
             };
             push(&mut rows, tone, &line);
         }
@@ -103,7 +101,11 @@ impl Report {
             }
         }
         if rows.is_empty() {
-            push(&mut rows, Tone::Dim, "The scripts ran and reported nothing.");
+            push(
+                &mut rows,
+                Tone::Dim,
+                "The scripts ran and reported nothing.",
+            );
         }
         let label = match report.tests.len() {
             0 => "Tests".to_string(),

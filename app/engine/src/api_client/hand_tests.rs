@@ -32,7 +32,7 @@ fn variable(name: &str, value: &str) -> Param {
 }
 
 /// A project whose one collection, "c", holds `requests`.
-fn project(requests: &[&SavedRequest], variables: Vec<Param>) -> Shared {
+fn project(requests: &[&SavedRequest], variables: Vec<Param>) -> std::sync::Arc<Shared> {
     let shared = Shared::in_memory();
     let collection = Collection {
         id: "c".into(),
@@ -148,7 +148,10 @@ fn a_script_cannot_point_the_request_at_another_port() {
     for _ in 0..2 {
         let report = send(&shared, &r);
         let why = report.not_sent.unwrap();
-        assert!(why.contains(&other) && why.contains("Script hosts"), "{why}");
+        assert!(
+            why.contains(&other) && why.contains("Script hosts"),
+            "{why}"
+        );
         assert!(report.variables.is_empty());
     }
     assert!(others.lock().unwrap().is_empty());
@@ -180,12 +183,20 @@ fn a_looping_script_is_stopped_and_the_request_is_still_sent() {
 #[test]
 fn a_stopped_send_does_not_go_out() {
     let (origin, seen) = serve(|_| ("200 OK", "{}".into()));
-    let r = request("a", &format!("{origin}/a"), "pm.environment.set('a', '1')", "");
+    let r = request(
+        "a",
+        &format!("{origin}/a"),
+        "pm.environment.set('a', '1')",
+        "",
+    );
     let shared = project(&[&r], Vec::new());
     let stopped = job(&r);
     stopped.stop.cancel();
     let report = send_by_hand(&shared, &stopped, &mut |_, _| {});
-    assert_eq!(report.not_sent.as_deref(), Some("stopped before it was sent"));
+    assert_eq!(
+        report.not_sent.as_deref(),
+        Some("stopped before it was sent")
+    );
     assert_eq!(report.kept, Kept::NotApplied);
     assert!(seen.lock().unwrap().is_empty());
 }

@@ -6245,7 +6245,8 @@ mod api_tab_layout_tests {
         let mark = |level: &str| {
             format!("pm.variables.set('o', (pm.variables.get('o') || '') + '{level}');")
         };
-        let pre = mark("r") + "pm.request.headers.add({key: 'X-Order', value: pm.variables.get('o')})";
+        let pre =
+            mark("r") + "pm.request.headers.add({key: 'X-Order', value: pm.variables.get('o')})";
         script(&app, "Shop API", &mark("c"), "console.log('after c')");
         script(&app, "Orders", &mark("f"), "console.log('after f')");
         script(&app, "List", &pre, "console.log('after r')");
@@ -6278,7 +6279,12 @@ mod api_tab_layout_tests {
     fn a_variable_a_script_sets_reaches_the_next_send_without_an_environment() {
         let (origin, seen) = recorder();
         let mut app = shop(&format!("{origin}/me"));
-        script(&app, "Me", "", "pm.environment.set('grant', 'fixture-grant')");
+        script(
+            &app,
+            "Me",
+            "",
+            "pm.environment.set('grant', 'fixture-grant')",
+        );
         engine::update(&app.shared, |section| {
             let Item::Folder(f) = &mut section.collections[0].items[1] else {
                 panic!("a folder")
@@ -6294,7 +6300,10 @@ mod api_tab_layout_tests {
         click(&mut app, &ctx, "Me");
         send(&mut app, &ctx);
         let texts = click(&mut app, &ctx, "Tests");
-        assert!(painted_with(&texts, "kept for this session only"), "{texts:?}");
+        assert!(
+            painted_with(&texts, "kept for this session only"),
+            "{texts:?}"
+        );
         click(&mut app, &ctx, "List");
         click(&mut app, &ctx, "Send");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -6329,7 +6338,10 @@ mod api_tab_layout_tests {
         let ctx = egui::Context::default();
         click(&mut app, &ctx, "Taken");
         let texts = send(&mut app, &ctx);
-        assert!(painted_with(&texts, "a script changed where this goes"), "{texts:?}");
+        assert!(
+            painted_with(&texts, "a script changed where this goes"),
+            "{texts:?}"
+        );
         assert!(others.lock().unwrap().is_empty());
         assert!(seen.lock().unwrap().is_empty());
     }
