@@ -1688,7 +1688,7 @@ fn proxy(mut args: Vec<String>) {
         );
     }
     // Before the config files and the command line, whose scope wins.
-    let mut opened = match burp_project.as_deref() {
+    let opened = match burp_project.as_deref() {
         Some(burp) => Some(start_from_burp(&shared, burp).unwrap_or_else(|e| {
             eprintln!("{e}");
             std::process::exit(1);
