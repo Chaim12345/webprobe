@@ -14,8 +14,15 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use webprobe_support::util;
 
+mod auth;
+#[cfg(test)]
+mod auth_tests;
+mod codegen;
+mod diff;
 mod edit;
+mod import;
 mod live;
+mod oauth;
 mod openapi;
 #[cfg(test)]
 mod openapi_tests;
@@ -25,11 +32,22 @@ mod runner;
 #[cfg(test)]
 mod runner_tests;
 mod send;
+mod stream;
 #[cfg(test)]
 mod tests;
 
+pub use auth::{
+    AwsSigV4, Grant, HMAC_ALGORITHMS, HmacAuth, OAuth2, aws_sign, hide_collection_secrets,
+    hmac_sign,
+};
+pub use codegen::{Language, generate, python_requests};
+pub use diff::{Change, DiffEntry, diff_collections};
 pub use edit::{apply_raw_edit, full_url, raw_template, set_url, variable_names};
+pub use import::{ImportFormat, detect_format, from_raw_http, import_collection};
 pub use live::{add_collection, current, mark, new_id, replace, revision, update};
+pub use oauth::{OAuthError, SignIn, access_token, cached_token, forget_tokens, start_sign_in};
+/// What [`SignIn::wait`] takes to be cancelled by.
+pub use webprobe_support::cancel::CancelToken;
 pub use openapi::import_openapi;
 pub use postman::{export_postman, import_postman};
 pub use raw::ReadFile;
@@ -40,9 +58,13 @@ pub use runner::{
     scripts, select, stop_run,
 };
 pub use send::{
-    Prepared, TOOL, active_environment, counts, decoded_body, export_without_secrets,
-    find_environment, find_request, inherited_auth, prepare, rewrite_strings, secrets, send,
-    variables,
+    Prepared, SendAuth, TOOL, active_environment, authorize, counts, decoded_body,
+    export_without_secrets, find_environment, find_request, inherited_auth, prepare,
+    rewrite_strings, secrets, send, send_with, variables, with_cached_auth,
+};
+pub use stream::{
+    MAX_STREAM_MESSAGES, Outgoing, StreamError, StreamEvent, StreamKind, run_event_stream,
+    run_websocket, stream_kind,
 };
 
 /// Why a collection could not be imported or a request could not be built.
@@ -66,6 +88,11 @@ pub enum ApiClientError {
     GraphQlVariables(String),
     #[error("the request could not be authenticated: {0}")]
     Auth(String),
+    #[error("not a {format} file: {why}")]
+    Import {
+        format: &'static str,
+        why: String,
+    },
 }
 
 fn yes() -> bool {
@@ -151,6 +178,9 @@ pub enum Body {
         /// JSON text, which may hold `{{variables}}`.
         #[serde(default)]
         variables: String,
+        /// Which operation of the document to run; empty: not sent.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        operation_name: String,
     },
     BinaryFile {
         path: String,
@@ -179,6 +209,17 @@ pub enum Auth {
         #[serde(default)]
         in_query: bool,
     },
+    /// Answered when the server asks (a 401 with a Digest challenge).
+    Digest {
+        username: String,
+        #[serde(default)]
+        password: String,
+    },
+    #[serde(rename = "aws_sigv4")]
+    AwsSigV4(Box<AwsSigV4>),
+    Hmac(Box<HmacAuth>),
+    #[serde(rename = "oauth2")]
+    OAuth2(Box<OAuth2>),
     /// A Postman auth this model has no fields for (JWT, OAuth 2.0,
     /// Digest...), kept as Postman wrote it so that nothing is lost.
     Other {
@@ -209,6 +250,10 @@ impl Auth {
                 value: value.clone(),
                 in_query: *in_query,
             },
+            // Signed by the builder or answered on the send.
+            Auth::Digest { .. } | Auth::AwsSigV4(_) | Auth::Hmac(_) | Auth::OAuth2(_) => {
+                ApiAuth::None
+            }
             Auth::Other { postman } => postman_auth(postman),
         })
     }
@@ -267,6 +312,10 @@ pub struct SavedRequest {
     /// Postman's saved example responses, kept as they were.
     #[serde(default)]
     pub examples: Vec<Value>,
+    /// The messages of a WebSocket request (a `ws://` or `wss://` URL), sent
+    /// in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<String>,
     /// The exact bytes of a request that was imported raw.
     #[serde(default, with = "base64_bytes")]
     pub raw: Option<Vec<u8>>,

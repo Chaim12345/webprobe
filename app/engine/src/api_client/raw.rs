@@ -1,5 +1,6 @@
 //! A saved request as an HTTP/1.1 message, and back.
 
+use super::auth::{aws_sign, hmac_sign};
 use super::{ApiClientError, Auth, Body, Param, Part, PartValue, SavedRequest};
 use crate::api_workbench::{Vars, apply_auth_noted, resolve};
 use serde_json::{Map, Value};
@@ -96,8 +97,8 @@ fn target_of(url: &str) -> Result<(bool, &str, &str), ApiClientError> {
     let bad = || ApiClientError::BadUrl(url.to_string());
     let (scheme, authority, rest) = url_parts(url);
     let https = match scheme {
-        Some(s) if s.eq_ignore_ascii_case("https") => true,
-        Some(s) if s.eq_ignore_ascii_case("http") => false,
+        Some(s) if s.eq_ignore_ascii_case("https") || s.eq_ignore_ascii_case("wss") => true,
+        Some(s) if s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("ws") => false,
         Some(_) => return Err(bad()),
         // As Postman does with a URL that names no scheme.
         None => false,
@@ -369,7 +370,11 @@ fn build_body(
             vars,
             read_file,
         )?),
-        Body::GraphQl { query, variables } => {
+        Body::GraphQl {
+            query,
+            variables,
+            operation_name,
+        } => {
             let mut doc = Map::new();
             doc.insert("query".into(), Value::String(resolve(query, vars)));
             let variables = resolve(variables, vars);
@@ -377,6 +382,10 @@ fn build_body(
                 let v = serde_json::from_str(&variables)
                     .map_err(|e| ApiClientError::GraphQlVariables(e.to_string()))?;
                 doc.insert("variables".into(), v);
+            }
+            let operation_name = resolve(operation_name, vars);
+            if !operation_name.is_empty() {
+                doc.insert("operationName".into(), Value::String(operation_name));
             }
             built(
                 Value::Object(doc).to_string().into_bytes(),
@@ -542,12 +551,21 @@ impl SavedRequest {
         let auth = match &self.auth {
             Auth::Inherit => inherited,
             own => own,
-        };
-        if let Some(auth) = auth.to_api_auth() {
-            let mut notes = Vec::new();
-            out = apply_auth_noted(&out, &auth, vars, &mut notes);
-            if !notes.is_empty() {
-                return Err(ApiClientError::Auth(notes.join("; ")));
+        }
+        .structured();
+        match auth.as_ref() {
+            Auth::AwsSigV4(c) => {
+                out = aws_sign(&out, &c.resolved(vars), time::OffsetDateTime::now_utc());
+            }
+            Auth::Hmac(c) => out = hmac_sign(&out, &c.resolved(vars), util::now_secs()),
+            other => {
+                if let Some(auth) = other.to_api_auth() {
+                    let mut notes = Vec::new();
+                    out = apply_auth_noted(&out, &auth, vars, &mut notes);
+                    if !notes.is_empty() {
+                        return Err(ApiClientError::Auth(notes.join("; ")));
+                    }
+                }
             }
         }
         Ok(out)

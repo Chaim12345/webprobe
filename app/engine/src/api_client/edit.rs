@@ -113,7 +113,7 @@ pub fn raw_template(
 
 /// Line endings of the head as HTTP writes them: an editor's Enter types a
 /// bare line feed. The body is left as typed.
-fn crlf_head(typed: &str) -> String {
+pub(super) fn crlf_head(typed: &str) -> String {
     let mut out = String::with_capacity(typed.len() + 8);
     let mut rest = typed;
     while let Some(i) = rest.find('\n') {
@@ -130,7 +130,7 @@ fn crlf_head(typed: &str) -> String {
 }
 
 /// A `Content-Length` that says something else than the body does.
-fn wrong_length(raw: &[u8]) -> bool {
+pub(super) fn wrong_length(raw: &[u8]) -> bool {
     let parts = util::parse_http(raw);
     util::get_header(&parts.headers, "content-length").is_some_and(|v| {
         v.trim().parse::<usize>().ok() != Some(raw.len().saturating_sub(parts.head_len))

@@ -12,7 +12,10 @@ use webprobe_core::api_workbench::{Vars, resolve};
 use crate::theme;
 
 use super::ApiView;
+use super::auth::TokenState;
+use super::graphql::SchemaState;
 use super::response::SendState;
+use super::stream::StreamState;
 
 /// What a request gets from where it is saved, derived once per change.
 #[derive(Default)]
@@ -26,6 +29,9 @@ pub struct Context {
     pub inherited_from: String,
     /// "Collection / folder / folder".
     pub path: String,
+    /// The active environment's id, and the names of its secret variables.
+    pub environment: String,
+    pub secret_names: Vec<String>,
 }
 
 fn context(section: &ProjectApiClient, collection: &str, id: &str) -> Option<Context> {
@@ -63,6 +69,13 @@ fn context(section: &ProjectApiClient, collection: &str, id: &str) -> Option<Con
         inherited: engine::inherited_auth(c, &above).clone(),
         inherited_from,
         path,
+        environment: env.map(|e| e.id.clone()).unwrap_or_default(),
+        secret_names: env
+            .into_iter()
+            .flat_map(|e| &e.variables)
+            .filter(|v| v.secret)
+            .map(|v| v.name.clone())
+            .collect(),
     })
 }
 
@@ -99,6 +112,9 @@ pub struct RequestTab {
     /// What the other body modes held, so switching back loses nothing.
     pub body_stash: Vec<Body>,
     pub send: SendState,
+    pub stream: StreamState,
+    pub token: TokenState,
+    pub schema: SchemaState,
 }
 
 impl RequestTab {
@@ -190,12 +206,30 @@ impl RequestTab {
     /// The bytes and target a Send of this tab uses.
     pub fn prepare(&self, allowed: &BTreeSet<String>) -> Result<Prepared, ApiClientError> {
         let read = super::response::reader(allowed);
-        engine::prepare(
+        let mut prepared = engine::prepare(
             &self.draft,
             &self.context.inherited,
             &self.context.vars,
             &read,
-        )
+        )?;
+        prepared.environment.clone_from(&self.context.environment);
+        Ok(prepared)
+    }
+
+    /// [`RequestTab::prepare`] with secret variables left as `{{name}}` and
+    /// the secrets typed into the auth hidden, for code that is shown.
+    pub fn prepare_masked(&self) -> Result<Prepared, ApiClientError> {
+        let mut vars = self.context.vars.clone();
+        for name in &self.context.secret_names {
+            vars.set(name, &format!("{{{{{name}}}}}"));
+        }
+        let mut draft = self.draft.clone();
+        draft.auth.hide_secrets("********");
+        let mut inherited = self.context.inherited.clone();
+        inherited.hide_secrets("********");
+        let none = BTreeSet::new();
+        let read = super::response::reader(&none);
+        engine::prepare(&draft, &inherited, &vars, &read)
     }
 
     /// `path` as the request builder will ask for it.
