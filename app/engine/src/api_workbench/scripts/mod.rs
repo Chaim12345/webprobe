@@ -8,6 +8,8 @@
 //! nothing else knows which one it is. [`run_script`] runs a script on a
 //! thread of its own, with a deadline.
 
+#[cfg(test)]
+mod corpus;
 mod legacy;
 mod run;
 #[cfg(test)]
