@@ -281,3 +281,168 @@ fn a_folder_is_chosen_by_path_or_name() {
     assert_eq!(names("admin"), ["x"]);
     assert!(select(&c, Some("none")).is_err());
 }
+
+/// One bad script must not cost the rest of the run.
+#[test]
+fn an_endless_script_fails_its_request_and_the_run_goes_on() {
+    let (origin, seen) = serve(|_| ("200 OK", "{}".into()));
+    let c = collection(vec![
+        item(
+            "loops",
+            "GET",
+            &format!("{origin}/loops"),
+            &["console.log('before');", "for (;;) {}"],
+        ),
+        item("after", "GET", &format!("{origin}/after"), &[IS_OK]),
+    ]);
+    let shared = Shared::in_memory();
+    let report = run(
+        &shared,
+        &Job {
+            collection: c,
+            options: RunOptions {
+                script_time: Some(Duration::from_millis(200)),
+                ..RunOptions::default()
+            },
+            ..Job::default()
+        },
+    );
+    assert_eq!(lines(&seen), ["GET /loops HTTP/1.1", "GET /after HTTP/1.1"]);
+    let looped = &report.rows[0];
+    assert_eq!(looped.console, ["before"]);
+    assert_eq!(looped.tests.len(), 1);
+    assert_eq!(looped.tests[0].name, "post-response script");
+    assert!(
+        matches!(&looped.tests[0].outcome, TestOutcome::Failed(why) if why.starts_with("stopped")),
+        "{:?}",
+        looped.tests
+    );
+    assert_eq!(report.rows[1].passed(), 1);
+    assert_eq!(report.to_json()["results"][0]["console"][0], "before");
+}
+
+/// A collection can come from anyone, and its scripts can read the tokens.
+#[test]
+fn a_script_sends_to_the_collections_hosts_and_to_others_only_when_allowed() {
+    let (origin, seen) = serve(|_| ("200 OK", r#"{"token":"fixture-token"}"#.into()));
+    // The same address under another name.
+    let elsewhere = origin.replace("127.0.0.1", "localhost");
+    let script = |target: &str| {
+        format!(
+            "pm.sendRequest('{target}/token', (e, r) => pm.variables.set('t', e ? 'none' : r.json().token));"
+        )
+    };
+    let run_with = |target: &str, script_hosts: Vec<String>, scope: Option<&str>| {
+        seen.lock().unwrap().clear();
+        let mut c = collection(vec![item("a", "GET", &format!("{origin}/a?t={{{{t}}}}"), &[])]);
+        c.pre_request_script = script(target);
+        let shared = Shared::in_memory();
+        if let Some(url) = scope {
+            assert!(shared.scope.lock().add_url(url, true));
+        }
+        let options = RunOptions {
+            script_hosts,
+            ..RunOptions::default()
+        };
+        let report = run(
+            &shared,
+            &Job {
+                collection: c,
+                options,
+                ..Job::default()
+            },
+        );
+        (lines(&seen), report.rows[0].notes.clone())
+    };
+
+    let (sent, notes) = run_with(&origin, vec![], None);
+    assert_eq!(sent, ["GET /token HTTP/1.1", "GET /a?t=fixture-token HTTP/1.1"]);
+    assert!(notes.is_empty(), "{notes:?}");
+
+    let (sent, notes) = run_with(&elsewhere, vec![], None);
+    assert_eq!(sent, ["GET /a?t=none HTTP/1.1"]);
+    assert!(notes[0].contains("localhost is not a host"), "{notes:?}");
+
+    let (sent, _) = run_with(&elsewhere, vec!["localhost".into()], None);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+
+    // With a scope, the scope decides, whatever the run allows.
+    let scope = format!("{origin}/");
+    let (sent, notes) = run_with(&elsewhere, vec!["localhost".into()], Some(&scope));
+    assert_eq!(sent, ["GET /a?t=none HTTP/1.1"]);
+    assert!(notes[0].ends_with("out of scope"), "{notes:?}");
+}
+
+#[test]
+fn a_script_can_choose_the_next_request_or_skip_its_own() {
+    let (origin, seen) = serve(|_| ("200 OK", "{}".into()));
+    let url = |path: &str| format!("{origin}/{path}?n={{{{n}}}}");
+    let mut c = collection(vec![
+        item(
+            "first",
+            "GET",
+            &url("first"),
+            &[
+                "const n = Number(pm.variables.get('n') || 0) + 1;",
+                "pm.variables.set('n', n);",
+                "pm.test(pm.info.requestName + ' ' + pm.info.eventName, () => {});",
+                "pm.execution.setNextRequest(n < 3 ? 'first' : 'third');",
+            ],
+        ),
+        item("second", "GET", &url("second"), &[]),
+        item("third", "GET", &url("third"), &[]),
+        item("fourth", "GET", &url("fourth"), &["postman.setNextRequest(null);"]),
+        item("fifth", "GET", &url("fifth"), &[]),
+    ]);
+    if let Item::Request(third) = &mut c.items[2] {
+        third.pre_request_script =
+            "pm.execution.skipRequest();\npm.variables.set('n', 'not reached');".into();
+    }
+    let shared = Shared::in_memory();
+    let report = run(
+        &shared,
+        &Job {
+            collection: c,
+            ..Job::default()
+        },
+    );
+    assert_eq!(
+        lines(&seen)[1..],
+        [
+            "GET /first?n=1 HTTP/1.1",
+            "GET /first?n=2 HTTP/1.1",
+            "GET /fourth?n=3 HTTP/1.1"
+        ]
+    );
+    let names: Vec<&str> = report.rows.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["first", "first", "first", "third", "fourth"]);
+    assert_eq!(report.rows[0].tests[0].name, "first test");
+    assert_eq!(report.rows[3].skipped.as_deref(), Some("skipped by its script"));
+    assert!(report.rows.iter().all(|r| r.notes.len() <= 1), "{names:?}");
+}
+
+#[test]
+fn an_unknown_next_request_is_noted_and_the_run_goes_on_in_order() {
+    let (origin, seen) = serve(|_| ("200 OK", "{}".into()));
+    let c = collection(vec![
+        item(
+            "a",
+            "GET",
+            &format!("{origin}/a"),
+            &["pm.execution.setNextRequest('nowhere');"],
+        ),
+        item("b", "GET", &format!("{origin}/b"), &[]),
+    ]);
+    let report = run(
+        &Shared::in_memory(),
+        &Job {
+            collection: c,
+            ..Job::default()
+        },
+    );
+    assert_eq!(seen.lock().unwrap().len(), 2);
+    assert_eq!(
+        report.rows[0].notes,
+        ["setNextRequest: the run has no request nowhere"]
+    );
+}

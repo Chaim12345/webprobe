@@ -23,7 +23,12 @@
 //! key header) or the cookies of a cookie auth. An API key in the query
 //! string is not refreshed.
 
-use super::{ApiAuth, ApiWorkspace, Operation, Vars, after, apply_auth, enabled, prepare, resolve};
+use super::scripts::{Answer, REFRESH_TIME, ScriptHosts, ScriptRules, TestOutcome};
+use super::sending::{script_hosts, with_port};
+use super::{
+    ApiAuth, ApiWorkspace, Operation, Vars, after_within, apply_auth, enabled, prepare_within,
+    resolve,
+};
 use std::collections::HashSet;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -92,7 +97,7 @@ pub fn login_operations(ops: &[Operation], ws: &ApiWorkspace) -> Vec<Operation> 
         .filter(|o| {
             names
                 .iter()
-                .any(|n| script_sets(&o.post_response_script, n))
+                .any(|n| o.post_response_scripts.iter().any(|s| script_sets(s, n)))
         })
         .cloned()
         .collect()
@@ -190,6 +195,8 @@ pub struct ApiSession {
     ws: ApiWorkspace,
     login: Vec<Operation>,
     hosts: Vec<String>,
+    /// Where the login scripts may send.
+    script_hosts: ScriptHosts,
     statuses: Vec<u16>,
     state: Mutex<State>,
     /// Held while logging in, so one refused request logs in and the
@@ -237,6 +244,7 @@ impl ApiSession {
             login: login_operations(ops, ws),
             ws: ws.clone(),
             hosts,
+            script_hosts: script_hosts(shared, ops, ws, &Vars::from_workspace(ws)),
             statuses,
             state: Mutex::new(State {
                 vars,
@@ -276,13 +284,31 @@ impl ApiSession {
         // Logged as session handling, and not refreshed itself.
         let _session = crate::net::tool_scope("Session");
         for op in &self.login {
+            let rules = ScriptRules::within(REFRESH_TIME).named(&op.name);
             let mut notes = Vec::new();
-            let raw = prepare(op, &self.ws, &mut vars, &mut notes);
+            let raw = with_port(&shared, &self.script_hosts, "Session", |port| {
+                prepare_within(op, &self.ws, &mut vars, &rules, port, &mut notes)
+            });
             if let Ok(entry) = crate::crawl::fetch_request(&shared, op.https, &raw)
                 && let Some(resp) = entry.resp_raw.as_deref()
             {
                 let sent = entry.req_raw.to_vec();
-                let _ = after(op, &self.ws, &mut vars, &sent, resp, &mut notes);
+                let answer = Answer::from(resp);
+                let results = with_port(&shared, &self.script_hosts, "Session", |port| {
+                    let exchange = (sent.as_slice(), &answer);
+                    after_within(op, &self.ws, &mut vars, exchange, &rules, port, &mut notes)
+                });
+                notes.extend(
+                    results
+                        .iter()
+                        .filter(|r| r.outcome != TestOutcome::Passed)
+                        .map(super::TestResult::line),
+                );
+            }
+            // A login that goes wrong here would otherwise only show as
+            // requests that stay refused.
+            for note in notes {
+                shared.log(&format!("API session: signing in again: {note}"));
             }
         }
         let fresh = credential(&self.ws.auth, &vars);

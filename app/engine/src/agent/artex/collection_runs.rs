@@ -61,13 +61,15 @@ pub fn specs() -> Vec<ToolSpec> {
                     "iterations": prop("integer", "default: one for each data row, or one"),
                     "delay_ms": prop("integer", "between requests"),
                     "bail": prop("boolean", "stop at the first failure"),
+                    "script_hosts": {"type": "array", "items": {"type": "string"}, "description": "hosts the scripts may send to (pm.sendRequest) beside the collection's own, when the project has no scope; they must be in the call's origins too"},
+                    "script_timeout_s": prop("integer", "seconds each script may run (default 5, at most 60)"),
                 }),
                 &["collection"],
             ),
         ).sends(),
         ToolSpec::new(
             "collection_run_results",
-            "The last collection run's results: request, status, time and tests. Pass row (its position, from 0) for that request and response. Secret variable values are masked.",
+            "The last collection run's results: request, status, time and tests. Pass row (its position, from 0) for that request and response and what its scripts printed. Secret variable values are masked.",
             schema(
                 json!({
                     "row": prop("integer", "position of one result, for its messages"),
@@ -176,6 +178,14 @@ fn redact(value: &mut Value) {
     api_client::rewrite_strings(value, &|s| crate::agent::tools::redact_for_model(s));
 }
 
+/// In a list of results, how many lines the scripts printed stands in for
+/// the lines: they can be long, and one result alone has them.
+fn count_console_lines(report: &mut Value) {
+    for row in report["results"].as_array_mut().into_iter().flatten() {
+        row["console"] = json!(row["console"].as_array().map_or(0, Vec::len));
+    }
+}
+
 fn run(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let data = match text(args, "data").map(api_client::parse_data).transpose() {
         Ok(data) => data.unwrap_or_default(),
@@ -186,6 +196,16 @@ fn run(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         delay: Duration::from_millis(number(args, "delay_ms").unwrap_or(0).min(60_000) as u64),
         bail: flag(args, "bail"),
         data,
+        script_time: number(args, "script_timeout_s")
+            .map(|n| Duration::from_secs(n.clamp(1, 60) as u64)),
+        script_hosts: args
+            .get("script_hosts")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect(),
     };
     let job = required(args, "collection").and_then(|collection| {
         api_client::job_for(
@@ -215,6 +235,7 @@ fn run(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     match api_client::run_collection(ctx.shared, &job, &gate, &|| stopped(ctx)) {
         Ok(report) => {
             let mut out = report.to_json();
+            count_console_lines(&mut out);
             redact(&mut out);
             ToolOutcome {
                 sends: sends.get(),
@@ -253,6 +274,7 @@ fn results(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
             .take(limit)
             .collect();
     }
+    count_console_lines(&mut out);
     out["running"] = json!(api_client::run_is_going(ctx.shared));
     redact(&mut out);
     Ok(out.to_string())

@@ -457,7 +457,7 @@ fn api_props() -> Value {
         "definition": str_prop("the definition document itself"),
         "definition_path": str_prop("or a path to it on the machine running WebProbe"),
         "base_url": str_prop("replaces the definition's server URL, e.g. https://api.test/v1"),
-        "workspace": {"type": "object", "description": "the API workspace, as webprobe-headless --api-workspace reads it: {variables: [{name, value, enabled}], auth: {type: none|bearer|basic|api_key|jwt|cookie, token | username, password | name, value, in_query | algorithm (HS256/384/512 with a shared secret, RS/PS256/384/512 or ES256/384 with a PEM private key in secret), secret, secret_base64, payload, prefix | cookies}, params: \"id=42\\n...\", headers: \"X-A: 1\\n...\", pre_request_script, post_response_script (Postman pm subset), disabled: [operation names], session: {operations: [names that log in again], on_status: [401], every_secs, off} (an expired credential is refreshed during the audit)}"},
+        "workspace": {"type": "object", "description": "the API workspace, as webprobe-headless --api-workspace reads it: {variables: [{name, value, enabled}], auth: {type: none|bearer|basic|api_key|jwt|cookie, token | username, password | name, value, in_query | algorithm (HS256/384/512 with a shared secret, RS/PS256/384/512 or ES256/384 with a PEM private key in secret), secret, secret_base64, payload, prefix | cookies}, params: \"id=42\\n...\", headers: \"X-A: 1\\n...\", pre_request_script, post_response_script (JavaScript with Postman's pm API), script_hosts: [hosts those may send to beside the operations' own], disabled: [operation names], session: {operations: [names that log in again], on_status: [401], every_secs, off} (an expired credential is refreshed during the audit)}"},
         "name": str_prop("task name (api_scan_start)"),
     })
 }
@@ -525,7 +525,7 @@ fn api_operations(_ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
                 "name": o.name,
                 "url": op_url(o),
                 "enabled": !ws.disabled.contains(&o.name),
-                "has_scripts": !o.pre_request_script.trim().is_empty() || !o.post_response_script.trim().is_empty(),
+                "has_scripts": !o.pre_request_scripts.is_empty() || !o.post_response_scripts.is_empty(),
                 "notes": o.notes,
             })
         })
@@ -542,10 +542,21 @@ fn api_operations(_ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
 }
 
 fn api_scan_start(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
-    let (ops, ws) = match api_load(args) {
+    let (ops, mut ws) = match api_load(args) {
         Ok(r) => r,
         Err(e) => return ToolOutcome::err(e),
     };
+    // The scripts keep to hosts checked here: the scan, and its credential
+    // refresh, go on after this call and its scope have ended.
+    ws.only_script_hosts = true;
+    let allowed = |host: &String| {
+        ["https", "http"]
+            .iter()
+            .any(|s| ctx.scope.in_scope_or_unscoped(&format!("{s}://{host}/")))
+    };
+    if let Some(host) = ws.script_hosts.iter().find(|h| !allowed(h)) {
+        return ToolOutcome::err(format!("the script host {host} is out of scope"));
+    }
     if let Some(op) = crate::api_workbench::enabled(&ops, &ws)
         .find(|o| !ctx.scope.in_scope_or_unscoped(&op_url(o)))
     {

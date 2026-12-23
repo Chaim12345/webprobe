@@ -86,6 +86,8 @@ pub struct RunnerView {
     iterations: String,
     delay: String,
     bail: bool,
+    /// Hosts the scripts may also send to, as typed.
+    script_hosts: String,
     /// The data file's name and rows.
     data: Option<(String, Vec<engine::DataRow>)>,
     lists: Lists,
@@ -271,6 +273,13 @@ pub fn start_run(view: &mut ApiView, shared: &Arc<net::Shared>) {
                 .as_ref()
                 .map(|(_, rows)| rows.clone())
                 .unwrap_or_default(),
+            script_time: None,
+            script_hosts: runner
+                .script_hosts
+                .split([',', ' '])
+                .filter(|h| !h.is_empty())
+                .map(str::to_string)
+                .collect(),
         },
         allowed_files: view.allowed_files.clone(),
     };
@@ -515,6 +524,15 @@ fn settings(view: &mut ApiView, ui: &mut Ui) {
                 .desired_width(56.0),
         );
         ui.checkbox(&mut runner.bail, "Stop on first failure");
+        ui.label("Script hosts");
+        ui.add(
+            egui::TextEdit::singleline(&mut runner.script_hosts)
+                .hint_text("auth.example.com")
+                .desired_width(140.0),
+        )
+        .on_hover_text(
+            "Hosts pm.sendRequest may send to beside the collection's own, separated by commas. With a target scope, the scope decides instead.",
+        );
         if ui
             .button("Data file")
             .on_hover_text("CSV with a header line, or a JSON array of objects")
@@ -735,6 +753,27 @@ fn results(view: &mut ApiView, ui: &mut Ui, height: f32) {
     }
 }
 
+/// What the scripts of a result printed.
+fn console(ui: &mut Ui, index: usize, lines: &[String]) {
+    egui::CollapsingHeader::new(format!("Console ({})", lines.len()))
+        .id_salt(("api_run_console", index))
+        .show(ui, |ui| {
+            let height = ui.text_style_height(&egui::TextStyle::Monospace);
+            egui::ScrollArea::both().max_height(140.0).show_rows(
+                ui,
+                height,
+                lines.len(),
+                |ui, shown| {
+                    for line in &lines[shown] {
+                        // One row each, however the script broke its text.
+                        let line = line.replace('\n', " ");
+                        ui.add(egui::Label::new(RichText::new(line).monospace()).extend());
+                    }
+                },
+            );
+        });
+}
+
 /// The chosen result's tests and messages.
 fn exchange(view: &mut ApiView, ui: &mut Ui) {
     let runner = &mut view.runner;
@@ -760,6 +799,12 @@ fn exchange(view: &mut ApiView, ui: &mut Ui) {
             ui.label(test.name.as_str());
             ui.label(RichText::new(why).color(theme::ink_dim()));
         });
+    }
+    for note in &row.notes {
+        ui.label(RichText::new(note.as_str()).color(theme::warn()));
+    }
+    if !row.console.is_empty() {
+        console(ui, index, &row.console);
     }
     let height = ui.available_height();
     let [request, response] = &mut runner.panes;

@@ -138,13 +138,15 @@ fn a_post_response_script_hands_a_token_to_the_next_request() {
     let login = Operation {
         name: "POST login".into(),
         raw: b"POST /login HTTP/1.1\r\nHost: h\r\n\r\n".to_vec(),
-        post_response_script: r#"
+        post_response_scripts: vec![
+            r#"
             const data = pm.response.json();
             pm.environment.set("token", data.auth.token);
             pm.collectionVariables.set('uid', data.users[0].id + "");
             pm.test("ok", function () { pm.response.to.have.status(200); });
         "#
-        .into(),
+            .into(),
+        ],
         ..Operation::default()
     };
     let me = Operation {
@@ -171,7 +173,8 @@ fn a_pre_request_script_sets_headers_and_variables() {
     let op = Operation {
         name: "GET x".into(),
         raw: b"GET /x?sig={{sig}} HTTP/1.1\r\nHost: h\r\nX-Drop: 1\r\n\r\n".to_vec(),
-        pre_request_script: r#"
+        pre_request_scripts: vec![
+            r#"
             let ts = Date.now();
             pm.variables.set("sig", btoa("k:" + pm.environment.get("user")));
             pm.request.headers.add({key: "X-Ts", value: `t-${pm.variables.get("user")}`});
@@ -180,7 +183,8 @@ fn a_pre_request_script_sets_headers_and_variables() {
             pm.environment.set("who", who)
             unknownThing.call();
         "#
-        .into(),
+            .into(),
+        ],
         ..Operation::default()
     };
     let mut v = vars(&[("user", "bob")]);
@@ -207,17 +211,15 @@ fn response_headers_code_and_legacy_calls() {
     let mut v = Vars::default();
     let mut req = b"GET / HTTP/1.1\r\nHost: h\r\n\r\n".to_vec();
     let resp = b"HTTP/1.1 201 Created\r\nX-Csrf: c1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nab=1\r\n0\r\n\r\n";
-    let mut run = ScriptRun {
-        vars: &mut v,
-        tests: Vec::new(),
-        request: Some(&mut req),
-        response: Some(resp),
-    };
-    let notes = run_script(
+    let out = scripts::run_script(
         "pm.globals.set('csrf', pm.response.headers.get('x-csrf')); postman.setEnvironmentVariable('code', pm.response.code); pm.variables.set('body', responseBody); pm.variables.set('ok', pm.response.code === 201 && 'y')",
-        &mut run,
+        &mut v,
+        &mut req,
+        Some(&Answer::from(&resp[..])),
+        &ScriptRules::default(),
+        &mut NoSending,
     );
-    assert!(notes.is_empty(), "{notes:?}");
+    assert!(out.notes.is_empty(), "{:?}", out.notes);
     assert_eq!(v.get("csrf"), Some("c1"));
     assert_eq!(v.get("code"), Some("201"));
     assert_eq!(v.get("body"), Some("ab=1"));
@@ -251,8 +253,11 @@ fn a_postman_collection_gives_its_workspace_and_item_scripts() {
     let reqs = crate::api_defs::requests_with(doc, None, &[]).unwrap();
     let op = Operation::from(reqs[0].clone());
     assert_eq!(
-        op.post_response_script,
-        "pm.environment.set('f', 'x')\npm.environment.set('token', pm.response.json().t)"
+        op.post_response_scripts,
+        [
+            "pm.environment.set('f', 'x')",
+            "pm.environment.set('token', pm.response.json().t)"
+        ]
     );
     assert_eq!(
         op.auth,
@@ -486,7 +491,9 @@ fn an_expired_token_is_refreshed_for_the_scanner() {
             name: "POST login".into(),
             raw: format!("POST /login HTTP/1.1\r\nHost: {host}\r\nContent-Length: 0\r\n\r\n")
                 .into_bytes(),
-            post_response_script: "pm.environment.set(\"token\", pm.response.json().token);".into(),
+            post_response_scripts: vec![
+                "pm.environment.set(\"token\", pm.response.json().token);".into(),
+            ],
             ..Operation::default()
         },
         Operation {
@@ -629,4 +636,42 @@ fn an_endpoint_that_refuses_a_fresh_token_is_not_refreshed_for_again() {
         "not again for the same endpoint"
     );
     assert!(s.refreshed(&again, 500).is_none(), "500 is not an expiry");
+}
+
+/// A collection, a folder and a request may each declare the same name:
+/// joined into one program they would be an error.
+#[test]
+fn scripts_from_each_level_stay_separate_and_run_from_the_outside_in() {
+    let event = |n: &str| {
+        serde_json::json!([{"listen": "test", "script": {"exec": [
+            format!("const at = '{n}'"),
+            "pm.environment.set('path', pm.environment.get('path') + at)"]}}])
+    };
+    let doc = serde_json::json!({
+        "info": {"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+        "variable": [{"key": "path", "value": "/"}],
+        "event": event("c"),
+        "item": [{"name": "f", "event": event("f"), "item": [
+            {"name": "a", "event": event("r"),
+             "request": {"method": "GET", "url": "http://api.test/a"}}]}],
+    });
+    let given = ApiWorkspace {
+        post_response_script:
+            "const at = 'w'\npm.environment.set('path', pm.environment.get('path') + at)".into(),
+        ..ApiWorkspace::default()
+    };
+    let (ops, ws) = load_definition(&doc.to_string(), None, &given).unwrap();
+    assert_eq!(ops[0].post_response_scripts.len(), 2);
+    assert_eq!(ws.post_response_script, given.post_response_script);
+    let mut v = Vars::from_workspace(&ws);
+    let mut notes = Vec::new();
+    after(
+        &ops[0],
+        &ws,
+        &mut v,
+        b"",
+        b"HTTP/1.1 200 OK\r\n\r\n",
+        &mut notes,
+    );
+    assert_eq!(v.get("path"), Some("/cwfr"), "{notes:?}");
 }
