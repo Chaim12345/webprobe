@@ -1139,9 +1139,7 @@ pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
         && keys(&data.history) == order
         && generation.is_some()
         && meta("generation") == generation;
-    if known
-        && let Some(generation) = generation.and_then(|g| String::from_utf8(g).ok())
-    {
+    if known && let Some(generation) = generation.and_then(|g| String::from_utf8(g).ok()) {
         // Held as long as the process runs.
         order.shrink_to_fit();
         let by_id = (order.iter().zip(&data.history)).all(|(key, e)| *key == e.id.cast_signed());

@@ -6383,13 +6383,12 @@ mod api_tab_layout_tests {
         let ctx = egui::Context::default();
         click(&mut app, &ctx, "Shop API");
         click(&mut app, &ctx, "Scripts: Shop API");
-        click(&mut app, &ctx, "pm.test(\"ok\", () => pm.response.to.have.status(200));");
-        painted_frame(
-            &ctx,
-            vec![egui::Event::Text("x".into())],
+        click(
             &mut app,
-            show,
+            &ctx,
+            "pm.test(\"ok\", () => pm.response.to.have.status(200));",
         );
+        painted_frame(&ctx, vec![egui::Event::Text("x".into())], &mut app, show);
         click(&mut app, &ctx, "Builder");
         let section = engine::current(&app.shared);
         assert_eq!(section.collections[0].post_response_script, "x");

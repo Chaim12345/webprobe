@@ -595,7 +595,10 @@ fn guard_api_scripts() {
             shapes = frame(app, &ctx).2;
             assert_eq!(parses() - parsed, 0, "{what}, frame {n}: parse_http calls");
         }
-        assert_eq!(app.rops.api.tree.builds, built, "{what}: the tree was built");
+        assert_eq!(
+            app.rops.api.tree.builds, built,
+            "{what}: the tree was built"
+        );
         assert_eq!(engine::revision(&app.shared), revision, "{what}: written");
         assert!(app.rops.api.tree.drawn < 100, "{what}");
         shapes

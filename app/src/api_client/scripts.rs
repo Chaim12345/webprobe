@@ -300,7 +300,10 @@ fn scripts_at<'a>(
 /// The same, to read: the section is not copied for it.
 fn read(shared: &net::Shared, key: &NodeKey) -> Option<Level> {
     let section = engine::current(shared);
-    let c = section.collections.iter().find(|c| c.id == key.collection)?;
+    let c = section
+        .collections
+        .iter()
+        .find(|c| c.id == key.collection)?;
     let mut at = (&c.name, &c.pre_request_script, &c.post_response_script);
     let mut items = &c.items;
     for &i in &key.path {
