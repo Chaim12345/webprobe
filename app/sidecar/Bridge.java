@@ -431,79 +431,58 @@ final class Bridge {
 
     static final class EngOpts {
         String name;
-        /** The concurrent request limit of the resource pool, or -1 for none. */
-        int limit = -1;
-        /** Set when the options name a resource pool. */
-        boolean poolGiven;
-        /** The pool's shared permits, or null for a pool without a limit. */
-        java.util.concurrent.Semaphore poolPermits;
-        /** The pool named, for its throttle and retries; null for none. */
-        PoolSpec pool;
+        /** The resource pool named; the default pool when none was. */
+        PoolSpec pool = DEFAULT_POOL;
         EngOpts copy() {
             EngOpts o = new EngOpts();
             o.name = name;
-            o.limit = limit;
-            o.poolGiven = poolGiven;
-            o.poolPermits = poolPermits;
             o.pool = pool;
             return o;
         }
     }
 
     /** What a ResourcePool carries: the concurrent request limit, a
-     *  throttle and a retry count (#633). The permits live here, so every
-     *  engine built on this pool shares the limit (#713 r); null while the
-     *  pool has no limit. The throttle clock is shared the same way: every
-     *  engine on the pool waits its turn on one clock. */
+     *  throttle and a retry count (#633). The places under the limit and the
+     *  throttle's clock are WebProbe's (ext_engine, MX-1), by the ids here;
+     *  every engine on the pool shares them (#713 r). */
     static final class PoolSpec {
+        private static final java.util.concurrent.atomic.AtomicLong NEXT = new java.util.concurrent.atomic.AtomicLong(1);
+        /** 0 is the default pool, which WebProbe knows. */
+        long id = NEXT.getAndIncrement();
         int limit = -1;
-        java.util.concurrent.Semaphore permits;
+        /** Pools with the same number here share their places. */
+        long places = id;
         /** Minimum time between two sends starting from this pool; 0 for none. */
         long throttleNanos;
         /** Extra attempts for a send that got no response; 0 for none. */
         int maxRetries;
-        /** Held by the send whose turn it is, through its wait, so send
-         *  starts follow one another in order and never closer than the
-         *  throttle (#633 review). */
-        final java.util.concurrent.locks.ReentrantLock turn = new java.util.concurrent.locks.ReentrantLock(true);
-        /** When the next send from this pool may start (nanoTime); guarded by turn. */
-        long nextStart;
-        boolean anyStarted;
+        /** The project's pool this is, or null. */
+        String named;
         /** Burp's default and named pools: Burp manages them, so they cannot be tuned. */
         boolean managed;
+        private boolean told;
         PoolSpec copy() {
             PoolSpec n = new PoolSpec();
             n.limit = limit;
-            n.permits = permits;
+            n.places = places;
             n.throttleNanos = throttleNanos;
             n.maxRetries = maxRetries;
             return n;
         }
-        /** Wait until this pool's throttle lets the next send start; true
-         *  when it may start now. The next turn is counted from when this
-         *  wait ends, so a send that was late does not crowd the one after.
-         *  An interrupt gives up the turn (false) and is kept for the caller. */
-        boolean awaitTurn() {
-            if (throttleNanos <= 0) return true;
-            try {
-                turn.lockInterruptibly();
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return false;
-            }
-            try {
-                long wait = nextStart - System.nanoTime();
-                if (anyStarted && wait > 0) java.util.concurrent.TimeUnit.NANOSECONDS.sleep(wait);
-                nextStart = System.nanoTime() + throttleNanos;
-                anyStarted = true;
-                return true;
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return false;
-            } finally {
-                turn.unlock();
-            }
+        /** Tell WebProbe of this pool, once, before an engine uses it. */
+        synchronized void tell() {
+            if (told || id == 0) return;
+            told = true;
+            Wire.send("{\"type\":\"engine.pool\",\"pool\":" + id + (named != null ? ",\"name\":" + Wire.Json.esc(named)
+                    : ",\"places\":" + places + (limit > 0 ? ",\"limit\":" + limit : "") + ",\"throttleNanos\":" + throttleNanos) + "}");
         }
+        /** Ask WebProbe for a place (held under lease) or a turn, for a
+         *  moment: false means ask again if it is still wanted. */
+        boolean ask(String what, long lease) {
+            return Boolean.TRUE.equals(Wire.call("engine." + what, "{\"pool\":" + id + ",\"lease\":" + lease + ",\"waitMs\":100}"));
+        }
+        /** Whether starts are spaced; a named pool's settings are WebProbe's to know. */
+        boolean spaced() { return throttleNanos > 0 || named != null; }
     }
 
     static Object requestEngineOptions() { return engOptsObj(new EngOpts()); }
@@ -514,12 +493,7 @@ final class Bridge {
         o.onP("withResourcePool", (self, px, a) -> {
             if (a[0] == null) throw new IllegalArgumentException("resourcePool must not be null");
             EngOpts n = ((EngOpts) self.state).copy();
-            if (Api.stateOf(a[0]) instanceof PoolSpec p) {
-                n.limit = p.limit;
-                n.poolGiven = true;
-                n.poolPermits = p.permits;
-                n.pool = p;
-            }
+            if (Api.stateOf(a[0]) instanceof PoolSpec p) n.pool = p;
             return engOptsObj(n);
         });
         return o.as(burp.api.montoya.http.execution.RequestEngineOptions.class);
@@ -528,13 +502,12 @@ final class Bridge {
     static Object resourcePool() { return poolObj(new PoolSpec()); }
 
     /** The default resource pool, one per bridge: every engine created
-     *  without a pool shares its capacity, as in Burp (#713 r). Its limit
-     *  is the per-engine worker count. */
+     *  without a pool shares its capacity, as in Burp (#713 r). */
     private static final PoolSpec DEFAULT_POOL = defaultPool();
 
     private static PoolSpec defaultPool() {
         PoolSpec p = new PoolSpec();
-        p.permits = new java.util.concurrent.Semaphore(ENGINE_WORKERS);
+        p.id = 0;
         p.managed = true;
         return p;
     }
@@ -544,15 +517,26 @@ final class Bridge {
     /** The name Burp gives its default pool. */
     static final String DEFAULT_POOL_NAME = "Default resource pool";
 
-    /** ResourcePool.existingResourcePool(name) (#633): WebProbe has one
-     *  named pool, the default. Any other name gets the default pool too,
-     *  with an event-log line, so an extension that names a pool configured
-     *  in Burp still runs (WebProbe's choice; unverified against Burp). */
+    /** ResourcePool.existingResourcePool(name) (#633): the default pool or
+     *  one of the project's, whose limit, delays and back-off the Scanner's
+     *  tasks in it share. A name the project does not have gets the default
+     *  pool, with an event-log line, so an extension that names a pool
+     *  configured in Burp still runs (WebProbe's choice; unverified against
+     *  Burp). */
     static Object existingResourcePool(Object name) {
         if (name == null || String.valueOf(name).isBlank()) throw new IllegalArgumentException("resource pool name must not be null or blank");
         String n = String.valueOf(name);
-        if (!n.trim().equalsIgnoreCase(DEFAULT_POOL_NAME))
-            Logs.error("ResourcePool.existingResourcePool: WebProbe has no resource pool named \"" + n
+        if (n.trim().equalsIgnoreCase(DEFAULT_POOL_NAME)) return poolObj(DEFAULT_POOL);
+        boolean known = false;
+        try { known = Boolean.TRUE.equals(Wire.call("engine.pool-exists", "{\"name\":" + Wire.Json.esc(n) + "}")); }
+        catch (IllegalStateException e) { /* no WebProbe to ask */ }
+        if (known) {
+            PoolSpec p = new PoolSpec();
+            p.named = n;
+            p.managed = true;
+            return poolObj(p);
+        }
+        Logs.error("ResourcePool.existingResourcePool: WebProbe has no resource pool named \"" + n
                     + "\"; the default resource pool is used");
         return poolObj(DEFAULT_POOL);
     }
@@ -570,11 +554,11 @@ final class Bridge {
             n.limit = ((Number) a[0]).intValue();
             if (n.limit < 1 || n.limit > 999)
                 throw new IllegalArgumentException("concurrentRequestLimit must be between 1 and 999");
-            n.permits = new java.util.concurrent.Semaphore(n.limit);
+            n.places = n.id;
             return poolObj(n);
         });
         // #633: the throttle spaces the starts of sends from this pool; a
-        // pool built from another keeps its permits but gets its own clock.
+        // pool built from another keeps its places but gets its own clock.
         o.onP("withThrottle", (self, px, a) -> {
             managedCheck(self.state);
             if (!(a[0] instanceof java.time.Duration d) || d.isNegative())
@@ -605,11 +589,8 @@ final class Bridge {
         final List<HttpRequest> queued = new ArrayList<>();
         final List<String> labels = new ArrayList<>();
         final String name;
-        /** At most this many of the engine's sends are on the wire at once,
-         *  across all its executions. */
-        final java.util.concurrent.Semaphore permits;
         final int workers;
-        /** Throttle and retries; the default pool when none was named. */
+        /** Where its sends get their places, turns and retries. */
         final PoolSpec resourcePool;
         /** One bounded worker pool per engine (#713 j): overlapping runs
          *  reuse these threads instead of each starting their own. Created
@@ -618,11 +599,10 @@ final class Bridge {
          *  this engine's monitor. */
         java.util.concurrent.ExecutorService pool;
         int activeRuns;
-        EngineState(String name, int workers, java.util.concurrent.Semaphore permits, PoolSpec pool) {
+        EngineState(String name, int workers, PoolSpec pool) {
             this.name = name == null || name.isEmpty() ? "engine" : name;
             this.workers = workers;
-            this.permits = permits;
-            this.resourcePool = pool == null ? DEFAULT_POOL : pool;
+            this.resourcePool = pool;
         }
         /** The shared worker pool, created on first use. Caller holds the lock. */
         private java.util.concurrent.ExecutorService poolLocked() {
@@ -1132,14 +1112,9 @@ final class Bridge {
 
     static Object createRequestEngine(Object options) {
         EngOpts o = Api.stateOf(options) instanceof EngOpts e ? e : new EngOpts();
-        int workers = o.limit > 0 ? Math.min(ENGINE_WORKERS, o.limit) : ENGINE_WORKERS;
-        // No pool named: the default pool, shared. A pool without a limit
-        // caps nothing, so the engine keeps its own worker count of permits,
-        // as before.
-        java.util.concurrent.Semaphore permits = !o.poolGiven
-                ? DEFAULT_POOL.permits
-                : o.poolPermits != null ? o.poolPermits : new java.util.concurrent.Semaphore(workers);
-        return engineObj(new EngineState(o.name, workers, permits, o.pool));
+        int workers = o.pool.limit > 0 ? Math.min(ENGINE_WORKERS, o.pool.limit) : ENGINE_WORKERS;
+        o.pool.tell();
+        return engineObj(new EngineState(o.name, workers, o.pool));
     }
 
     static Object engineObj(EngineState st) {
@@ -1289,16 +1264,21 @@ final class Bridge {
         return run;
     }
 
+    /** Numbers for the places workers hold. */
+    private static final java.util.concurrent.atomic.AtomicLong LEASES = new java.util.concurrent.atomic.AtomicLong(1);
+
     private static void work(Run run) {
         try {
             while (run.awaitRunnable()) {
                 java.util.concurrent.atomic.AtomicReference<List<burp.api.montoya.http.execution.CompletionHandler>> fire =
                         new java.util.concurrent.atomic.AtomicReference<>();
-                // Another run of this engine may hold every permit past this
-                // run's deadline: wake to sweep the unstarted requests, so
-                // the run ends at its deadline and not when a permit frees.
+                // Other engines may hold every place past this run's
+                // deadline: wake to sweep the unstarted requests, so the run
+                // ends at its deadline and not when a place frees.
+                PoolSpec pool = run.engine.resourcePool;
+                long lease = LEASES.getAndIncrement();
                 boolean left = true;
-                while (!run.engine.permits.tryAcquire(100, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                while (!pool.ask("acquire", lease)) {
                     if (!run.awaitRunnable()) { left = false; break; }
                 }
                 if (!left) break;
@@ -1306,7 +1286,7 @@ final class Bridge {
                 try {
                     sent = workOne(run, fire);
                 } finally {
-                    run.engine.permits.release();
+                    Wire.send("{\"type\":\"engine.release\",\"lease\":" + lease + "}");
                 }
                 // The response handler runs after the permit is back, so a
                 // handler that waits on this engine cannot hold the slot it
@@ -1314,8 +1294,6 @@ final class Bridge {
                 if (sent != null) run.deliver(sent, fire);
                 run.fireHandlers(fire.get());
             }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
         } catch (Throwable t) {
             Logs.error("request engine worker failed: " + Logs.trace(t));
         } finally {
@@ -1352,14 +1330,13 @@ final class Bridge {
         HttpRequestResponse rr = null;
         for (int attempt = 0; ; attempt++) {
             // #633: the pool's throttle spaces send starts, retries included.
-            boolean myTurn = pool.awaitTurn();
-            // The wait for a turn can outlast a cancel or the deadline:
-            // check again, so nothing goes on the wire after the run ended
-            // (#633 review). A retry that is stopped keeps the last attempt.
+            while (pool.spaced() && !run.ending() && !pool.ask("turn", 0)) { }
+            // The run can end during the wait for a turn: check again, so
+            // nothing goes on the wire after that (#633 review). A retry
+            // that is stopped keeps the last attempt.
             if (attempt == 0) {
                 if (run.dropIfEnded(i, fire)) return null;
-                if (!myTurn) return new Sent(i, Messages.requestResponse(req, null, Messages.annotations("", HighlightColor.NONE)), false);
-            } else if (!myTurn || run.ending()) {
+            } else if (run.ending()) {
                 break;
             }
             // The 120 s wait for the answer starts here, when this

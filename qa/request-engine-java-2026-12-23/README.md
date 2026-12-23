@@ -29,6 +29,6 @@ second variable the same command compares.
 
 ## Intended differences
 
-- Cancel ends a wait for the pool's throttle at once. In Java the run stayed
+- Cancel ends a wait for the pool's throttle within a tenth of a second. In Java the run stayed
   open until the delay was over. The lines are the same either way: how soon
   the run ends is not in them.
