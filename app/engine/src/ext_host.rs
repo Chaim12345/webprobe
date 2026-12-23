@@ -7470,6 +7470,89 @@ mod tests {
         );
     }
 
+    /// MX-2: the request engine gives the lines recorded from it as it was in
+    /// Java, before any of it moved to the host
+    /// (qa/request-engine-java-2026-12-23/README.md). Burp cannot be the
+    /// oracle: 2026.7.1 never sends from its engine. With
+    /// `WEBPROBE_RECORD_REQUEST_ENGINE` set this writes the recording instead.
+    #[test]
+    fn montoya_request_engine_matches_the_recorded_java() {
+        let Some(dir) = stage_extension("RequestEngineDiffExtension") else {
+            skip_without_java();
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("request engine comparison loads");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+        while !sc.errors().iter().any(|l| l.contains("rqdiff end")) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the request engine comparison did not finish: {:#?}",
+                sc.errors()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        let mut got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("rqdiff ").map(|i| l[i + 7..].to_string()))
+            .filter(|l| l != "end")
+            .flat_map(|l| l.split('\u{1e}').map(str::to_string).collect::<Vec<_>>())
+            .collect();
+        // What an unloading handler sees comes on lines of its own.
+        sc.unload();
+        let errors = sc.errors();
+        got.extend(
+            errors
+                .iter()
+                .filter_map(|l| l.find("rqunload ").map(|i| l[i + 2..].to_string())),
+        );
+        let _ = std::fs::remove_dir_all(dir);
+        let log: Vec<&String> = errors.iter().filter(|l| !l.contains("rqdiff")).collect();
+        let recording = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/request-engine-java-2026-12-23/java-request-engine.txt"
+        );
+        if std::env::var_os("WEBPROBE_RECORD_REQUEST_ENGINE").is_some() {
+            // A run that gave up on something is not a recording.
+            assert!(
+                got.iter().any(|l| l == "final.waitsRunOut = 0")
+                    && !got
+                        .iter()
+                        .any(|l| l.contains(".failed = ") || l.starts_with("stopped = ")),
+                "not recorded, the run was not clean: {got:#?}\nextension log: {log:#?}"
+            );
+            std::fs::write(recording, got.join("\n") + "\n").expect("write the recording");
+            return;
+        }
+        let want = std::fs::read_to_string(recording).unwrap_or_else(|e| {
+            panic!("{recording}: {e}; see the README beside it for how it is recorded")
+        });
+        let want: Vec<&str> = want.lines().collect();
+        let diffs: Vec<String> = (0..want.len().max(got.len()))
+            .map(|i| {
+                (
+                    want.get(i).copied().unwrap_or("<none>"),
+                    got.get(i).map_or("<missing>", String::as_str),
+                )
+            })
+            .filter(|(w, g)| w != g)
+            .map(|(w, g)| format!("java: {w}\n  now: {g}"))
+            .collect();
+        assert!(
+            diffs.is_empty(),
+            "{} of {} lines differ ({} lines now):\n{}\nextension log: {log:#?}",
+            diffs.len(),
+            want.len(),
+            got.len(),
+            diffs.join("\n")
+        );
+    }
+
     #[test]
     fn montoya_request_engine_arguments_match_burp() {
         let Some(dir) = stage_extension("EngineCorpusExtension") else {

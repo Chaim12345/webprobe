@@ -2604,30 +2604,30 @@
       "epic": "MX — Montoya, what stays planned (docs/specs/M5-status-2026-12-22.md)",
       "priority": "P2",
       "title": "Request engine pools and permits owned by the host",
-      "acceptance": "The request-engine corpus test stays green and the Java copy is deleted.",
+      "acceptance": "The request-engine corpus, montoya_request_engine_runs_the_queue_on_workers and the comparison recorded from today's Java stay green, and Java's permits and throttle clock are deleted.",
       "effort": "M",
       "status": "todo",
-      "notes": "M5 step 12."
+      "notes": "M5 step 12. Acceptance reworded 2026-12-23: the corpus has 21 lines, all argument checks, so it would stay green with broken pools, and the Java that schedules the runs stays until MX-2. Decided: a named pool is the project's pool, shared with the Scanner; an unknown name keeps the default pool and its log line; the default stays at 4 sends per extension."
     },
     {
       "id": "MX-2",
       "epic": "MX — Montoya, what stays planned (docs/specs/M5-status-2026-12-22.md)",
       "priority": "P2",
       "title": "Request engine run scheduling, pause, cancel and stats in Rust",
-      "acceptance": "A differential test recorded against the current Java passes before the Java is deleted.",
+      "acceptance": "The comparison recorded from today's Java before MX-1 passes, apart from listed intended differences. Case 16 of the workers test checks the number of sends on the wire instead of Java threads. The Java scheduler is deleted; callback stubs stay.",
       "effort": "L",
       "status": "todo",
-      "notes": "M5 step 13. After MX-1. Burp never sends from its engine in the corpus."
+      "notes": "M5 step 13. After MX-1. Burp never sends from its engine in the corpus. Acceptance reworded 2026-12-23: case 16 checks the names and identity of Java worker threads, which no longer exist once the host schedules, and the recording has to come before MX-1, which already changes the pools. The recording: qa/request-engine-java-2026-12-23. Decided: cancel may interrupt a throttle wait (a listed difference); a pool limit above 4 is honoured in a commit of its own afterwards."
     },
     {
       "id": "MX-3",
       "epic": "MX — Montoya, what stays planned (docs/specs/M5-status-2026-12-22.md)",
       "priority": "P2",
       "title": "Extension-created WebSockets through the host",
-      "acceptance": "The websocket corpus stays green and WsClient is deleted.",
+      "acceptance": "The websocket corpus and the createWebSocket tests stay green, run with a host link, and WsClient is deleted.",
       "effort": "M",
       "status": "todo",
-      "notes": "M5 step 14."
+      "notes": "M5 step 14. Acceptance reworded 2026-12-23: montoya_create_websocket started the sidecar without a host link, so it could not pass once the host opens the socket."
     },
     {
       "id": "MX-4",
