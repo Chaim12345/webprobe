@@ -128,7 +128,9 @@ fn the_follow_up_example_asks_for_a_backup_of_what_it_finds() {
 
 #[test]
 fn a_sandboxed_script_cannot_raise_the_ceilings() {
-    // Queues without end, at the start and after each answer.
+    // Asks for a thousand at the start and after each answer. Many more would
+    // take an unoptimised build past a callback's half second, and the sandbox
+    // would end the script before the ceilings were put to the test.
     let greedy = r#"(module
         (import "webprobe.attack.v1" "queue" (func $queue (param i32 i32 i32) (result i32)))
         (memory (export "memory") 1)
@@ -136,13 +138,18 @@ fn a_sandboxed_script_cannot_raise_the_ceilings() {
             (loop $next
                 (drop (call $queue (i32.const 0) (i32.const 0) (i32.const 0)))
                 (local.set $i (i32.add (local.get $i) (i32.const 1)))
-                (br_if $next (i32.lt_u (local.get $i) (i32.const 100000)))))
+                (br_if $next (i32.lt_u (local.get $i) (i32.const 1000)))))
         (func (export "start") (call $many))
         (func (export "response") (result i32) (call $many) (i32.const 1)))"#;
     let (url, seen) = site(Arc::new(|_| (200, "ok".into())));
     let request = "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
     let run = run(&url, request, greedy, &[], limits(30, 70));
-    assert_eq!(run.status().sent, 70);
+    let status = run.status();
+    assert_eq!(
+        (status.state, status.sent),
+        (State::Finished, 70),
+        "{status:?}"
+    );
     let at: Vec<Instant> = seen.lock().iter().map(|(_, at)| *at).collect();
     assert_eq!(at.len(), 70);
     for (i, from) in at.iter().enumerate() {

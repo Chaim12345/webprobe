@@ -509,6 +509,15 @@ impl Crew {
     }
 }
 
+/// The `i`th word the baseline is learned from, each longer than the last. Words
+/// of one length would teach it that the answers' length never changes, and on
+/// a page that repeats the word every real word would then differ.
+fn nonsense_word(i: usize) -> String {
+    let mut word = format!("{:032x}", rand::random::<u128>());
+    word.truncate(4 + 2 * i);
+    word
+}
+
 /// The thread that owns the script, the baseline and the table.
 struct Desk {
     run: Arc<Run>,
@@ -578,9 +587,8 @@ impl Desk {
             0
         };
         let mut nonsense = Vec::with_capacity(probes);
-        for _ in 0..probes {
-            let word = format!("{:016x}", rand::random::<u64>());
-            let what = What::Values(vec![Some(word); positions]);
+        for i in 0..probes {
+            let what = What::Values(vec![Some(nonsense_word(i)); positions]);
             nonsense.extend(self.job(what, 0).map(Unit::One));
         }
         let gate = run.options.gate;

@@ -201,9 +201,14 @@ fn a_word_list_goes_over_the_connections_it_was_given_and_no_more() {
     let plan = Plan::from_words(REQUEST, &site.url(), &list, 1, options).unwrap();
     let run = start(&shared, plan).unwrap();
     let status = finished(&run);
-    // Three nonsense words first, which the baseline is learned from.
+    // Three nonsense words first, which the baseline is learned from. They
+    // differ in length: the 404 page repeats the path, so its own length must
+    // not count as something the usual answers share.
     assert_eq!((status.sent, status.answered), (44, 44));
-    assert_eq!(site.seen().len(), 44);
+    let paths = site.paths();
+    assert_eq!(paths.len(), 44);
+    let lengths: std::collections::BTreeSet<usize> = paths[..3].iter().map(String::len).collect();
+    assert_eq!(lengths.len(), 3, "{:?}", &paths[..3]);
     assert!(
         (1..=3).contains(&site.connections()),
         "{}",
