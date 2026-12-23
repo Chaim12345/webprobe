@@ -4,6 +4,7 @@
 pub mod agent_tools;
 pub mod cvss;
 pub mod diff;
+mod issue_texts;
 pub mod junit;
 pub mod report;
 pub mod sarif;

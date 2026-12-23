@@ -2371,10 +2371,10 @@ fn scan_urls(mut args: Vec<String>) {
         let mut known = shared.crawl.items.rows();
         known.extend(shared.history.proxied_rows());
         let chosen = report::select_issues(&issues, &options);
-        let kb = report::KnowledgeBase::discover_checked().unwrap_or_else(|missing| {
-            eprintln!("{missing}");
-            report::KnowledgeBase::default()
-        });
+        let (kb, note) = report::KnowledgeBase::discover_checked();
+        if let Some(note) = note {
+            eprintln!("{note}");
+        }
         let items = report::build_report_issues(&chosen, &known, &kb);
         let text = webprobe_report::render(&items, &options, webprobe_core::util::now_secs());
         match std::fs::write(&path, text) {
@@ -2411,10 +2411,10 @@ fn scan_urls(mut args: Vec<String>) {
         let mut known = shared.crawl.items.rows();
         known.extend(shared.history.proxied_rows());
         let chosen = report::select_issues(&issues, &report::ReportOptions::default());
-        let kb = report::KnowledgeBase::discover_checked().unwrap_or_else(|missing| {
-            eprintln!("{missing}");
-            report::KnowledgeBase::default()
-        });
+        let (kb, note) = report::KnowledgeBase::discover_checked();
+        if let Some(note) = note {
+            eprintln!("{note}");
+        }
         let items = report::build_report_issues(&chosen, &known, &kb);
         let text = webprobe_report::junit::junit_report_with_tests(
             &items,

@@ -244,13 +244,11 @@ pub fn report_window(app: &mut crate::App, ctx: &egui::Context) {
         let selected = select_issues(&chosen, &app.eng.report.options);
         let history = app.shared.history.proxied_rows();
         if app.eng.kb.is_none() {
-            app.eng.kb = Some(match KnowledgeBase::discover_checked() {
-                Ok(kb) => kb,
-                Err(missing) => {
-                    crate::feedback::toast(crate::feedback::Level::Warn, missing.to_string());
-                    KnowledgeBase::default()
-                }
-            });
+            let (kb, note) = KnowledgeBase::discover_checked();
+            if let Some(note) = note {
+                crate::feedback::toast(crate::feedback::Level::Warn, note);
+            }
+            app.eng.kb = Some(kb);
         }
         let kb = app.eng.kb.as_ref().unwrap();
         let ris = build_report_issues(&selected, &history, kb);
@@ -258,14 +256,9 @@ pub fn report_window(app: &mut crate::App, ctx: &egui::Context) {
         let path = app.eng.report.path.clone();
         match std::fs::write(&path, text.as_bytes()) {
             Ok(()) => {
-                let kb_note = if kb.entries.is_empty() {
-                    " (no knowledge base found: backgrounds omitted)"
-                } else {
-                    ""
-                };
                 crate::save_dir::remember(&path);
                 app.eng.report.status = webprobe_core::util::plurals(format!(
-                    "Wrote {} issue(s), {} bytes, to {}{kb_note}",
+                    "Wrote {} issue(s), {} bytes, to {}",
                     ris.len(),
                     text.len(),
                     crate::save_dir::full_path(&path)
