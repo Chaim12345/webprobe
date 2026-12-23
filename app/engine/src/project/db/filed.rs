@@ -168,7 +168,7 @@ fn packed_of(row: &rusqlite::Row<'_>, from: usize) -> Result<Packed, rusqlite::E
     })
 }
 
-fn look_up(conn: &rusqlite::Connection, hash: &Hash) -> Result<Option<Packed>, rusqlite::Error> {
+pub(super) fn look_up(conn: &rusqlite::Connection, hash: &Hash) -> Result<Option<Packed>, rusqlite::Error> {
     use rusqlite::OptionalExtension as _;
     conn.prepare_cached("SELECT codec, raw_len, data FROM body WHERE hash = ?1")?
         .query_row([hash], |row| packed_of(row, 0))
@@ -176,7 +176,7 @@ fn look_up(conn: &rusqlite::Connection, hash: &Hash) -> Result<Option<Packed>, r
 }
 
 /// The rows after `after` in the order they are stored, about `bytes` of them.
-fn rows_after(
+pub(super) fn rows_after(
     conn: &rusqlite::Connection,
     after: &[u8],
     bytes: usize,

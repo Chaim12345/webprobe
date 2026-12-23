@@ -2587,7 +2587,7 @@
       "acceptance": "Opening a JSON project, or a database an older build saved, writes each message to the temporary files at most once.",
       "effort": "S",
       "status": "todo",
-      "notes": "Left by DL-6. Such a project is read whole: its messages go into the store as they are read, and again into the records of the session's rows. A database does this once, since its first save writes the index; a JSON project does it at every open."
+      "notes": "Left by DL-6. Such a project is read whole: its messages go into the store as they are read, and again into the records of the session's rows. A JSON project does it at every open. A format 3 database without an index no longer does: its index is worked out from the file and the messages stay there."
     },
     {
       "id": "DL-14",

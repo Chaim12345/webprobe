@@ -147,12 +147,15 @@ for three seconds. The check ends when the project is closed. A message that
 cannot be read is never written to another file as an empty one: a JSON save
 fails and names it, and a database keeps its hash.
 
+A format 3 file without an index this build can use, because an earlier build
+saved it or the index is damaged, opens the same way after one pass over its
+messages: what tables show of them is worked out, and they stay in the file. Its
+first save writes the index, so this happens once.
+
 A project is read whole instead, with every message checked and copied to the
 temporary files, when:
 
-- it was last saved by a build that wrote no index, or no index of this form.
-  Its first save writes one, so this happens once;
-- its index is damaged, or two of its items have the same number;
+- it is of format 1 or 2, or two of its items have the same number;
 - another running WebProbe has it open, which may remove messages from it.
 
 Tools that read a project without opening it for work (comparing site maps, a

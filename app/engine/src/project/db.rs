@@ -23,8 +23,8 @@
 //! DL-6), so that a long history can be listed without reading its messages.
 //! It belongs to one save: a build that does not know it leaves it behind,
 //! and it is then not used. [`open`] reads the index and leaves the messages
-//! in the file ([`filed`]); a file without a usable index, from an older
-//! build, is read whole, and its first save writes one.
+//! in the file ([`filed`]). Of a file without a usable index, from an older
+//! build, the index is worked out ([`unindexed`]), and its first save writes it.
 //!
 //! A path ending in `.wpdb` is saved in this form; a file is loaded in
 //! this form when it starts with SQLite's header, whatever its name.
@@ -48,6 +48,7 @@ use webprobe_support::hist::HistEntry;
 use webprobe_support::sync::Mutex;
 
 mod filed;
+mod unindexed;
 
 /// The extension that selects the database form on save.
 pub const EXTENSION: &str = "wpdb";
@@ -1691,24 +1692,28 @@ pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
 
 /// Read the database at `path` for a session: the history from its index,
 /// with the messages left in the file until they are asked for. They are
-/// checked in the background. A file whose index cannot be used is read as
-/// [`load`] does.
+/// checked in the background. A file of an older format is read as [`load`]
+/// does, and so is one whose items cannot be listed by their ids.
 pub fn open(path: &Path) -> Result<ProjectData, ProjectError> {
     read(path, true)
 }
 
-/// The history of the file as its index lists it, and its blocks. `None`
-/// when it has to be read item by item.
+/// The history of the file as its index lists it, and its blocks: none when it
+/// had no usable index. `None` when it has to be read item by item.
 fn open_listed(
     conn: &rusqlite::Connection,
     path: &Path,
 ) -> Result<Option<(HistoryItems, Vec<IndexBlock>)>, ProjectError> {
-    let Some((parts, blocks)) = listed_in(conn).map_err(db_error(path))? else {
-        return Ok(None);
-    };
     // Another WebProbe that opened the file just now may take messages out.
     let Ok(hold) = super::hold::take(path) else {
         return Ok(None);
+    };
+    let (parts, blocks) = match listed_in(conn).map_err(db_error(path))? {
+        Some(listed) => listed,
+        None => match unindexed::list(conn).map_err(db_error(path))? {
+            Some(parts) => (parts, Vec::new()),
+            None => return Ok(None),
+        },
     };
     let records = parts.iter().map(|(_, records)| records.clone()).collect();
     let (file, closed) = filed::ProjectFile::open(path, records, hold)?;
@@ -1756,7 +1761,7 @@ fn read(path: &Path, for_session: bool) -> Result<ProjectData, ProjectError> {
     // Read first and again at the end: the same both times, nobody saved to
     // the file meanwhile, and what was read is what it holds.
     let generation = meta("generation");
-    let listed = if for_session {
+    let listed = if for_session && with_bodies {
         open_listed(&conn, path)?
     } else {
         None
@@ -2614,16 +2619,25 @@ mod tests {
         assert!(!json.exists());
     }
 
-    /// A file without an index, or with one of an earlier form: it is read
-    /// whole once, and its first save writes the index.
+    /// A file without an index, or with one of an earlier form: what tables show
+    /// is worked out from its messages, which stay in the file, and is what
+    /// the session showed that recorded them. The first save writes the index.
     #[test]
-    fn a_file_without_an_index_opens_the_long_way_once() {
+    fn a_file_without_an_index_opens_with_the_same_rows() {
+        use webprobe_support::hist::Listed as _;
         let dir = TestDir::new();
         let path = dir.0.join("p.wpdb");
-        let data = ProjectData {
-            history: items(5),
-            ..Default::default()
-        };
+        let mut recorded = items(6);
+        // The fifth does not look like a response, and the sixth has none.
+        for e in &mut recorded[..4] {
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: a=b; Path=/\r\n";
+            let body = format!("\r\n<title>Page {}</title>", e.id);
+            e.response = Some([head, &body].concat().into());
+        }
+        recorded[2].request = "POST /up.php?x=1 HTTP/1.1\r\nHost: a.example\r\n\r\n".into();
+        recorded[5].response = None;
+        let before = webprobe_session::history::ProxyHistory::default();
+        before.extend(recorded.iter().map(|e| e.to_entry()));
         for change in [
             "DELETE FROM meta WHERE key = 'history_index'",
             "UPDATE meta SET value = CAST(replace(CAST(value AS TEXT), '\"records\":2',
@@ -2631,21 +2645,37 @@ mod tests {
             "DELETE FROM history_texts",
             "UPDATE history_texts SET data = zeroblob(length(data))",
         ] {
-            save(&path, &data, false).unwrap();
-            rusqlite::Connection::open(&path)
-                .unwrap()
-                .execute_batch(change)
-                .unwrap();
-            written().lock().remove(&path);
-            let read = open(&path).unwrap();
-            assert!(read.history.session.is_none(), "{change}");
-            assert_eq!(read.history[4].response, data.history[4].response);
-            let session = webprobe_session::history::ProxyHistory::default();
-            session.replace_with(super::super::prepare_history(&read));
+            save_rows(&path, &before);
+            let change_file = || {
+                let conn = rusqlite::Connection::open(&path).unwrap();
+                conn.execute_batch(change).unwrap();
+            };
+            change_file();
+            let session = opened(&path);
+            for (row, was) in session.shot().rows().zip(before.shot().rows()) {
+                assert_eq!((row.path(), row.host()), (was.path(), was.host()));
+                assert_eq!((row.title(), row.cookies()), (was.title(), was.cookies()));
+                assert_eq!((row.note(), row.mime), (was.note(), was.mime));
+                assert_eq!(row.content_type(), was.content_type());
+                assert_eq!((row.resp_len(), row.params), (was.resp_len(), was.params));
+                assert_eq!(row.extension(), was.extension());
+                let in_file = row.request().filed_as().is_some();
+                assert!(in_file, "{change}: item {} was copied", row.id);
+                assert_eq!((row.request(), row.response()), (was.request(), was.response()));
+            }
+            assert_eq!(session.len(), 6);
             save_rows(&path, &session);
-            assert_eq!(opened(&path).len(), 5, "{change}");
-            let _ = std::fs::remove_file(&path);
+            assert_eq!(indexed_ids(&path), [1, 2, 3, 4, 5, 6], "{change}");
+            drop(session);
+            std::fs::remove_file(&path).unwrap();
         }
+    }
+
+    /// The items the stored index lists.
+    fn indexed_ids(path: &Path) -> Vec<u64> {
+        let chunks = read_index(path).unwrap().expect("an index");
+        let lines = chunks.iter().flat_map(|chunk| chunk.lines());
+        lines.map(|line| line.id).collect()
     }
 
     /// A session's rows written as JSON, or left out of a backup, are read one
