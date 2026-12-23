@@ -159,6 +159,13 @@ pub struct SendState {
 }
 
 impl SendState {
+    /// Put a report on screen, for the frame guard.
+    #[cfg(test)]
+    pub(crate) fn show_report(&mut self, report: engine::HandReport) {
+        self.report = Some(Arc::new(Report::new(report)));
+        self.sub = TESTS;
+    }
+
     pub fn busy(&self) -> bool {
         self.pending.is_some()
     }

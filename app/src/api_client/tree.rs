@@ -555,6 +555,7 @@ fn new_request(shared: &net::Shared, at: &NodeKey) -> Option<String> {
 enum MenuItem {
     NewRequest,
     NewFolder,
+    Scripts,
     Rename,
     Duplicate,
     Delete,
@@ -627,6 +628,7 @@ fn menu(ui: &mut Ui, row: usize, kind: &Kind, acts: &mut Vec<Act>) {
         ui.separator();
         entry(ui, "New request", MenuItem::NewRequest);
         entry(ui, "New folder", MenuItem::NewFolder);
+        entry(ui, "Scripts", MenuItem::Scripts);
         ui.separator();
     }
     entry(ui, "Duplicate", MenuItem::Duplicate);
@@ -934,7 +936,10 @@ fn apply(view: &mut ApiView, shared: &net::Shared, ctx: &egui::Context, act: Act
     view.tree.selected = Some(key.clone());
     let Some(what) = what else {
         match kind {
-            Kind::Request(id) => view.open(shared, &key.collection, &id),
+            Kind::Request(id) => {
+                view.levels.open = false;
+                view.open(shared, &key.collection, &id);
+            }
             Kind::Collection | Kind::Folder => {
                 if !view.tree.collapsed.remove(&fold) {
                     view.tree.collapsed.insert(fold);
@@ -945,7 +950,9 @@ fn apply(view: &mut ApiView, shared: &net::Shared, ctx: &egui::Context, act: Act
         return;
     };
     match what {
+        MenuItem::Scripts => view.levels.open = true,
         MenuItem::NewRequest => {
+            view.levels.open = false;
             if let Some(id) = new_request(shared, &key) {
                 view.sync(shared);
                 view.open(shared, &key.collection, &id);
@@ -962,12 +969,14 @@ fn apply(view: &mut ApiView, shared: &net::Shared, ctx: &egui::Context, act: Act
         MenuItem::Compare => view.dialogs.compare(ctx, &key.collection),
         MenuItem::Run | MenuItem::Scan | MenuItem::Matrix => {
             let folder = folder_path(&engine::current(shared), &key);
+            view.levels.open = false;
             view.runner.choose(&key.collection, &folder);
             // The send needs the shared handle itself: the tab does it.
             view.runner.scan_wanted = matches!(what, MenuItem::Scan);
         }
         MenuItem::Fuzz => {
             if let Kind::Request(id) = kind {
+                view.levels.open = false;
                 view.runner.choose(&key.collection, "");
                 view.runner.fuzz_request = id;
                 view.runner.reveal_fuzz = true;

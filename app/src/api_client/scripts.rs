@@ -1,13 +1,16 @@
-//! The builder's Scripts section and what the response view says about the
-//! scripts of a send.
+//! The builder's Scripts section, the same two editors for a collection or
+//! folder, and what the response view says about the scripts of a send.
 
 use eframe::egui::{self, RichText, Ui};
-use webprobe_core::api_client::{HandReport, Kept};
+use webprobe_core::api_client::{self as engine, HandReport, Item, Kept, ProjectApiClient};
 use webprobe_core::api_workbench::TestOutcome;
+use webprobe_core::net;
 
-use crate::theme;
+use crate::{feedback, theme};
 
+use super::ApiView;
 use super::tabs::RequestTab;
+use super::tree::NodeKey;
 
 const PRE_HINT: &str = "pm.environment.set(\"ts\", Date.now());";
 const POST_HINT: &str = "pm.test(\"ok\", () => pm.response.to.have.status(200));";
@@ -226,4 +229,185 @@ pub fn request_section(tab: &mut RequestTab, hosts: &mut String, ui: &mut Ui) {
         .size(12.0)
         .color(theme::ink_dim()),
     );
+}
+
+/// A pause in typing this long writes a level's scripts.
+const PAUSE: f64 = 0.5;
+
+/// The scripts of the collection or folder the tree has selected.
+#[derive(Default)]
+pub struct Levels {
+    /// Shown instead of the builder and the Runner.
+    pub open: bool,
+    level: Option<Level>,
+    /// The revision and selection the level was read at.
+    seen: Option<(Option<u64>, Option<NodeKey>)>,
+}
+
+struct Level {
+    key: NodeKey,
+    name: String,
+    /// The selector's text.
+    label: String,
+    /// Tells its editors from another level's.
+    of: String,
+    pre: String,
+    post: String,
+    /// When it was last typed in, while that is not written.
+    typed: Option<f64>,
+}
+
+impl Levels {
+    /// The selector's text, while the tree selects a collection or folder.
+    pub fn label(&self) -> Option<&str> {
+        self.level.as_ref().map(|l| l.label.as_str())
+    }
+}
+
+/// The name and scripts of the collection or folder at `key`.
+fn scripts_at<'a>(
+    section: &'a mut ProjectApiClient,
+    key: &NodeKey,
+) -> Option<(&'a str, &'a mut String, &'a mut String)> {
+    let c = section
+        .collections
+        .iter_mut()
+        .find(|c| c.id == key.collection)?;
+    let Some((&last, above)) = key.path.split_last() else {
+        return Some((
+            &c.name,
+            &mut c.pre_request_script,
+            &mut c.post_response_script,
+        ));
+    };
+    let mut items = &mut c.items;
+    for &i in above {
+        match items.get_mut(i) {
+            Some(Item::Folder(f)) => items = &mut f.items,
+            _ => return None,
+        }
+    }
+    match items.get_mut(last) {
+        Some(Item::Folder(f)) => Some((
+            &f.name,
+            &mut f.pre_request_script,
+            &mut f.post_response_script,
+        )),
+        _ => None,
+    }
+}
+
+/// The same, to read: the section is not copied for it.
+fn read(shared: &net::Shared, key: &NodeKey) -> Option<Level> {
+    let section = engine::current(shared);
+    let c = section.collections.iter().find(|c| c.id == key.collection)?;
+    let mut at = (&c.name, &c.pre_request_script, &c.post_response_script);
+    let mut items = &c.items;
+    for &i in &key.path {
+        let Some(Item::Folder(f)) = items.get(i) else {
+            return None;
+        };
+        at = (&f.name, &f.pre_request_script, &f.post_response_script);
+        items = &f.items;
+    }
+    let (name, pre, post) = at;
+    Some(Level {
+        key: key.clone(),
+        name: name.clone(),
+        label: format!("Scripts: {name}"),
+        of: format!("level {} {:?}", key.collection, key.path),
+        pre: pre.clone(),
+        post: post.clone(),
+        typed: None,
+    })
+}
+
+/// Write what was typed into its collection or folder.
+fn write(shared: &net::Shared, level: &mut Level) {
+    level.typed = None;
+    let done = engine::update(shared, |section| {
+        let (name, pre, post) = scripts_at(section, &level.key).ok_or(())?;
+        // Positions move: another node may stand there now.
+        if name != level.name {
+            return Err(());
+        }
+        pre.clone_from(&level.pre);
+        post.clone_from(&level.post);
+        Ok(())
+    });
+    if done.is_err() {
+        feedback::toast(
+            feedback::Level::Error,
+            format!("{} has moved: its scripts were not saved", level.name),
+        );
+    }
+}
+
+/// Write typed scripts once the typing pauses or their editor is left, so a
+/// large collection is not rebuilt at every key. Called every frame,
+/// whichever tab is shown.
+pub fn save_level_scripts(view: &mut ApiView, shared: &net::Shared, ctx: &egui::Context) {
+    let shown = view.levels.open;
+    let Some(level) = &mut view.levels.level else {
+        return;
+    };
+    let Some(typed) = level.typed else { return };
+    let focused = ctx.memory(|m| {
+        ["api_pre_script", "api_post_script"]
+            .iter()
+            .any(|id| m.has_focus(egui::Id::unique((*id, level.of.as_str()))))
+    });
+    let idle = ctx.input(|i| i.time) - typed;
+    if !shown || !focused || idle >= PAUSE {
+        write(shared, level);
+    } else {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(PAUSE - idle));
+    }
+}
+
+/// Follow the tree's selection and the engine's copy.
+pub fn sync_levels(view: &mut ApiView, shared: &net::Shared) {
+    let revision = view.seen;
+    let selected = &view.tree.selected;
+    let levels = &mut view.levels;
+    if levels
+        .seen
+        .as_ref()
+        .is_some_and(|(r, s)| *r == revision && s == selected)
+    {
+        return;
+    }
+    levels.seen = Some((revision, selected.clone()));
+    // What is being typed wins over a change from elsewhere.
+    if let Some(level) = &mut levels.level
+        && level.typed.is_some()
+    {
+        if selected.as_ref() == Some(&level.key) {
+            return;
+        }
+        write(shared, level);
+    }
+    levels.level = selected.as_ref().and_then(|key| read(shared, key));
+    levels.open &= levels.level.is_some();
+}
+
+/// The editors of the selected collection or folder.
+pub fn show_level(view: &mut ApiView, ui: &mut Ui) {
+    let Some(level) = &mut view.levels.level else {
+        return;
+    };
+    ui.label(
+        RichText::new("These run for every request below, before its own.")
+            .size(12.0)
+            .color(theme::ink_dim()),
+    );
+    egui::ScrollArea::vertical()
+        .id_salt(("api_level_scripts", level.of.as_str()))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let (pre, post) = editors(ui, &level.of, &mut level.pre, &mut level.post);
+            if pre.changed() || post.changed() {
+                level.typed = Some(ui.input(|i| i.time));
+            }
+        });
 }

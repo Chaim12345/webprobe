@@ -27,11 +27,12 @@ mod graphql;
 mod response;
 mod rows;
 pub mod runner;
-mod scripts;
+pub mod scripts;
 mod stream;
 mod tabs;
 pub mod tree;
 
+pub use scripts::save_level_scripts;
 pub use tabs::RequestTab;
 pub use tree::poll_undo;
 
@@ -75,6 +76,8 @@ pub struct ApiView {
     closing: Option<(String, String)>,
     commands: Vec<Command>,
     pub runner: runner::RunnerView,
+    /// The collection's or folder's scripts.
+    pub levels: scripts::Levels,
     /// The response pane's share of the height (`None`: half), saved with the
     /// project's layout.
     pub response_share: Option<f32>,
@@ -99,8 +102,10 @@ impl ApiView {
             .map(|e| (e.id.clone(), e.name.clone()))
             .collect();
         self.active_environment = section.active_environment_id.clone();
-        self.tabs
-            .retain_mut(|t| t.refresh(&section, &engine::session_variables(shared, &t.collection)));
+        self.tabs.retain_mut(|t| {
+            let session = engine::session_variables(shared, &t.collection);
+            t.refresh(&section, &session)
+        });
         self.current = self.current.min(self.tabs.len().saturating_sub(1));
         self.tree.stale = true;
     }
@@ -176,6 +181,7 @@ pub fn show(
         tab.schema.poll(ui.ctx());
     }
     runner::poll(view, shared, ui.ctx());
+    save_level_scripts(view, shared, ui.ctx());
     egui::Panel::left("api_tree")
         .resizable(true)
         .default_size(380.0)
@@ -184,14 +190,39 @@ pub fn show(
     egui::CentralPanel::default()
         .frame(egui::Frame::default().fill(theme::surface()))
         .show(ui, |ui| {
+            // After the tree, whose click may have moved the selection.
+            view.sync(shared);
+            scripts::sync_levels(view, shared);
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut view.runner.open, false, "Builder");
-                ui.selectable_value(&mut view.runner.open, true, "Runner");
+                let other = view.levels.open;
+                if ui
+                    .selectable_label(!other && !view.runner.open, "Builder")
+                    .clicked()
+                {
+                    view.runner.open = false;
+                    view.levels.open = false;
+                }
+                if ui
+                    .selectable_label(!other && view.runner.open, "Runner")
+                    .clicked()
+                {
+                    view.runner.open = true;
+                    view.levels.open = false;
+                }
+                if let Some(label) = view.levels.label()
+                    && ui.selectable_label(other, label).clicked()
+                {
+                    view.levels.open = true;
+                }
                 ui.separator();
                 if ui.button("Environments").clicked() {
                     view.environment_editor.open();
                 }
             });
+            if view.levels.open {
+                scripts::show_level(view, ui);
+                return;
+            }
             if view.runner.open {
                 runner::show(view, shared, ui);
                 return;
