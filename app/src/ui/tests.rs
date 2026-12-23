@@ -5652,6 +5652,37 @@ mod site_map_window_tests {
         );
     }
 
+    /// The menu asks which item it is for on every frame; the rows are gone
+    /// through again only when they changed.
+    #[test]
+    fn an_open_node_menu_looks_its_item_up_once() {
+        fn page_menu(app: &mut App, ui: &mut egui::Ui) {
+            let ids = crate::engagement::folder_id;
+            crate::engagement::site_map_menu(ui, app, "http://h.test", "/page", None, ids);
+        }
+        let row = |id: u64, answered: bool| net::HistEntry {
+            id,
+            host: "h.test".into(),
+            port: 80,
+            path: "/page".into(),
+            resp_raw: answered.then(|| b"HTTP/1.1 200 OK\r\n\r\n".to_vec().into()),
+            ..Default::default()
+        };
+        let mut app = App::new(net::Shared::in_memory());
+        app.shared.history.push(row(1, false));
+        let ctx = egui::Context::default();
+        draw(&mut app, &ctx, page_menu);
+        let looked = app.target.menu_latest.rebuilds();
+        assert!(looked > 0 && app.target.menu_latest.is_none());
+        draw(&mut app, &ctx, page_menu);
+        assert_eq!(app.target.menu_latest.rebuilds(), looked);
+        app.shared.history.push(row(2, true));
+        draw(&mut app, &ctx, page_menu);
+        let latest = app.target.menu_latest.as_ref().map(|e| e.id);
+        assert_eq!(latest, Some(2));
+        assert_eq!(app.target.menu_latest.rebuilds(), looked + 1);
+    }
+
     /// Burp 2026.11.3, Target > Site map, "context menu on tree", with
     /// WebProbe's "Issues" and "Copy URL(s) in this branch" beside their kin.
     #[test]

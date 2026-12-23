@@ -870,7 +870,8 @@ pub fn issues_in_branch(issues: &[crate::scan::ScanIssue], origin: &str, prefix:
 
 /// Whether `e` lies in the branch `prefix` of `origin`.
 pub fn is_in_branch(e: &HistEntry, origin: &str, prefix: &str) -> bool {
-    origin_of(e) == origin && webprobe_core::sitemap_compare::path_in_branch(&e.path, prefix)
+    crate::net::history_host_is(e, origin)
+        && webprobe_core::sitemap_compare::path_in_branch(&e.path, prefix)
 }
 
 /// Where the site map tree keeps whether the folder at `path` of `origin` is
@@ -1208,14 +1209,24 @@ pub fn site_map_menu(
     }
     // #1232: "Record an issue" on a site map item, for its latest message
     // with a response (Burp's Target > Site map context menu).
-    // Looked up on every frame the menu is open: newest first, no copies.
+    // Asked for on every frame the menu is open, so kept until the rows change.
     let latest = |store: &ProxyHistory| {
         let answered = |e: &HistEntry| e.resp_raw.is_some() && is_in_branch(e, origin, branch);
         store.newest(Which::Proxied, 1, answered).pop()
     };
-    let latest = (!whole_host)
-        .then(|| latest(&app.shared.crawl.items).or_else(|| latest(&app.shared.history)))
-        .flatten();
+    let (history, crawl) = (&app.shared.history, &app.shared.crawl.items);
+    let latest = if whole_host {
+        None
+    } else {
+        let key = crate::target_view::NodeMenuKey {
+            origin: origin.to_string(),
+            branch: branch.to_string(),
+            stamps: [history.stamp(), crawl.stamp()],
+            edits: [history.shown_edits(), crawl.shown_edits()],
+        };
+        let found = || latest(crawl).or_else(|| latest(history));
+        (*app.target.menu_latest.rows_for(key, found)).clone()
+    };
     if let Some(e) = latest
         && let Some(pick) = crate::manual_issue_ui::record_menu(ui, true, true)
     {
