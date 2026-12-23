@@ -880,6 +880,7 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
             timing: None,
             handled: None,
             reusable: false,
+            interim: fr.interim,
         };
         let followed = fr.followed;
         // Expanded conversion tags: history keeps what was sent, the editor
@@ -947,6 +948,7 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
                 };
                 r.history.push(entry.into());
                 r.hist_pos = r.history.len() - 1;
+                net::interim::keep_sent(&sh, tab_id, r.hist_pos, &up.interim);
             }
             line = reps.iter().find(|r| r.id == tab_id).map(|r| r.result_line.clone()).unwrap_or_default();
             line.clone()

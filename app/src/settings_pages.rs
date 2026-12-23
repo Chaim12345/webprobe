@@ -223,7 +223,26 @@ pub fn http_page(app: &mut App, ui: &mut Ui) {
     ui.add_space(10.0);
     crate::proxy_settings::streaming_responses(app, ui);
     ui.add_space(10.0);
+    interim_responses(app, ui);
+    ui.add_space(10.0);
     crate::proxy_settings::http2_setting(app, ui);
+}
+
+pub(crate) fn interim_responses(app: &mut App, ui: &mut Ui) {
+    let mut tools = webprobe_core::tool_settings::get(&app.shared);
+    if ui
+        .checkbox(
+            &mut tools.keep_interim_responses,
+            "Keep interim responses (100 Continue, 103 Early Hints)",
+        )
+        .on_hover_text(
+            "Shown above the response they came before. The response itself is always the \
+             final one. Burp's \"Remove 100 Continue headers\" is the opposite of this.",
+        )
+        .changed()
+    {
+        webprobe_core::tool_settings::set(&app.shared, tools);
+    }
 }
 
 // ---- User interface ----

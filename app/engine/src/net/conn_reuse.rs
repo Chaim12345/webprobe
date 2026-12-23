@@ -269,7 +269,7 @@ pub fn send_inner(
             .inspect_err(|_| permit.mark_incomplete())?;
         let outcome = scanner_io::exchange(shared, ctx, &permit, host, port, req);
         return if outcome.status == scanner_io::ExchangeStatus::Complete {
-            Ok((outcome.response, "HTTP/1.1", None, false))
+            Ok((outcome.response, "HTTP/1.1", None, false, Vec::new()))
         } else {
             Err(outcome.diagnostic.unwrap_or_else(|| "incomplete".into()))
         };
@@ -354,7 +354,7 @@ pub fn send_inner(
                 // pooled either: its reply was read without the authoritative
                 // method-aware read_message outcome, so completeness is
                 // unproven. A fresh connection costs one handshake.
-                return Ok((resp, HTTP2_WITHOUT_ALPN, None, false));
+                return Ok((resp, HTTP2_WITHOUT_ALPN, None, false, Vec::new()));
             }
             Ok(None) => {}
             // The upgrade includes the full request, potentially with effects.
@@ -371,7 +371,12 @@ pub fn send_inner(
     scanner_send_admission(shared)?;
     let mut conn = SendConn::for_send(&mut stream, ctx)
         .map_err(|e| format!("response timeout not applied: {e}"))?;
-    let (resp, reusable, timing) = exchange(&mut conn, &routed, sink)?;
+    let Exchanged {
+        resp,
+        interim,
+        reusable,
+        timing,
+    } = exchange_noting(&mut conn, &routed, sink)?;
     if keep_alive && reusable && response_headers_allow_reuse(&resp) {
         restore_read_timeout(&stream, ctx);
         shared.egress.pool.lock().put(key, stream);
@@ -379,7 +384,7 @@ pub fn send_inner(
             shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
         }
     }
-    Ok((resp, "HTTP/1.1", Some(timing), reusable))
+    Ok((resp, "HTTP/1.1", Some(timing), reusable, interim))
 }
 
 pub fn send_tls_raw(shared: &Shared, host: &str, port: u16, request: &[u8]) -> Upstream {
@@ -540,13 +545,14 @@ pub fn send_tls_raw_with(
 /// A send's result as an [`Upstream`].
 pub(super) fn upstream_of<E: ToString>(sent: Result<Answered, E>) -> Upstream {
     match sent {
-        Ok((resp, protocol, timing, reusable)) => Upstream {
+        Ok((resp, protocol, timing, reusable, interim)) => Upstream {
             resp: Some(resp),
             error: None,
             protocol,
             timing,
             handled: None,
             reusable,
+            interim,
         },
         Err(e) => Upstream {
             resp: None,
@@ -740,7 +746,7 @@ pub fn send_tls_inner(
                     restore_after_stream(&mut conn, ctx);
                     shared.egress.h2_pool.lock().insert(h2key, conn);
                 }
-                return Ok((resp, "HTTP/2", timing, true));
+                return Ok((resp, "HTTP/2", timing, true, Vec::new()));
             }
             Err(e) if e.retryable() || !conn.committed() => {
                 // Proven not processed (typed GOAWAY/REFUSED_STREAM) or the
@@ -843,7 +849,7 @@ pub fn send_tls_inner(
                     restore_after_stream(&mut conn, ctx);
                     shared.egress.h2_pool.lock().insert(h2key, conn);
                 }
-                return Ok((resp, protocol, timing, true));
+                return Ok((resp, protocol, timing, true, Vec::new()));
             }
             Err(e) if e.retryable() => {
                 // The server never processed the stream (GOAWAY/
@@ -878,7 +884,7 @@ pub fn send_tls_inner(
                 };
                 // A complete h2 exchange is as certain as a self-delimited
                 // HTTP/1 response.
-                return retried.map(|(r, timing)| (r, protocol, timing, true));
+                return retried.map(|(r, timing)| (r, protocol, timing, true, Vec::new()));
             }
             Err(e) => return Err(e.message()),
         }
@@ -891,13 +897,18 @@ pub fn send_tls_inner(
     scanner_send_admission(shared)?;
     let mut conn = SendConn::for_send(&mut stream, ctx)
         .map_err(|e| format!("response timeout not applied: {e}"))?;
-    let (result, reusable, timing) = exchange(&mut conn, &req, sink).map_err(|e| {
+    let Exchanged {
+        resp: result,
+        interim,
+        reusable,
+        timing,
+    } = exchange_noting(&mut conn, &req, sink).map_err(|e| {
         // A fresh connection that failed in the handshake may be a server
         // too old for this connector (#1709): say where to list it.
         let hint = if reused {
             String::new()
         } else {
-            super::legacy_tls::hint(&e, host)
+            super::legacy_tls::hint(&e.to_string(), host)
         };
         format!("{e}{hint}")
     })?;
@@ -908,7 +919,7 @@ pub fn send_tls_inner(
             shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
         }
     }
-    Ok((result, protocol, Some(timing), reusable))
+    Ok((result, protocol, Some(timing), reusable, interim))
 }
 
 pub fn new_tls_conn(
@@ -959,14 +970,53 @@ pub fn exchange<S: Read + Write + ResponseRead>(
     req: &[u8],
     sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
 ) -> Result<(Vec<u8>, bool, Timing), String> {
+    let done = exchange_noting(stream, req, sink)?;
+    Ok((done.resp, done.reusable, done.timing))
+}
+
+/// What [`exchange_noting`] read.
+pub(super) struct Exchanged {
+    pub resp: Vec<u8>,
+    /// The heads of the interim responses that came before `resp`.
+    pub interim: Vec<u8>,
+    pub reusable: bool,
+    pub timing: Timing,
+}
+
+/// Why an exchange gave no response. The text is what the send reports.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum ExchangeError {
+    #[error("write: {0}")]
+    Write(std::io::Error),
+    #[error("{prefix}{0}", prefix = READ_ERROR_PREFIX)]
+    Read(std::io::Error),
+    #[cfg(test)]
+    #[error("budgeted transport incomplete: unmanaged stream exchange unsupported")]
+    Unmanaged,
+}
+
+/// Callers that carry a send's error as text keep working with `?`.
+impl From<ExchangeError> for String {
+    fn from(error: ExchangeError) -> String {
+        error.to_string()
+    }
+}
+
+/// [`exchange`], with the interim responses before the final one. They do
+/// not count as its first byte.
+pub(super) fn exchange_noting<S: Read + Write + ResponseRead>(
+    stream: &mut S,
+    req: &[u8],
+    sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
+) -> Result<Exchanged, ExchangeError> {
     #[cfg(test)]
     if let Some(crate::scan_lifecycle::ExecutionContext::Budgeted(permit)) =
         crate::scan_lifecycle::captured()
     {
         permit.mark_incomplete();
-        return Err("budgeted transport incomplete: unmanaged stream exchange unsupported".into());
+        return Err(ExchangeError::Unmanaged);
     }
-    stream.write_all(req).map_err(|e| format!("write: {e}"))?;
+    stream.write_all(req).map_err(ExchangeError::Write)?;
     stream.flush().ok();
     // Burp's TimingData starts when the request has been sent.
     let sent_ms = webprobe_support::util::now_millis();
@@ -983,17 +1033,31 @@ pub fn exchange<S: Read + Write + ResponseRead>(
         inner: stream,
         first: None,
     };
-    let (resp, reusable) =
-        webprobe_codec::codec::read_message(&mut timed, &mut buffer, &method, sink)
-            .map_err(|e| format!("{READ_ERROR_PREFIX}{e}"))?;
+    let mut interim = webprobe_codec::codec::Interim::default();
+    let (resp, reusable) = webprobe_codec::codec::read_message_noting(
+        &mut timed,
+        &mut buffer,
+        &method,
+        sink,
+        Some(&mut interim),
+    )
+    .map_err(ExchangeError::Read)?;
     let end = sent.elapsed();
     let reusable = reusable && buffer.is_empty();
     let timing = Timing {
         sent_ms,
-        start_nanos: timed.first.map(|t| nanos(t.duration_since(sent))),
+        start_nanos: interim
+            .final_from
+            .or(timed.first)
+            .map(|t| nanos(t.duration_since(sent))),
         end_nanos: Some(nanos(end)),
     };
-    Ok((resp, reusable, timing))
+    Ok(Exchanged {
+        resp,
+        interim: interim.heads,
+        reusable,
+        timing,
+    })
 }
 
 use webprobe_support::hist::Timing;
@@ -1003,9 +1067,10 @@ use webprobe_support::hist::Timing;
 /// An answered exchange: the response, the protocol used, its timing, and
 /// whether it read a complete, self-delimited response with nothing left
 /// over (an h2 stream read to its end counts), so the proxy may keep its
-/// client's connection open. Returned, not written to a thread-local
-/// (chunk 0 of the tokio estimate).
-pub type Answered = (Vec<u8>, &'static str, Option<Timing>, bool);
+/// client's connection open; last the heads of the interim responses before
+/// it (HTTP/1 only). Returned, not written to a thread-local (chunk 0 of the
+/// tokio estimate).
+pub type Answered = (Vec<u8>, &'static str, Option<Timing>, bool, Vec<u8>);
 
 crate::net::tool_slot!(
     /// The open HTTP/3 connections kept between sends (F-27 slice 3).
@@ -1107,7 +1172,7 @@ fn send_h3(
         }
     };
     let Some(sink) = sink else {
-        return H3Send::Answered((resp, "HTTP/3", timing, false));
+        return H3Send::Answered((resp, "HTTP/3", timing, false, Vec::new()));
     };
     // The head as a sink reads it: no framing header. The whole response is
     // in hand, so streaming is one write.
@@ -1125,13 +1190,17 @@ fn send_h3(
             .into_bytes()
     };
     H3Send::Answered(match sink.head(&bare) {
-        webprobe_support::streaming::BodyMode::Buffer => (resp, "HTTP/3", timing, false),
-        webprobe_support::streaming::BodyMode::HeadOnly => (bare, "HTTP/3", timing, false),
+        webprobe_support::streaming::BodyMode::Buffer => {
+            (resp, "HTTP/3", timing, false, Vec::new())
+        }
+        webprobe_support::streaming::BodyMode::HeadOnly => {
+            (bare, "HTTP/3", timing, false, Vec::new())
+        }
         webprobe_support::streaming::BodyMode::Stream => {
             let ok = sink.wire(&resp).is_ok();
             sink.payload(&resp[end..]);
             sink.end(ok);
-            (bare, "HTTP/3", timing, false)
+            (bare, "HTTP/3", timing, false, Vec::new())
         }
     })
 }

@@ -280,6 +280,21 @@ fn the_pause_switch_decides_whether_an_opened_project_is_paused() {
     }
 }
 
+/// UG-13: the check box on Network > HTTP is the engine's switch.
+#[test]
+fn keep_interim_responses_is_set_on_the_http_page() {
+    let mut app = App::new(net::Shared::in_memory());
+    let ctx = egui::Context::default();
+    let label = "Keep interim responses (100 Continue, 103 Early Hints)";
+    for kept in [false, true] {
+        click(&ctx, label, &mut |ui| {
+            crate::settings_pages::interim_responses(&mut app, ui);
+        });
+        let tools = webprobe_core::tool_settings::get(&app.shared);
+        assert_eq!(tools.keep_interim_responses, kept);
+    }
+}
+
 /// UG-13: "Clear DNS cache" forgets what was looked up.
 #[test]
 fn clear_dns_cache_on_the_dns_page_empties_the_cache() {

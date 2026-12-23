@@ -185,6 +185,7 @@ pub(crate) fn finish_item(
                 timing: None,
                 handled: None,
                 reusable: false,
+                interim: Vec::new(),
             };
             net::jar_response(shared, &ctx, &item.host, request, &up);
             net::session_after(shared, &ctx, (&item.host, item.port, item.https), request);

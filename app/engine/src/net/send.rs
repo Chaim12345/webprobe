@@ -218,13 +218,14 @@ pub fn send_from(
             "Slow upstream exchange (request and error text omitted)");
     }
     match r {
-        Ok((resp, protocol, timing, reusable)) => Upstream {
+        Ok((resp, protocol, timing, reusable, interim)) => Upstream {
             resp: Some(resp),
             error: None,
             protocol,
             timing,
             handled: None,
             reusable,
+            interim,
         },
         Err(e) => Upstream {
             resp: None,

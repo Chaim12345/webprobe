@@ -15,7 +15,7 @@ use webprobe_support::streaming::ResponseSink;
 use webprobe_support::util;
 use webprobe_upstream::ntlm::{self, Login};
 
-use super::conn_reuse::SendConn;
+use super::conn_reuse::{Exchanged, SendConn, exchange_noting};
 use super::egress_state::IdleKey;
 use super::platform_auth::{challenge_at, with_authorization};
 use super::*;
@@ -178,11 +178,16 @@ pub(crate) fn send(
         let mut conn = SendConn::for_send(&mut stream, ctx).map_err(timeout)?;
         // As in the ordinary pools, a failure is this request's result: it
         // may have reached the server.
-        let (resp, reusable, timing) = exchange(&mut conn, &last, reborrow(&mut sink))?;
+        let Exchanged {
+            resp,
+            interim,
+            reusable,
+            timing,
+        } = exchange_noting(&mut conn, &last, reborrow(&mut sink))?;
         if !wanted(&resp) || sink.as_ref().is_some_and(|s| s.streamed()) {
             shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
             put_back(stream, &resp, reusable);
-            return Ok((resp, PROTOCOL, Some(timing), reusable));
+            return Ok((resp, PROTOCOL, Some(timing), reusable, interim));
         }
         // The server ended the login: log a new connection in.
     }
@@ -195,7 +200,7 @@ pub(crate) fn send(
     let hello = with_authorization(&hello, &negotiate).ok_or("the request has no request line")?;
     let (resp, open, timing) = exchange(&mut conn, &hello, None)?;
     let (status, values) = asked(&resp);
-    let answered = Ok((resp, PROTOCOL, Some(timing), false));
+    let answered = Ok((resp, PROTOCOL, Some(timing), false, Vec::new()));
     let full = if status == "401" {
         let challenge = values.iter().find_map(|v| ntlm::challenge_of(v));
         let Some(challenge) = challenge.filter(|_| open) else {
@@ -213,7 +218,12 @@ pub(crate) fn send(
     } else {
         return Err("the server closed the connection during the NTLM login".into());
     };
-    let (resp, reusable, timing) = exchange(&mut conn, &full, reborrow(&mut sink))?;
+    let Exchanged {
+        resp,
+        interim,
+        reusable,
+        timing,
+    } = exchange_noting(&mut conn, &full, reborrow(&mut sink))?;
     super::tls_seen::record(shared, to.host, to.port, &stream);
     if wanted(&resp) {
         // The name or the password is wrong: say so once, with the server's
@@ -222,7 +232,7 @@ pub(crate) fn send(
     } else {
         put_back(stream, &resp, reusable);
     }
-    Ok((resp, PROTOCOL, Some(timing), reusable))
+    Ok((resp, PROTOCOL, Some(timing), reusable, interim))
 }
 
 /// The sink for one of several exchanges.

@@ -929,6 +929,7 @@ const HEADLESS_APPLIED: &[&str] = &[
     "sessions.macros.macros",
     "sessions.session_handling_rules.",
     // `tool_settings::apply_options`.
+    "http.status_100_responses.",
     "misc.collaborator_server.poll_over_unencrypted_http",
     "misc.collaborator_server.type",
     "misc.embedded_browser.allow_running_without_sandbox",

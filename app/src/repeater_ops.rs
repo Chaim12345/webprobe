@@ -506,6 +506,8 @@ pub struct FollowResult {
     pub followed: usize,
     /// The first request as sent, when its conversion tags were expanded.
     pub expanded: Option<Vec<u8>>,
+    /// The interim heads that came before the last response.
+    pub interim: Vec<u8>,
 }
 
 /// One send. A streaming response (Settings > Network > HTTP > Streaming
@@ -681,6 +683,7 @@ pub fn send_following_with(
                 protocol: "",
                 followed,
                 expanded: None,
+                interim: Vec::new(),
             };
         }
     };
@@ -706,6 +709,7 @@ pub fn send_following_with(
                 protocol: up.protocol,
                 followed,
                 expanded,
+                interim: up.interim,
             };
         };
         if mode != FollowMode::Never
@@ -740,6 +744,7 @@ pub fn send_following_with(
             protocol: up.protocol,
             followed,
             expanded,
+            interim: up.interim,
         };
     }
 }

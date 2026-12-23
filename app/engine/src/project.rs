@@ -3743,6 +3743,7 @@ pub fn with_project_reset(current: &ProjectData, reset: ProjectReset) -> Project
         out.intruder_close = d.intruder_close;
         out.tool_settings.browser_without_sandbox = false;
         out.tool_settings.browser_disable_gpu = false;
+        out.tool_settings.keep_interim_responses = true;
     }
     out
 }

@@ -1606,6 +1606,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     // interception and nested sends cannot change it.
     let exchange_reusable = up.reusable;
     let up_timing = up.timing;
+    let interim = up.interim;
     if let Some(done) = sink.finish() {
         let reusable = client_keeps
             && done.clean
@@ -1619,7 +1620,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             .nth(1)
             .unwrap_or("")
             .to_string();
-        record_entry(
+        let id = record_entry(
             shared,
             &req_hist,
             Some(done.message),
@@ -1638,6 +1639,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                 timing: up_timing,
             },
         );
+        super::interim::keep(shared, id, &interim);
         shared.log(&format!(
             "Streamed {} {host}:{port}{} -> {status}",
             parts.method,
@@ -1718,7 +1720,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                 );
                 let _ = stream.write_all(&page);
                 let _ = stream.flush();
-                record(
+                let id = record(
                     shared,
                     &req_hist,
                     Some(upstream),
@@ -1734,6 +1736,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                         timing: up_timing,
                     },
                 );
+                super::interim::keep(shared, id, &interim);
                 shared.log("Response dropped by an extension hook");
                 return true;
             }
@@ -1770,7 +1773,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                 && stream_head_reusable(&resp, &parts.method)
                 && webprobe_codec::codec::body_complete(&resp, &parts.method);
             let orig_req = original_request(&req, &req_hist);
-            if let Some(received) = received {
+            let id = if let Some(received) = received {
                 // An incomplete exchange keeps the wire bytes as received:
                 // they are the evidence, whatever rules, hooks or
                 // interception changed on the way to the client
@@ -1793,7 +1796,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                         resp: None,
                         timing: up_timing,
                     },
-                );
+                )
             } else {
                 let orig_resp = (resp != upstream).then(|| {
                     webprobe_support::body::Body::from(webprobe_codec::codec::normalize_response(
@@ -1815,8 +1818,9 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                         resp: orig_resp,
                         timing: up_timing,
                     },
-                );
-            }
+                )
+            };
+            super::interim::keep(shared, id, &interim);
             shared.log(&format!(
                 "Proxied {} {host}:{port}{} -> {}{}",
                 parts.method,

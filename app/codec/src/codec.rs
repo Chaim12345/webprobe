@@ -456,8 +456,36 @@ pub fn read_message<R: std::io::Read + webprobe_support::io_traits::ResponseRead
     stream: &mut R,
     buffer: &mut Vec<u8>,
     method: &str,
-    mut sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
+    sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
 ) -> std::io::Result<(Vec<u8>, bool)> {
+    read_message_noting(stream, buffer, method, sink, None)
+}
+
+/// The interim (1xx) responses that came before a final one.
+#[derive(Debug, Default)]
+pub struct Interim {
+    /// Their heads as they came, at most [`MAX_INTERIM`] bytes: a server
+    /// that never stops sending them costs no memory.
+    pub heads: Vec<u8>,
+    /// When the first byte behind the last of them arrived.
+    pub final_from: Option<std::time::Instant>,
+}
+
+/// Most bytes of interim heads kept with one response.
+const MAX_INTERIM: usize = 64 * 1024;
+
+/// [`read_message`], with what it reads past noted in `interim`. The
+/// returned message is the final response either way.
+pub fn read_message_noting<R: std::io::Read + webprobe_support::io_traits::ResponseRead>(
+    stream: &mut R,
+    buffer: &mut Vec<u8>,
+    method: &str,
+    mut sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
+    mut interim: Option<&mut Interim>,
+) -> std::io::Result<(Vec<u8>, bool)> {
+    let mut last_read = None;
+    // An interim head was read past and nothing has come behind it yet.
+    let mut waiting = false;
     let read_more = |stream: &mut R, buffer: &mut Vec<u8>| -> std::io::Result<usize> {
         let mut chunk = [0u8; 16384];
         // An interrupted read lost nothing: try again. Every other error,
@@ -485,6 +513,12 @@ pub fn read_message<R: std::io::Read + webprobe_support::io_traits::ResponseRead
             if read_more(stream, buffer)? == 0 {
                 return Ok((std::mem::take(buffer), false));
             }
+            last_read = Some(std::time::Instant::now());
+            if std::mem::take(&mut waiting)
+                && let Some(interim) = interim.as_deref_mut()
+            {
+                interim.final_from = last_read;
+            }
             if buffer.len() > MAX_BODY {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
@@ -494,6 +528,13 @@ pub fn read_message<R: std::io::Read + webprobe_support::io_traits::ResponseRead
         };
         let code = status_code(&buffer[..head_end]);
         if (100..200).contains(&code) && code != 101 {
+            waiting = buffer.len() == head_end;
+            if let Some(interim) = interim.as_deref_mut() {
+                if interim.heads.len() + head_end <= MAX_INTERIM {
+                    interim.heads.extend_from_slice(&buffer[..head_end]);
+                }
+                interim.final_from = last_read.filter(|_| !waiting);
+            }
             buffer.drain(..head_end);
             continue;
         }
@@ -1226,6 +1267,31 @@ mod tests {
             encoded.len(),
             "oversized decode must fail instead of returning a truncated success"
         );
+    }
+
+    /// The message is the final response alone; the heads before it are
+    /// noted, also when no final response follows. 101 is final.
+    #[test]
+    fn interim_heads_are_noted_beside_the_final_response() {
+        let read = |wire: &[u8]| {
+            let mut interim = Interim::default();
+            let (resp, _) = read_message_noting(
+                &mut Script(std::io::Cursor::new(wire.to_vec())),
+                &mut Vec::new(),
+                "POST",
+                None,
+                Some(&mut interim),
+            )
+            .unwrap();
+            (interim.heads, resp, interim.final_from.is_some())
+        };
+        let heads = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n";
+        let last = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+        let whole = [&heads[..], last].concat();
+        assert_eq!(read(&whole), (heads.to_vec(), last.to_vec(), true));
+        assert_eq!(read(heads), (heads.to_vec(), Vec::new(), false));
+        let upgrade = b"HTTP/1.1 101 Switching Protocols\r\n\r\n";
+        assert_eq!(read(upgrade), (Vec::new(), upgrade.to_vec(), false));
     }
 
     #[test]
