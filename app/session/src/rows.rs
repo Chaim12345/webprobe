@@ -91,9 +91,7 @@ fn resume_down<E: Numbered>(rows: &[Arc<E>], next: usize, batch: &[Arc<E>]) -> u
     }
     match survivor(rows, batch.iter()) {
         Some(at) => at,
-        None => {
-            (rows.iter().rposition(|e| e.number() < first.number())).map_or(0, |at| at + 1)
-        }
+        None => (rows.iter().rposition(|e| e.number() < first.number())).map_or(0, |at| at + 1),
     }
 }
 
@@ -142,10 +140,7 @@ pub(crate) fn walk_up<L: Batched>(
 
 /// Give `f` each row, newest first, until it breaks. Rows recorded meanwhile
 /// are not given; the rows replaced as a whole end it.
-pub(crate) fn walk_down<L: Batched>(
-    list: &L,
-    mut f: impl FnMut(&Arc<L::Item>) -> ControlFlow<()>,
-) {
+pub(crate) fn walk_down<L: Batched>(list: &L, mut f: impl FnMut(&Arc<L::Item>) -> ControlFlow<()>) {
     let mut batch: Vec<Arc<L::Item>> = Vec::new();
     let mut next = usize::MAX;
     let mut started = None;
