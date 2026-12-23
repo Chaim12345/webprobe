@@ -663,6 +663,14 @@ fn push_line(errors: &Mutex<std::collections::VecDeque<String>>, line: String) {
     e.push_back(line);
 }
 
+/// Write a line and its newline in one piece. In two, the bridge could wake
+/// for the first and find no whole line.
+fn write_frame(to: &mut impl Write, mut line: String) -> std::io::Result<()> {
+    line.push('\n');
+    to.write_all(line.as_bytes())?;
+    to.flush()
+}
+
 /// Longest stderr line kept from an extension's JVM.
 const MAX_STDERR_LINE: usize = 64 * 1024;
 /// Longest protocol line from the bridge: a message carries base64 bodies
@@ -864,10 +872,7 @@ impl JavaSidecar {
         let (to_bridge, writer_rx) = std::sync::mpsc::channel::<String>();
         webprobe_support::util::spawn_contained("ext_host", move || {
             for line in writer_rx {
-                if writeln!(stdin, "{line}")
-                    .and_then(|_| stdin.flush())
-                    .is_err()
-                {
+                if write_frame(&mut stdin, line).is_err() {
                     break;
                 }
             }
@@ -2110,6 +2115,26 @@ fn locale_is_unset() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_to_the_bridge_is_one_write() {
+        struct Writes(Vec<Vec<u8>>);
+        impl Write for Writes {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.push(buf.to_vec());
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut pipe = Writes(Vec::new());
+        write_frame(&mut pipe, "{}".into()).unwrap();
+        write_frame(&mut pipe, "x".repeat(100_000)).unwrap();
+        assert_eq!(pipe.0.len(), 2);
+        assert_eq!(pipe.0[0], b"{}\n");
+        assert_eq!(pipe.0[1].len(), 100_001);
+    }
 
     /// What a proxied exchange costs with an extension loaded (MX-5).
     mod latency_tests;
