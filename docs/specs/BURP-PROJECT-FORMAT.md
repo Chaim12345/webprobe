@@ -742,3 +742,27 @@ items (one for each 64 bytes). Check a message rebuilt from HTTP/2 headers
 against the limit before building it. An include rule whose text cannot be read
 is left out, because an empty expression matches every host. Close Burp before
 importing: the file is mapped.
+
+## Import of a large project, measured (BP-5)
+
+Measured 2026-12-23 with `engine/examples/burp_open.rs` (release build), which prints counts, times and sizes only.
+
+The file: a project made by Burp Suite Professional 2026.11.3 from a local demo target through its proxy: 4,400 requests with a 270 KB body each (half random text that does not compress or repeat, half repetitive text) and 600 small ones, on top of a small seeded project. Burp was stopped by killing it, so the count Burp itself would show was not read off its window.
+
+| | |
+|---|---|
+| Burp project file | 1,152 MB, schema 231 |
+| Read (the whole file parsed) | 2.20 s |
+| Found | 4,979 history items, 5 site map entries, 3 Repeater tabs, 2 issues, 2 scope rules, 3 Organizer items; 35,047 records, 9,981 messages holding 1,122 MB |
+| Converted to a WebProbe project in memory | 1.58 s |
+| Saved as a database project | 18.80 s, 446.6 MB (39% of the Burp file) |
+| Loaded back | 2.63 s, 4,979 history items |
+| Whole run | 30.1 s wall, 86 s of processor time |
+| Peak resident memory | 1,226 MB |
+
+What this shows and what it does not:
+
+- The time is dominated by the save (compressing and hashing the bodies), not by reading Burp's format.
+- Peak memory is about the size of the Burp file: the import holds every message in memory before the save. A project of several gigabytes needs that much memory today; importing in batches is the fix, and it belongs with the history index work (DL-6).
+- The size ratio depends on the traffic: half of these bodies were random and do not compress. Text-heavy traffic gives a smaller ratio.
+- Machine: 16 GB, shared with other work at the time (load average about 7); the figures are one run, not a mean.

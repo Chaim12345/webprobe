@@ -2958,11 +2958,11 @@
       "title": "Measure import of a large Burp project",
       "acceptance": "Import time, peak memory and the resulting database project size for a Burp project of at least 1 GB, on the record in the spec.",
       "effort": "S",
-      "status": "todo",
+      "status": "done",
       "depends_on": [
         "BP-1"
       ],
-      "notes": "engine/examples/burp_open.rs prints counts, times and sizes only, so a run on an engagement file can be shared."
+      "notes": "engine/examples/burp_open.rs prints counts, times and sizes only, so a run on an engagement file can be shared. 2026-12-23, done: a 1,152 MB project made by Burp 2026.11.3 from the demo target (4,979 history items) imports in 30 s in all: read 2.2 s, converted 1.6 s, saved as a 446.6 MB database project (39%) in 18.8 s, loaded back in 2.6 s; peak resident memory 1,226 MB. On the record in docs/specs/BURP-PROJECT-FORMAT.md. Finding: the import holds every message in memory, so peak memory is about the file size; a batched import belongs with DL-6."
     }
   ],
   "order_note": "2026-11-18 (user): core features before deferrable extension work. Order after R-05/R-06: R-07, R-09, R-10, R-11, R-12, R-17, R-15, R-13, R-18, R-19, D-12, R-01 remainder; then the deferred extension items R-20, R-14, R-16."
