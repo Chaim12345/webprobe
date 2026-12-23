@@ -322,9 +322,7 @@ fn a_log_applied_to_an_index_is_in_the_save_that_deletes_it() {
     };
     start(&killed, &path, known).unwrap();
     killed.history.push(row(4));
-    killed
-        .history
-        .update(1, |e| e.note = Some("logged".into()));
+    killed.history.update(1, |e| e.note = Some("logged".into()));
     killed.history.remove_where(|e| e.id == 2);
     stop(&killed);
     killed.history.clear();
