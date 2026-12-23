@@ -220,6 +220,10 @@ use webprobe_support::sync::Mutex;
 /// passes through unchanged.
 const HOOK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// In the path of an extension whose bridge puts time stamps in its replies.
+#[cfg(test)]
+const TRACED_EXTENSION: &str = "wp-stage-traced";
+
 /// Timeouts in a row on one lane before the bridge is stopped (its hooks
 /// then pass everything through).
 const MAX_TIMEOUTS: usize = 3;
@@ -737,6 +741,11 @@ impl JavaSidecar {
             // looks for (see Legacy.ENTRY_INTERFACE). Not reachable in
             // production builds.
             cmd.arg("-Dwebprobe.legacy.entry=StandInLegacyEntry");
+        }
+        #[cfg(test)]
+        if ext_jar.contains(TRACED_EXTENSION) {
+            // The latency test asks for time stamps in the replies.
+            cmd.arg("-Dwebprobe.bridge.trace=true");
         }
         cmd.arg("-cp").arg(cp).arg("MontoyaBridge");
         // A Python extension (R-13): the bridge runs it in the user's
@@ -2037,6 +2046,10 @@ fn locale_is_unset() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a proxied exchange costs with an extension loaded (MX-5).
+    mod latency_tests;
+    use latency_tests::mono_ns;
 
     #[test]
     fn http_service_origin_omits_default_ports() {
@@ -4867,6 +4880,7 @@ mod tests {
     #[test]
     #[ignore = "measurement run for #629; see the doc comment"]
     fn m0_dispatch_latency() {
+        let _alone = latency_tests::alone();
         let Some(dir) = stage_extension("DispatchBenchExtension") else {
             skip_without_java();
             return;
@@ -4884,21 +4898,6 @@ mod tests {
         const WARM: usize = 1000;
         const N: usize = 3000;
         let mut table = String::from("| case | calls | p50 | p99 | max |\n|---|---|---|---|---|\n");
-        // The monotonic clock as nanoseconds: on Linux Instant reads
-        // CLOCK_MONOTONIC, as the JVM's System.nanoTime() does, and its Debug
-        // form shows the raw timespec.
-        fn mono_ns(t: std::time::Instant) -> Option<i128> {
-            let d = format!("{t:?}");
-            let num = |key: &str| -> Option<i128> {
-                let rest = &d[d.find(key)? + key.len()..];
-                rest.trim_start()
-                    .split(|c: char| !c.is_ascii_digit())
-                    .next()?
-                    .parse()
-                    .ok()
-            };
-            Some(num("tv_sec:")? * 1_000_000_000 + num("tv_nsec:")?)
-        }
         let p50 = |v: &mut Vec<f64>| -> f64 {
             v.sort_by(f64::total_cmp);
             v.get(v.len() / 2).copied().unwrap_or(f64::NAN)

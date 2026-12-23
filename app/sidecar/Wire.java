@@ -31,6 +31,9 @@ final class Wire {
     static final Map<String, Object> EOF = Map.of("type", "shutdown");
 
     private static volatile boolean gone;
+    /** Set by the latency test only: replies say when their message was read,
+     *  parsed, started on its lane and answered (System.nanoTime). */
+    static final boolean TRACE = Boolean.getBoolean("webprobe.bridge.trace");
 
     /** WebProbe closed the bridge. */
     static boolean gone() { return gone; }
@@ -46,8 +49,10 @@ final class Wire {
                 String line;
                 while ((line = in.readLine()) != null) {
                     if (line.isBlank()) continue;
+                    long read = TRACE ? System.nanoTime() : 0;
                     @SuppressWarnings("unchecked")
                     Map<String, Object> msg = (Map<String, Object>) Json.parse(line);
+                    if (TRACE) msg.put("stamps", read + "," + System.nanoTime());
                     if ("sent".equals(msg.get("type"))) {
                         CompletableFuture<Map<String, Object>> f = PENDING.remove((int) num(msg.get("sid")));
                         if (f != null) f.complete(msg);

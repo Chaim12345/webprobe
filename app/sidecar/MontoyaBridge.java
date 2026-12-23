@@ -285,6 +285,7 @@ public class MontoyaBridge {
      *  its error, so WebProbe lets the message through. */
     static void handle(String type, Map<String, Object> msg) {
         int mid = (int) Wire.num(msg.get("id"));
+        long started = Wire.TRACE ? System.nanoTime() : 0;
         try {
             String reply = switch (type) {
                 case "menu" -> Ui.menu(mid, msg);
@@ -308,6 +309,8 @@ public class MontoyaBridge {
                 case "scope-change" -> { SCOPE_PENDING.set(false); Engine.scopeChanged(); yield null; }
                 default -> null;
             };
+            if (Wire.TRACE && reply != null) reply = reply.substring(0, reply.length() - 1)
+                    + ",\"stamps\":\"" + msg.get("stamps") + "," + started + "," + System.nanoTime() + "\"}";
             if (reply != null) Wire.send(reply);
         } catch (Throwable t) {
             Logs.error("[bridge] " + type + " failed: " + Logs.trace(t));
