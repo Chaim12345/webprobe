@@ -458,7 +458,11 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                         let req = {
                             let reps = app.shared.repeaters.lock();
                             let i = app.repeater.sel.min(reps.len().saturating_sub(1));
-                            reps[i].request.clone()
+                            let r = &reps[i];
+                            app.detail.insp.tls = (r.https)
+                                .then(|| crate::net::tls_seen::last(&app.shared, &r.host, r.port))
+                                .flatten();
+                            r.request.clone()
                         };
                         let reqb = (!req.trim().is_empty()).then(|| req.into_bytes());
                         if let Some(new) = crate::msgpane::inspector_ex(

@@ -2661,6 +2661,14 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                             r.y_range(),
                                             egui::Stroke::new(1.0, theme::line()),
                                         );
+                                        app.target.site_insp.tls = (e.as_ref().filter(|e| e.https))
+                                            .and_then(|e| {
+                                                crate::net::tls_seen::last(
+                                                    &app.shared,
+                                                    &e.host,
+                                                    e.port,
+                                                )
+                                            });
                                         crate::msgpane::inspector(
                                             ui,
                                             "site_insp",

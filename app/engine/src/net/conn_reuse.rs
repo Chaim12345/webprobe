@@ -778,6 +778,9 @@ pub fn send_tls_inner(
             }
             _ => false,
         };
+    if !reused {
+        super::tls_seen::record(shared, host, port, &stream);
+    }
     let use_h2 = alpn_h2 || force_h2;
     let protocol = match (use_h2, alpn_h2) {
         (true, true) => "HTTP/2",

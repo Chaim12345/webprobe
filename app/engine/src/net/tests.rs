@@ -1796,6 +1796,8 @@ fn tls_alpn_h2_roundtrip() {
         .resp
         .unwrap_or_else(|| panic!("h2 over TLS failed: {:?}", resp.error));
     assert_normalised_h2_view(&resp);
+    let agreed = tls_seen::last(&shared, "localhost", port).unwrap_or_default();
+    assert!(agreed.starts_with("TLS 1.3, TLS_"), "{agreed}");
 }
 
 /// CTO fixture (a): on a REUSED pooled-h2 connection, a POST whose response

@@ -87,6 +87,15 @@ impl UpstreamConn {
         let _ = tcp.set_write_timeout(normal);
     }
 
+    pub fn set_nonblocking(&self, on: bool) -> std::io::Result<()> {
+        self.tcp().set_nonblocking(on)
+    }
+
+    /// Write all of `bytes` on a non-blocking connection (bounded wait).
+    pub fn write_frame(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        super::write_nonblocking(self, bytes)
+    }
+
     /// The TCP connection under this one.
     pub fn tcp(&self) -> &TcpStream {
         match self {

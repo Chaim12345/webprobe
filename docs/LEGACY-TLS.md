@@ -48,12 +48,20 @@ project; it is left out of the settings JSON while it is empty.
   certificates" on, a request to a legacy host is refused.
 - Applies to HTTP requests from the proxy, Repeater (send-in-parallel
   groups included), Intruder and the scanner.
-- WebSockets through the proxy to a legacy host use the legacy connector
-  too. Repeater's own WebSocket connections to a legacy host still use
-  the usual connector.
+- WebSockets to a legacy host use the legacy connector too: through the
+  proxy, from WebSocket Repeater, from the agent tools and in the
+  cross-site WebSocket hijacking check.
 
 Hosts that are not listed are not affected: they use the usual connector
 with its usual checks.
+
+## What was agreed
+
+The Inspector's Request attributes show the protocol and cipher suite of an
+HTTPS message's server, for example "TLS 1.0, AES256-SHA". It is what the
+last connection to that server in this session agreed on, for legacy and
+other hosts alike; it is not saved with the message, so a project opened
+again shows it only after a new connection.
 
 ## When a handshake fails
 

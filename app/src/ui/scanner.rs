@@ -145,6 +145,8 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
                         egui::Stroke::new(1.0, theme::line()),
                     );
                     if app.detail.dock_sel == 0 {
+                        app.detail.insp.tls = (entry.as_ref().filter(|e| e.https))
+                            .and_then(|e| crate::net::tls_seen::last(&app.shared, &e.host, e.port));
                         crate::msgpane::inspector(
                             ui,
                             "hist_insp",
