@@ -585,7 +585,7 @@ pub fn handle_conn(shared: Arc<Shared>, stream: TcpStream) {
 fn serve_plain(shared: Arc<Shared>, mut stream: TcpStream, mut pending: Vec<u8>, port: u16) {
     loop {
         discard_blank(&mut pending);
-        let req = match read_request_outcome(&mut stream, &mut pending, true) {
+        let req = match read_client_request(&mut stream, &mut pending) {
             Ok(ReadOutcome::Message(r)) => r,
             Ok(ReadOutcome::Ambiguous(why, b)) => {
                 refuse_ambiguous(&shared, &mut stream, &b, why, port, false);
@@ -873,7 +873,7 @@ fn serve_mitm_conn<S: ProxyIo>(
     let mut first_request = true;
     loop {
         discard_blank(&mut pending);
-        let req = match read_request_outcome(&mut tls, &mut pending, true) {
+        let req = match read_client_request(&mut tls, &mut pending) {
             Ok(ReadOutcome::Message(req)) => req,
             Ok(ReadOutcome::Eof) => return,
             Ok(ReadOutcome::Ambiguous(why, b)) => {
