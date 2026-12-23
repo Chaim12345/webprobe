@@ -22,6 +22,7 @@ mod auth;
 mod body;
 mod builder;
 mod dialogs;
+mod environments;
 mod graphql;
 mod response;
 mod rows;
@@ -75,6 +76,7 @@ pub struct ApiView {
     /// project's layout.
     pub response_share: Option<f32>,
     pub dialogs: dialogs::Dialogs,
+    environment_editor: environments::Editor,
 }
 
 impl ApiView {
@@ -173,6 +175,10 @@ pub fn show(
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut view.runner.open, false, "Builder");
                 ui.selectable_value(&mut view.runner.open, true, "Runner");
+                ui.separator();
+                if ui.button("Environments").clicked() {
+                    view.environment_editor.open();
+                }
             });
             if view.runner.open {
                 runner::show(view, shared, ui);
@@ -217,6 +223,7 @@ pub fn show(
             }
         });
     dialogs::show(view, shared, ui.ctx());
+    environments::show(view, shared, ui.ctx());
     std::mem::take(&mut view.commands)
 }
 

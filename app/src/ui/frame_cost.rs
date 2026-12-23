@@ -134,6 +134,30 @@ fn a_tree_of_2000_requests_draws_in_under_2_ms() {
     assert!(runs[20] < 2.0, "the usual frame took {:.2} ms", runs[20]);
 }
 
+/// The same goal, counted rather than timed, so it runs everywhere: a frame
+/// of a tree of 2,000 requests builds no rows and draws as many as a frame of
+/// one of 200.
+#[test]
+fn a_frame_of_2000_requests_draws_only_the_rows_in_view() {
+    let drawn = |requests| {
+        let shared = net::Shared::in_memory();
+        add_requests(&shared, requests);
+        let mut app = App::new(shared);
+        app.tab = Tab::Api;
+        let ctx = egui::Context::default();
+        settle(&mut app, &ctx);
+        let built = app.rops.api.tree.builds;
+        for _ in 0..20 {
+            frame(&mut app, &ctx);
+        }
+        assert_eq!(app.rops.api.tree.builds, built, "rows built again");
+        app.rops.api.tree.drawn
+    };
+    let (few, many) = (drawn(200), drawn(2_000));
+    assert!(few > 0 && few < 100, "{few} rows drawn");
+    assert_eq!(many, few);
+}
+
 /// A frame, its build and its tessellation in ms, and how many shapes it has.
 fn frame(app: &mut App, ctx: &egui::Context) -> (f64, f64, usize) {
     frame_with(app, ctx, Vec::new())

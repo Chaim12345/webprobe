@@ -44,7 +44,11 @@ fn context(section: &ProjectApiClient, collection: &str, id: &str) -> Option<Con
         let from = format!("collection {}", c.name);
         sources.insert(v.name.clone(), (v.value.clone(), from));
     }
-    for v in env.into_iter().flat_map(|e| &e.variables) {
+    for v in env
+        .into_iter()
+        .flat_map(|e| &e.variables)
+        .filter(|v| v.enabled)
+    {
         let from = format!("environment {}", env.map_or("", |e| e.name.as_str()));
         let shown = if v.secret {
             "********".to_string()

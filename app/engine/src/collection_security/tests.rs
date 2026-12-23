@@ -73,6 +73,7 @@ fn project(origin: &str) -> (Arc<Shared>, String) {
                 id: name.into(),
                 name: name.into(),
                 variables: vec![EnvVariable {
+                    enabled: true,
                     name: "token".into(),
                     value: token.into(),
                     secret: true,

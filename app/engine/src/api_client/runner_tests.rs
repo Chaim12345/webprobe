@@ -78,6 +78,7 @@ fn env(pairs: &[(&str, &str)]) -> Environment {
         variables: pairs
             .iter()
             .map(|(name, value)| EnvVariable {
+                enabled: true,
                 name: (*name).to_string(),
                 value: (*value).to_string(),
                 secret: false,

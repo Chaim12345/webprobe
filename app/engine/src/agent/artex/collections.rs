@@ -87,7 +87,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["id"],
             ),
-        ),
+        ).changes(),
         ToolSpec::new(
             "api_code_generate",
             "Code that sends a saved request: curl, Python requests, JavaScript fetch, Go net/http, Rust reqwest or PowerShell. Secret variables are written as {{name}}, so a signature computed over one is not valid. No OAuth 2.0 token or Digest answer is included. Nothing is sent.",
@@ -100,7 +100,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["collection", "request", "language"],
             ),
-        ),
+        ).reads(),
         ToolSpec::new(
             "api_collection_diff",
             "Compare a saved collection with a new copy of its definition: the requests added, removed and changed (which fields, not their values). The collection is not changed.",
@@ -113,7 +113,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["id", "format"],
             ),
-        ),
+        ).reads(),
         ToolSpec::new(
             "api_stream_run",
             "Open a saved WebSocket (ws:// or wss://) or server-sent events (Accept: text/event-stream) request, send its messages (WebSocket) and list what comes back within wait_ms. The target must be in the call's origins; the connection and each message count as sends.",
@@ -127,7 +127,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["collection", "request"],
             ),
-        ).changes(),
+        ).sends(),
         ToolSpec::new(
             "api_collection_delete",
             "Delete a collection from the project.",
@@ -135,19 +135,20 @@ pub fn specs() -> Vec<ToolSpec> {
         ).destroys(),
         ToolSpec::new(
             "api_environment_set",
-            "Create an environment, or replace the variables of the one with this name. A variable given without a value keeps the value it had. Secret values are masked in what the tools return and are not written to the project file.",
+            "Create an environment, or replace the variables of the one with this name. A variable given without a value keeps the value it had, and one switched off (enabled: false) is kept but not used. Secret values are masked in what the tools return and are not written to the project file.",
             schema(
                 json!({
                     "name": str_prop("environment name"),
                     "variables": {
                         "type": "array",
-                        "description": "{name, value, secret}",
+                        "description": "{name, value, secret, enabled}",
                         "items": {
                             "type": "object",
                             "properties": {
                                 "name": {"type": "string"},
                                 "value": {"type": "string"},
                                 "secret": {"type": "boolean"},
+                                "enabled": {"type": "boolean"},
                             },
                             "required": ["name"],
                         },
@@ -484,6 +485,10 @@ fn environment_set(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
             let key = required(row, "name")?;
             let old = held.iter().find(|v| v.name == key);
             variables.push(EnvVariable {
+                enabled: row
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .unwrap_or_else(|| old.is_none_or(|v| v.enabled)),
                 name: key.to_string(),
                 value: row
                     .get("value")
