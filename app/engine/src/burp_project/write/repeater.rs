@@ -25,6 +25,26 @@ pub(in crate::burp_project) fn tab_key(tab: &ProjectRepeater) -> u64 {
     ])
 }
 
+/// The tab a session starts with: nothing in it, so nothing is left out.
+fn is_blank(tab: &ProjectRepeater) -> bool {
+    tab.ws.is_none() && tab.host.is_empty() && tab.request.is_empty()
+}
+
+/// Why a tab cannot be written.
+fn refusal(tab: &ProjectRepeater) -> Option<&'static str> {
+    if tab.ws.is_some() {
+        Some("WebSocket Repeater tab")
+    } else if tab.host.is_empty() || tab.request.is_empty() {
+        Some("Repeater tab with no target or no request")
+    } else {
+        None
+    }
+}
+
+pub(super) fn is_writable_tab(tab: &ProjectRepeater) -> bool {
+    refusal(tab).is_none()
+}
+
 impl Target<'_> {
     /// Append `tabs`; the keys of those written.
     pub(super) fn repeaters(
@@ -34,6 +54,7 @@ impl Target<'_> {
         report: &mut ExportReport,
     ) -> Result<Vec<u64>, BurpExportError> {
         let mut written = Vec::new();
+        let tabs: Vec<_> = tabs.iter().filter(|tab| !is_blank(tab)).collect();
         if tabs.is_empty() {
             return Ok(written);
         }
@@ -43,10 +64,8 @@ impl Target<'_> {
         };
         let list = self.pointer(&repeater, 1)?;
         for tab in tabs {
-            if tab.ws.is_some() {
-                report.leave_out("WebSocket Repeater tab");
-            } else if tab.host.is_empty() || tab.request.is_empty() {
-                report.leave_out("Repeater tab with no target or no request");
+            if let Some(why) = refusal(tab) {
+                report.leave_out(why);
             } else {
                 let at = self.tab(tab, context, report)?;
                 self.plain_append(list, at)?;

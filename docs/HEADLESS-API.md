@@ -124,9 +124,9 @@ webprobe-headless proxy --burp-project base.burp --export-burp continued.burp --
 * `--export-burp OUT` writes, when the run ends, a copy of the base with what
   is new added: Proxy history and its site map entries, changed notes and
   highlights of imported items, Repeater tabs, issues and Organizer items.
-  `OUT` must not exist. `--burp-base BASE` names the base for a session that
-  was not imported from a `.burp`, or an earlier `OUT`, which then gets only
-  what is new since.
+  `OUT` must not exist. With nothing imported, `OUT` is a new Burp project
+  with everything in it. `--burp-base BASE` names another base, such as an
+  earlier `OUT`, which then gets only what is new since.
 * `scan --burp-project FILE` instead audits the file's history items.
 * The same two steps are the tools `burp_project_import` (`path`, `into`:
   `new` or `current`) and `burp_project_export` (`out`, `base`).
@@ -1045,8 +1045,8 @@ optional `delay_ms` between them).
 | `organizer_remove` | Delete an Organizer item. |
 | `organizer_update` | Change an Organizer item's note or status (NEW, IN_PROGRESS, POSTPONED, DONE, IGNORED). |
 | `project_info` | Project name, task id and counts of history, issues, repeaters and tasks. |
-| `project_open` | Load a project file's history, issues, site map, websockets, audit log and settings into this session. |
-| `project_save` | Save the current history, issues, site map, websockets and audit log to a project file. |
+| `project_open` | Load a project file's history, issues, site map, websockets, Repeater tabs, Organizer, audit log and settings into this session. |
+| `project_save` | Save the current history, issues, site map, websockets, Repeater tabs, Organizer and audit log to a project file. |
 | `prove_goal` | Mark one goal met, citing the evidence node id. |
 | `proxy_start` | Start the proxy listener on 127.0.0.1, or move a running one to another port. Port 0 asks the system for a free port. Returns the port it listens on. |
 | `proxy_status` | Whether the proxy listener is running, its port, whether interception is on and how many items are held. |

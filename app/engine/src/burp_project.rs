@@ -17,6 +17,7 @@ use webprobe_support::body::{Body, store_slice};
 use webprobe_support::hist::{HistEntry, Timing};
 
 use crate::net::Shared;
+use crate::project::session_tools;
 use crate::project::{
     ProjectData, ProjectEvidence, ProjectHistory, ProjectIssue, ProjectOrganizerItem,
     ProjectRepeater, ProjectRepeaterHistory, ProjectWebsocket, encode_message,
@@ -2175,6 +2176,25 @@ pub fn replace_session(shared: &Shared, data: &ProjectData) {
     crate::project::apply_engine_content(shared, data);
 }
 
+/// Add an imported project to the session: its traffic and issues through
+/// [`merge`], its Repeater tabs and Organizer items beside the session's own,
+/// which stay as they are (a desktop session has WebSocket tabs, groups and
+/// ids in use there). The target scope stays.
+pub fn add_to_session(shared: &Shared, mut imported: ProjectData, summary: &mut ImportSummary) {
+    if summary.scope_rules > 0 {
+        summary.scope_rules = 0;
+        summary
+            .notes
+            .push("The session's target scope was not changed".to_string());
+    }
+    let repeaters = std::mem::take(&mut imported.repeaters);
+    let organizer = std::mem::take(&mut imported.organizer);
+    let current = crate::project::capture_engine(shared);
+    let data = merge(current, imported, summary);
+    crate::project::apply_engine_traffic(shared, &data);
+    session_tools::add(shared, &repeaters, &organizer);
+}
+
 /// The items an export would add to `base` now.
 pub fn pending_count(shared: &Shared, base: Option<&Path>) -> usize {
     let held = Held::of(shared);
@@ -2195,22 +2215,12 @@ struct Held {
 
 impl Held {
     fn of(shared: &Shared) -> Self {
-        // Each lock in a statement of its own: in one expression every guard
-        // would be held until its end.
-        let repeaters = shared.repeaters.lock().iter().map(saved_tab).collect();
-        let organizer = shared.organizer();
-        let organizer = organizer
-            .lock()
-            .items
-            .iter()
-            .map(saved_organizer_item)
-            .collect();
         Held {
             history: shared.history.snapshot(),
             crawl: shared.crawl.items.snapshot(),
-            repeaters,
+            repeaters: session_tools::repeaters_of(shared, false),
             issues: shared.issues.snapshot(),
-            organizer,
+            organizer: session_tools::organizer_of(shared),
         }
     }
 
@@ -2225,61 +2235,6 @@ impl Held {
     }
 }
 
-fn saved_organizer_item(item: &webprobe_support::organizer::OrganizerItem) -> ProjectOrganizerItem {
-    ProjectOrganizerItem {
-        id: item.id,
-        timestamp: item.created,
-        title: item.name.clone(),
-        host: String::new(),
-        path: String::new(),
-        request: item.request.to_string(),
-        response: Some(item.response.to_string()),
-        comment: item.note.clone(),
-        collection: item.collection,
-        status: item.status.name().to_string(),
-        highlight: item.highlight,
-        service_host: item.service_host.clone(),
-        service_port: item.service_port,
-        service_https: item.service_https,
-        tool: item.tool.clone(),
-    }
-}
-
-/// A tab of the session as the project file keeps it; of its history only the
-/// requests, which tell whether the shown one was sent.
-fn saved_tab(tab: &crate::net::RepTab) -> ProjectRepeater {
-    let (response, response_b64) = ProjectRepeater::encode_response(tab.response.as_deref());
-    ProjectRepeater {
-        name: tab.name.clone(),
-        host: tab.host.clone(),
-        port: tab.port,
-        https: tab.https,
-        request: tab.request.clone(),
-        response,
-        result_line: tab.result_line.clone(),
-        response_b64,
-        request_body_b64: ProjectRepeater::encode_request_body(&tab.request),
-        history: tab
-            .history
-            .iter()
-            .map(|sent| ProjectRepeaterHistory {
-                request: sent.request.clone(),
-                response: None,
-                response_b64: None,
-                status: sent.status.clone(),
-                request_body_b64: None,
-            })
-            .collect(),
-        sni: None,
-        ws: tab.ws.map(|_| crate::project::ProjectWsTab {
-            host: tab.host.clone(),
-            port: tab.port,
-            tls: tab.https,
-            handshake: tab.request.clone(),
-        }),
-    }
-}
-
 /// Export what the session holds, and remember what the new file has: see
 /// [`export_content`].
 pub fn export_session(
@@ -2290,8 +2245,9 @@ pub fn export_session(
     export_opened(shared, None, base, out)
 }
 
-/// [`export_session`] for a headless run over an opened project: the engine
-/// holds the traffic, and `opened` the tools of the desktop.
+/// [`export_session`] for a headless run over an opened project. The session
+/// holds what `opened` had but its WebSocket Repeater tabs, which the report
+/// names as left out.
 pub fn export_opened(
     shared: &Shared,
     opened: Option<&ProjectData>,
@@ -2301,10 +2257,8 @@ pub fn export_opened(
     let mut held = Held::of(shared);
     let mut origin = origin(shared);
     if let Some(opened) = opened {
-        held.repeaters
-            .splice(0..0, opened.repeaters.iter().cloned());
-        held.organizer
-            .splice(0..0, opened.organizer.iter().cloned());
+        let sockets = opened.repeaters.iter().filter(|tab| tab.ws.is_some());
+        held.repeaters.extend(sockets.cloned());
         origin = origin.or_else(|| opened.burp_origin.clone());
     }
     let report = export_content(&held.content(), origin.as_ref(), base, out)?;

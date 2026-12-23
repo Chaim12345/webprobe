@@ -380,7 +380,7 @@ not been opened in Burp yet.
 
 **What may be written.** A copy of a project Burp wrote, never the original,
 with a schema version on the writer's checked list (231), one segment, and a
-new file name. Build it under a temporary name and link it into place, so a
+new file name; or a new project ("A project with no base"). Build it under a temporary name and link it into place, so a
 failure leaves nothing behind.
 
 **Allocation.** Take next-free (header 56), round up to an even address, write
@@ -598,6 +598,93 @@ size.
 Not needed for history rows: any index by item number, or any checksum. The site
 map does not follow the history: see "A site map entry".
 
+### A project with no base
+
+A new project is the records below, all empty; everything else is then added to
+it as to a copy. `scripts/burp-new-check.py` and
+`burp_project/write/fresh.rs` write it, record by record, from this section. No
+file written this way has been opened in Burp yet: "needed" is read from the
+2026.7.1 code (I), and the shapes are those of the 2026.11.3 file (C).
+
+**What Burp needs.** On opening, Burp calls a project corrupt when one of these
+is null: the root, root 8, the site map's fields 0 to 3, the Proxy history's 0
+to 3, the tasks' 1 to 3, Repeater's 1, root 5. The code behind each tool then
+follows most of the others without a test, so every record is written. The null
+fields are the ones Burp tests or fills:
+
+* Root 0, the installation the project belongs to. A project of another
+  installation, or of none, may make Burp ask whether to trust the file; Burp
+  then sets the field.
+* Root 4, the project options. Burp makes a record of its defaults, applies the
+  user's default project configuration to all sections, and notes the repair in
+  the event log. So no options are written, and none are invented here.
+
+**Header**: as the table in section 1, with 12 and 14 both 231, a random number
+above 0 at 16, `i64::MAX` at 48, and 0 between 20 and 40. The file starts at 32
+KiB and doubles until the records fit: about 82 000 bytes, so 128 KiB.
+
+**Empty structures**, in bytes of the record itself:
+
+| Structure | Record | Size |
+|---|---|---|
+| plain list | `{0: 0, 1: array of 10 null slots}` | 22, array 88 |
+| paged list of width w | `{0: 0, 1: w, 2: plain list, 3: 0}`, no page until the first item | 36 |
+| index table | `{0: 32, 1: 512, 2: plain list of one page of 512 null slots, 3: 0}` | 36, page 4104 |
+| keyed set | `{0: 0.75, 2: 0, 1: 24, 3: table, 4: 3}`, fields in that order | 41 |
+| number set | `{0: 0.75, 2: 0, 1: 24, 3: table}` | 36 |
+| member set | `{0: 0.75, 1: 24, 2: 0, 3: table, 4: 3}` | 41 |
+| map | `{0: keyed set}` | 15 |
+
+**Comment pool** (header 40): `{0: {1: paged list, 10}}`.
+
+**Root**: variant 0, record version 7, the fields in this order. A version is 0
+where none is named.
+
+| id | Record |
+|---|---|
+| 0 | null |
+| 1 | Proxy history `{0, 1, 2, 3: paged list, 200; 4: int 0; 5: int 0}` |
+| 2 | Repeater, version 2: `{0: int 0, 1: list, 2: int 0, 4: list, 5: {0: list, 1: int 0}}` |
+| 3 | site map, version 2: `{0, 1, 2: map; 3: keyed set; 4: list}` |
+| 4 | null |
+| 5 | list of services |
+| 6 | string, the file name |
+| 7 | tasks, below |
+| 8 | `{0: null}` |
+| 9 | paged list, 50 |
+| 10 | `{0: {0: null}, 1: int 0, 2: int 0, 3: list, 4: false}` |
+| 11 | `{1: map, 2: map}` |
+| 12 | crawl data, below |
+| 13 | Organizer, below |
+| 15 | string, 20 random characters of `a-z0-9` |
+| 16 | `{0, 1, 2, 3: map; 4: null; 7: null}` |
+
+**Tasks**: `{1: list of tasks, 2: list of resource pools, 3: paged list, 200, 4:
+{1: byte 2, 2: int 3}, 5: false, 6: int -1, 7: int -1, 8: int tasks, 9: int
+tasks}`. The one pool is Burp's default, its fields in the order 1 int 0, 2
+true, 3 string "Default resource pool", 4 true, 5 int 10 (requests at a time), 6
+false, 7 int 500, 12 true, 13 true, 14 false, 15 false, 16 null, 8 false, 9
+false, 10 int 0, 11 int 0.
+
+**Crawl data**: `{1: variant 3 {1: list of 2: variant 1 {1: number set} and
+variant 2 {1: number set}, 2: member set}, 2: version 1 {1: map, 2: {1: int 1}},
+3: number set, 4: number set, 5: null, 6: number set, 7: null, 8: true}`.
+
+**Organizer**, version 1: `{1: paged list, 10, with one collection; 2: paged
+list, 10; 3: int 0; 4: display filter}`. The collection is `{1: string
+"DEFAULT", 2: string "default", 3: null, 4: null, 6: long 0, 5: null, 7: null}`.
+The filter, version 1, has 1 to 15, 23 to 37 and 40: 4 to 15 and 33 to 37 true;
+23, 28 and 30 editable strings (empty, `asp,aspx,jsp,php`,
+`js,gif,jpg,png,ico,css,woff,woff2,ttf,svg`); 40 a member set; the rest false.
+
+**No live task.** Burp makes its two live tasks only in a project it creates
+itself, not on opening a file. Without them the Dashboard is empty, and Proxy
+traffic is recorded in the history but not added to the site map, until the user
+adds a live task. `burp-new-check.py --crawl-task` writes one, "Live passive
+crawl" (task variant 4), to learn whether Burp takes it; the exporter writes
+none until that is confirmed. A live audit task would need a whole scan
+configuration and is not tried.
+
 ### Knowing what a file holds
 
 A WebProbe project remembers the file it was imported from: which history rows
@@ -623,7 +710,7 @@ and request likewise; for an issue its type, name, host and path.
   written as a new one, and a new name alone is not written. Earlier sends of a
   tab, tab groups and WebSocket tabs are left out.
 * Other changes to imported items than their note and highlight.
-* A project written from nothing: a base file is required.
+* In a project with no base: target scope, project options and a live task.
 * Rows of the Scanner and crawler are written as Proxy history, and counted. The
   Scanner's make no site map entry.
 * Burp's display filter is not evaluated: every new item joins the filtered

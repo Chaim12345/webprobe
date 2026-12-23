@@ -22,6 +22,10 @@ pub(in crate::burp_project) fn organizer_key(item: &ProjectOrganizerItem) -> u64
     ])
 }
 
+pub(super) fn is_writable_item(item: &ProjectOrganizerItem) -> bool {
+    !item.service_host.is_empty() && !item.request.is_empty()
+}
+
 /// Query and form parameters of a request.
 fn parameters(path: &str, request: &[u8]) -> usize {
     let count = |text: &[u8]| {
@@ -67,7 +71,7 @@ impl Target<'_> {
         let list = self.pointer(&organizer, 2)?;
         let counter = self.field(&organizer, 3)?;
         for item in items {
-            if item.service_host.is_empty() || item.request.is_empty() {
+            if !is_writable_item(item) {
                 report.leave_out("Organizer item with no known service or no request");
                 continue;
             }

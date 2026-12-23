@@ -27,7 +27,7 @@ const METHOD: u8 = 3;
 const SHOWN: u8 = 1;
 const REQUESTED: u8 = 2;
 /// The version of the hash functions below, which every index names.
-const HASH_VERSION: u16 = 3;
+pub(super) const HASH_VERSION: u16 = 3;
 /// Folders above a path; more is no URL anyone browses.
 const MAX_FOLDERS: usize = 100;
 /// Buckets of one index; more is damage.
