@@ -340,6 +340,11 @@ fn a_source_is_asked_for_one_request_when_a_worker_is_free() {
     rig.control(1, "pause");
     rig.release(&["sourced"]);
     rig.expect("engine.result");
+    // Taken in, as the bridge says of each: two that are not would be this
+    // run's window, and it would ask for nothing more.
+    for i in 0..2 {
+        rig.engines.frame("engine.ack", &json!({"run": 1, "i": i}));
+    }
     assert!(
         rig.lines.recv_timeout(Duration::from_millis(300)).is_err(),
         "a paused run asks for nothing"
@@ -548,6 +553,36 @@ fn pools_made_from_one_limit_share_its_places() {
     let rig = Rig::new();
     at_once(&rig, &[0, 0]);
     rig.sent_exactly(4);
+}
+
+/// The limit is the project's to change: a run that is going on follows it.
+#[test]
+fn a_run_follows_a_project_pool_whose_limit_is_raised() {
+    let shared = project_with("Grows", 1);
+    let rig = Rig::with(shared.clone());
+    rig.engines
+        .frame("engine.pool", &json!({"pool": 1, "name": "Grows"}));
+    let names = ["a", "b", "c", "d", "e", "f"];
+    rig.start(1, &names, json!({"pool": 1}));
+    rig.sent_exactly(1);
+    let mut pool = crate::resource_pool::find_pool(&shared, "Grows").unwrap();
+    pool.limit = 3;
+    crate::resource_pool::save_pool(&shared, &pool);
+    rig.release(&["a"]);
+    rig.sent_exactly(4);
+    assert_eq!(rig.stats(1), [6, 1, 0, 3, 2]);
+}
+
+/// A request queued on a run whose workers are all waiting for answers gets
+/// a worker of its own while the pool has room.
+#[test]
+fn a_request_queued_on_a_run_does_not_wait_for_a_busy_worker() {
+    let rig = Rig::new();
+    rig.start(1, &["a"], json!({}));
+    rig.sent_exactly(1);
+    let args = json!({"run": 1, "items": items(1, &["b"])});
+    assert_eq!(rig.call("engine.queue", args, &mut Vec::new()), true);
+    assert_eq!(rig.sent_exactly(2), ["a", "b"]);
 }
 
 #[test]

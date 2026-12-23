@@ -32,3 +32,10 @@ second variable the same command compares.
 - Cancel ends a wait for the pool's throttle within a tenth of a second. In Java the run stayed
   open until the delay was over. The lines are the same either way: how soon
   the run ends is not in them.
+- A request queued on a running execution goes out at once while the pool has
+  room. In Java it waited until a worker that was busy came free. No line has
+  this: the scenarios that queue on a run use a pool of one.
+
+The project's named pools are not in the recording, since the Java engine had
+none. `ext_engine::tests` covers them, a limit that changes during a run
+included.
