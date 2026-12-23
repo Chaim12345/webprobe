@@ -84,7 +84,13 @@ fn a_stop_or_a_time_limit_during_the_start_is_named_as_such() {
         ),
     ] {
         let clock = Clock::new(&rules);
-        let out = start("for (;;) {}", ScriptInput::default(), clock, &mut NoSending);
+        let out = start(
+            "for (;;) {}",
+            ScriptInput::default(),
+            clock,
+            64 << 20,
+            &mut NoSending,
+        );
         assert_eq!(out.ended.as_deref(), Some(why));
     }
 }
@@ -143,10 +149,18 @@ fn a_script_cannot_take_more_than_its_memory_or_stack() {
     for greedy in [
         "'a'.repeat(2 ** 29);",
         "const a = []; for (;;) a.push('x'.repeat(1000) + a.length);",
+        // Small pieces only: they fill the memory to the last bytes, so that
+        // the engine has no room to make its error with and throws null.
+        "let last = null; for (;;) last = { last };",
     ] {
         let out = outcome(greedy, false, Duration::from_secs(60));
         let why = out.ended.unwrap_or_default();
-        assert!(why.contains("64 MiB of memory"), "{greedy}: {why}");
+        // The reason names what noticed and the memory seen.
+        println!("{greedy}: {why}");
+        assert!(
+            why.starts_with("stopped: it needed more than 64 MiB of memory ("),
+            "{greedy}: {why}"
+        );
     }
     let out = outcome(
         "function f() { f(); }\nf();",
@@ -155,6 +169,43 @@ fn a_script_cannot_take_more_than_its_memory_or_stack() {
     );
     let why = out.ended.unwrap_or_default();
     assert!(why.contains("call stack"), "{why}");
+}
+
+/// The engine's own limit is off here, as if the platform's allocator did not
+/// account for its blocks.
+#[test]
+fn memory_is_capped_without_the_engines_own_limit() {
+    for greedy in [
+        "const a = []; for (;;) a.push('x'.repeat(1000) + a.length);",
+        "let last = null; for (;;) last = { last };",
+        "const a = []; (async () => { for (;;) { await null; a.push('x'.repeat(1000) + a.length); } })();",
+    ] {
+        let clock = Clock::new(&ScriptRules::within(Duration::from_secs(60)));
+        let out = start(greedy, ScriptInput::default(), clock, 0, &mut NoSending);
+        let why = out.ended.unwrap_or_default();
+        println!("{greedy}: {why}");
+        assert!(
+            why.starts_with("stopped: it needed more than 64 MiB of memory (found by"),
+            "{greedy}: {why}"
+        );
+    }
+}
+
+/// Memory a script gave back before its error reached us cannot be measured
+/// any more, so a thrown null is explained rather than passed on as "null".
+#[test]
+fn an_error_that_says_nothing_still_gets_a_reason() {
+    for (script, says) in [
+        ("throw null;", "it threw null. The engine also ends"),
+        ("throw '';", "it threw a value with no text. The engine also ends"),
+        ("throw new Error();", "line 1: Error with no message. The engine also"),
+        ("throw undefined;", "it threw undefined"),
+        ("throw 'why';", "why"),
+    ] {
+        let why = outcome(script, false, Duration::from_secs(30)).ended;
+        let why = why.unwrap_or_default();
+        assert!(why.starts_with(says), "{script}: {why}");
+    }
 }
 
 #[test]
