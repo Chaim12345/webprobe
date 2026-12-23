@@ -292,15 +292,17 @@ impl Run {
         limit.unwrap_or(WORKERS).clamp(1, EXT_SEND_LIMIT)
     }
 
-    /// Start workers until there is one for each request waiting, up to the
-    /// run's number.
+    /// Start workers until there is one for each request on the wire or
+    /// waiting, up to the run's number. Asked again as each worker looks for
+    /// its next request, so a run follows a pool of the project whose limit is
+    /// raised, or that is deleted, while it goes on.
     fn staff(self: &Arc<Self>, s: &mut State) {
         if !s.started || s.paused || s.ended.is_some() {
             return;
         }
         let most = self.workers();
         let want = if s.source_done {
-            most.min(s.pending.len())
+            most.min(s.in_flight + s.pending.len())
         } else {
             // A source can feed every worker.
             most
@@ -367,7 +369,7 @@ impl Run {
     /// Wait until a request may start, asking the source for one when none
     /// waits. False when this worker is not needed (any more): the run is
     /// paused, or has nothing left to start.
-    fn something_to_send(&self) -> bool {
+    fn something_to_send(self: &Arc<Self>) -> bool {
         let mut s = self.state.lock();
         loop {
             self.settle(&mut s);
@@ -375,6 +377,7 @@ impl Run {
                 s.workers -= 1;
                 return false;
             }
+            self.staff(&mut s);
             let full = !self.plan.handler
                 && (s.untaken.len() >= 2 * self.workers()
                     || s.untaken.values().sum::<usize>() >= UNTAKEN);
