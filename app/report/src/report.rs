@@ -476,8 +476,8 @@ pub fn rows_named_by(
         .map(|i| (i.host.as_str(), i.path.as_str()))
         .collect();
     store.select(which, |e| {
-        let path = e.path.split('?').next().unwrap_or("");
-        named.contains(&(e.host.as_str(), path))
+        let path = e.path().split('?').next().unwrap_or("");
+        named.contains(&(e.host(), path))
     })
 }
 

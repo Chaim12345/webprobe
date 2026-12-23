@@ -8,7 +8,7 @@
 //! on after the last row it gave that is still there.
 
 use std::collections::HashMap;
-use std::ops::{ControlFlow, Deref};
+use std::ops::{ControlFlow, Deref, Range};
 use std::sync::Arc;
 
 /// How many handles are taken each time the lock is held.
@@ -19,11 +19,69 @@ pub(crate) trait Numbered {
     fn number(&self) -> u64;
 }
 
+impl<E: Numbered> Numbered for Arc<E> {
+    fn number(&self) -> u64 {
+        E::number(self)
+    }
+}
+
+/// The numbers of rows, in the order of the rows.
+pub(crate) struct Ids<'a>(pub(crate) &'a [u64]);
+
+impl Numbered for u64 {
+    fn number(&self) -> u64 {
+        *self
+    }
+}
+
+/// Rows in their order, each found by its place.
+pub(crate) trait List {
+    /// A handle to a row.
+    type Row: Clone + Numbered;
+    fn count(&self) -> usize;
+    /// The number of the row at `at`, which must be there.
+    fn number_at(&self, at: usize) -> u64;
+    /// The rows of a range, which must be there.
+    fn take(&self, range: Range<usize>) -> Vec<Self::Row>;
+}
+
+impl<T: Clone + Numbered> List for Vec<T> {
+    type Row = T;
+
+    fn count(&self) -> usize {
+        self.len()
+    }
+
+    fn number_at(&self, at: usize) -> u64 {
+        self[at].number()
+    }
+
+    fn take(&self, range: Range<usize>) -> Vec<T> {
+        self[range].to_vec()
+    }
+}
+
+impl List for Ids<'_> {
+    type Row = u64;
+
+    fn count(&self) -> usize {
+        self.0.len()
+    }
+
+    fn number_at(&self, at: usize) -> u64 {
+        self.0[at]
+    }
+
+    fn take(&self, range: Range<usize>) -> Vec<u64> {
+        self.0[range].to_vec()
+    }
+}
+
 /// A list of shared rows under a lock, read a batch at a time.
 pub(crate) trait Batched {
-    type Item: Numbered;
+    type List: List;
     /// The rows under their lock.
-    fn held(&self) -> impl Deref<Target = Vec<Arc<Self::Item>>>;
+    fn held(&self) -> impl Deref<Target = Self::List>;
     /// Changes when the rows were replaced as a whole. It only changes with
     /// the lock held.
     fn generation(&self) -> u64;
@@ -33,67 +91,75 @@ pub(crate) trait Batched {
 /// helped: the newest row first, then a binary search and the places around
 /// where it lands (rows that finished out of order). Only when that misses is
 /// the list walked, newest first.
-pub(crate) fn index_of<E: Numbered>(rows: &[Arc<E>], id: u64) -> Option<usize> {
-    let last = rows.len().checked_sub(1)?;
-    if rows[last].number() == id {
+pub(crate) fn index_of<L: List>(rows: &L, id: u64) -> Option<usize> {
+    let last = rows.count().checked_sub(1)?;
+    if rows.number_at(last) == id {
         return Some(last);
     }
-    let at = rows.partition_point(|e| e.number() < id);
-    let near = at.saturating_sub(16)..(at + 16).min(rows.len());
-    if let Some(i) = near.clone().find(|&i| rows[i].number() == id) {
+    let (mut low, mut high) = (0, rows.count());
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if rows.number_at(middle) < id {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    let mut near = low.saturating_sub(16)..(low + 16).min(rows.count());
+    if let Some(i) = near.find(|&i| rows.number_at(i) == id) {
         return Some(i);
     }
-    rows.iter().rposition(|e| e.number() == id)
+    (0..rows.count()).rev().find(|&i| rows.number_at(i) == id)
 }
 
 /// Where the first of `batch` that is still in `rows` is now.
-fn survivor<'a, E: Numbered + 'a>(
-    rows: &[Arc<E>],
-    batch: impl Iterator<Item = &'a Arc<E>>,
-) -> Option<usize> {
-    let rank: HashMap<u64, usize> = batch.enumerate().map(|(n, e)| (e.number(), n)).collect();
-    rows.iter()
-        .enumerate()
-        .filter_map(|(at, e)| rank.get(&e.number()).map(|n| (*n, at)))
+fn survivor<L: List>(rows: &L, batch: impl Iterator<Item = u64>) -> Option<usize> {
+    let rank: HashMap<u64, usize> = batch.enumerate().map(|(n, id)| (id, n)).collect();
+    (0..rows.count())
+        .filter_map(|at| rank.get(&rows.number_at(at)).map(|n| (*n, at)))
         .min()
         .map(|(_, at)| at)
 }
 
 /// Where a walk to the newest row goes on: `next`, unless the rows before it
 /// changed since `batch`, which ended there, was taken.
-fn resume_up<E: Numbered>(rows: &[Arc<E>], next: usize, batch: &[Arc<E>]) -> usize {
-    let Some(last) = batch.last() else {
-        return next.min(rows.len());
+fn resume_up<L: List>(rows: &L, next: usize, batch: &[L::Row]) -> usize {
+    let Some(last) = batch.last().map(L::Row::number) else {
+        return next.min(rows.count());
     };
-    if next > 0
-        && rows
-            .get(next - 1)
-            .is_some_and(|e| e.number() == last.number())
-    {
+    if next > 0 && next <= rows.count() && rows.number_at(next - 1) == last {
         return next;
     }
-    match survivor(rows, batch.iter().rev()) {
+    match survivor(rows, batch.iter().rev().map(L::Row::number)) {
         Some(at) => at + 1,
         // The whole batch is gone. Ids grow as rows are recorded, so go on
         // at the first newer one.
-        None => (rows.iter().position(|e| e.number() > last.number())).unwrap_or(rows.len()),
+        None => (0..rows.count())
+            .find(|&at| rows.number_at(at) > last)
+            .unwrap_or(rows.count()),
     }
 }
 
 /// The same for a walk to the oldest row, which goes on below `next`, where
 /// `batch` began.
-fn resume_down<E: Numbered>(rows: &[Arc<E>], next: usize, batch: &[Arc<E>]) -> usize {
-    let Some(first) = batch.first() else {
-        return next.min(rows.len());
+fn resume_down<L: List>(rows: &L, next: usize, batch: &[L::Row]) -> usize {
+    let Some(first) = batch.first().map(L::Row::number) else {
+        return next.min(rows.count());
     };
-    if rows.get(next).is_some_and(|e| e.number() == first.number()) {
+    if next < rows.count() && rows.number_at(next) == first {
         return next;
     }
-    match survivor(rows, batch.iter()) {
+    match survivor(rows, batch.iter().map(L::Row::number)) {
         Some(at) => at,
-        None => (rows.iter().rposition(|e| e.number() < first.number())).map_or(0, |at| at + 1),
+        None => (0..rows.count())
+            .rev()
+            .find(|&at| rows.number_at(at) < first)
+            .map_or(0, |at| at + 1),
     }
 }
+
+/// A handle to a row of the list `L` holds.
+type RowOf<L> = <<L as Batched>::List as List>::Row;
 
 /// Give `f` each row, oldest first, until it breaks or the rows there were at
 /// the start are done, taking `batch_size` handles at a time. Returns how many
@@ -102,28 +168,28 @@ fn resume_down<E: Numbered>(rows: &[Arc<E>], next: usize, batch: &[Arc<E>]) -> u
 pub(crate) fn walk_up<L: Batched>(
     list: &L,
     batch_size: usize,
-    mut f: impl FnMut(&Arc<L::Item>) -> ControlFlow<()>,
+    mut f: impl FnMut(&RowOf<L>) -> ControlFlow<()>,
 ) -> Option<(usize, u64)> {
     let batch_size = batch_size.max(1);
-    let mut batch: Vec<Arc<L::Item>> = Vec::new();
+    let mut batch: Vec<RowOf<L>> = Vec::new();
     let mut next = 0;
     // Where the walk ends, and which list it is of.
     let mut started = None;
     loop {
         let (fresh, upto, last_id, end) = {
             let rows = list.held();
-            let (end, generation) = started.unwrap_or((rows.len(), list.generation()));
+            let (end, generation) = started.unwrap_or((rows.count(), list.generation()));
             if generation != list.generation() {
                 return None;
             }
-            let from = resume_up(&rows, next, &batch);
+            let from = resume_up(&*rows, next, &batch);
             // Rows removed before this place move the end down too.
-            let end = (end + from).saturating_sub(next).clamp(from, rows.len());
+            let end = (end + from).saturating_sub(next).clamp(from, rows.count());
             started = Some((end, generation));
             next = from;
             let upto = end.min(from + batch_size);
-            let last_id = rows[..upto].last().map_or(0, |e| e.number());
-            (rows[from..upto].to_vec(), upto, last_id, end)
+            let last_id = upto.checked_sub(1).map_or(0, |at| rows.number_at(at));
+            (rows.take(from..upto), upto, last_id, end)
         };
         batch = fresh;
         for (n, e) in batch.iter().enumerate() {
@@ -140,8 +206,8 @@ pub(crate) fn walk_up<L: Batched>(
 
 /// Give `f` each row, newest first, until it breaks. Rows recorded meanwhile
 /// are not given; the rows replaced as a whole end it.
-pub(crate) fn walk_down<L: Batched>(list: &L, mut f: impl FnMut(&Arc<L::Item>) -> ControlFlow<()>) {
-    let mut batch: Vec<Arc<L::Item>> = Vec::new();
+pub(crate) fn walk_down<L: Batched>(list: &L, mut f: impl FnMut(&RowOf<L>) -> ControlFlow<()>) {
+    let mut batch: Vec<RowOf<L>> = Vec::new();
     let mut next = usize::MAX;
     let mut started = None;
     while next > 0 {
@@ -150,9 +216,9 @@ pub(crate) fn walk_down<L: Batched>(list: &L, mut f: impl FnMut(&Arc<L::Item>) -
             if *started.get_or_insert(list.generation()) != list.generation() {
                 return;
             }
-            let end = resume_down(&rows, next, &batch);
+            let end = resume_down(&*rows, next, &batch);
             next = end.saturating_sub(BATCH);
-            rows[next..end].to_vec()
+            rows.take(next..end)
         };
         batch = fresh;
         for e in batch.iter().rev() {

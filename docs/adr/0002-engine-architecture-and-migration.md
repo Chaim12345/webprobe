@@ -137,9 +137,10 @@ The owners are `ProxyHistory` (`app/session/src/history.rs` and its submodule `w
 
 - **Readers ask for what they need:** a row by id (`row`), the newest rows that match (`newest`), all that match (`select`, `ids`, `count`), a visit (`walk`, `walk_newest`), or what is new since last time (`read_new`). The owner takes handles to at most 1,024 rows at a time and runs the reader's code with no lock held. The batched walk is `app/session/src/rows.rs`, shared by both.
 - **WebSocket history:** `row`, `walk`, `walk_newest`, `newest`, `select`, `upgrade_request` and `every_row`, with the same meanings. It has no `read_new`: no reader follows it that way (the recovery log uses `follow`). Its rows are evicted from the front at about 100,000, so a list that is kept between frames holds ids, never positions.
-- **Whole copies:** `every_row` is the list as it was at one moment, for saves and exports. It holds the lock for the whole list. DL-6 replaces it with a snapshot by id range, so that a save no longer needs every row in memory or under one lock.
+- **In memory (DL-6):** an index row for each item (72 bytes and the path) and one handle to the rest of it, a record in the on-disk store. Rows are in blocks of 1,024 that are shared until they change. A reader's `Row` has what tables show; `entry()` reads the whole item. A `Row` is for a frame or a walk and is not kept: it holds its block.
+- **One state of the history:** `shot` is the history as it was at one moment, a handle to each block, for a frame, a save or an export. `every_row` reads every item whole, for the Burp export.
 - **Gate:** `arch-gate.py` counts `history_lock_exposed` (0: no public method of either owner hands out the lock or lends the list to a closure) and `history_whole_copies`. The second goes by names, so a call through a variable of another name escapes it.
-- **For DL-6:** the desktop's `HistView.cache` and `SiteContents` still hold a handle to every row they show, and sorting reads the title, notes, IP address and cookies, which the index of ADR 0005 does not hold.
+- **Views (DL-6):** HTTP history and the site map keep the ids of what they list, and look each row in view up in the frame's `shot`. Sorting by title, notes or cookies reads those texts from the records on a worker; the old order stays until the new one is there. The gate counts fields that hold whole items (`whole_items_in_views`).
 
 Independent of the sequence: AR-08 (sidecar reply routing, before R-20) and AR-10.
 

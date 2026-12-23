@@ -781,8 +781,9 @@ pub fn add_to_site_map(shared: &Shared, endpoint: &Endpoint, built: &[Built]) ->
         .map(|b| (endpoint.request(b), false))
         .collect();
     shared.crawl.items.walk(Which::All, |r| {
+        let request = r.request();
         for (raw, held) in &mut wanted {
-            *held = *held || r.req_raw[..] == raw[..];
+            *held = *held || request[..] == raw[..];
         }
         std::ops::ControlFlow::Continue(())
     });

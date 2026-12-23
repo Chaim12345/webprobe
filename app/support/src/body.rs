@@ -69,6 +69,25 @@ impl Body {
     }
 }
 
+impl Body {
+    /// `len` bytes of this body from `from` on, or what there is of them. Of
+    /// a stored body nothing is copied: the part is in the store too.
+    pub fn part(&self, from: usize, len: usize) -> Body {
+        let end = from.saturating_add(len).min(self.len());
+        let from = from.min(end);
+        if from == end {
+            return Body::default();
+        }
+        if let Repr::Stored { seg, off, .. } = &self.0
+            && let Some(off) = u32::try_from(from).ok().and_then(|n| off.checked_add(n))
+        {
+            let (seg, len) = (seg.clone(), end - from);
+            return Body(Repr::Stored { seg, off, len });
+        }
+        Body::from(&self[from..end])
+    }
+}
+
 impl Deref for Body {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
@@ -382,6 +401,15 @@ pub fn store_slice(bytes: &[u8]) -> Body {
     stash(store(), bytes).unwrap_or_else(|| Body::from(bytes))
 }
 
+/// `bytes` in the on-disk store however few they are: for a caller that keeps
+/// one handle to many small things. In memory when the store is unavailable.
+pub fn store_all(bytes: &[u8]) -> Body {
+    if bytes.is_empty() {
+        return Body::default();
+    }
+    stash(store(), bytes).unwrap_or_else(|| Body::from(bytes))
+}
+
 /// Write `body` to the store; None when it could not be.
 fn stash(store: &Mutex<Store>, body: &[u8]) -> Option<Body> {
     let len = body.len();
@@ -507,6 +535,22 @@ mod tests {
             &big[..],
             "earlier bodies are unaffected by new segments"
         );
+    }
+
+    #[test]
+    fn a_part_of_a_body_is_the_bytes_there() {
+        let bytes: Vec<u8> = (0..200u8).collect();
+        for body in [Body::from(bytes.clone()), store_all(&bytes)] {
+            assert_eq!(body.part(10, 5), bytes[10..15]);
+            assert_eq!(body.part(190, 50), bytes[190..]);
+            assert_eq!(body.part(0, 200), bytes);
+            assert!(body.part(200, 1).is_empty() && body.part(500, usize::MAX).is_empty());
+            assert_eq!(body.part(20, 100).part(1, 2), bytes[21..23]);
+            assert_eq!(body.part(1, 9).is_stored(), body.is_stored());
+        }
+        if store_dir().is_some() {
+            assert!(store_all(b"few").is_stored());
+        }
     }
 
     /// A segment made after another one went may be mapped at its address;

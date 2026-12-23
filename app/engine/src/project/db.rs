@@ -38,7 +38,7 @@ use std::io::Read as _;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use webprobe_session::history::index::{self, Chunk, Strings};
+use webprobe_session::history::index::{self, Chunk, Strings, Types};
 use webprobe_support::body::Body;
 use webprobe_support::hist::HistEntry;
 use webprobe_support::sync::Mutex;
@@ -732,7 +732,15 @@ fn write_index(
             |(), (key, items)| {
                 let entries: Vec<HistEntry> = items.iter().map(|item| item.to_entry()).collect();
                 let mut chunk = Chunk::new(Default::default());
-                entries.iter().for_each(|e| chunk.push(e));
+                for (item, e) in items.iter().zip(&entries) {
+                    match &item.derived {
+                        Some(known) => {
+                            let types = Types::known(known.mime, known.content_type.clone());
+                            chunk.push_with(e, &types);
+                        }
+                        None => chunk.push(e),
+                    }
+                }
                 (key, chunk.encode(), index::encode_texts(&entries))
             },
         );
@@ -812,8 +820,15 @@ pub fn read_index(path: &Path) -> Result<Option<Vec<Chunk>>, ProjectError> {
     Ok(Some(chunks))
 }
 
+/// How often a project file was opened to be read, counted in debug builds
+/// only: the frame guard shows that the UI thread never does (DL-6).
+#[cfg(debug_assertions)]
+pub static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// A connection that only reads the project at `path`.
 fn open_to_read(path: &Path) -> Result<rusqlite::Connection, ProjectError> {
+    #[cfg(debug_assertions)]
+    READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let err = db_error(path);
     let conn = rusqlite::Connection::open_with_flags(
         path,
@@ -1414,6 +1429,7 @@ mod tests {
             original_response: None,
             timing: None,
             source: Default::default(),
+            derived: None,
         }
     }
 
@@ -2031,6 +2047,41 @@ mod tests {
         assert_eq!(block_keys(&path), [3, 5, 6, 7]);
         let ids: Vec<u64> = data.history.iter().map(|e| e.id).collect();
         assert_eq!(indexed(&path), Some(ids));
+    }
+
+    /// A save of a session's rows takes what they have worked out, and does not
+    /// read their messages again for the index.
+    #[test]
+    fn the_index_of_a_sessions_rows_is_made_from_the_rows() {
+        let dir = TestDir::new();
+        let path = dir.0.join("p.wpdb");
+        let history = webprobe_session::history::ProxyHistory::default();
+        history.extend((1..=3).map(|i| entry(i, "n").to_entry()));
+        let row = history.row(2).unwrap();
+        let mut item = ProjectHistory::from_row(&row);
+        let known = item.derived.as_deref().expect("worked out by the history");
+        assert_eq!((known.mime, known.params), (row.mime, row.params));
+        // Told apart from what the messages say.
+        item.derived = Some(Arc::new(super::super::DerivedFields {
+            params: true,
+            extension: "told".into(),
+            title: "Told".into(),
+            cookies: String::new(),
+            mime: 260,
+            content_type: "application/told".into(),
+        }));
+        let data = ProjectData {
+            history: vec![item].into(),
+            ..Default::default()
+        };
+        save(&path, &data, false).unwrap();
+        let chunks = read_index(&path).unwrap().expect("an index");
+        let line = chunks[0].line(0).expect("a line");
+        assert_eq!((line.extension(), line.mime), ("told", 260));
+        assert_eq!(line.content_type(), "application/told");
+        assert!(line.params && line.has_title);
+        // Not in the file itself.
+        assert!(load(&path).unwrap().history[0].derived.is_none());
     }
 
     #[test]

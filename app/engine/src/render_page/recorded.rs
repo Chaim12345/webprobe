@@ -9,7 +9,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use webprobe_session::history::{Cursor, ProxyHistory};
-use webprobe_support::hist::HistEntry;
+use webprobe_support::hist::{HistEntry, Listed};
 
 use super::{MAX_BODY, MAX_SIDE, Page};
 use crate::net::{Shared, history_host};
@@ -105,12 +105,13 @@ fn hash(url: &str) -> u64 {
 }
 
 /// The address a recorded request was for, from what the row already says.
-pub fn url_of(e: &HistEntry) -> String {
-    if e.path.starts_with("http://") || e.path.starts_with("https://") {
-        return e.path.clone();
+pub fn url_of(e: &(impl Listed + ?Sized)) -> String {
+    let path = e.path();
+    if path.starts_with("http://") || path.starts_with("https://") {
+        return path.to_string();
     }
     // A browser writes hosts in lower case.
-    format!("{}{}", history_host(e).to_ascii_lowercase(), e.path)
+    format!("{}{}", history_host(e).to_ascii_lowercase(), path)
 }
 
 impl Page {
@@ -131,11 +132,11 @@ impl Page {
 
 /// Whether a page can be given this response: a plain, complete GET. The
 /// Scanner's own rows are left out, since they answer altered requests.
-fn usable(table: Table, e: &HistEntry) -> bool {
-    e.method == "GET"
-        && e.status.starts_with("200")
-        && e.resp_raw.is_some()
-        && (table == Table::Crawl || e.source.is_proxy())
+fn usable(table: Table, e: &(impl Listed + ?Sized)) -> bool {
+    e.method() == "GET"
+        && e.status().starts_with("200")
+        && e.has_response()
+        && (table == Table::Crawl || e.source().is_proxy())
 }
 
 impl Index {

@@ -267,6 +267,9 @@ def measure(app):
             # holds its lock, and only a save or an export copies the list.
             "history_lock_exposed": history_lock_exposed(session),
             "history_whole_copies": count(readers, WHOLE_COPY),
+            # DL-6: a view keeps the ids of what it lists. Whole items kept in
+            # a field are few and bounded (the Dashboard's 2,000 audit items).
+            "whole_items_in_views": count([desktop], r"(?m)^\s*(?:pub(?:\([a-z:]+\))?\s+)?\w+:\s*[^;=()\n]*\bHistRow\b"),
         },
     }
 

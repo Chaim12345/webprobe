@@ -6,7 +6,7 @@
 //! (rows are visited a small batch at a time and the history lock is not
 //! held while matching), reports progress and can be cancelled.
 
-use crate::net::{HistEntry, ScopeRules, Shared};
+use crate::net::{HistEntry, Listed, ScopeRules, Shared};
 use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -387,14 +387,8 @@ fn verdict(
     }
 }
 
-fn history_url(e: &HistEntry) -> String {
-    let scheme = if e.https { "https" } else { "http" };
-    let default = if e.https { 443 } else { 80 };
-    if e.port == default || e.port == 0 {
-        format!("{scheme}://{}{}", e.host, e.path)
-    } else {
-        format!("{scheme}://{}:{}{}", e.host, e.port, e.path)
-    }
+fn history_url(e: &impl Listed) -> String {
+    format!("{}{}", crate::net::history_host(e), e.path())
 }
 
 /// Method and target of a raw request's first line.
@@ -472,24 +466,25 @@ impl Run<'_> {
                 .opts
                 .history_source
                 .is_none_or(|source| source == e.source)
-                && self.in_scope(e.https, &e.host, e.port, &e.path)
+                && self.in_scope(e.https, e.host(), e.port, e.path())
             {
+                let (request, response) = (e.request(), e.response());
                 let found =
-                    find_in_exchange(self.matcher, self.opts, &e.req_raw, e.resp_raw.as_deref());
+                    find_in_exchange(self.matcher, self.opts, &request, response.as_deref());
                 if let Some((location, excerpt)) = verdict(self.opts, found) {
                     self.emit(SearchHit {
                         source: SearchSource::Proxy,
                         id: e.id,
                         evidence: 0,
                         label: String::new(),
-                        host: e.host.clone(),
+                        host: e.host().to_string(),
                         port: e.port,
                         https: e.https,
-                        method: e.method.clone(),
-                        path: e.path.clone(),
+                        method: e.method().to_string(),
+                        path: e.path().to_string(),
                         url: history_url(e),
-                        status: e.status.clone(),
-                        length: e.resp_raw.as_deref().map_or(0, <[u8]>::len),
+                        status: e.status().to_string(),
+                        length: response.as_deref().map_or(0, <[u8]>::len),
                         location,
                         excerpt,
                         history_source: Some(e.source),

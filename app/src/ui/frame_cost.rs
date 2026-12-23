@@ -218,25 +218,24 @@ fn a_long_history_is_not_gone_through_in_a_frame() {
     assert!(app.hist.build.is_running());
     assert_eq!(app.hist.sel, Some(ROWS), "the selection waits for the view");
     settle(&mut app, &ctx);
-    let ids = |app: &App| app.hist.cache.iter().map(|e| e.id).collect::<Vec<_>>();
+    let ids = |app: &App| app.hist.cache.to_vec();
     assert_eq!(ids(&app), (1..=ROWS).rev().collect::<Vec<_>>());
-    assert_eq!(*app.hist.cache_order, ids(&app));
 
     // While another order is being made the old one stays, a row that comes
     // in meanwhile is there afterwards, and so is a note given meanwhile.
     app.hist.table.sort_col = 0;
     app.hist.table.sort_asc = true;
     frame(&mut app, &ctx);
-    assert_eq!(app.hist.cache[0].id, ROWS);
+    assert_eq!(app.hist.cache[0], ROWS);
     let mut row = app.shared.history.get(5).unwrap();
     row.id = ROWS + 1;
     app.shared.history.push(row);
     let noted = |h: &mut net::HistEntry| h.note = Some("n".into());
     app.shared.history.update(7, noted);
-    super::history::history_patch_row(&mut app, 7, noted);
     settle(&mut app, &ctx);
     assert_eq!(ids(&app), (1..=ROWS + 1).collect::<Vec<_>>());
-    assert_eq!(app.hist.cache[6].note.as_deref(), Some("n"));
+    let seventh = app.shared.history.entry(app.hist.cache[6]).unwrap();
+    assert_eq!((seventh.id, seventh.note.as_deref()), (7, Some("n")));
 
     // Rows deleted while a view is being made do not come back with it.
     app.hist.table.sort_asc = false;
@@ -281,9 +280,7 @@ fn the_history_table_follows_rows_that_come_and_go() {
     };
     let listed = |app: &mut App| {
         settle(app, &ctx);
-        let ids = |rows: &[net::HistRow]| rows.iter().map(|e| e.id).collect::<Vec<_>>();
-        assert_eq!(*app.hist.cache_order, ids(&app.hist.cache));
-        ids(&app.hist.cache)
+        app.hist.cache.to_vec()
     };
     let down = |without: &'static [u64], from: u64| -> Vec<u64> {
         (1..=from)
@@ -463,6 +460,10 @@ fn a_screen_left_alone_does_no_work_that_grows_with_its_data() {
 
 #[cfg(debug_assertions)]
 fn guard_screens() {
+    let file_reads = || {
+        let reads = &webprobe_core::project::db::READS;
+        reads.load(std::sync::atomic::Ordering::Relaxed)
+    };
     let parses = || crate::util::PARSE_HTTP_CALLS.load(std::sync::atomic::Ordering::SeqCst);
     let mut app = full_app(GUARD_ROWS);
     app.shared
@@ -518,8 +519,12 @@ fn guard_screens() {
         );
         for n in 1..=20 {
             let parsed = parses();
+            let read = file_reads();
             let locked = app.shared.history.lock_count();
             frame(&mut app, &ctx);
+            if file_reads() != read {
+                failed.push(format!("{screen}, frame {n}: the project file was read"));
+            }
             let parsed = parses() - parsed;
             let locked = app.shared.history.lock_count() - locked;
             if parsed != 0 {

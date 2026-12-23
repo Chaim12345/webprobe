@@ -1913,13 +1913,13 @@ fn proxy(mut args: Vec<String>) {
         let last = printed;
         let mut fresh = shared.history.read_new(&mut at, |row| {
             printed = printed.max(row.id);
-            (row.id > last && row.source.is_proxy()).then(|| row.clone())
+            (row.id > last && row.source.is_proxy()).then(|| row.entry())
         });
         if fresh.is_none() {
             // Rows were removed: read again, printing none twice.
             fresh = shared.history.read_new(&mut at, |row| {
                 printed = printed.max(row.id);
-                (row.id > last && row.source.is_proxy()).then(|| row.clone())
+                (row.id > last && row.source.is_proxy()).then(|| row.entry())
             });
         }
         if let Some(fresh) = fresh.filter(|rows| !rows.is_empty()) {

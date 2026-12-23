@@ -5,7 +5,7 @@ use super::*;
 use crate::dialog::WindowExt as _;
 use crate::hist_view::HistoryKey;
 use std::ops::ControlFlow;
-use webprobe_core::history::{Cursor, ProxyHistory, Which};
+use webprobe_core::history::{Cursor, ProxyHistory, Row, Which};
 
 /// The history view cache key: the filter, sort and Bambda versions, plus the
 /// scope only while "in scope only" is on (#914). The scope snapshot is the
@@ -32,23 +32,6 @@ pub(crate) fn history_cache_key(
     }
 }
 
-/// Change one row of the cached history view in place (a note, a
-/// highlight), without rebuilding the view. The row keeps its place: a
-/// filter or sort that reads the changed field catches up at the next
-/// rebuild.
-pub(crate) fn history_patch_row(app: &mut App, id: u64, f: impl FnOnce(&mut net::HistEntry)) {
-    if !app.hist.cache_ids.contains(&id) {
-        return;
-    }
-    if app.hist.build.is_running() {
-        app.hist.patched.push(id);
-    }
-    let rows = app.hist.cache.rows_mut();
-    if let Some(row) = rows.iter_mut().find(|e| e.id == id) {
-        f(std::sync::Arc::make_mut(row));
-    }
-}
-
 /// Drop rows the cached view already holds, so a row that arrived while a
 /// rebuild was scanning the history is not listed twice (#913).
 ///
@@ -58,15 +41,10 @@ pub(crate) fn history_patch_row(app: &mut App, id: u64, f: impl FnOnce(&mut net:
 /// a lower id can be appended after a higher one and must still be kept.
 pub(crate) fn history_drop_cached(
     cached_ids: &std::collections::HashSet<u64>,
-    fresh: Vec<net::HistRow>,
-) -> Vec<net::HistRow> {
-    if cached_ids.is_empty() {
-        return fresh;
-    }
+    mut fresh: Vec<u64>,
+) -> Vec<u64> {
+    fresh.retain(|id| !cached_ids.contains(id));
     fresh
-        .into_iter()
-        .filter(|e| !cached_ids.contains(&e.id))
-        .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,18 +93,18 @@ fn history_empty_state(total_captured: usize, loading: bool) -> HistoryEmptyStat
     }
 }
 
-/// Rows appended to the history since the cached view was built, filtered and
-/// newest first: what goes on top of the view while the default newest-first
-/// order is in force, so streaming traffic never rebuilds the whole view.
+/// The ids of the rows appended to the history since the cached view was
+/// built, filtered and newest first: what goes on top of the view while the
+/// default newest-first order is in force, so streaming traffic never rebuilds the whole view.
 ///
 /// `at` is where the view has read to, and moves on. `None` when rows before
 /// it were removed: the view has to be built again.
 pub(crate) fn history_new_rows(
     history: &ProxyHistory,
     at: &mut Cursor,
-    keep: impl Fn(&net::HistEntry) -> bool,
-) -> Option<Vec<net::HistRow>> {
-    let mut fresh = history.read_new(at, |e| keep(e).then(|| e.clone()))?;
+    keep: impl Fn(&Row) -> bool,
+) -> Option<Vec<u64>> {
+    let mut fresh = history.read_new(at, |e| keep(e).then_some(e.id))?;
     fresh.reverse();
     Some(fresh)
 }
@@ -248,10 +226,14 @@ pub(crate) fn history_menu_windows(app: &mut App, ctx: &egui::Context) {
                 };
                 let history = &app.shared.history;
                 let rows = app.hist.window_rows.rows_for(stamp, || {
-                    history.newest(Which::All, usize::MAX, |e| {
-                        q.is_empty() || history_url(e).to_ascii_lowercase().contains(&q)
-                    })
+                    let mut ids = history.ids(Which::All, |e| {
+                        let url = webprobe_core::render_page::recorded::url_of(e);
+                        q.is_empty() || url.to_ascii_lowercase().contains(&q)
+                    });
+                    ids.reverse();
+                    ids
                 });
+                let shot = history.shot();
                 let cols = [
                     table::Column::new("#", 50.0),
                     table::Column::new("Host", 180.0),
@@ -272,7 +254,10 @@ pub(crate) fn history_menu_windows(app: &mut App, ctx: &egui::Context) {
                     &mut st,
                     19.0,
                     h,
-                    &mut |e, ui| {
+                    &mut |id, ui| {
+                        let Some(e) = shot.row(*id) else {
+                            return missing_row(ui, 19.0);
+                        };
                         let row = ui
                             .horizontal(|ui| {
                                 table::cells(
@@ -282,11 +267,11 @@ pub(crate) fn history_menu_windows(app: &mut App, ctx: &egui::Context) {
                                     19.0,
                                     &[
                                         (0, e.id.to_string(), None),
-                                        (1, history_host(e), None),
-                                        (2, e.method.clone(), None),
-                                        (3, e.path.clone(), None),
-                                        (4, e.status.clone(), None),
-                                        (5, e.resp_len.to_string(), None),
+                                        (1, history_host(&e), None),
+                                        (2, e.method().to_string(), None),
+                                        (3, e.path().to_string(), None),
+                                        (4, e.status().to_string(), None),
+                                        (5, e.resp_len().to_string(), None),
                                     ],
                                 );
                             })
@@ -341,57 +326,63 @@ pub(crate) fn highlight_colours(k: u8) -> (egui::Color32, egui::Color32) {
     (c(bg), c(fg))
 }
 
+/// The place of a row that was deleted since the table's list was made: the
+/// next frame has a new list.
+pub(crate) fn missing_row(ui: &mut Ui, height: f32) {
+    ui.allocate_space(egui::vec2(ui.available_width(), height));
+}
+
 /// The text a history row sorts by in column `col`. `custom` gives the text
 /// of the Bambda custom column, which is the last one.
 pub(crate) fn history_sort_key(
-    e: &net::HistEntry,
+    e: &impl net::Listed,
     col: usize,
-    custom: Option<&dyn Fn(&net::HistEntry) -> String>,
+    custom: Option<&dyn Fn(u64) -> String>,
 ) -> String {
     match col {
-        0 => format!("{:020}", e.id),
+        0 => format!("{:020}", e.id()),
         1 => history_host(e),
-        2 => e.method.clone(),
-        3 => e.path.clone(),
+        2 => e.method().to_string(),
+        3 => e.path().to_string(),
         4 => {
-            if e.params {
+            if e.params() {
                 "1".to_string()
             } else {
                 String::new()
             }
         }
         5 => {
-            if e.edited {
+            if e.edited() {
                 "1".to_string()
             } else {
                 String::new()
             }
         }
-        6 => e.status.clone(),
-        7 => format!("{:010}", e.resp_len),
+        6 => e.status().to_string(),
+        7 => format!("{:010}", e.resp_len()),
         8 => crate::history_filter::HistoryFilter::burp_mime_of(e).to_string(),
-        9 => e.extension.clone(),
-        10 => e.title.clone(),
-        11 => e.note.clone().unwrap_or_default(),
+        9 => e.extension().to_string(),
+        10 => e.title(),
+        11 => e.note().unwrap_or_default(),
         12 => {
-            if e.https {
+            if e.https() {
                 "1".to_string()
             } else {
                 String::new()
             }
         }
-        13 => e.ip.clone(),
-        14 => e.cookies.clone(),
-        15 => format!("{:020}", e.ts),
-        16 => format!("{:05}", e.listener_port),
-        17 => e.diffs.map_or_else(String::new, |n| format!("{n:010}")),
-        18 => e.source.label().to_string(),
-        _ => custom.map_or_else(String::new, |text| text(e)),
+        13 => e.ip().to_string(),
+        14 => e.cookies(),
+        15 => format!("{:020}", e.ts()),
+        16 => format!("{:05}", e.listener_port()),
+        17 => e.diffs().map_or_else(String::new, |n| format!("{n:010}")),
+        18 => e.source().label().to_string(),
+        _ => custom.map_or_else(String::new, |text| text(e.id())),
     }
 }
 
-/// The rows `keep` accepts in the order of the table, and where the history
-/// was read to: a row recorded meanwhile is not in the view and comes after
+/// The ids of the rows `keep` accepts in the order of the table, and where the
+/// history was read to: a row recorded meanwhile is not in the view and comes after
 /// that place, so [`history_new_rows`] adds it once (#913). It ends early,
 /// for nothing, when `stopped`.
 ///
@@ -400,26 +391,57 @@ pub(crate) fn history_sort_key(
 pub(crate) fn history_view(
     history: &ProxyHistory,
     stopped: impl Fn() -> bool,
-    keep: impl Fn(&net::HistEntry) -> bool,
+    keep: impl Fn(&Row) -> bool,
     sort: &table::TableState,
     // R-16: text of the Bambda custom column, when one is shown. It is the
     // sort key for a click on that last column; without it the column sorts
     // as an empty string and the row order is left alone.
-    custom: Option<&dyn Fn(&net::HistEntry) -> String>,
-) -> (Vec<net::HistRow>, Cursor) {
-    let mut rows = Vec::new();
+    custom: Option<&dyn Fn(u64) -> String>,
+) -> (Vec<u64>, Cursor) {
+    // In the order of their numbers no text is needed to sort by, which for a
+    // long history is most of the memory this takes.
+    let col = sort.sort_col;
+    let by_text = col != usize::MAX && col != 0;
+    let mut rows: Vec<(String, u64)> = Vec::new();
     let at = history.walk(Which::All, |e| {
         if stopped() {
             return ControlFlow::Break(());
         }
         if keep(e) {
-            rows.push(e.clone());
+            let text = if by_text {
+                history_sort_key(e, col, custom)
+            } else {
+                String::new()
+            };
+            rows.push((text, e.id));
         }
         ControlFlow::Continue(())
     });
+    // Newest first, which rows that sort alike keep.
     rows.reverse();
-    table::sort_rows(&mut rows, sort, |e, col| history_sort_key(e, col, custom));
-    (rows, at)
+    if by_text && sort.sort_asc {
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+    } else if by_text {
+        rows.sort_by(|a, b| b.0.cmp(&a.0));
+    } else if col == 0 && sort.sort_asc {
+        rows.sort_by_key(|row| row.1);
+    } else if col == 0 {
+        rows.sort_by_key(|row| std::cmp::Reverse(row.1));
+    }
+    (rows.into_iter().map(|row| row.1).collect(), at)
+}
+
+/// The items with `ids`, in the order of the table `rows`.
+fn selected_entries(
+    shot: &webprobe_core::history::Shot,
+    rows: &[u64],
+    ids: &[u64],
+) -> Vec<net::HistRow> {
+    let ids: std::collections::HashSet<u64> = ids.iter().copied().collect();
+    rows.iter()
+        .filter(|id| ids.contains(id))
+        .filter_map(|id| shot.entry(*id))
+        .collect()
 }
 
 /// #1333: the rows a multi-row "Record an issue" / "Add to issue" acts on,
@@ -456,9 +478,9 @@ const UNDO_HISTORY_DELETE: &str = "undo_history_delete";
 /// The rows a history delete removed, each with the index it had. The
 /// delete's toast holds them while it offers Undo (#1700).
 struct DeletedHistory {
-    history: Vec<(usize, net::HistRow)>,
+    history: Vec<(usize, Row)>,
     /// The site map's crawler items, which have their own store.
-    crawl: Vec<(usize, net::HistRow)>,
+    crawl: Vec<(usize, Row)>,
 }
 
 /// Delete the history rows with these ids and offer Undo in the toast.
@@ -668,9 +690,6 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
                 app.shared
                     .history
                     .update_where(|h| ids.contains(&h.id), |h| h.highlight = k);
-                for id in &ids {
-                    history_patch_row(app, *id, |h| h.highlight = k);
-                }
                 app.hist.cache.invalidate();
             }
         }
@@ -744,8 +763,8 @@ fn proxy_history_with_browser_launcher(
         let (scope, sort) = (scope.clone(), app.hist.table.clone());
         let make = move |stop: &crate::background_view::Stop| {
             let filter = filter.compile(scope.as_ref());
-            let custom_column = |e: &net::HistEntry| {
-                crate::bambda_tables::cell_text(bambda_column.as_deref().and_then(|a| a.cell(e.id)))
+            let custom_column = |id: u64| {
+                crate::bambda_tables::cell_text(bambda_column.as_deref().and_then(|a| a.cell(id)))
             };
             let (rows, read_to) = history_view(
                 &shared.history,
@@ -754,10 +773,8 @@ fn proxy_history_with_browser_launcher(
                 &sort,
                 Some(&custom_column),
             );
-            let order: Vec<u64> = rows.iter().map(|e| e.id).collect();
             crate::hist_view::BuiltHistory {
-                ids: order.iter().copied().collect(),
-                order,
+                ids: rows.iter().copied().collect(),
                 rows,
                 truncated: false,
                 read_to,
@@ -766,35 +783,23 @@ fn proxy_history_with_browser_launcher(
         // Rows removed since a build began make it start again.
         let build_key = format!("{key:?}|{}", app.shared.history.responses_rev());
         let hist = &mut app.hist;
-        if !hist.build.is_running() {
-            hist.patched.clear();
-        }
         let built = hist
             .build
             .get(ui.ctx(), "history-view", &build_key, total, make);
         let loading = built.is_none();
-        if let Some(mut built) = built {
-            let patched: std::collections::HashSet<u64> = hist.patched.drain(..).collect();
-            if !patched.is_empty() {
-                for row in built.rows.iter_mut().filter(|e| patched.contains(&e.id)) {
-                    if let Some(now) = app.shared.history.row(row.id) {
-                        *row = now;
-                    }
-                }
-            }
+        if let Some(built) = built {
             let old = hist.cache.put(&key, built.rows);
             let n = old.len();
             crate::background_view::free(old, n);
-            hist.cache_order = std::sync::Arc::new(built.order);
             hist.cache_ids = built.ids;
             hist.cache_truncated = built.truncated;
             hist.cache_at = built.read_to;
-            hist.multi.retain_visible(&hist.cache_order);
+            hist.multi.retain_visible(hist.cache.rows());
         }
         loading
     } else if unread != Some(0) {
         let filter = app.hist.filter.compile(scope.as_ref());
-        let keep = |e: &net::HistEntry| filter.matches(e) && app.bambdas.tables.history.keeps(e.id);
+        let keep = |e: &Row| filter.matches(e) && app.bambdas.tables.history.keeps(e.id);
         let fresh = history_new_rows(&app.shared.history, &mut app.hist.cache_at, keep);
         if fresh.is_none() {
             // Rows went since `unread` was asked: the next frame builds anew.
@@ -805,17 +810,19 @@ fn proxy_history_with_browser_launcher(
         // A row the cached view already holds is never added again, wherever
         // the history was read to (#913).
         let fresh = history_drop_cached(&app.hist.cache_ids, fresh.unwrap_or_default());
-        app.hist.cache_ids.extend(fresh.iter().map(|e| e.id));
+        app.hist.cache_ids.extend(&fresh);
         // Newest first: on top. A sorted table takes each new row at its
         // place instead of being rebuilt for it (AR-07).
         let bambda_column = app.bambdas.tables.history.column_run();
-        let custom_column = |e: &net::HistEntry| {
-            crate::bambda_tables::cell_text(bambda_column.as_deref().and_then(|a| a.cell(e.id)))
+        let custom_column = |id: u64| {
+            crate::bambda_tables::cell_text(bambda_column.as_deref().and_then(|a| a.cell(id)))
         };
-        let rows = table::merge_sorted_rows(old, fresh, &app.hist.table, |e, col| {
-            history_sort_key(e, col, Some(&custom_column))
+        let shot = app.shared.history.shot();
+        let rows = table::merge_sorted_rows(old, fresh, &app.hist.table, |id, col| {
+            shot.row(*id).map_or_else(String::new, |e| {
+                history_sort_key(&e, col, Some(&custom_column))
+            })
         });
-        app.hist.cache_order = std::sync::Arc::new(rows.iter().map(|e| e.id).collect());
         *app.hist.cache.rows_mut() = rows;
         false
     } else {
@@ -928,14 +935,13 @@ fn proxy_history_with_browser_launcher(
         &mut app.hist.sel,
         &mut app.hist.table,
         20,
-        |r| r.id,
+        |id| *id,
     ) {
         // A keyboard move is a click for the multi-row selection; with
         // Shift it extends the range from the anchor, as a Shift+click does.
         if let Some(id) = app.hist.sel {
             let shift = ui.input(|i| i.modifiers.shift);
-            let order = app.hist.cache_order.clone();
-            app.hist.multi.click(&order, id, false, shift);
+            app.hist.multi.click(&rows, id, false, shift);
         }
     }
 
@@ -948,7 +954,7 @@ fn proxy_history_with_browser_launcher(
     {
         app.hist.sel = None;
     }
-    let order = app.hist.cache_order.clone();
+    let order = rows.clone();
     // Ctrl+A selects every visible row while no text field has the keyboard.
     if !ui.ctx().egui_wants_keyboard_input()
         && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::A))
@@ -989,6 +995,9 @@ fn proxy_history_with_browser_launcher(
     let mut open_proxy_browser = false;
     // F-26: server-sequenced annotations when attached to a team server.
     let team_rows = crate::team_ui::row_map(app);
+    // One state of the history for the frame. The rows in view are read whole:
+    // a few dozen, from memory or mapped files.
+    let shot = app.shared.history.shot();
     table::table_body_with_empty(
         ui,
         "proxy_history",
@@ -997,7 +1006,11 @@ fn proxy_history_with_browser_launcher(
         &mut app.hist.table,
         row_height,
         table_h,
-        &mut |e, ui| {
+        &mut |id, ui| {
+            let Some(entry) = shot.entry(*id) else {
+                return missing_row(ui, row_height);
+            };
+            let e = &entry;
             let row_rect = egui::Rect::from_min_size(
                 ui.cursor().min,
                 egui::vec2(ui.available_width(), row_height),
@@ -1367,7 +1380,8 @@ fn proxy_history_with_browser_launcher(
             } else {
                 crate::manual_issue_ui::Pick::AddTo
             };
-            let (entries, messages) = issue_dialog_entries(&rows, &ids);
+            let picked = selected_entries(&shot, &rows, &ids);
+            let (entries, messages) = issue_dialog_entries(&picked, &ids);
             let refs: Vec<(&[u8], Option<&[u8]>)> = messages
                 .iter()
                 .map(|(q, s)| (q.as_slice(), s.as_deref()))
@@ -1392,10 +1406,9 @@ fn proxy_history_with_browser_launcher(
             )
             || (ids.len() > 1 && cmd.starts_with("hl_"))
         {
-            let entries: Vec<net::HistEntry> = rows
-                .iter()
-                .filter(|r| ids.contains(&r.id))
-                .map(|r| net::HistEntry::clone(r))
+            let entries: Vec<net::HistEntry> = selected_entries(&shot, &rows, &ids)
+                .into_iter()
+                .map(std::sync::Arc::unwrap_or_clone)
                 .collect();
             bulk_history_command(app, &entries, cmd);
             if *cmd == "delete" {
@@ -1529,7 +1542,6 @@ fn proxy_history_with_browser_launcher(
                     .is_some_and(|uuid| crate::team_ui::set_highlight(app, &[uuid], k));
                 if !handled {
                     app.shared.history.update(e.id, |h| h.highlight = k);
-                    history_patch_row(app, e.id, |h| h.highlight = k);
                     app.hist.cache.invalidate();
                 }
             }

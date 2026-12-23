@@ -6,7 +6,7 @@
 //!
 //! With `walk` in place of DIR it measures reading a history of N rows in
 //! memory instead (the rows have no messages, so a million fit): a visit of
-//! every row over a copy of the list, and over [`ProxyHistory::walk`], each
+//! every row over all items read whole, and over [`ProxyHistory::walk`], each
 //! with the longest time a row recorded meanwhile had to wait.
 //!
 //! A JSON project may not pass 1 GB, which this traffic reaches at about
@@ -34,7 +34,7 @@ use std::time::Instant;
 use webprobe_engine::net::Shared;
 use webprobe_engine::project::{self, ProjectData, ProjectHistory};
 use webprobe_engine::search::{SearchOptions, SearchSource, SearchTools, search_all};
-use webprobe_session::history::{ProxyHistory, Row, Which};
+use webprobe_session::history::{Prepared, ProxyHistory, Row, Which};
 use webprobe_support::body::{Body, spill};
 use webprobe_support::hist::HistEntry;
 
@@ -189,6 +189,7 @@ fn item(i: u64) -> ProjectHistory {
         original_response: None,
         timing: None,
         source: Default::default(),
+        derived: None,
     }
 }
 
@@ -292,14 +293,14 @@ fn time_reads(what: &str, history: &ProxyHistory, read: impl Fn() -> usize) {
 fn walk_bench(n: u64) {
     let history = ProxyHistory::default();
     history.extend((1..=n).map(small_row));
-    let kept = |e: &HistEntry| e.path.ends_with("7?q=1");
+    let kept = |e: &Row| e.path().ends_with("7?q=1");
     time_reads(&format!("walk n={n} no reader"), &history, || {
         std::thread::sleep(std::time::Duration::from_millis(50));
         0
     });
-    time_reads(&format!("walk n={n} copy of the list"), &history, || {
-        let rows: Vec<Row> = history.every_row();
-        rows.iter().filter(|e| kept(e)).count()
+    time_reads(&format!("walk n={n} shot"), &history, || {
+        let rows = history.shot();
+        rows.rows().filter(|e| kept(e)).count()
     });
     time_reads(&format!("walk n={n} walk"), &history, || {
         history.count(Which::All, kept)
@@ -381,7 +382,12 @@ fn open_bench(n: u64, path: &Path) {
         data.history.iter().map(|h| h.to_entry()).collect()
     });
     let shared = Shared::in_memory();
-    step("replace_all", || shared.history.replace_all(entries));
+    // Until a project opens from its index, its messages are copied once more
+    // here, into the records of the session's rows.
+    let ready = step("copy the items into the session's store", || {
+        Prepared::of(entries)
+    });
+    step("replace_with", || shared.history.replace_with(ready));
     step("drop what was read", || drop(data));
 
     // A term that is nowhere, so every response body is searched to its end.
@@ -400,9 +406,9 @@ fn open_bench(n: u64, path: &Path) {
     // As the app does it: from the session's rows, not from what was read.
     let save = |what: &str| {
         step(what, || {
-            let rows = shared.history.every_row();
+            let rows = shared.history.shot();
             let history: Vec<ProjectHistory> =
-                rows.iter().map(|e| ProjectHistory::from_entry(e)).collect();
+                rows.rows().map(|e| ProjectHistory::from_row(&e)).collect();
             drop(rows);
             let data = ProjectData {
                 history: history.into(),

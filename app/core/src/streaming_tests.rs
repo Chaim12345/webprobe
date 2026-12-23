@@ -114,7 +114,7 @@ fn read_until(r: &mut BufReader<TcpStream>, want: &str) -> String {
 fn history_entry(shared: &Shared, path: &str) -> crate::net::HistEntry {
     for _ in 0..1000 {
         let which = crate::history::Which::All;
-        if let Some(e) = shared.history.newest(which, 1, |e| e.path == path).pop() {
+        if let Some(e) = shared.history.newest(which, 1, |e| e.path() == path).pop() {
             return (*e).clone();
         }
         std::thread::sleep(Duration::from_millis(10));

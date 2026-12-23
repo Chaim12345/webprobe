@@ -5,32 +5,32 @@ use super::*;
 
 /// "scheme://host[:port]" of a history entry, the port omitted when it is the
 /// scheme's default (Burp's Host column).
-pub fn history_host(e: &HistEntry) -> String {
-    let scheme = if e.https { "https" } else { "http" };
-    let default = if e.https { 443 } else { 80 };
-    if e.port == default || e.port == 0 {
-        format!("{scheme}://{}", e.host)
+pub fn history_host(e: &(impl Listed + ?Sized)) -> String {
+    let scheme = if e.https() { "https" } else { "http" };
+    let default = if e.https() { 443 } else { 80 };
+    if e.port() == default || e.port() == 0 {
+        format!("{scheme}://{}", e.host())
     } else {
-        format!("{scheme}://{}:{}", e.host, e.port)
+        format!("{scheme}://{}:{}", e.host(), e.port())
     }
 }
 
 /// Whether [`history_host`] of `e` is `origin`, without making it: a table
 /// of one host asks this of every row.
-pub fn history_host_is(e: &HistEntry, origin: &str) -> bool {
-    let (scheme, default) = if e.https {
+pub fn history_host_is(e: &(impl Listed + ?Sized), origin: &str) -> bool {
+    let (scheme, default) = if e.https() {
         ("https://", 443)
     } else {
         ("http://", 80)
     };
     let rest = origin.strip_prefix(scheme);
-    let Some(port) = rest.and_then(|r| r.strip_prefix(e.host.as_str())) else {
+    let Some(port) = rest.and_then(|r| r.strip_prefix(e.host())) else {
         return false;
     };
-    if e.port == default || e.port == 0 {
+    if e.port() == default || e.port() == 0 {
         port.is_empty()
     } else {
-        (port.strip_prefix(':')).is_some_and(|p| p == e.port.to_string())
+        (port.strip_prefix(':')).is_some_and(|p| p == e.port().to_string())
     }
 }
 
@@ -687,8 +687,8 @@ pub fn split_h_p(authority: &str, fallback: u16) -> (String, u16) {
 
 /// Burp's MIME family of a history entry's response ("" without one).
 /// (Moved from `mime` in the Stage A split: it is keyed on HistEntry.)
-pub fn burp_mime_of(entry: &HistEntry) -> &'static str {
-    if entry.resp_raw.is_none() {
+pub fn burp_mime_of(entry: &(impl Listed + ?Sized)) -> &'static str {
+    if !entry.has_response() {
         return "";
     }
     webprobe_support::mime::label(entry.mime_code())

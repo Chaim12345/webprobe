@@ -63,7 +63,7 @@ pub fn evaluate_logger_row(shared: &Shared, compiled: &Compiled, row: &LogEntry)
     let item = row
         .hist_id
         .filter(|_| compiled.needs_history())
-        .and_then(|id| shared.history.row(id));
+        .and_then(|id| shared.history.entry(id));
     let exchange = match &item {
         Some(i) => Exchange::new(row, i.https, Some(&i.req_raw), i.resp_raw.as_deref()),
         None => Exchange::new(
@@ -117,21 +117,34 @@ impl LoggerState {
         if self.at == Default::default() {
             self.known = self.seen;
         }
+        let mut left = limit;
+        // Some at a time: the items are read whole, and a long history's do
+        // not fit in memory.
+        while left > 0 && shared.history.unread(&self.at).is_some_and(|n| n > 0) {
+            let step = left.min(FRAME_ROWS);
+            if !self.follow_some(shared, step) {
+                return;
+            }
+            left -= step;
+        }
+    }
+
+    /// False when rows were removed just now, which is for the next call to
+    /// sort out.
+    fn follow_some(&mut self, shared: &Shared, limit: usize) -> bool {
         let (known, on) = (self.known, self.on);
         let mut newest = self.seen;
-        let mut pick = |e: &super::HistRow| {
+        let mut pick = |e: &webprobe_session::history::Row| {
             newest = newest.max(e.id);
             // #1666: a Scanner or crawl request listed in history has its
             // own row, from the send; its history row would list it twice.
-            (on && e.id > known && e.source.is_proxy()).then(|| e.clone())
+            (on && e.id > known && e.source.is_proxy()).then(|| e.entry())
         };
-        // `None`, rows removed just now, is for the next call to sort out.
         let new = shared.history.read_some(&mut self.at, limit, &mut pick);
-        let new = new.unwrap_or_default();
         self.seen = newest;
-        if new.is_empty() {
-            return;
-        }
+        let Some(new) = new else {
+            return false;
+        };
         let filter = self.filtering();
         for e in new {
             let mime = response_mime(&e);

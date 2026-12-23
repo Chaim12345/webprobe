@@ -370,13 +370,14 @@ impl RequestCheck for SessionManagement {
         // Pages that were browsed, not the scan's own requests listed in
         // history (#1666).
         cx.shared.history.walk(Which::Proxied, |e| {
-            if e.host == cx.entry.host
-                && e.method == "GET"
-                && e.path.starts_with(&dir)
-                && !e.path[dir.len()..].contains('/')
-                && !pages.contains(&e.path)
+            let path = e.path();
+            if e.host() == cx.entry.host
+                && e.method() == "GET"
+                && path.starts_with(&dir)
+                && !path[dir.len()..].contains('/')
+                && !pages.iter().any(|page| page == path)
             {
-                pages.push(e.path.clone());
+                pages.push(path.to_string());
             }
             std::ops::ControlFlow::Continue(())
         });

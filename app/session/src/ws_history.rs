@@ -91,7 +91,7 @@ impl rows::Numbered for WsEntry {
 }
 
 impl rows::Batched for WsHistory {
-    type Item = WsEntry;
+    type List = Vec<WsRow>;
 
     fn held(&self) -> impl Deref<Target = Vec<WsRow>> {
         self.rows.read()
@@ -113,7 +113,7 @@ impl WsHistory {
     pub fn follow(&self, known: usize, follower: Option<Follower<WsEntry>>) {
         let rows = self.rows.write();
         self.follower
-            .set(follower, rows.get(known..).unwrap_or_default());
+            .set(follower, rows.iter().skip(known).cloned());
     }
 
     /// Add a message; its payload moves to the body store when large.
@@ -252,7 +252,7 @@ impl WsHistory {
     /// The message with `id` (payload handles are cheap to copy).
     pub fn row(&self, id: u64) -> Option<WsRow> {
         let rows = self.rows.read();
-        rows::index_of(&rows, id).map(|i| rows[i].clone())
+        rows::index_of(&*rows, id).map(|i| rows[i].clone())
     }
 
     /// Every message as the history was at one moment, oldest first: for a

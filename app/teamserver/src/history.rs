@@ -234,6 +234,7 @@ impl HistoryItem {
                 end_nanos: self.end_nanos,
             }),
             source: HistSource::parse(&self.source).unwrap_or(HistSource::Other),
+            derived: None,
         }
     }
 

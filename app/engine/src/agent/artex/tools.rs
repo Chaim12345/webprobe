@@ -12,7 +12,6 @@ use serde_json::json;
 use webprobe_session::history::Which;
 
 use crate::agent::tools as wp;
-use crate::net::HistEntry;
 use crate::net::ScopeRules;
 use crate::net::Shared;
 use crate::net::oneshot::{MemoryIntentLog, StepBudget};
@@ -511,12 +510,12 @@ fn target_analyze(ctx: &ToolCtx<'_>, args: &serde_json::Value) -> ToolOutcome {
         return ToolOutcome::err("target_analyze needs a host".to_string());
     };
     let path = as_str(args.get("path")).unwrap_or("");
-    let wanted = |e: &HistEntry| {
+    let wanted = |e: &webprobe_session::history::Row| {
         selects(e, host, path)
             && (!ctx.scope.has_includes()
                 || ctx
                     .scope
-                    .in_scope_exchange(e.https, &e.host, e.port, &e.path))
+                    .in_scope_exchange(e.https, e.host(), e.port, e.path()))
     };
     let mut rows = ctx.shared.history.select(Which::Proxied, wanted);
     rows.extend(ctx.shared.crawl.items.select(Which::All, wanted));
@@ -888,9 +887,11 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
                 if ctx.scope.has_includes()
                     && ctx
                         .scope
-                        .in_scope_exchange(row.https, &row.host, row.port, &row.path)
+                        .in_scope_exchange(row.https, row.host(), row.port, row.path())
                 {
-                    *counts.entry((row.host.clone(), row.port)).or_insert(0) += 1;
+                    *counts
+                        .entry((row.host().to_string(), row.port))
+                        .or_insert(0) += 1;
                 }
                 ControlFlow::Continue(())
             });
@@ -957,13 +958,13 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
                 if ctx.scope.has_includes()
                     && !ctx
                         .scope
-                        .in_scope_exchange(row.https, &row.host, row.port, &row.path)
+                        .in_scope_exchange(row.https, row.host(), row.port, row.path())
                 {
                     return ControlFlow::Continue(());
                 }
                 let entry = map
-                    .entry((row.host.clone(), row.port, row.path.clone()))
-                    .or_insert((0, row.method.clone()));
+                    .entry((row.host().to_string(), row.port, row.path().to_string()))
+                    .or_insert((0, row.method().to_string()));
                 entry.0 += 1;
                 ControlFlow::Continue(())
             });

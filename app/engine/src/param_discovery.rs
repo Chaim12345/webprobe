@@ -336,7 +336,8 @@ pub fn with_observed(
     words: Vec<String>,
 ) -> Vec<String> {
     let seen = || {
-        let on_host = |e: &crate::net::HistEntry| e.host.eq_ignore_ascii_case(host);
+        let on_host =
+            |e: &webprobe_session::history::Row| e.host().eq_ignore_ascii_case(host);
         shared.history.select(Which::All, on_host)
     };
     let mut out = match loc {

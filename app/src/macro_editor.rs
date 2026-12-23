@@ -127,11 +127,11 @@ pub fn recorder_rows(
     limit: usize,
 ) -> Vec<(u64, String, String)> {
     let f = filter.trim().to_ascii_lowercase();
-    let matches = |e: &net::HistEntry| {
+    let matches = |e: &webprobe_core::history::Row| {
         f.is_empty()
-            || e.host.to_ascii_lowercase().contains(&f)
-            || e.path.to_ascii_lowercase().contains(&f)
-            || e.method.to_ascii_lowercase().contains(&f)
+            || e.host().to_ascii_lowercase().contains(&f)
+            || e.path().to_ascii_lowercase().contains(&f)
+            || e.method().to_ascii_lowercase().contains(&f)
     };
     (history.newest(Which::All, limit, matches).iter())
         .map(|e| {

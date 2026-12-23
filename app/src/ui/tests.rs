@@ -366,10 +366,10 @@ fn history_of(rows: &[net::HistRow]) -> webprobe_core::history::ProxyHistory {
 /// The table's rows for a history that holds `rows`.
 fn view_of(
     rows: &[net::HistRow],
-    keep: impl Fn(&net::HistEntry) -> bool,
+    keep: impl Fn(&webprobe_core::history::Row) -> bool,
     sort: &crate::table::TableState,
-    custom: Option<&dyn Fn(&net::HistEntry) -> String>,
-) -> Vec<net::HistRow> {
+    custom: Option<&dyn Fn(u64) -> String>,
+) -> Vec<u64> {
     history_view(&history_of(rows), || false, keep, sort, custom).0
 }
 
@@ -436,21 +436,18 @@ mod suite {
         // The only match is the oldest entry.
         let rows = view_of(
             &history,
-            |e| e.host.contains("old.example"),
+            |e| e.host().contains("old.example"),
             &TableState::new(),
             None,
         );
-        assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), [1]);
+        assert_eq!(rows, [1]);
         // No cap: all 1500 rows, newest first.
         let rows = view_of(&history, |_| true, &TableState::new(), None);
         assert_eq!(rows.len(), 1500);
-        assert_eq!(
-            (rows.first().unwrap().id, rows.last().unwrap().id),
-            (1500, 1)
-        );
+        assert_eq!((rows[0], rows[1499]), (1500, 1));
         // Appended rows, filtered and newest first, are what an incremental
         // update puts on top: the result equals a full rebuild.
-        let keep = |e: &crate::net::HistEntry| e.host.contains("old.example");
+        let keep = |e: &webprobe_core::history::Row| e.host().contains("old.example");
         let growing = history_of(&history);
         let sort = TableState::new();
         let (before, mut at) = history_view(&growing, || false, keep, &sort, None);
@@ -461,14 +458,8 @@ mod suite {
             history_new_rows(&growing, &mut at, keep).expect("no row before them went");
         incremental.extend(before);
         let full = history_view(&growing, || false, keep, &sort, None).0;
-        assert_eq!(
-            incremental.iter().map(|r| r.id).collect::<Vec<_>>(),
-            full.iter().map(|r| r.id).collect::<Vec<_>>()
-        );
-        assert_eq!(
-            full.iter().map(|r| r.id).collect::<Vec<_>>(),
-            [1504, 1502, 1]
-        );
+        assert_eq!(incremental, full);
+        assert_eq!(full, [1504, 1502, 1]);
         // Nothing new is no rows; a row gone from those read is a new build.
         let left = |at: &mut _| history_new_rows(&growing, at, keep).map(|rows| rows.len());
         assert_eq!(left(&mut at), Some(0));
@@ -504,17 +495,8 @@ mod suite {
     #[test]
     fn a_row_in_the_cached_view_is_not_merged_twice() {
         let cached: std::collections::HashSet<u64> = [1, 2].into();
-        let fresh = vec![row(2, "a.test"), row(3, "a.test")];
-        let ids: Vec<u64> = history_drop_cached(&cached, fresh)
-            .iter()
-            .map(|e| e.id)
-            .collect();
-        assert_eq!(ids, [3]);
-        let ids: Vec<u64> = history_drop_cached(&Default::default(), vec![row(4, "a.test")])
-            .iter()
-            .map(|e| e.id)
-            .collect();
-        assert_eq!(ids, [4]);
+        assert_eq!(history_drop_cached(&cached, vec![2, 3]), [3]);
+        assert_eq!(history_drop_cached(&Default::default(), vec![4]), [4]);
     }
 
     /// Concurrent exchanges are numbered when they start and appended when
@@ -523,11 +505,7 @@ mod suite {
     #[test]
     fn a_lower_id_appended_after_a_higher_one_is_kept() {
         let cached: std::collections::HashSet<u64> = [4, 6].into();
-        let ids: Vec<u64> = history_drop_cached(&cached, vec![row(5, "a.test")])
-            .iter()
-            .map(|e| e.id)
-            .collect();
-        assert_eq!(ids, [5]);
+        assert_eq!(history_drop_cached(&cached, vec![5]), [5]);
     }
 
     /// #1063: the dedup is correct on a large view kept up across many
@@ -539,14 +517,9 @@ mod suite {
         let mut max_id = 200_000u64;
         for i in 0..20_000u64 {
             let next = max_id + 1;
-            let kept =
-                history_drop_cached(&cached, vec![row(next, "a.test"), row(next - 1, "a.test")]);
-            assert_eq!(
-                kept.iter().map(|e| e.id).collect::<Vec<_>>(),
-                [next],
-                "update {i}"
-            );
-            cached.extend(kept.iter().map(|e| e.id));
+            let kept = history_drop_cached(&cached, vec![next, next - 1]);
+            assert_eq!(kept, [next], "update {i}");
+            cached.extend(kept);
             max_id = next;
         }
     }
@@ -560,8 +533,7 @@ mod suite {
         state.sort_asc = true;
         let rows = view_of(&history, |_| true, &state, None);
         // Ascending by method: GET rows keep newest-first order, POST sorts last.
-        assert_eq!(rows[0].method, "GET");
-        assert_eq!(rows[4].method, "POST");
+        assert_eq!(rows, [5, 4, 3, 2, 1]);
     }
 
     /// R-16: the Bambda custom column is the last column and sorts on the
@@ -572,16 +544,16 @@ mod suite {
         let mut state = TableState::new();
         state.sort_col = 19; // the custom column is appended after the 19 built-in ones
         state.sort_asc = true;
-        let custom = |e: &crate::net::HistEntry| match e.id {
+        let custom = |id: u64| match id {
             1 => "c".to_string(),
             2 => "a".to_string(),
             _ => "b".to_string(),
         };
         let rows = view_of(&history, |_| true, &state, Some(&custom));
-        assert_eq!(rows.iter().map(|e| e.id).collect::<Vec<_>>(), [2, 3, 1]);
+        assert_eq!(rows, [2, 3, 1]);
         // Without a run the column sorts as an empty string, so nothing moves.
         let rows = view_of(&history, |_| true, &state, None);
-        assert_eq!(rows.iter().map(|e| e.id).collect::<Vec<_>>(), [3, 2, 1]);
+        assert_eq!(rows, [3, 2, 1]);
     }
 
     #[test]
@@ -761,7 +733,7 @@ mod suite {
         state.sort_asc = false; // POST first
         let rows = view_of(&history, |_| true, &state, None);
         assert_eq!(rows.len(), 1500);
-        assert_eq!(rows[0].id, 1, "the sort must see the whole list");
+        assert_eq!(rows[0], 1, "the sort must see the whole list");
     }
 }
 
@@ -1661,13 +1633,14 @@ fn history_view_cost_at_50k_rows() {
     st.sort_col = 3;
     st.sort_asc = true;
     let view = view_of(&rows[..49_999], |_| true, &st, None);
+    let shot = history.shot();
     let t = std::time::Instant::now();
-    let merged = crate::table::merge_sorted_rows(view, vec![rows[49_999].clone()], &st, |e, c| {
-        history_sort_key(e, c, None)
+    let merged = crate::table::merge_sorted_rows(view, vec![50_000], &st, |id, c| {
+        history_sort_key(&shot.row(*id).unwrap(), c, None)
     });
     println!("merge one row, sorted by URL: {:?}", t.elapsed());
     let full = view_of(&rows, |_| true, &st, None);
-    assert!(merged.iter().map(|e| e.id).eq(full.iter().map(|e| e.id)));
+    assert_eq!(merged, full);
 }
 
 /// AR-07: new traffic merged into a sorted history view gives the rows a
@@ -1684,7 +1657,6 @@ fn new_history_rows_merge_into_a_sorted_view_like_a_rebuild() {
         })
         .map(net::HistRow::from)
         .collect();
-    let ids = |v: &[net::HistRow]| v.iter().map(|e| e.id).collect::<Vec<_>>();
     for (col, asc) in [
         (3, true),
         (3, false),
@@ -1703,11 +1675,12 @@ fn new_history_rows_merge_into_a_sorted_view_like_a_rebuild() {
             history.extend(rows[held..upto].iter().map(|e| net::HistEntry::clone(e)));
             held = upto;
             let fresh = history_new_rows(&history, &mut at, |_| true).expect("rows only came");
-            view = crate::table::merge_sorted_rows(view, fresh, &st, |e, c| {
-                history_sort_key(e, c, None)
+            let shot = history.shot();
+            view = crate::table::merge_sorted_rows(view, fresh, &st, |id, c| {
+                history_sort_key(&shot.row(*id).unwrap(), c, None)
             });
             let full = view_of(&rows[..upto], |_| true, &st, None);
-            assert_eq!(ids(&view), ids(&full), "col {col} asc {asc} at {upto}");
+            assert_eq!(view, full, "col {col} asc {asc} at {upto}");
         }
     }
 }
@@ -4385,7 +4358,7 @@ fn history_source_column_sorts_by_the_source_name() {
     assert_eq!(key(net::HistSource::Proxy), "Proxy");
     assert_eq!(key(net::HistSource::Scanner), "Scanner");
     assert_eq!(key(net::HistSource::Crawler), "Crawler");
-    let custom = |_: &net::HistEntry| "custom".to_string();
+    let custom = |_: u64| "custom".to_string();
     assert_eq!(
         history_sort_key(&row(net::HistSource::Scanner), 19, Some(&custom)),
         "custom"

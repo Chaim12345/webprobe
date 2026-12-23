@@ -5,7 +5,8 @@ use crate::*;
 use webprobe_core::history::Cursor;
 
 /// What the history view was built from, besides the rows themselves: new
-/// rows are merged into the view and edited ones patched in place.
+/// rows are merged into the view. It holds their ids (DL-6): what a row shows
+/// is looked up as it is drawn, so an edit is seen at once.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HistoryKey {
     pub filter: String,
@@ -27,7 +28,7 @@ pub struct HistView {
     pub filter: history_filter::HistoryFilter,
     /// Cached filtered/sorted view of the history (N-02): recomputing it every
     /// frame is a full scan of every entry, so it is keyed on the inputs.
-    pub cache: RowCache<HistoryKey, Vec<net::HistRow>>,
+    pub cache: RowCache<HistoryKey, Vec<u64>>,
     /// How far into the history `cache` was made from.
     pub cache_at: Cursor,
     /// The ids of the rows in `cache`, kept across updates so the dedup of new
@@ -35,18 +36,14 @@ pub struct HistView {
     /// "highest id" mark: a row is numbered when its exchange starts but
     /// appended when it ends, so a lower id can arrive after a higher one.
     pub cache_ids: std::collections::HashSet<u64>,
-    /// The same ids in table order.
-    pub cache_order: Arc<Vec<u64>>,
-    /// The view being built for a long history, and the rows given a note
-    /// or a highlight since that build read them.
+    /// The view being built for a long history.
     pub build: crate::background_view::Build<BuiltHistory>,
-    pub patched: Vec<u64>,
     pub cache_truncated: bool,
     pub window_open: bool,
     pub window_filter: String,
     pub window_table: table::TableState,
     /// The history window's rows, by (row count, newest id, search text).
-    pub window_rows: RowCache<(usize, u64, String), Vec<net::HistRow>>,
+    pub window_rows: RowCache<(usize, u64, String), Vec<u64>>,
     pub sel: Option<u64>,
     /// Rows selected with Ctrl/Shift in Proxy > HTTP history.
     pub multi: table::MultiSelect,
@@ -56,8 +53,7 @@ pub struct HistView {
 
 /// The filtered and sorted history, and where the history was read to.
 pub struct BuiltHistory {
-    pub rows: Vec<net::HistRow>,
-    pub order: Vec<u64>,
+    pub rows: Vec<u64>,
     pub ids: std::collections::HashSet<u64>,
     pub truncated: bool,
     pub read_to: Cursor,
@@ -69,7 +65,6 @@ impl HistView {
     pub fn start_over(&mut self) {
         self.build.cancel();
         self.cache = Default::default();
-        self.cache_order = Default::default();
         self.cache_ids.clear();
         self.cache_at = Cursor::default();
         self.sel = None;
@@ -91,9 +86,7 @@ impl Default for HistView {
             cache: Default::default(),
             cache_at: Cursor::default(),
             cache_ids: std::collections::HashSet::new(),
-            cache_order: Default::default(),
             build: Default::default(),
-            patched: Vec::new(),
             cache_truncated: false,
             window_open: false,
             window_filter: String::new(),

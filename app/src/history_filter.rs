@@ -164,7 +164,7 @@ const NOTHING_IN_SCOPE_WHY: &str = " No enabled include rule in the scope can ma
 
 impl HistoryFilter {
     /// Burp's MIME family of an entry, for the column and the MIME filter.
-    pub fn burp_mime_of(entry: &HistEntry) -> &'static str {
+    pub fn burp_mime_of(entry: &(impl net::Listed + ?Sized)) -> &'static str {
         crate::net::burp_mime_of(entry)
     }
 
@@ -241,7 +241,7 @@ impl HistoryFilter {
 
     /// Burp's settings-mode rules (MIME family, extension, status class,
     /// request type). Ignored while the filter is switched off.
-    fn burp_rules_pass(&self, entry: &HistEntry) -> bool {
+    fn burp_rules_pass(&self, entry: &impl net::Listed) -> bool {
         if !self.enabled {
             return true;
         }
@@ -262,8 +262,8 @@ impl HistoryFilter {
         if !shown {
             return false;
         }
-        if self.hide_specific && !entry.extension.is_empty() {
-            let ext = entry.extension.trim_start_matches('.').to_ascii_lowercase();
+        if self.hide_specific && !entry.extension().is_empty() {
+            let ext = entry.extension().trim_start_matches('.').to_ascii_lowercase();
             if self
                 .hide_items
                 .split(',')
@@ -273,7 +273,7 @@ impl HistoryFilter {
             }
         }
         if let Some(d) = entry
-            .status
+            .status()
             .trim()
             .chars()
             .next()
@@ -283,13 +283,13 @@ impl HistoryFilter {
         {
             return false;
         }
-        if self.hide_without_response && entry.resp_raw.is_none() {
+        if self.hide_without_response && !entry.has_response() {
             return false;
         }
-        if self.only_parameterized && !entry.params {
+        if self.only_parameterized && !entry.params() {
             return false;
         }
-        if !self.shows_source(entry.source) {
+        if !self.shows_source(entry.source()) {
             return false;
         }
         true
@@ -390,7 +390,7 @@ impl HistoryFilter {
 
     /// The Content-Type of the recorded response, reduced to `type/subtype`
     /// (so "json" matches `application/json; charset=utf-8`).
-    pub fn mime_of(entry: &HistEntry) -> String {
+    pub fn mime_of(entry: &impl net::Listed) -> String {
         entry.content_type()
     }
 
@@ -730,15 +730,15 @@ pub struct CompiledHistoryFilter<'a> {
 }
 
 impl CompiledHistoryFilter<'_> {
-    pub fn matches(&self, entry: &HistEntry) -> bool {
+    pub fn matches(&self, entry: &impl net::Listed) -> bool {
         let f = self.filter;
         if !f.burp_rules_pass(entry) {
             return false;
         }
-        if !f.method.trim().is_empty() && !entry.method.eq_ignore_ascii_case(f.method.trim()) {
+        if !f.method.trim().is_empty() && !entry.method().eq_ignore_ascii_case(f.method.trim()) {
             return false;
         }
-        if !f.status.trim().is_empty() && !entry.status.trim().starts_with(f.status.trim()) {
+        if !f.status.trim().is_empty() && !entry.status().trim().starts_with(f.status.trim()) {
             return false;
         }
         if !f.mime.trim().is_empty() {
@@ -755,7 +755,7 @@ impl CompiledHistoryFilter<'_> {
         if f.in_scope_only
             && !self
                 .scope
-                .in_scope_exchange(entry.https, &entry.host, entry.port, &entry.path)
+                .in_scope_exchange(entry.https(), entry.host(), entry.port(), entry.path())
         {
             return false;
         }
@@ -765,7 +765,12 @@ impl CompiledHistoryFilter<'_> {
         }
         let haystack = format!(
             "{} {} {} {} {} {}",
-            entry.id, entry.method, entry.host, entry.port, entry.path, entry.status
+            entry.id(),
+            entry.method(),
+            entry.host(),
+            entry.port(),
+            entry.path(),
+            entry.status()
         );
         if f.regex {
             // A half-typed expression must not empty the table: an invalid

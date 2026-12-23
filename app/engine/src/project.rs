@@ -302,6 +302,21 @@ pub struct ProjectHistory {
     /// The tool the item came from (#1666). Written only when it is not
     /// the proxy; a file without it loads as the proxy's.
     pub source: webprobe_support::hist::HistSource,
+    /// What the history had worked out from the messages, so that a save does
+    /// not read them again for its index. Not in the file, and `None` for an
+    /// item that does not come from a history. Whoever changes a message
+    /// takes it away.
+    pub derived: Option<std::sync::Arc<DerivedFields>>,
+}
+
+/// See [`ProjectHistory::derived`].
+pub struct DerivedFields {
+    pub params: bool,
+    pub extension: String,
+    pub title: String,
+    pub cookies: String,
+    pub mime: u16,
+    pub content_type: String,
 }
 
 /// The file form of [`ProjectHistory`] (unchanged since version 2):
@@ -517,6 +532,7 @@ impl<'de> Deserialize<'de> for ProjectHistory {
                     end_nanos: h.end_response_ns,
                 }),
             source: webprobe_support::hist::HistSource::from_saved(h.source.as_deref()),
+            derived: None,
         })
     }
 }
@@ -3420,6 +3436,24 @@ impl ProjectHistory {
             original_response: e.orig_resp.clone(),
             timing: e.timing,
             source: e.source,
+            derived: None,
+        }
+    }
+
+    /// The item of a history row, with what the row has worked out.
+    pub fn from_row(row: &webprobe_session::history::Row) -> Self {
+        use crate::net::Listed as _;
+        let e = row.entry();
+        ProjectHistory {
+            derived: Some(std::sync::Arc::new(DerivedFields {
+                params: e.params,
+                extension: e.extension.clone(),
+                title: e.title.clone(),
+                cookies: e.cookies.clone(),
+                mime: row.mime,
+                content_type: row.content_type(),
+            })),
+            ..Self::from_entry(&e)
         }
     }
 
@@ -3449,6 +3483,16 @@ impl ProjectHistory {
             source: self.source,
             ..Default::default()
         };
+        if let Some(known) = &self.derived {
+            e.params = known.params;
+            e.extension.clone_from(&known.extension);
+            e.title.clone_from(&known.title);
+            e.cookies.clone_from(&known.cookies);
+            if let Some(response) = &e.resp_raw {
+                e.mime_memo = webprobe_support::hist::MimeMemo::known(response, known.mime);
+            }
+            return e;
+        }
         let (params, extension, title, cookies) = crate::net::derive_history_fields(&e);
         e.params = params;
         e.extension = extension;
@@ -4120,12 +4164,13 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
         .collect();
     let websocket_services = ws_services_of(&shared.ws.known_services(), &websockets);
     let logger_rules = (*crate::net::log_store(shared).lock().rules).clone();
-    let history: Vec<ProjectHistory> = shared
-        .history
-        .every_row()
-        .iter()
-        .map(|e| ProjectHistory::from_entry(e))
-        .collect();
+    let saved = |rows: &webprobe_session::history::ProxyHistory| -> Vec<ProjectHistory> {
+        let rows = rows.shot();
+        rows.rows()
+            .map(|row| ProjectHistory::from_row(&row))
+            .collect()
+    };
+    let history = saved(&shared.history);
     ProjectData {
         interim_responses: ProjectInterim::of_items(&crate::net::interim::all(shared), &history),
         history: history.into(),
@@ -4136,13 +4181,7 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
             .map(ProjectIssue::from_issue)
             .collect(),
         audit_log: ProjectAuditLogEntry::capture(shared),
-        crawl_items: shared
-            .crawl
-            .items
-            .every_row()
-            .iter()
-            .map(|e| ProjectHistory::from_entry(e))
-            .collect(),
+        crawl_items: saved(&shared.crawl.items),
         site_links: shared.crawl.links.lock().iter().cloned().collect(),
         websockets,
         websocket_services,
@@ -5328,6 +5367,7 @@ mod tests {
                 original_response: None,
                 timing: None,
                 source: Default::default(),
+                derived: None,
             }]
             .into(),
             match_request: vec![ProjectRule {
@@ -5609,6 +5649,7 @@ mod tests {
                 original_response: None,
                 timing: None,
                 source: Default::default(),
+                derived: None,
             }],
             site_links: vec![("https://example.com".into(), "/unvisited".into())],
             scanner: ProjectScanner {
@@ -7444,6 +7485,7 @@ mod tests {
                 original_response: None,
                 timing: None,
                 source: Default::default(),
+                derived: None,
             })
             .collect();
 
