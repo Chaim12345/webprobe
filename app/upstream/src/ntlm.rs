@@ -125,14 +125,15 @@ fn v1_response(password: &str, challenge: [u8; 8]) -> [u8; 24] {
     let mut hash = [0u8; 21];
     hash[..16].copy_from_slice(&ntlmclient::ntlm_v1_password_func(password));
     let mut out = [0u8; 24];
-    for (key, block) in hash.chunks_exact(7).zip(out.chunks_exact_mut(8)) {
+    let keys = hash.as_chunks::<7>().0.iter();
+    for (key, block) in keys.zip(out.as_chunks_mut::<8>().0) {
         // 56 bits, seven to a byte; DES ignores each byte's lowest bit.
         let bits = key.iter().fold(0u64, |all, b| (all << 8) | u64::from(*b));
         let mut spread = [0u8; 8];
         for (i, byte) in spread.iter_mut().enumerate() {
             *byte = ((bits >> (49 - 7 * i)) as u8 & 0x7f) << 1;
         }
-        block.copy_from_slice(&challenge);
+        *block = challenge;
         des::Des::new(&spread.into()).encrypt_block(block.into());
     }
     out
