@@ -24,9 +24,11 @@ pub struct ApiRequest {
     /// The raw HTTP/1.1 request, with Host and (for a body) Content-Length.
     pub raw: Vec<u8>,
     /// A Postman request's pre-request scripts: its folders', then its own.
-    pub pre_request_script: String,
+    /// Each is a program of its own: joined, two that declare the same
+    /// `const` would be an error.
+    pub pre_request_scripts: Vec<String>,
     /// A Postman request's post-response (`test`) scripts, in the same order.
-    pub post_response_script: String,
+    pub post_response_scripts: Vec<String>,
     /// A Postman request's own auth (or its nearest folder's), as Postman
     /// writes it; `noauth` and `inherit` are left out.
     pub auth: Option<Value>,
@@ -254,16 +256,13 @@ pub fn postman_script(item: &Value, event: &str) -> String {
         .join("\n")
 }
 
-fn item_script(item: &Value, event: &str) -> String {
-    postman_script(item, event)
-}
-
-fn join_script(a: &str, b: &str) -> String {
-    match (a.trim().is_empty(), b.trim().is_empty()) {
-        (true, _) => b.to_string(),
-        (_, true) => a.to_string(),
-        _ => format!("{a}\n{b}"),
+/// The scripts from above an item with its own after them.
+fn with_item_script(mut above: Vec<String>, item: &Value, event: &str) -> Vec<String> {
+    let own = postman_script(item, event);
+    if !own.trim().is_empty() {
+        above.push(own);
     }
+    above
 }
 
 /// A Postman `auth` that decides something (not `inherit`).
@@ -548,20 +547,20 @@ fn postman(
     vars.extend(collection);
     let mut out = Vec::new();
     // Each item with the scripts and auth its folders hand down.
-    type Inherited<'a> = (&'a Value, String, String, Option<&'a Value>);
+    type Inherited<'a> = (&'a Value, Vec<String>, Vec<String>, Option<&'a Value>);
     let mut stack: Vec<Inherited> = doc
         .get("item")
         .and_then(Value::as_array)
         .map(|a| {
             a.iter()
                 .rev()
-                .map(|i| (i, String::new(), String::new(), None))
+                .map(|i| (i, Vec::new(), Vec::new(), None))
                 .collect()
         })
         .unwrap_or_default();
     while let Some((item, pre, post, auth)) = stack.pop() {
-        let pre = join_script(&pre, &item_script(item, "prerequest"));
-        let post = join_script(&post, &item_script(item, "test"));
+        let pre = with_item_script(pre, item, "prerequest");
+        let post = with_item_script(post, item, "test");
         if let Some(children) = item.get("item").and_then(Value::as_array) {
             let auth = own_auth(item).or(auth);
             stack.extend(
@@ -691,8 +690,8 @@ fn postman(
             &headers,
             body,
         );
-        r.pre_request_script = pre;
-        r.post_response_script = post;
+        r.pre_request_scripts = pre;
+        r.post_response_scripts = post;
         r.auth = own_auth(req).or(auth).cloned();
         out.push(r);
     }

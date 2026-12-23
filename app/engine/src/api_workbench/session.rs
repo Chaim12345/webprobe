@@ -96,7 +96,7 @@ pub fn login_operations(ops: &[Operation], ws: &ApiWorkspace) -> Vec<Operation> 
         .filter(|o| {
             names
                 .iter()
-                .any(|n| script_sets(&o.post_response_script, n))
+                .any(|n| o.post_response_scripts.iter().any(|s| script_sets(s, n)))
         })
         .cloned()
         .collect()

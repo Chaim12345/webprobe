@@ -170,7 +170,7 @@ fn login_names(c: &Collection, used: &[Selected<'_>]) -> BTreeSet<String> {
         .iter()
         .map(|s| Operation {
             name: s.name.clone(),
-            post_response_script: s.request.post_response_script.clone(),
+            post_response_scripts: vec![s.request.post_response_script.clone()],
             ..Operation::default()
         })
         .collect();
@@ -303,6 +303,7 @@ fn keep_signed_in(
     if groups.is_empty() {
         return;
     }
+    let owned = |list: Vec<&str>| list.into_iter().map(str::to_string).collect();
     let names = login_names(c, selected);
     let mut login = Vec::new();
     for s in all_requests(c).iter().filter(|s| names.contains(&s.name)) {
@@ -318,8 +319,8 @@ fn keep_signed_in(
             name: s.name.clone(),
             https: p.https,
             raw: p.raw,
-            pre_request_script: scripts(c, s, true).join("\n"),
-            post_response_script: scripts(c, s, false).join("\n"),
+            pre_request_scripts: owned(scripts(c, s, true)),
+            post_response_scripts: owned(scripts(c, s, false)),
             auth: s.auth(c).to_api_auth(),
             notes: Vec::new(),
         });

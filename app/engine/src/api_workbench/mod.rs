@@ -204,12 +204,23 @@ pub struct ApiWorkspace {
     pub pre_request_script: String,
     #[serde(default)]
     pub post_response_script: String,
+    /// The scripts of the collection being run, which run before the
+    /// workspace's own: see [`load_definition`].
+    #[serde(skip)]
+    pub collection_scripts: CollectionScripts,
     /// Names of the operations left out of the scan ("GET /pets/{id}").
     #[serde(default)]
     pub disabled: BTreeSet<String>,
     /// Keeping the credential fresh during the audit: see [`session`].
     #[serde(default, skip_serializing_if = "SessionRefresh::is_default")]
     pub session: SessionRefresh,
+}
+
+/// Collection-level scripts, each a program of its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CollectionScripts {
+    pub pre_request: Vec<String>,
+    pub post_response: Vec<String>,
 }
 
 /// How an API scan keeps its credential fresh while the audit runs.
@@ -742,9 +753,9 @@ pub struct Operation {
     pub name: String,
     pub https: bool,
     pub raw: Vec<u8>,
-    /// The operation's own scripts (a Postman item's and its folders').
-    pub pre_request_script: String,
-    pub post_response_script: String,
+    /// The operation's own scripts (a Postman item's folders', then its own).
+    pub pre_request_scripts: Vec<String>,
+    pub post_response_scripts: Vec<String>,
     /// The operation's own auth, which wins over the workspace's; Some(None)
     /// is a Postman request's explicit `noauth`.
     pub auth: Option<ApiAuth>,
@@ -760,11 +771,25 @@ impl From<crate::api_defs::ApiRequest> for Operation {
             name: r.name,
             https: r.https,
             raw: r.raw,
-            pre_request_script: r.pre_request_script,
-            post_response_script: r.post_response_script,
+            pre_request_scripts: r.pre_request_scripts,
+            post_response_scripts: r.post_response_scripts,
             notes: r.notes,
         }
     }
+}
+
+/// The scripts to run: the collection's, the workspace's, the operation's.
+fn in_order<'a>(
+    collection: &'a [String],
+    workspace: &'a str,
+    operation: &'a [String],
+) -> impl Iterator<Item = &'a str> {
+    collection
+        .iter()
+        .map(String::as_str)
+        .chain([workspace])
+        .chain(operation.iter().map(String::as_str))
+        .filter(|s| !s.trim().is_empty())
 }
 
 /// The request to send for `op`: pre-request scripts run (they may set
@@ -790,10 +815,12 @@ fn prepare_within(
 ) -> Vec<u8> {
     let mut raw = op.raw.clone();
     notes.extend(op.notes.iter().map(|n| format!("{}: {n}", op.name)));
-    for script in [&ws.pre_request_script, &op.pre_request_script] {
-        if script.trim().is_empty() {
-            continue;
-        }
+    let list = in_order(
+        &ws.collection_scripts.pre_request,
+        &ws.pre_request_script,
+        &op.pre_request_scripts,
+    );
+    for script in list {
         let out = scripts::run_script(script, vars, &mut raw, None, time);
         notes.extend(
             out.notes
@@ -859,10 +886,12 @@ fn after_within(
     let mut results = Vec::new();
     let mut request = request.to_vec();
     let response: Arc<[u8]> = response.into();
-    for script in [&ws.post_response_script, &op.post_response_script] {
-        if script.trim().is_empty() {
-            continue;
-        }
+    let list = in_order(
+        &ws.collection_scripts.post_response,
+        &ws.post_response_script,
+        &op.post_response_scripts,
+    );
+    for script in list {
         let mut out = scripts::run_script(script, vars, &mut request, Some(response.clone()), time);
         results.extend(
             out.take_results()
@@ -973,15 +1002,16 @@ pub fn load_definition(
     if ws.auth != ApiAuth::None {
         merged.auth = ws.auth.clone();
     }
-    let join = |a: &str, b: &str| {
-        [a, b]
-            .into_iter()
-            .filter(|s| !s.trim().is_empty())
-            .collect::<Vec<_>>()
-            .join("\n")
+    merged.collection_scripts = CollectionScripts {
+        pre_request: vec![std::mem::replace(
+            &mut merged.pre_request_script,
+            ws.pre_request_script.clone(),
+        )],
+        post_response: vec![std::mem::replace(
+            &mut merged.post_response_script,
+            ws.post_response_script.clone(),
+        )],
     };
-    merged.pre_request_script = join(&merged.pre_request_script, &ws.pre_request_script);
-    merged.post_response_script = join(&merged.post_response_script, &ws.post_response_script);
     merged.params = ws.params.clone();
     merged.headers = ws.headers.clone();
     merged.disabled = ws.disabled.clone();
