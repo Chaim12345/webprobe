@@ -21,7 +21,7 @@ it into an invariant there and record again.
 Only on a tree whose `Bridge.java` is the blob above. From `app/`:
 
 ```
-WEBPROBE_REQUIRE_JAVA=1 WEBPROBE_RECORD_REQUEST_ENGINE=1 cargo test --locked -p webprobe-engine --lib -- --exact ext_host::tests::montoya_request_engine_matches_the_recorded_java
+WEBPROBE_REQUIRE_JAVA=1 WEBPROBE_RECORD_REQUEST_ENGINE=1 cargo test --locked --all-features -p webprobe-engine --lib -- --exact ext_host::tests::montoya_request_engine_matches_the_recorded_java
 ```
 
 A run in which a wait ran out or a scenario threw is refused. Without the
