@@ -99,7 +99,7 @@ pub fn burp_mime_code_all<'a>(
     body: &[u8],
 ) -> u16 {
     let stated = stated_code_all(content_types);
-    history_code(stated, inferred_code(stated, body))
+    history_code_with(stated, || inferred_code(stated, body))
 }
 
 fn texty(code: u16) -> bool {
@@ -114,6 +114,16 @@ pub fn inferred_code(stated: u16, body: &[u8]) -> u16 {
         sniffed
     } else {
         stated
+    }
+}
+
+/// [`history_code`] for a caller that has not sniffed the body yet: a stated
+/// type Burp recognises is the answer, and then the body is not read at all.
+pub fn history_code_with(stated: u16, inferred: impl FnOnce() -> u16) -> u16 {
+    if stated > 1 {
+        stated
+    } else {
+        history_code(stated, inferred())
     }
 }
 
@@ -165,14 +175,22 @@ pub fn burp_mime(content_type: &str, body: &[u8]) -> &'static str {
     } else {
         stated_code(content_type)
     };
-    label(history_code(stated, inferred_code(stated, body)))
+    label(history_code_with(stated, || inferred_code(stated, body)))
 }
+
+/// How much of a body [`sniff`] reads.
+pub const SNIFF_MAX: usize = 256 * 1024;
 
 /// Burp's content sniffer (burp.Zmby): 0 for an empty or blank body, 1 when
 /// nothing is recognised. Bytes are compared as Java's signed bytes, so a
 /// byte of 0x80 or more counts as whitespace and as a control byte, as in
 /// Burp.
+///
+/// Only the first [`SNIFF_MAX`] bytes are read. Burp reads the whole body,
+/// in several passes; on a large download that is seconds of work on the
+/// connection that carried it, for an answer its start already gives.
 pub fn sniff(body: &[u8]) -> u16 {
+    let body = &body[..body.len().min(SNIFF_MAX)];
     let mut s = Sniffer {
         b: body,
         n: body.len(),
@@ -932,6 +950,46 @@ mod tests {
             wrong.len(),
             &wrong[..wrong.len().min(5)]
         );
+    }
+
+    /// A large body is typed by its start: what follows the first
+    /// [`SNIFF_MAX`] bytes is not read. (Burp reads every byte, which holds a
+    /// proxied connection open for the length of a large download.)
+    #[test]
+    fn only_the_start_of_a_large_body_is_sniffed() {
+        let mut big = b"plain words ".repeat(SNIFF_MAX / 12 + 1);
+        big.truncate(SNIFF_MAX);
+        let start_only = sniff(&big);
+        assert_eq!(start_only, 257, "the start alone is plain text");
+        big.extend_from_slice(b"<html><body><div>late</div></body></html>");
+        assert_eq!(sniff(&big), start_only);
+        // A body that fits is read whole, as before.
+        let mut small = b"plain words ".repeat(100);
+        small.extend_from_slice(b"<html><body><div>late</div></body></html>");
+        assert_eq!(sniff(&small), 256);
+    }
+
+    /// A Content-Type Burp recognises is the history's answer, so the body is
+    /// not sniffed for it.
+    #[test]
+    fn a_recognised_stated_type_does_not_read_the_body() {
+        for stated in [256u16, 257, 259, 515, 1025] {
+            let got = history_code_with(stated, || panic!("the body was sniffed for {stated}"));
+            assert_eq!(got, stated);
+        }
+        // No type, or one Burp does not know: the body decides.
+        assert_eq!(history_code_with(0, || 256), 256);
+        assert_eq!(history_code_with(1, || 258), 258);
+        assert_eq!(history_code_with(1, || 1), 0);
+        // Same answers as the eager form, whatever the pair.
+        for stated in [0u16, 1, 256, 257, 258, 259, 262, 513, 1025] {
+            for inferred in [0u16, 1, 256, 257, 258, 259, 262, 513] {
+                assert_eq!(
+                    history_code_with(stated, || inferred),
+                    history_code(stated, inferred)
+                );
+            }
+        }
     }
 
     #[test]

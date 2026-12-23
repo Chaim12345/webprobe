@@ -354,11 +354,16 @@ fn a_large_stream_is_recorded_whole_through_the_bounded_tee() {
     let events: Vec<Vec<u8>> = (0..128).map(|_| chunk.clone()).collect();
     let (port, go, done) = server("text/event-stream", Framing::Chunked, events);
     std::thread::spawn(move || while go.send(()).is_ok() {});
+    let t0 = std::time::Instant::now();
     let mut c = client(&shared, port, "/big");
     let mut sink = Vec::new();
-    let _ = c.read_to_end(&mut sink);
-    assert!(done.recv_timeout(Duration::from_secs(60)).unwrap());
+    let read = c.read_to_end(&mut sink);
+    eprintln!("client: {:?}, {} bytes, at {:?}", read, sink.len(), t0.elapsed());
+    let sent = done.recv_timeout(Duration::from_secs(60));
+    eprintln!("server: {:?} at {:?}", sent, t0.elapsed());
+    assert!(sent.unwrap());
     let e = history_entry(&shared, "/big");
+    eprintln!("history at {:?}", t0.elapsed());
     let raw = e.resp_raw.unwrap();
     assert!(raw.is_stored(), "8 MB recorded file-backed, not in RAM");
     let body = &raw[crate::util::find_head_end(&raw).unwrap()..];
