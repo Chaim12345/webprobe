@@ -102,8 +102,10 @@ impl ApiView {
             .map(|e| (e.id.clone(), e.name.clone()))
             .collect();
         self.active_environment = section.active_environment_id.clone();
-        self.tabs
-            .retain_mut(|t| t.refresh(&section, &engine::session_variables(shared, &t.collection)));
+        self.tabs.retain_mut(|t| {
+            let session = engine::session_variables(shared, &t.collection);
+            t.refresh(&section, &session)
+        });
         self.current = self.current.min(self.tabs.len().saturating_sub(1));
         self.tree.stale = true;
     }
