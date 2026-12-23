@@ -583,6 +583,30 @@ fn named_runtime(shared: &crate::net::Shared, name: &str) -> Option<OwnPool> {
     })
 }
 
+/// One of the project's named pools, for a sender that is not a scan task.
+pub struct NamedPool {
+    pub state: PoolStateSlot,
+    pub permits: ScanPermitsSlot,
+    /// Requests at once; the most there can be when the pool sets no limit.
+    pub limit: usize,
+}
+
+/// The named pool `name` as its scan tasks use it: the same places and the
+/// same clock.
+pub fn named_pool(shared: &crate::net::Shared, name: &str) -> Option<NamedPool> {
+    let own = named_runtime(shared, name)?;
+    let limited = own.state.options().concurrent_request_limit_enabled;
+    Some(NamedPool {
+        limit: if limited {
+            own.limit
+        } else {
+            crate::net::MAX_SCAN_CONCURRENCY
+        },
+        state: own.state,
+        permits: own.permits,
+    })
+}
+
 /// The pool of the task this thread works for, when not the default one.
 fn own_pool(shared: &crate::net::Shared) -> Option<OwnPool> {
     let id = shared.scan.run().id;
@@ -795,22 +819,33 @@ impl ScanPermitsSlot {
         // can really start, so one that queued behind a full pool cannot
         // start on a turn it was given before a back-off or a new delay.
         let state = run_pool_state(shared);
-        let mut n = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
-        loop {
-            let limit = if state.options().concurrent_request_limit_enabled {
+        let limit = || {
+            if state.options().concurrent_request_limit_enabled {
                 run_concurrency(shared)
             } else {
                 crate::net::MAX_SCAN_CONCURRENCY
-            };
-            if *n < limit
-                || shared
-                    .scan
-                    .run()
-                    .stop
-                    .load(std::sync::atomic::Ordering::SeqCst)
-            {
-                *n += 1;
-                break;
+            }
+        };
+        // The place is held by the permit from here, so a stop or a panic
+        // while waiting for the clock gives it back.
+        let permit = self
+            .acquire_within(limit, stopped)
+            .unwrap_or_else(|| self.enter());
+        state.wait_for_start(stopped);
+        permit
+    }
+
+    /// Wait for a place under `limit` (asked again on every look) until
+    /// `gave_up` says so; None then, unless a place is free anyway.
+    pub(crate) fn acquire_within(
+        &self,
+        limit: impl Fn() -> usize,
+        gave_up: impl Fn() -> bool,
+    ) -> Option<ScanPermit> {
+        let mut n = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        while *n >= limit() {
+            if gave_up() {
+                return None;
             }
             n = self
                 .freed
@@ -818,12 +853,14 @@ impl ScanPermitsSlot {
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
-        drop(n);
-        // The place is held by the permit from here, so a stop or a panic
-        // while waiting for the clock gives it back.
-        let permit = ScanPermit { pool: self.clone() };
-        state.wait_for_start(stopped);
-        permit
+        *n += 1;
+        Some(ScanPermit { pool: self.clone() })
+    }
+
+    /// A place whatever the limit.
+    fn enter(&self) -> ScanPermit {
+        *self.in_flight.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        ScanPermit { pool: self.clone() }
     }
 }
 

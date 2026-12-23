@@ -1110,7 +1110,8 @@ fn start_crawl(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, S
 /// calls to dispatch. Holds the engine weakly (the engine owns its
 /// extensions).
 pub fn host_link(shared: &std::sync::Arc<Shared>) -> std::sync::Arc<crate::ext_host::HostLink> {
-    let (a, b, c, d) = (
+    let (a, b, c, d, e) = (
+        std::sync::Arc::downgrade(shared),
         std::sync::Arc::downgrade(shared),
         std::sync::Arc::downgrade(shared),
         std::sync::Arc::downgrade(shared),
@@ -1143,6 +1144,7 @@ pub fn host_link(shared: &std::sync::Arc<Shared>) -> std::sync::Arc<crate::ext_h
             }
             None => crate::net::ExtWsOpen::Failed("WebProbe is shutting down".into()),
         }),
+        pool: Box::new(move |name| crate::resource_pool::named_pool(e.upgrade().as_deref()?, name)),
     })
 }
 
@@ -1524,6 +1526,8 @@ pub fn dispatch(
             crate::tasks::set_engine_paused(shared, paused);
             Ok(Value::Null)
         }
+        // ResourcePool.existingResourcePool: has the project this pool?
+        "engine.pool-exists" => Ok(crate::resource_pool::find_pool(shared, args["name"].as_str().unwrap_or_default()).is_some().into()),
         "burp.task-engine-state" => Ok(json!({"paused": crate::tasks::engine_paused(shared)})),
         "ai.enabled" => Ok(crate::ext_ai::ext_ai().configured().into()),
         "ai.prompt" => {

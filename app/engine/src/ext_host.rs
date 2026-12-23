@@ -362,12 +362,23 @@ impl SendOpts {
 /// `WebSockets.createWebSocket`: connect and run the handshake given.
 pub type HostWs = Box<dyn Fn(&HttpService, &[u8]) -> crate::net::ExtWsOpen + Send + Sync>;
 
+/// The project's resource pool of this name.
+pub type HostPool = Box<dyn Fn(&str) -> Option<crate::resource_pool::NamedPool> + Send + Sync>;
+
 pub struct HostLink {
     pub send: HostSend,
     pub event: HostEvent,
     /// Engine calls (the ext_calls module): (extension, op, args).
     pub call: HostCall,
     pub ws: HostWs,
+    /// The project's resource pool of a name, for the request engines.
+    pub pool: HostPool,
+}
+
+impl crate::ext_engine::Host for HostLink {
+    fn pool(&self, name: &str) -> Option<crate::resource_pool::NamedPool> {
+        (self.pool)(name)
+    }
 }
 
 impl crate::ext_ws::Host for HostLink {
@@ -801,6 +812,9 @@ impl JavaSidecar {
                     )
                 };
                 let sockets = crate::ext_ws::ExtSockets::default();
+                let engines = crate::ext_engine::Engines::new(
+                    link.clone().map(|l| l as Arc<dyn crate::ext_engine::Host>),
+                );
                 for line in webprobe_support::util::capped_lines(stdout, MAX_BRIDGE_LINE) {
                     let msg: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
                     match msg.get("type").and_then(|t| t.as_str()) {
@@ -819,6 +833,14 @@ impl JavaSidecar {
                             sockets.create(&msg, host, back.clone());
                         }
                         Some(t) if t.starts_with("ws.client-") => sockets.frame(t, &msg),
+                        Some("call")
+                            if crate::ext_engine::Engines::answers(
+                                msg["op"].as_str().unwrap_or(""),
+                            ) =>
+                        {
+                            engines.call(&msg, back.clone())
+                        }
+                        Some(t) if t.starts_with("engine.") => engines.frame(t, &msg),
                         // Calls a scan check makes are answered on the scan's
                         // thread (`exchange_with`); the rest here.
                         Some("call") if !msg["op"].as_str().unwrap_or("").starts_with("scan-") => {
@@ -900,6 +922,7 @@ impl JavaSidecar {
                 // have nobody to answer.
                 sends.close();
                 sockets.close_all();
+                engines.close();
                 // EOF: waiting callers see the channel close at once.
                 let mut r = router.lock();
                 r.closed = true;
@@ -4699,6 +4722,7 @@ mod tests {
                 }))
             }),
             ws: no_websockets(),
+            pool: Box::new(|_| None),
         });
         let sc = JavaSidecar::spawn_with(dir.to_str().unwrap(), Some(link))
             .expect("payload options extension loads");
@@ -4738,6 +4762,7 @@ mod tests {
                 }))
             }),
             ws: no_websockets(),
+            pool: Box::new(|_| None),
         });
         let sc = JavaSidecar::spawn_with(dir.to_str().unwrap(), Some(link))
             .expect("collaborator custom data extension loads");
@@ -4766,6 +4791,7 @@ mod tests {
             event: Box::new(move |l, m| seen.lock().push(format!("{l}: {m}"))),
             call: Box::new(|_, op, _| Err(format!("{op} unused"))),
             ws: no_websockets(),
+            pool: Box::new(|_| None),
         });
         let sc = JavaSidecar::spawn_with(dir.to_str().unwrap(), Some(link)).expect("stage 1 loads");
         let dir_name = dir.file_name().unwrap().to_string_lossy().into_owned();
@@ -8892,6 +8918,7 @@ mod send_panic_reply_tests {
             event: Box::new(|_, _| {}),
             call: Box::new(|_, _, _| Err("unused".into())),
             ws: Box::new(|_, _| crate::net::ExtWsOpen::Failed("unused".into())),
+            pool: Box::new(|_| None),
         });
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         let msg =
