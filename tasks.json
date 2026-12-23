@@ -2717,7 +2717,7 @@
       "acceptance": "p50 and p99 are re-measured on a release build with a committed harness, and the two costs the M5 note names (thread hops, per-call thread spawn) are removed or shown not to matter.",
       "effort": "M",
       "status": "todo",
-      "notes": "M5 note: p50 about 430 us against a 53 us budget (not re-measured)."
+      "notes": "M5 note: p50 about 430 us against a 53 us budget. 2026-12-24: re-measured on release builds, five alternating rounds, with the committed harness (m0_dispatch_in_traffic beside m0_dispatch_latency); method, tables and limits in docs/specs/mx5-handler-latency-2026-12-24.md. Both costs are removed: two of six thread hops, and the thread per engine call. A stage without a handler is no longer sent, so an extension with only a tab costs nothing (1.5 ms per exchange before). A 4 KB round trip is 246 us at best (309 before), 100 KB 580 us (1330 before). The 53 us budget is still missed. Open: whether one extension's handlers may run side by side (one 5 ms handler holds the proxy to about 180 exchanges a second), waiting for a probe of what Burp does; a larger pipe for bodies over 64 KB, and whether the bridge's half of the one-write change helps; one more measured round decides both."
     },
     {
       "id": "CI-1",
