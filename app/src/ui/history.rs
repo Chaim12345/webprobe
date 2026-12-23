@@ -4,7 +4,8 @@
 use super::*;
 use crate::dialog::WindowExt as _;
 use crate::hist_view::HistoryKey;
-use webprobe_core::history::Which;
+use std::ops::ControlFlow;
+use webprobe_core::history::{Cursor, ProxyHistory, Which};
 
 /// The history view cache key: the filter, sort and Bambda versions, plus the
 /// scope only while "in scope only" is on (#914). The scope snapshot is the
@@ -117,19 +118,17 @@ fn history_empty_state(total_captured: usize, loading: bool) -> HistoryEmptyStat
 /// Rows appended to the history since the cached view was built, filtered and
 /// newest first: what goes on top of the view while the default newest-first
 /// order is in force, so streaming traffic never rebuilds the whole view.
+///
+/// `at` is where the view has read to, and moves on. `None` when rows before
+/// it were removed: the view has to be built again.
 pub(crate) fn history_new_rows(
-    history: &[net::HistRow],
-    from: usize,
+    history: &ProxyHistory,
+    at: &mut Cursor,
     keep: impl Fn(&net::HistEntry) -> bool,
-) -> Vec<net::HistRow> {
-    history
-        .get(from..)
-        .unwrap_or_default()
-        .iter()
-        .rev()
-        .filter(|e| keep(e))
-        .cloned()
-        .collect()
+) -> Option<Vec<net::HistRow>> {
+    let mut fresh = history.read_new(at, |e| keep(e).then(|| e.clone()))?;
+    fresh.reverse();
+    Some(fresh)
 }
 
 /// Engagement tools > Generate CSRF PoC: an auto-submitting HTML form that
@@ -391,20 +390,36 @@ pub(crate) fn history_sort_key(
     }
 }
 
+/// The rows `keep` accepts in the order of the table, and where the history
+/// was read to: a row recorded meanwhile is not in the view and comes after
+/// that place, so [`history_new_rows`] adds it once (#913). It ends early,
+/// for nothing, when `stopped`.
+///
+/// Every matching row is kept: the table body is virtualised, so only the
+/// visible rows are laid out (Burp shows the whole history too).
 pub(crate) fn history_view(
-    history: &[net::HistRow],
+    history: &ProxyHistory,
+    stopped: impl Fn() -> bool,
     keep: impl Fn(&net::HistEntry) -> bool,
     sort: &table::TableState,
     // R-16: text of the Bambda custom column, when one is shown. It is the
     // sort key for a click on that last column; without it the column sorts
     // as an empty string and the row order is left alone.
     custom: Option<&dyn Fn(&net::HistEntry) -> String>,
-) -> (Vec<net::HistRow>, bool) {
-    let mut rows: Vec<net::HistRow> = history.iter().rev().filter(|e| keep(e)).cloned().collect();
+) -> (Vec<net::HistRow>, Cursor) {
+    let mut rows = Vec::new();
+    let at = history.walk(Which::All, |e| {
+        if stopped() {
+            return ControlFlow::Break(());
+        }
+        if keep(e) {
+            rows.push(e.clone());
+        }
+        ControlFlow::Continue(())
+    });
+    rows.reverse();
     table::sort_rows(&mut rows, sort, |e, col| history_sort_key(e, col, custom));
-    // Every matching row is kept: the table body is virtualised, so only the
-    // visible rows are laid out (Burp shows the whole history too).
-    (rows, false)
+    (rows, at)
 }
 
 /// #1333: the rows a multi-row "Record an issue" / "Add to issue" acts on,
@@ -718,8 +733,10 @@ fn proxy_history_with_browser_launcher(
     );
     // A long history is gone through on a worker thread, and the view on
     // screen stays until the new one is there.
-    let behind = total.saturating_sub(app.hist.cache_len) > crate::background_view::FRAME_ROWS;
-    let loading = if !app.hist.cache.is_current(&key) || total < app.hist.cache_len || behind {
+    // `None`: rows the view was made from are gone.
+    let unread = app.shared.history.unread(&app.hist.cache_at);
+    let behind = unread.is_none_or(|n| n > crate::background_view::FRAME_ROWS);
+    let loading = if !app.hist.cache.is_current(&key) || behind {
         let tables = &app.bambdas.tables.history;
         let (bambda_filter, bambda_column) =
             (tables.filter.applied().cloned(), tables.column_run());
@@ -730,17 +747,10 @@ fn proxy_history_with_browser_launcher(
             let custom_column = |e: &net::HistEntry| {
                 crate::bambda_tables::cell_text(bambda_column.as_deref().and_then(|a| a.cell(e.id)))
             };
-            // The rows are read once, so a row a proxy thread appends during
-            // the scan is not in the view and `scanned` does not count it:
-            // the incremental pass starts at it, and adds it once (#913).
-            let history = shared.history.rows();
-            let (rows, truncated) = history_view(
-                &history,
-                |e| {
-                    !stop.is_set()
-                        && filter.matches(e)
-                        && bambda_filter.as_ref().is_none_or(|a| a.keeps(e.id))
-                },
+            let (rows, read_to) = history_view(
+                &shared.history,
+                || stop.is_set(),
+                |e| filter.matches(e) && bambda_filter.as_ref().is_none_or(|a| a.keeps(e.id)),
                 &sort,
                 Some(&custom_column),
             );
@@ -749,8 +759,8 @@ fn proxy_history_with_browser_launcher(
                 ids: order.iter().copied().collect(),
                 order,
                 rows,
-                truncated,
-                scanned: history.len(),
+                truncated: false,
+                read_to,
             }
         };
         // Rows removed since a build began make it start again.
@@ -778,25 +788,23 @@ fn proxy_history_with_browser_launcher(
             hist.cache_order = std::sync::Arc::new(built.order);
             hist.cache_ids = built.ids;
             hist.cache_truncated = built.truncated;
-            hist.cache_len = built.scanned;
+            hist.cache_at = built.read_to;
             hist.multi.retain_visible(&hist.cache_order);
         }
         loading
-    } else if total > app.hist.cache_len {
+    } else if unread != Some(0) {
         let filter = app.hist.filter.compile(scope.as_ref());
-        let (fresh, scanned) = {
-            app.shared.history.with_rows(|history| {
-                let scanned = history.len();
-                let fresh = history_new_rows(history, app.hist.cache_len, |e| {
-                    filter.matches(e) && app.bambdas.tables.history.keeps(e.id)
-                });
-                (fresh, scanned)
-            })
-        };
+        let keep = |e: &net::HistEntry| filter.matches(e) && app.bambdas.tables.history.keeps(e.id);
+        let fresh = history_new_rows(&app.shared.history, &mut app.hist.cache_at, keep);
+        if fresh.is_none() {
+            // Rows went since `unread` was asked: the next frame builds anew.
+            app.hist.cache.invalidate();
+            ui.ctx().request_repaint();
+        }
         let old = std::mem::take(app.hist.cache.rows_mut());
-        // A row the cached view already holds is never added again, whatever
-        // the two lengths say (#913).
-        let fresh = history_drop_cached(&app.hist.cache_ids, fresh);
+        // A row the cached view already holds is never added again, wherever
+        // the history was read to (#913).
+        let fresh = history_drop_cached(&app.hist.cache_ids, fresh.unwrap_or_default());
         app.hist.cache_ids.extend(fresh.iter().map(|e| e.id));
         // Newest first: on top. A sorted table takes each new row at its
         // place instead of being rebuilt for it (AR-07).
@@ -809,7 +817,6 @@ fn proxy_history_with_browser_launcher(
         });
         app.hist.cache_order = std::sync::Arc::new(rows.iter().map(|e| e.id).collect());
         *app.hist.cache.rows_mut() = rows;
-        app.hist.cache_len = scanned;
         false
     } else {
         false

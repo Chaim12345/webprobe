@@ -356,9 +356,28 @@ mod repeater_fix_tests {
     }
 }
 
+/// A history that holds `rows`.
+fn history_of(rows: &[net::HistRow]) -> webprobe_core::history::ProxyHistory {
+    let history = webprobe_core::history::ProxyHistory::default();
+    history.extend(rows.iter().map(|e| net::HistEntry::clone(e)));
+    history
+}
+
+/// The table's rows for a history that holds `rows`.
+fn view_of(
+    rows: &[net::HistRow],
+    keep: impl Fn(&net::HistEntry) -> bool,
+    sort: &crate::table::TableState,
+    custom: Option<&dyn Fn(&net::HistEntry) -> String>,
+) -> Vec<net::HistRow> {
+    history_view(&history_of(rows), || false, keep, sort, custom).0
+}
+
 #[cfg(test)]
 mod suite {
-    use super::{history_cache_key, history_drop_cached, history_new_rows, history_view};
+    use super::{
+        history_cache_key, history_drop_cached, history_new_rows, history_of, history_view, view_of,
+    };
     use crate::net::HistEntry;
     use crate::table::TableState;
 
@@ -415,32 +434,33 @@ mod suite {
             })
             .collect();
         // The only match is the oldest entry.
-        let (rows, truncated) = history_view(
+        let rows = view_of(
             &history,
             |e| e.host.contains("old.example"),
             &TableState::new(),
             None,
         );
         assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), [1]);
-        assert!(!truncated);
         // No cap: all 1500 rows, newest first.
-        let (rows, truncated) = history_view(&history, |_| true, &TableState::new(), None);
+        let rows = view_of(&history, |_| true, &TableState::new(), None);
         assert_eq!(rows.len(), 1500);
-        assert!(!truncated);
         assert_eq!(
             (rows.first().unwrap().id, rows.last().unwrap().id),
             (1500, 1)
         );
         // Appended rows, filtered and newest first, are what an incremental
         // update puts on top: the result equals a full rebuild.
-        let mut grown = history.clone();
-        grown.extend(
-            (1501..=1505u64).map(|id| row(id, if id % 2 == 0 { "old.example" } else { "x" })),
-        );
         let keep = |e: &crate::net::HistEntry| e.host.contains("old.example");
-        let mut incremental = history_new_rows(&grown, history.len(), keep);
-        incremental.extend(history_view(&history, keep, &TableState::new(), None).0);
-        let full = history_view(&grown, keep, &TableState::new(), None).0;
+        let growing = history_of(&history);
+        let sort = TableState::new();
+        let (before, mut at) = history_view(&growing, || false, keep, &sort, None);
+        growing.extend(
+            (1501..=1505u64).map(|id| entry(id, if id % 2 == 0 { "old.example" } else { "x" })),
+        );
+        let mut incremental =
+            history_new_rows(&growing, &mut at, keep).expect("no row before them went");
+        incremental.extend(before);
+        let full = history_view(&growing, || false, keep, &sort, None).0;
         assert_eq!(
             incremental.iter().map(|r| r.id).collect::<Vec<_>>(),
             full.iter().map(|r| r.id).collect::<Vec<_>>()
@@ -449,7 +469,11 @@ mod suite {
             full.iter().map(|r| r.id).collect::<Vec<_>>(),
             [1504, 1502, 1]
         );
-        assert!(history_new_rows(&history, 9999, keep).is_empty());
+        // Nothing new is no rows; a row gone from those read is a new build.
+        let left = |at: &mut _| history_new_rows(&growing, at, keep).map(|rows| rows.len());
+        assert_eq!(left(&mut at), Some(0));
+        growing.retain(|e| e.id != 7);
+        assert_eq!(left(&mut at), None);
     }
 
     /// #914: the scope is a cache input only while "in scope only" is on.
@@ -534,7 +558,7 @@ mod suite {
         let mut state = TableState::new();
         state.sort_col = 2; // Method (Burp column order: #, Host, Method, ...)
         state.sort_asc = true;
-        let (rows, _) = history_view(&history, |_| true, &state, None);
+        let rows = view_of(&history, |_| true, &state, None);
         // Ascending by method: GET rows keep newest-first order, POST sorts last.
         assert_eq!(rows[0].method, "GET");
         assert_eq!(rows[4].method, "POST");
@@ -553,10 +577,10 @@ mod suite {
             2 => "a".to_string(),
             _ => "b".to_string(),
         };
-        let (rows, _) = history_view(&history, |_| true, &state, Some(&custom));
+        let rows = view_of(&history, |_| true, &state, Some(&custom));
         assert_eq!(rows.iter().map(|e| e.id).collect::<Vec<_>>(), [2, 3, 1]);
         // Without a run the column sorts as an empty string, so nothing moves.
-        let (rows, _) = history_view(&history, |_| true, &state, None);
+        let rows = view_of(&history, |_| true, &state, None);
         assert_eq!(rows.iter().map(|e| e.id).collect::<Vec<_>>(), [3, 2, 1]);
     }
 
@@ -735,8 +759,7 @@ mod suite {
         let mut state = TableState::new();
         state.sort_col = 2; // Method
         state.sort_asc = false; // POST first
-        let (rows, truncated) = history_view(&history, |_| true, &state, None);
-        assert!(!truncated);
+        let rows = view_of(&history, |_| true, &state, None);
         assert_eq!(rows.len(), 1500);
         assert_eq!(rows[0].id, 1, "the sort must see the whole list");
     }
@@ -1612,9 +1635,10 @@ fn history_view_cost_at_50k_rows() {
         })
         .map(net::HistRow::from)
         .collect();
+    let history = history_of(&rows);
     let time = |label: &str, state: &crate::table::TableState| {
         let t = std::time::Instant::now();
-        let (view, _) = history_view(&rows, |_| true, state, None);
+        let view = history_view(&history, || false, |_| true, state, None).0;
         println!("{label}: {:?} ({} rows)", t.elapsed(), view.len());
     };
     time(
@@ -1636,13 +1660,13 @@ fn history_view_cost_at_50k_rows() {
     let mut st = crate::table::TableState::sorted();
     st.sort_col = 3;
     st.sort_asc = true;
-    let (view, _) = history_view(&rows[..49_999], |_| true, &st, None);
+    let view = view_of(&rows[..49_999], |_| true, &st, None);
     let t = std::time::Instant::now();
     let merged = crate::table::merge_sorted_rows(view, vec![rows[49_999].clone()], &st, |e, c| {
         history_sort_key(e, c, None)
     });
     println!("merge one row, sorted by URL: {:?}", t.elapsed());
-    let (full, _) = history_view(&rows, |_| true, &st, None);
+    let full = view_of(&rows, |_| true, &st, None);
     assert!(merged.iter().map(|e| e.id).eq(full.iter().map(|e| e.id)));
 }
 
@@ -1672,13 +1696,17 @@ fn new_history_rows_merge_into_a_sorted_view_like_a_rebuild() {
         let mut st = crate::table::TableState::sorted();
         st.sort_col = col;
         st.sort_asc = asc;
-        let (mut view, _) = history_view(&rows[..250], |_| true, &st, None);
+        let history = history_of(&rows[..250]);
+        let (mut view, mut at) = history_view(&history, || false, |_| true, &st, None);
+        let mut held = 250;
         for upto in [251, 260, 300] {
-            let fresh = history_new_rows(&rows[..upto], view.len(), |_| true);
+            history.extend(rows[held..upto].iter().map(|e| net::HistEntry::clone(e)));
+            held = upto;
+            let fresh = history_new_rows(&history, &mut at, |_| true).expect("rows only came");
             view = crate::table::merge_sorted_rows(view, fresh, &st, |e, c| {
                 history_sort_key(e, c, None)
             });
-            let (full, _) = history_view(&rows[..upto], |_| true, &st, None);
+            let full = view_of(&rows[..upto], |_| true, &st, None);
             assert_eq!(ids(&view), ids(&full), "col {col} asc {asc} at {upto}");
         }
     }

@@ -266,6 +266,52 @@ fn a_long_history_is_not_gone_through_in_a_frame() {
     assert_eq!(app.target.site_cache.version, version);
 }
 
+/// The table lists each row once, whatever comes and goes between two frames
+/// without the table being told (#913, #1063): a row numbered before one that
+/// is already there, and as many new rows as were removed.
+#[test]
+fn the_history_table_follows_rows_that_come_and_go() {
+    let mut app = full_app(20);
+    let ctx = egui::Context::default();
+    app.tab = Tab::Proxy;
+    app.hist.proxy_sub = 1;
+    let row = |id: u64| net::HistEntry {
+        id,
+        ..Default::default()
+    };
+    let listed = |app: &mut App| {
+        settle(app, &ctx);
+        let ids = |rows: &[net::HistRow]| rows.iter().map(|e| e.id).collect::<Vec<_>>();
+        assert_eq!(*app.hist.cache_order, ids(&app.hist.cache));
+        ids(&app.hist.cache)
+    };
+    let down = |without: &'static [u64], from: u64| -> Vec<u64> {
+        (1..=from)
+            .rev()
+            .filter(|id| !without.contains(id))
+            .collect()
+    };
+    assert_eq!(listed(&mut app), down(&[], 20));
+    // 21 ends after 22 does.
+    app.shared.history.push(row(22));
+    assert_eq!(listed(&mut app), down(&[21], 22));
+    app.shared.history.push(row(21));
+    assert_eq!(listed(&mut app), down(&[], 22));
+    // An agent tool removes a row and the proxy records one: as many as before.
+    let removed = app.shared.history.remove_where(|e| e.id == 4);
+    app.shared.history.push(row(23));
+    assert_eq!(listed(&mut app), down(&[4], 23));
+    // Put back in its old place, before rows the table has read.
+    app.shared.history.restore(removed);
+    assert_eq!(listed(&mut app), down(&[], 23));
+    // The newest one goes, which is where the table had read to.
+    app.shared.history.retain(|e| e.id != 23);
+    app.shared.history.push(row(24));
+    assert_eq!(listed(&mut app), down(&[23], 24));
+    app.shared.history.clear();
+    assert!(listed(&mut app).is_empty());
+}
+
 /// Down, Up and End move the selection of whichever table has the keyboard,
 /// the same way in each (#1683).
 #[test]
