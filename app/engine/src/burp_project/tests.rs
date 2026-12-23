@@ -306,6 +306,50 @@ fn the_project_keeps_original_and_edited() {
     assert_eq!(ids, [1, 2]);
 }
 
+/// UG-13: Burp keeps a 100 head in front of the response. Here the stored
+/// response is the final one, with the head beside it under the row's id.
+#[test]
+fn an_interim_head_in_front_of_an_imported_response_goes_beside_it() {
+    const HEAD: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
+    let request: Body = b"POST /a HTTP/1.1\r\nHost: h\r\n\r\n".to_vec().into();
+    let whole: Body = [HEAD, RESPONSE].concat().into();
+    let item = BurpHistoryItem {
+        number: 1,
+        status: 100,
+        request: BurpVersions {
+            received: Some(request.clone()),
+            ..Default::default()
+        },
+        response: BurpVersions {
+            received: Some(whole.clone()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let site = BurpSiteEntry {
+        request,
+        response: Some(whole),
+        comment: Some("kept".into()),
+        ..Default::default()
+    };
+    let burp = BurpProject {
+        history: vec![item],
+        site_map: vec![site],
+        ..Default::default()
+    };
+    let (data, mut summary) = into_project(burp);
+    let row = &data.history[0];
+    assert_eq!(row.response.as_deref(), Some(RESPONSE));
+    assert_eq!(row.status, "201");
+    assert_eq!(data.crawl_items[0].response.as_deref(), Some(RESPONSE));
+    let kept = [ProjectInterim::new(row.id, HEAD)];
+    assert_eq!(data.interim_responses, kept);
+    // Added to a project with a row of its own, the head follows its item.
+    let merged = merge(data.clone(), data, &mut summary);
+    let ids: Vec<u64> = merged.interim_responses.iter().map(|i| i.id).collect();
+    assert_eq!(ids, [1, 2]);
+}
+
 #[test]
 fn what_is_not_a_project_is_an_error() {
     assert!(matches!(parse(b""), Err(BurpProjectError::NotBurp { .. })));

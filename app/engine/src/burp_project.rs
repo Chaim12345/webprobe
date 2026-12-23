@@ -19,8 +19,9 @@ use webprobe_support::hist::{HistEntry, Timing};
 use crate::net::Shared;
 use crate::project::session_tools;
 use crate::project::{
-    ProjectData, ProjectEvidence, ProjectHistory, ProjectIssue, ProjectOrganizerItem,
-    ProjectRepeater, ProjectRepeaterHistory, ProjectWebsocket, encode_message,
+    ProjectData, ProjectEvidence, ProjectHistory, ProjectInterim, ProjectIssue,
+    ProjectOrganizerItem, ProjectRepeater, ProjectRepeaterHistory, ProjectWebsocket,
+    encode_message,
 };
 
 const MAGIC: [u8; 4] = [0x66, 0x85, 0x82, 0x80];
@@ -1556,8 +1557,48 @@ fn entry_of(
     }
 }
 
-/// Burp's project as WebProbe's own. Message bytes are carried unchanged.
-pub fn into_project(burp: BurpProject) -> (ProjectData, ImportSummary) {
+/// Take the interim (1xx) heads off the front of a response. Burp keeps them
+/// there unless told not to; a stored response is the final one here.
+fn take_interim(response: &mut Option<Body>) -> Option<Vec<u8>> {
+    let body = response.as_mut()?;
+    let at = crate::net::interim::leading(body);
+    if at == 0 {
+        return None;
+    }
+    let heads = body[..at].to_vec();
+    *body = body[at..].to_vec().into();
+    Some(heads)
+}
+
+/// [`take_interim`] for every response of the file: the heads of each
+/// history item, in order. Other places have no room for them.
+fn split_interim(burp: &mut BurpProject) -> Vec<Option<Vec<u8>>> {
+    let exchanges = (burp.repeater.iter_mut().flat_map(|tab| &mut tab.history))
+        .chain(burp.issues.iter_mut().flat_map(|issue| &mut issue.evidence));
+    let others = (exchanges.map(|e| &mut e.response))
+        .chain(burp.site_map.iter_mut().map(|site| &mut site.response))
+        .chain(burp.organizer.iter_mut().map(|item| &mut item.response));
+    for response in others {
+        take_interim(response);
+    }
+    burp.history
+        .iter_mut()
+        .map(|item| {
+            let BurpVersions {
+                received,
+                auto_modified,
+                edited,
+            } = &mut item.response;
+            let heads = [received, auto_modified, edited].map(take_interim);
+            heads.into_iter().flatten().next()
+        })
+        .collect()
+}
+
+/// Burp's project as WebProbe's own. Message bytes are carried unchanged,
+/// but for interim heads in front of a response, which go beside it.
+pub fn into_project(mut burp: BurpProject) -> (ProjectData, ImportSummary) {
+    let interim = split_interim(&mut burp);
     let mut data = ProjectData::new_project();
     let mut summary = ImportSummary {
         report: burp.report.clone(),
@@ -1576,7 +1617,7 @@ pub fn into_project(burp: BurpProject) -> (ProjectData, ImportSummary) {
         ..Default::default()
     };
 
-    for item in &burp.history {
+    for (item, interim) in burp.history.iter().zip(interim) {
         let Some(request) = item.request.sent() else {
             continue;
         };
@@ -1593,7 +1634,7 @@ pub fn into_project(burp: BurpProject) -> (ProjectData, ImportSummary) {
         if !item.path.is_empty() {
             e.path.clone_from(&item.path);
         }
-        if item.status != 0 {
+        if item.status != 0 && interim.is_none() {
             e.status = item.status.to_string();
         }
         e.ts = secs(item.time_ms);
@@ -1615,6 +1656,10 @@ pub fn into_project(burp: BurpProject) -> (ProjectData, ImportSummary) {
             id: rows.0.len() as u64,
             ..BurpMark::of_parts(item.highlight, item.comment.as_deref())
         };
+        if let Some(heads) = interim {
+            data.interim_responses
+                .push(ProjectInterim::new(mark.id, &heads));
+        }
         held.add_row(mark.id, Some(item.number));
         if !mark.is_plain() {
             held.marks.push(mark);
@@ -2098,6 +2143,12 @@ pub fn merge(
             )),
         }
     }
+    current
+        .interim_responses
+        .extend(imported.interim_responses.into_iter().map(|mut one| {
+            one.id += base;
+            one
+        }));
     current
         .history
         .extend(imported.history.into_iter().map(|mut h| {

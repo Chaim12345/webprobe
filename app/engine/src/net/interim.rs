@@ -103,6 +103,26 @@ pub fn of_sent(shared: &Shared, tab: u64, at: usize) -> Option<Body> {
     slot(shared).lock().sent.get(&(tab, at)).cloned()
 }
 
+/// How long the interim heads in front of a whole response are: 0 for nearly
+/// every message, told by its first bytes. 101 is final, and a head with no
+/// other head behind it is the response itself.
+pub fn leading(message: &[u8]) -> usize {
+    let mut at = 0;
+    loop {
+        let rest = &message[at..];
+        let code = rest
+            .strip_prefix(b"HTTP/1.")
+            .and_then(|rest| rest.get(1..5));
+        if !code.is_some_and(|code| code.starts_with(b" 1") && code != b" 101") {
+            return at;
+        }
+        match util::find_head_end(rest) {
+            Some(end) if rest[end..].starts_with(b"HTTP/") => at += end,
+            _ => return at,
+        }
+    }
+}
+
 /// Most responses [`summary`] names.
 const NAMED: usize = 4;
 
@@ -138,6 +158,22 @@ mod tests {
         assert_eq!(summary(b"HTTP/1.1 100\r\n\r\n"), "100");
         let flood = b"HTTP/1.1 102 Processing\r\n\r\n".repeat(9);
         assert!(summary(&flood).ends_with("102 Processing and 5 more"));
+    }
+
+    #[test]
+    fn only_interim_heads_with_a_response_behind_them_lead_it() {
+        let page = b"HTTP/1.1 200 OK\r\n\r\nok";
+        assert_eq!(leading(&[HEADS, page].concat()), HEADS.len());
+        let upgrade = b"HTTP/1.1 101 Switching Protocols\r\n\r\n";
+        for whole in [
+            &page[..],
+            b"",
+            b"HTTP/1.1 1",
+            b"HTTP/1.1 100 Continue\r\n\r\n",
+        ] {
+            assert_eq!(leading(whole), 0);
+        }
+        assert_eq!(leading(&[&upgrade[..], page].concat()), 0);
     }
 
     /// Ids start again after a clear: the old rows' heads are not the new
