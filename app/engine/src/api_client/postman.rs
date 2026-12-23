@@ -2,6 +2,7 @@
 //! auth, variables, scripts and saved examples. (`api_defs` flattens the
 //! same format into requests to scan.)
 
+use super::auth::{from_postman, to_postman};
 use super::raw::{split_query, url_parts};
 use super::{
     ApiClientError, Auth, Body, Collection, Folder, Item, Param, Part, PartValue, SavedRequest,
@@ -11,6 +12,8 @@ use crate::api_workbench::parse_headers;
 use serde_json::{Map, Value, json};
 
 const SCHEMA: &str = "https://schema.getpostman.com/json/collection/v2.1.0/collection.json";
+/// An item's key for a WebSocket request's saved messages.
+const MESSAGES: &str = "webprobeMessages";
 
 fn text(v: &Value, key: &str) -> String {
     v.get(key).map(scalar).unwrap_or_default()
@@ -80,8 +83,12 @@ fn import_auth(holder: &Value) -> Auth {
             value: auth_field(auth, "apikey", "value"),
             in_query: auth_field(auth, "apikey", "in") == "query",
         },
-        Some(_) => Auth::Other {
-            postman: auth.clone(),
+        Some(_) => match from_postman(auth) {
+            // Only when nothing Postman wrote would be dropped.
+            Some((own, true)) => own,
+            _ => Auth::Other {
+                postman: auth.clone(),
+            },
         },
     }
 }
@@ -154,6 +161,7 @@ fn import_body(request: &Value) -> Body {
             Body::GraphQl {
                 query: text(g, "query"),
                 variables: text(g, "variables"),
+                operation_name: text(g, "operationName"),
             }
         }
         Some("file") => Body::BinaryFile {
@@ -221,6 +229,8 @@ fn import_request(item: &Value, request: &Value) -> SavedRequest {
         pre_request_script: postman_script(item, "prerequest"),
         post_response_script: postman_script(item, "test"),
         examples: list(item, "response").cloned().collect(),
+        // Postman ignores a key it does not know.
+        messages: list(item, MESSAGES).map(scalar).collect(),
         ..SavedRequest::default()
     };
     if let Value::String(url) = request {
@@ -337,6 +347,9 @@ fn put_auth(object: &mut Map<String, Value>, auth: &Auth) {
             ],
         }),
         Auth::Other { postman } => postman.clone(),
+        own @ (Auth::Digest { .. } | Auth::AwsSigV4(_) | Auth::Hmac(_) | Auth::OAuth2(_)) => {
+            to_postman(own).unwrap_or_default()
+        }
     };
     object.insert("auth".into(), value);
 }
@@ -407,8 +420,17 @@ fn export_body(body: &Body) -> Option<Value> {
                 .collect();
             json!({"mode": "formdata", "formdata": parts})
         }
-        Body::GraphQl { query, variables } => {
-            json!({"mode": "graphql", "graphql": {"query": query, "variables": variables}})
+        Body::GraphQl {
+            query,
+            variables,
+            operation_name,
+        } => {
+            let mut o =
+                json!({"mode": "graphql", "graphql": {"query": query, "variables": variables}});
+            if !operation_name.is_empty() {
+                o["graphql"]["operationName"] = json!(operation_name);
+            }
+            o
         }
         Body::BinaryFile { path } => json!({"mode": "file", "file": {"src": path}}),
     })
@@ -513,6 +535,9 @@ fn export_request(r: &SavedRequest) -> Value {
     put_events(&mut item, &r.pre_request_script, &r.post_response_script);
     item.insert("request".into(), Value::Object(request));
     item.insert("response".into(), Value::Array(r.examples.clone()));
+    if !r.messages.is_empty() {
+        item.insert(MESSAGES.into(), json!(r.messages));
+    }
     Value::Object(item)
 }
 

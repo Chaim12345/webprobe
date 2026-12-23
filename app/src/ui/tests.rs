@@ -5142,6 +5142,160 @@ mod api_runner_tests {
     }
 }
 
+/// The API tab's further request kinds and windows.
+mod api_more_tests {
+    use super::*;
+    use crate::api_client::tree::import_text;
+    use webprobe_core::api_client::{self as engine, Auth, Body, Item, OAuth2};
+
+    /// An app on the API tab with `text` imported and its first request open.
+    fn opened(text: &str, change: impl FnOnce(&mut engine::SavedRequest)) -> (App, String) {
+        let shared = net::Shared::in_memory();
+        import_text(&shared, text).unwrap();
+        let id = engine::update(&shared, |section| {
+            let c = &mut section.collections[0];
+            let Item::Request(r) = &mut c.items[0] else {
+                return Err(());
+            };
+            change(r);
+            Ok((c.id.clone(), r.id.clone()))
+        })
+        .unwrap();
+        let mut app = App::new(shared);
+        app.tab = Tab::Api;
+        app.rops.api.open(&app.shared, &id.0, &id.1);
+        (app, id.0)
+    }
+
+    fn draw(app: &mut App, ctx: &egui::Context) -> Vec<(String, egui::Pos2)> {
+        painted_frame(ctx, Vec::new(), app, show);
+        painted_frame(ctx, Vec::new(), app, show)
+    }
+
+    #[test]
+    fn a_pasted_curl_command_is_imported_and_shown_as_code() {
+        let (mut app, _) = opened("curl https://api.test/pasted -H 'X-A: 1'", |_| {});
+        let ctx = egui::Context::default();
+        let texts = draw(&mut app, &ctx);
+        for want in ["Imported from curl", "Paste", "Code", "Send"] {
+            assert!(has_text(&texts, want), "{want:?} painted: {texts:?}");
+        }
+        click_text(&ctx, &mut app, show, "Code", egui::PointerButton::Primary);
+        let texts = draw(&mut app, &ctx);
+        for want in ["Code snippet", "Python requests", "Include secret values", "Copy"] {
+            assert!(has_text(&texts, want), "{want:?} painted: {texts:?}");
+        }
+    }
+
+    #[test]
+    fn a_websocket_request_offers_connect_and_its_messages() {
+        let (mut app, _) = opened("curl https://api.test/chat", |r| {
+            r.raw = None;
+            r.url = "wss://api.test/chat".into();
+            r.messages = vec!["hello-message".into()];
+        });
+        let ctx = egui::Context::default();
+        draw(&mut app, &ctx);
+        click_text(&ctx, &mut app, show, "Messages", egui::PointerButton::Primary);
+        let texts = draw(&mut app, &ctx);
+        for want in ["Connect", "Add message", "hello-message", "Not connected, 0 lines"] {
+            assert!(has_text(&texts, want), "{want:?} painted: {texts:?}");
+        }
+    }
+
+    #[test]
+    fn oauth_offers_a_token_and_graphql_its_schema() {
+        let (mut app, _) = opened("curl https://api.test/graphql", |r| {
+            r.raw = None;
+            r.auth = Auth::OAuth2(Box::new(OAuth2::default()));
+            r.body = Body::GraphQl {
+                query: "{ me }".into(),
+                variables: String::new(),
+                operation_name: String::new(),
+            };
+        });
+        let ctx = egui::Context::default();
+        draw(&mut app, &ctx);
+        app.rops.api.tabs[0].sub = 1;
+        let texts = draw(&mut app, &ctx);
+        for want in ["Grant type", "Access Token URL", "Get new access token"] {
+            assert!(has_text(&texts, want), "{want:?} painted: {texts:?}");
+        }
+        app.rops.api.tabs[0].sub = 3;
+        let texts = draw(&mut app, &ctx);
+        for want in ["Operation name", "Fetch schema"] {
+            assert!(has_text(&texts, want), "{want:?} painted: {texts:?}");
+        }
+    }
+
+    #[test]
+    fn a_fetched_schema_is_searched_and_the_operation_written_out() {
+        let (mut app, _) = opened("curl https://api.test/graphql", |r| {
+            r.raw = None;
+            r.body = Body::GraphQl {
+                query: String::new(),
+                variables: String::new(),
+                operation_name: String::new(),
+            };
+        });
+        let schema = serde_json::json!({"__schema": {"queryType": {"name": "Query"}, "types": [
+            {"kind": "OBJECT", "name": "Query", "fields": [
+                {"name": "viewer", "args": [], "type": {"kind": "SCALAR", "name": "String"}}]}]}});
+        let schema =
+            webprobe_core::graphql::Schema::from_json(schema.to_string().as_bytes()).unwrap();
+        let ctx = egui::Context::default();
+        draw(&mut app, &ctx);
+        app.rops.api.tabs[0].sub = 3;
+        app.rops.api.tabs[0].schema.set(schema);
+        draw(&mut app, &ctx);
+        click_text(
+            &ctx,
+            &mut app,
+            show,
+            "Find an operation",
+            egui::PointerButton::Primary,
+        );
+        painted_frame(&ctx, vec![egui::Event::Text("view".into())], &mut app, show);
+        draw(&mut app, &ctx);
+        click_text(
+            &ctx,
+            &mut app,
+            show,
+            "query viewer(): String",
+            egui::PointerButton::Primary,
+        );
+        let Body::GraphQl {
+            operation_name,
+            query,
+            ..
+        } = &app.rops.api.tabs[0].draft.body
+        else {
+            panic!("a GraphQL body")
+        };
+        assert_eq!(operation_name, "viewer");
+        assert!(query.starts_with("query viewer"), "{query}");
+    }
+
+    #[test]
+    fn a_new_definition_is_compared_with_the_collection() {
+        let (mut app, collection) = opened("curl https://api.test/old", |_| {});
+        let new = "curl https://api.test/new";
+        app.rops
+            .api
+            .dialogs
+            .show_diff(&app.shared, &collection, new)
+            .unwrap();
+        let ctx = egui::Context::default();
+        let texts = draw(&mut app, &ctx);
+        for want in ["Added: GET /new", "Removed: GET /old"] {
+            assert!(
+                texts.iter().any(|(t, _)| t.starts_with(want)),
+                "{want:?} painted: {texts:?}"
+            );
+        }
+    }
+}
+
 /// Repeater's "Paste text from file", "Save selected text to file" and
 /// "Insert Collaborator payload".
 mod repeater_editor_file_tests {

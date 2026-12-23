@@ -99,6 +99,7 @@ fn variables_path_variables_and_inherited_auth_are_applied() {
         body: Body::GraphQl {
             query: "{ me }".into(),
             variables: "{\"n\": {{n}}}".into(),
+            operation_name: String::new(),
         },
         ..SavedRequest::default()
     };

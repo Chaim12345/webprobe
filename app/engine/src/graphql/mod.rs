@@ -740,6 +740,7 @@ pub fn collection(endpoint: &Endpoint, built: &[Built]) -> Collection {
                 );
                 r.name = b.name.clone();
                 r.body = Body::GraphQl {
+                    operation_name: b.name.clone(),
                     query: b.query.clone(),
                     variables: serde_json::to_string_pretty(&b.variables)
                         .unwrap_or_else(|_| b.variables.to_string()),

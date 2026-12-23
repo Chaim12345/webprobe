@@ -2,13 +2,18 @@
 //! export and delete collections, set environments, and send one saved
 //! request. Catalog only (REST, MCP, CLI): no agent role is offered them.
 
+use std::cell::Cell;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
 use serde_json::{Value, json};
 use webprobe_support::util;
 
 use crate::api_client::{
-    self, Collection, EnvVariable, Environment, Item, Prepared, ProjectApiClient,
-    active_environment, add_collection, counts, find_environment, find_request, import_openapi,
-    import_postman, inherited_auth, rewrite_strings, secrets, variables,
+    self, Collection, EnvVariable, Environment, ImportFormat, Item, Language, Outgoing, Prepared,
+    ProjectApiClient, StreamEvent, StreamKind, active_environment, add_collection, counts,
+    find_environment, find_request, import_collection, inherited_auth, rewrite_strings, secrets,
+    variables,
 };
 
 use super::model::{ToolCall, ToolSpec};
@@ -20,6 +25,13 @@ const MASK: &str = "********";
 
 /// Characters of a response body handed back.
 const PREVIEW: usize = 4096;
+
+/// How long a stream is listened to, unless the call says otherwise.
+const STREAM_WAIT_MS: u64 = 2000;
+/// The longest wait a call may ask for.
+const STREAM_MAX_WAIT_MS: u64 = 10_000;
+/// Characters of one streamed message handed back.
+const STREAM_PREVIEW: usize = 2048;
 
 fn schema(properties: Value, required: &[&str]) -> Value {
     json!({"type": "object", "properties": properties, "required": required})
@@ -41,10 +53,10 @@ pub fn specs() -> Vec<ToolSpec> {
         ).reads(),
         ToolSpec::new(
             "api_collection_import",
-            "Import a Postman collection (v2.0/v2.1) or an OpenAPI 3 / Swagger 2 document (JSON or YAML) as a saved collection, keeping folders, names, bodies and auth. Returns the new collection's id and counts. Nothing is sent.",
+            "Import a Postman collection (v2.0/v2.1), an OpenAPI 3 / Swagger 2 document (JSON or YAML), a HAR, an Insomnia v4 export, a Bruno collection export, curl command lines or one raw HTTP request as a saved collection. Returns the new collection's id and counts. Nothing is sent and no file the document names is read.",
             schema(
                 json!({
-                    "format": {"type": "string", "enum": ["postman", "openapi"]},
+                    "format": {"type": "string", "enum": ["postman", "openapi", "har", "insomnia", "bruno", "curl", "raw"]},
                     "text": str_prop("the document itself"),
                     "path": str_prop("or a path to it on the machine running WebProbe"),
                 }),
@@ -74,6 +86,46 @@ pub fn specs() -> Vec<ToolSpec> {
                     "path": str_prop("write the file here, on the machine running WebProbe"),
                 }),
                 &["id"],
+            ),
+        ),
+        ToolSpec::new(
+            "api_code_generate",
+            "Code that sends a saved request: curl, Python requests, JavaScript fetch, Go net/http, Rust reqwest or PowerShell. Secret variables are written as {{name}}, so a signature computed over one is not valid. No OAuth 2.0 token or Digest answer is included. Nothing is sent.",
+            schema(
+                json!({
+                    "collection": collection(),
+                    "request": request(),
+                    "language": {"type": "string", "enum": ["curl", "python", "javascript", "go", "rust", "powershell"]},
+                    "environment": str_prop("environment id or name (default: the active one)"),
+                }),
+                &["collection", "request", "language"],
+            ),
+        ),
+        ToolSpec::new(
+            "api_collection_diff",
+            "Compare a saved collection with a new copy of its definition: the requests added, removed and changed (which fields, not their values). The collection is not changed.",
+            schema(
+                json!({
+                    "id": collection(),
+                    "format": {"type": "string", "enum": ["postman", "openapi", "har", "insomnia", "bruno"]},
+                    "text": str_prop("the document itself"),
+                    "path": str_prop("or a path to it on the machine running WebProbe"),
+                }),
+                &["id", "format"],
+            ),
+        ),
+        ToolSpec::new(
+            "api_stream_run",
+            "Open a saved WebSocket (ws:// or wss://) or server-sent events (Accept: text/event-stream) request, send its messages (WebSocket) and list what comes back within wait_ms. The target must be in the call's origins; the connection and each message count as sends.",
+            schema(
+                json!({
+                    "collection": collection(),
+                    "request": request(),
+                    "messages": {"type": "array", "items": {"type": "string"}, "description": "WebSocket messages to send (default: the saved ones)"},
+                    "wait_ms": {"type": "integer", "description": "how long to listen (default 2000, at most 10000)"},
+                    "environment": str_prop("environment id or name (default: the active one)"),
+                }),
+                &["collection", "request"],
             ),
         ).changes(),
         ToolSpec::new(
@@ -132,6 +184,9 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
         "api_collection_delete" => delete(ctx, args),
         "api_environment_set" => environment_set(ctx, args),
         "api_request_send" => return Some(send(ctx, args)),
+        "api_code_generate" => code(&api_client::current(ctx.shared), args),
+        "api_collection_diff" => diff(&api_client::current(ctx.shared), args),
+        "api_stream_run" => return Some(stream(ctx, args)),
         _ => return None,
     };
     Some(match result {
@@ -179,33 +234,127 @@ fn list(section: &ProjectApiClient) -> String {
     json!({"collections": collections, "environments": environments}).to_string()
 }
 
-fn import(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
-    let format = required(args, "format")?;
-    let read;
-    let text = match (
+/// The document a call gives as `text`, or names by `path`.
+fn document(args: &Value) -> Result<String, ToolError> {
+    match (
         args.get("text").and_then(Value::as_str),
         args.get("path").and_then(Value::as_str),
     ) {
-        (Some(text), _) => text,
+        (Some(text), _) => Ok(text.to_string()),
         (None, Some(path)) => {
-            read = util::read_text_file_capped(std::path::Path::new(path), 32 << 20)
-                .map_err(|e| ToolError(format!("could not read {path}: {e}")))?;
-            &read
+            util::read_text_file_capped(std::path::Path::new(path), 32 << 20)
+                .map_err(|e| ToolError(format!("could not read {path}: {e}")))
         }
-        (None, None) => return Err("give text or path".into()),
-    };
-    let imported = match format {
-        "postman" => import_postman(text),
-        "openapi" => import_openapi(text),
-        other => return Err(format!("unknown format {other}: use postman or openapi").into()),
+        (None, None) => Err("give text or path".into()),
     }
-    .map_err(|e| ToolError(e.to_string()))?;
+}
+
+fn format_of(args: &Value) -> Result<ImportFormat, ToolError> {
+    let name = required(args, "format")?;
+    ImportFormat::parse(name).ok_or_else(|| {
+        ToolError(format!(
+            "unknown format {name}: use postman, openapi, har, insomnia, bruno, curl or raw"
+        ))
+    })
+}
+
+fn import(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
+    let format = format_of(args)?;
+    let text = document(args)?;
+    let imported = import_collection(&text, format).map_err(|e| ToolError(e.to_string()))?;
     let (folders, requests) = counts(&imported.items);
     let name = imported.name.clone();
     let id = api_client::update(ctx.shared, |section| {
         Ok::<_, ToolError>(add_collection(section, imported))
     })?;
     Ok(json!({"id": id, "name": name, "folders": folders, "requests": requests}).to_string())
+}
+
+fn diff(section: &ProjectApiClient, args: &Value) -> ToolReply {
+    let old = collection(section, required(args, "id")?)?;
+    let format = format_of(args)?;
+    let new = import_collection(&document(args)?, format).map_err(|e| ToolError(e.to_string()))?;
+    let changes: Vec<Value> = api_client::diff_collections(old, &new)
+        .iter()
+        .map(|e| {
+            json!({
+                "change": e.change.label(),
+                "method": e.method,
+                "path": e.path,
+                "name": e.name,
+                "fields": e.fields,
+            })
+        })
+        .collect();
+    Ok(json!({"id": old.id, "changes": changes}).to_string())
+}
+
+/// The request with secret variables left as references and the secrets
+/// typed into its auth hidden.
+fn code(section: &ProjectApiClient, args: &Value) -> ToolReply {
+    let language = required(args, "language")?;
+    let language = Language::parse(language).ok_or_else(|| {
+        ToolError(format!(
+            "unknown language {language}: use curl, python, javascript, go, rust or powershell"
+        ))
+    })?;
+    let c = collection(section, required(args, "collection")?)?;
+    let id = required(args, "request")?;
+    let mut above = Vec::new();
+    let r = find_request(&c.items, id, &mut above)
+        .ok_or_else(|| ToolError(format!("collection {} has no request {id}", c.id)))?;
+    let env = environment(section, args)?;
+    let mut vars = variables(c, env);
+    for v in env.into_iter().flat_map(|e| &e.variables).filter(|v| v.secret) {
+        vars.set(&v.name, &format!("{{{{{}}}}}", v.name));
+    }
+    let mut r = r.clone();
+    r.auth.hide_secrets(MASK);
+    let mut inherited = inherited_auth(c, &above).clone();
+    inherited.hide_secrets(MASK);
+    let p = api_client::prepare(&r, &inherited, &vars, &|_: &str| {
+        Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+    })
+    .map_err(|e| ToolError(e.to_string()))?;
+    let mut text = api_client::generate(language, &p);
+    for (name, value) in secrets(section) {
+        text = text.replace(value, &format!("{{{{{name}}}}}"));
+    }
+    Ok(json!({"language": language.id(), "code": text}).to_string())
+}
+
+fn environment<'a>(
+    section: &'a ProjectApiClient,
+    args: &Value,
+) -> Result<Option<&'a Environment>, ToolError> {
+    Ok(match args.get("environment").and_then(Value::as_str) {
+        Some(wanted) => Some(
+            find_environment(section, wanted)
+                .ok_or_else(|| ToolError(format!("there is no environment {wanted}")))?,
+        ),
+        None => active_environment(section),
+    })
+}
+
+/// Everything to mask in what a send answers: the secret variables, the
+/// auth's own secrets and the token it used.
+fn hidden<'a>(
+    section: &'a ProjectApiClient,
+    p: &'a Prepared,
+    token: &'a Option<String>,
+) -> Vec<(&'a str, &'a str)> {
+    let mut out = secrets(section);
+    out.extend(p.hidden.iter().chain(token).map(|v| ("", v.as_str())));
+    out
+}
+
+fn token_of(ctx: &ToolCtx<'_>, p: &Prepared) -> Option<String> {
+    match &p.signing {
+        Some(api_client::SendAuth::OAuth2(cfg)) => {
+            api_client::cached_token(ctx.shared, cfg, &p.environment)
+        }
+        _ => None,
+    }
 }
 
 fn tree(section: &ProjectApiClient, collection: &str, items: &[Item]) -> Vec<Value> {
@@ -257,7 +406,9 @@ fn request_get(section: &ProjectApiClient, args: &Value) -> ToolReply {
     let mut above = Vec::new();
     let r = find_request(&c.items, id, &mut above)
         .ok_or_else(|| ToolError(format!("collection {} has no request {id}", c.id)))?;
-    let mut request = serde_json::to_value(r).map_err(|e| ToolError(e.to_string()))?;
+    let mut shown = r.clone();
+    shown.auth.hide_secrets(MASK);
+    let mut request = serde_json::to_value(&shown).map_err(|e| ToolError(e.to_string()))?;
     if let Some(fields) = request.as_object_mut() {
         // The kept bytes are base64, which masking could not see into.
         fields.remove("raw");
@@ -381,19 +532,26 @@ fn prepare(section: &ProjectApiClient, args: &Value) -> Result<Prepared, ToolErr
     let mut above = Vec::new();
     let r = find_request(&c.items, id, &mut above)
         .ok_or_else(|| ToolError(format!("collection {} has no request {id}", c.id)))?;
-    let env = match args.get("environment").and_then(Value::as_str) {
-        Some(wanted) => Some(
-            find_environment(section, wanted)
-                .ok_or_else(|| ToolError(format!("there is no environment {wanted}")))?,
-        ),
-        None => active_environment(section),
-    };
+    let env = environment(section, args)?;
     let vars = variables(c, env);
     // No file is read: a collection may name any path.
     api_client::prepare(r, inherited_auth(c, &above), &vars, &|_: &str| {
         Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
     })
+    .map(|p| p.in_environment(env))
     .map_err(|e| ToolError(e.to_string()))
+}
+
+/// Why a send of `next` is not made by this call; counts the one that is.
+fn budget(ctx: &ToolCtx<'_>, used: &Cell<u32>, next: &Prepared) -> Option<String> {
+    if !in_scope(ctx, next) {
+        return Some("outside the call's scope (pass it in origins)".to_string());
+    }
+    if used.get() >= ctx.sends_left {
+        return Some("no sends are left for this call".to_string());
+    }
+    used.set(used.get() + 1);
+    None
 }
 
 /// The rule `repeater_send` keeps: the call's origins name the target, port
@@ -446,7 +604,10 @@ fn send(ctx: &ToolCtx<'_>, args: &Value) -> ToolOutcome {
     if ctx.sends_left == 0 || ctx.cancel.load(std::sync::atomic::Ordering::SeqCst) {
         return ToolOutcome::err("denied: no sends are left for this call".into());
     }
-    let (up, time_ms) = api_client::send(ctx.shared, &p);
+    let used = Cell::new(1);
+    let (up, time_ms) = api_client::send_with(ctx.shared, &p, &|next| budget(ctx, &used, next));
+    let token = token_of(ctx, &p);
+    let secrets = hidden(&section, &p, &token);
     if let (Ok(collection), Ok(request)) = (required(args, "collection"), required(args, "request"))
     {
         api_client::mark(
@@ -461,7 +622,7 @@ fn send(ctx: &ToolCtx<'_>, args: &Value) -> ToolOutcome {
         None => {
             let why = up.error.unwrap_or_else(|| "no response".into());
             return ToolOutcome {
-                sends: 1,
+                sends: used.get(),
                 ..ToolOutcome::err(mask(&why, &secrets))
             };
         }
@@ -473,7 +634,129 @@ fn send(ctx: &ToolCtx<'_>, args: &Value) -> ToolOutcome {
     out["unresolved"] = json!(p.missing);
     rewrite_strings(&mut out, &|s| mask(s, &secrets));
     ToolOutcome {
-        sends: 1,
+        sends: used.get(),
+        ..ToolOutcome::ok(out.to_string())
+    }
+}
+
+fn event_json(event: &StreamEvent) -> Value {
+    let cut = |text: &str| -> String { text.chars().take(STREAM_PREVIEW).collect() };
+    match event {
+        StreamEvent::Open(status) => json!({"open": status}),
+        StreamEvent::Sent(text) => json!({"sent": cut(text)}),
+        StreamEvent::Received { kind, data } => match std::str::from_utf8(data) {
+            Ok(text) => {
+                let text = crate::agent::tools::redact_for_model(text);
+                json!({"received": kind, "length": data.len(), "text": cut(&text)})
+            }
+            Err(_) => {
+                let data_b64 = util::b64_encode(&data[..data.len().min(STREAM_PREVIEW)]);
+                json!({"received": kind, "length": data.len(), "base64": data_b64})
+            }
+        },
+        StreamEvent::Note(text) => json!({"note": text}),
+    }
+}
+
+fn stream(ctx: &ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    let section = api_client::current(ctx.shared);
+    let section_secrets = secrets(&section);
+    let p = match prepare(&section, args) {
+        Ok(p) => p,
+        Err(ToolError(why)) => return ToolOutcome::err(mask(&why, &section_secrets)),
+    };
+    // `prepare` found both.
+    let found = required(args, "collection")
+        .and_then(|id| collection(&section, id))
+        .ok()
+        .and_then(|c| {
+            let id = required(args, "request").ok()?;
+            let r = find_request(&c.items, id, &mut Vec::new())?;
+            let env = environment(&section, args).ok()?;
+            Some((c, r, api_client::stream_kind(r, &variables(c, env))))
+        });
+    let Some((c, r, Some(kind))) = found else {
+        return ToolOutcome::err(
+            "the request is neither a ws:// or wss:// URL nor accepts text/event-stream".into(),
+        );
+    };
+    let used = Cell::new(0);
+    if let Some(why) = budget(ctx, &used, &p) {
+        return ToolOutcome::err(mask(&format!("denied: {why}"), &section_secrets));
+    }
+    let messages: Vec<String> = match args.get("messages").and_then(Value::as_array) {
+        Some(list) => list
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect(),
+        None => {
+            let env = environment(&section, args).ok().flatten();
+            let vars = variables(c, env);
+            r.messages
+                .iter()
+                .map(|m| crate::api_workbench::resolve(m, &vars))
+                .collect()
+        }
+    };
+    let messages = if kind == StreamKind::WebSocket {
+        messages
+    } else {
+        Vec::new()
+    };
+    let needed = u32::try_from(messages.len()).unwrap_or(u32::MAX);
+    if needed > ctx.sends_left.saturating_sub(used.get()) {
+        return ToolOutcome::err("denied: no sends are left for every message".into());
+    }
+    used.set(used.get() + needed);
+    let wait = args
+        .get("wait_ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(STREAM_WAIT_MS)
+        .min(STREAM_MAX_WAIT_MS);
+    let until = Instant::now() + Duration::from_millis(wait);
+    let stop = || {
+        ctx.cancel.load(Ordering::SeqCst) || Instant::now() >= until.min(ctx.deadline)
+    };
+    let allow = |next: &Prepared| budget(ctx, &used, next);
+    let mut events = Vec::new();
+    let mut on = |e: StreamEvent| events.push(event_json(&e));
+    let done = match kind {
+        StreamKind::WebSocket => {
+            let mut queued = messages.into_iter();
+            api_client::run_websocket(
+                ctx.shared,
+                &p,
+                &allow,
+                &mut || queued.next().map(Outgoing::Text),
+                &stop,
+                &mut on,
+            )
+        }
+        StreamKind::Events => {
+            api_client::run_event_stream(ctx.shared, &p, &allow, &stop, &mut on)
+        }
+    };
+    if let Ok(id) = required(args, "request") {
+        api_client::mark(
+            ctx.shared,
+            &c.id,
+            &[id.to_string()],
+            api_client::Reached::Sent,
+        );
+    }
+    let token = token_of(ctx, &p);
+    let secrets = hidden(&section, &p, &token);
+    if let Err(e) = done {
+        return ToolOutcome {
+            sends: used.get(),
+            ..ToolOutcome::err(mask(&e.to_string(), &secrets))
+        };
+    }
+    let mut out = json!({"events": events});
+    rewrite_strings(&mut out, &|s| mask(s, &secrets));
+    ToolOutcome {
+        sends: used.get(),
         ..ToolOutcome::ok(out.to_string())
     }
 }
@@ -670,4 +953,76 @@ mod tests {
         let (ok, rows) = call(&shared, &[], "logger_rows", json!({"tool": "API"}));
         assert!(ok && rows.to_string().contains("127.0.0.1"), "{rows}");
     }
+
+    #[test]
+    fn a_har_is_imported_written_as_code_and_compared() {
+        let shared = Shared::in_memory();
+        let har = json!({"log": {"entries": [{"request": {
+            "method": "GET", "url": "https://api.test/a", "headers": [{"name": "X-A", "value": "1"}]}}]}})
+        .to_string();
+        let (ok, made) = call(
+            &shared,
+            &[],
+            "api_collection_import",
+            json!({"format": "har", "text": har}),
+        );
+        assert!(ok, "{made}");
+        let id = made["id"].as_str().unwrap().to_string();
+        let (_, tree) = call(&shared, &[], "api_collection_get", json!({"id": id}));
+        let request = tree["items"][0]["items"][0]["id"].as_str().unwrap().to_string();
+        let (ok, code) = call(
+            &shared,
+            &[],
+            "api_code_generate",
+            json!({"collection": id, "request": request, "language": "python"}),
+        );
+        assert!(ok, "{code}");
+        assert!(code["code"].as_str().unwrap().contains("https://api.test/a"), "{code}");
+        let (ok, same) = call(
+            &shared,
+            &[],
+            "api_collection_diff",
+            json!({"id": id, "format": "har", "text": har}),
+        );
+        assert!(ok, "{same}");
+        assert_eq!(same["changes"], json!([]));
+    }
+
+    #[test]
+    fn code_keeps_secret_variables_as_references() {
+        let shared = Shared::in_memory();
+        let (id, request) = imported(&shared, "https://api.test/me");
+        set_token(&shared);
+        let (ok, code) = call(
+            &shared,
+            &[],
+            "api_code_generate",
+            json!({"collection": id, "request": request, "language": "curl"}),
+        );
+        assert!(ok, "{code}");
+        assert!(!code.to_string().contains(FIXTURE_SECRET), "{code}");
+        assert!(code.to_string().contains("Bearer {{token}}"), "{code}");
+    }
+
+    #[test]
+    fn a_stream_is_refused_outside_the_origins_and_for_a_plain_request() {
+        let shared = Shared::in_memory();
+        let (id, request) = imported(&shared, "https://api.test/me");
+        let (ok, why) = call(
+            &shared,
+            &["https://api.test/".to_string()],
+            "api_stream_run",
+            json!({"collection": id, "request": request}),
+        );
+        assert!(!ok, "{why}");
+        let (id, request) = imported(&shared, "wss://api.test/chat");
+        let (ok, why) = call(
+            &shared,
+            &[],
+            "api_stream_run",
+            json!({"collection": id, "request": request}),
+        );
+        assert!(!ok && why.to_string().contains("denied"), "{why}");
+    }
 }
+
