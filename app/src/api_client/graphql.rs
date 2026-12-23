@@ -7,9 +7,7 @@ use std::time::Duration;
 
 use eframe::egui::{self, RichText, Ui};
 use webprobe_core::api_client::{self as engine, Body};
-use webprobe_core::graphql::{
-    self, DEFAULT_DEPTH, Endpoint, GraphqlError, OperationKind, Schema,
-};
+use webprobe_core::graphql::{self, DEFAULT_DEPTH, Endpoint, GraphqlError, OperationKind, Schema};
 use webprobe_core::net;
 
 use crate::theme;

@@ -136,13 +136,15 @@ fn code_window(window: &mut CodeWindow, ui: &mut Ui) {
     if ui.button("Copy").clicked() {
         ui.ctx().copy_text(window.text.clone());
     }
-    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-        ui.add(
-            egui::TextEdit::multiline(&mut window.text.as_str())
-                .code_editor()
-                .desired_width(f32::INFINITY),
-        );
-    });
+    egui::ScrollArea::vertical()
+        .max_height(360.0)
+        .show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::multiline(&mut window.text.as_str())
+                    .code_editor()
+                    .desired_width(f32::INFINITY),
+            );
+        });
 }
 
 /// Draw whichever of the windows is open.
@@ -164,14 +166,16 @@ pub fn show(view: &mut ApiView, shared: &net::Shared, ctx: &egui::Context) {
             .default_width(560.0)
             .default_pos(theme::window_pos(ctx))
             .show_dialog(ctx, &mut open, |ui| {
-                egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                    ui.add(
-                        egui::TextEdit::multiline(text)
-                            .code_editor()
-                            .desired_rows(10)
-                            .desired_width(f32::INFINITY),
-                    );
-                });
+                egui::ScrollArea::vertical()
+                    .max_height(300.0)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::TextEdit::multiline(text)
+                                .code_editor()
+                                .desired_rows(10)
+                                .desired_width(f32::INFINITY),
+                        );
+                    });
                 import = ui.button("Import").clicked();
             });
         if import {

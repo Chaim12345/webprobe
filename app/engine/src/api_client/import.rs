@@ -72,9 +72,10 @@ fn starts_like_curl(text: &str) -> bool {
 fn starts_like_request(text: &str) -> bool {
     let line = text.lines().next().unwrap_or("").trim_end();
     let mut words = line.split(' ');
-    words.next().is_some_and(|m| {
-        !m.is_empty() && m.bytes().all(|b| b.is_ascii_uppercase() || b == b'-')
-    }) && words.next().is_some()
+    words
+        .next()
+        .is_some_and(|m| !m.is_empty() && m.bytes().all(|b| b.is_ascii_uppercase() || b == b'-'))
+        && words.next().is_some()
         && words.next().is_some_and(|v| v.starts_with("HTTP/"))
 }
 
@@ -171,7 +172,9 @@ fn curl(text: &str) -> Result<Collection, ApiClientError> {
         .map(|r| {
             let parts = util::parse_http(&r.raw);
             let authority = util::get_header(&parts.headers, "host").unwrap_or_default();
-            let authority = authority.rsplit_once('@').map_or(authority.as_str(), |a| a.1);
+            let authority = authority
+                .rsplit_once('@')
+                .map_or(authority.as_str(), |a| a.1);
             let (host, port) = crate::net::split_h_p(authority, if r.https { 443 } else { 80 });
             let mut saved = SavedRequest::from_raw(&r.raw, r.https, &host, port);
             saved.name = r.name;
@@ -194,7 +197,10 @@ fn curl(text: &str) -> Result<Collection, ApiClientError> {
 pub fn from_raw_http(text: &str, https: Option<bool>) -> Result<SavedRequest, ApiClientError> {
     let text = text.trim_start_matches(['\u{feff}', '\r', '\n', ' ']);
     if !starts_like_request(text) {
-        return Err(bad("raw HTTP", "the first line is not METHOD target HTTP/x"));
+        return Err(bad(
+            "raw HTTP",
+            "the first line is not METHOD target HTTP/x",
+        ));
     }
     let mut bytes = crlf_head(text).into_bytes();
     if util::find_sub(&bytes, b"\r\n\r\n").is_none() {
@@ -218,7 +224,11 @@ pub fn from_raw_http(text: &str, https: Option<bool>) -> Result<SavedRequest, Ap
     let (host, port) = crate::net::split_h_p(&authority, if tls { 443 } else { 80 });
     // Pasted text rarely has the right length.
     let body = bytes.len().saturating_sub(parts.head_len);
-    if wrong_length(&bytes) || (body > 0 && util::get_header(&parts.headers, "content-length").is_none() && util::get_header(&parts.headers, "transfer-encoding").is_none()) {
+    if wrong_length(&bytes)
+        || (body > 0
+            && util::get_header(&parts.headers, "content-length").is_none()
+            && util::get_header(&parts.headers, "transfer-encoding").is_none())
+    {
         bytes = util::replace_or_add_header(&bytes, "Content-Length", &body.to_string());
     }
     let mut saved = SavedRequest::from_raw(&bytes, tls, &host, port);
@@ -346,7 +356,9 @@ fn insomnia_auth(r: &Value) -> Auth {
     }
     let get = |k: &str| field(a, k);
     match get("type").as_str() {
-        "bearer" => Auth::Bearer { token: get("token") },
+        "bearer" => Auth::Bearer {
+            token: get("token"),
+        },
         "basic" => Auth::Basic {
             username: get("username"),
             password: get("password"),
@@ -465,7 +477,11 @@ fn insomnia_items(resources: &[Value], parent: &str, depth: usize) -> Vec<Item> 
                 Some(Item::Request(Box::new(SavedRequest {
                     name: field(r, "name"),
                     description: field(r, "description"),
-                    method: if method.is_empty() { "GET".into() } else { method },
+                    method: if method.is_empty() {
+                        "GET".into()
+                    } else {
+                        method
+                    },
                     url,
                     params,
                     headers: rows(r, "headers")
@@ -491,11 +507,7 @@ fn insomnia(text: &str) -> Result<Collection, ApiClientError> {
         .get("resources")
         .and_then(Value::as_array)
         .ok_or_else(|| bad("Insomnia export", "there is no resources list"))?;
-    let of_type = |kind: &'static str| {
-        resources
-            .iter()
-            .filter(move |r| field(r, "_type") == kind)
-    };
+    let of_type = |kind: &'static str| resources.iter().filter(move |r| field(r, "_type") == kind);
     let workspaces: Vec<&Value> = of_type("workspace").collect();
     let mut items = Vec::new();
     let mut variables = Vec::new();
@@ -541,7 +553,9 @@ fn bruno_auth(request: &Value) -> Auth {
     let get = |k: &str| field(detail, k);
     match mode.as_str() {
         "none" => Auth::None,
-        "bearer" => Auth::Bearer { token: get("token") },
+        "bearer" => Auth::Bearer {
+            token: get("token"),
+        },
         "basic" => Auth::Basic {
             username: get("username"),
             password: get("password"),
@@ -657,7 +671,11 @@ fn bruno_items(holder: &Value, depth: usize) -> Vec<Item> {
             Some(Item::Request(Box::new(SavedRequest {
                 name,
                 description: field(request, "docs"),
-                method: if method.is_empty() { "GET".into() } else { method },
+                method: if method.is_empty() {
+                    "GET".into()
+                } else {
+                    method
+                },
                 url,
                 params,
                 path_variables,
@@ -711,8 +729,14 @@ mod tests {
         assert_eq!(all[0].name, "api.test / POST /v1/a");
         assert_eq!(all[1].name, "h.test:8080 / GET /b");
         let text = sent(all[0].request);
-        assert!(text.starts_with("POST /v1/a?x=1 HTTP/1.1\r\nHost: api.test\r\nX-A: 1\r\n"), "{text}");
-        assert!(text.ends_with("Content-Length: 7\r\n\r\n{\"n\":1}"), "{text}");
+        assert!(
+            text.starts_with("POST /v1/a?x=1 HTTP/1.1\r\nHost: api.test\r\nX-A: 1\r\n"),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("Content-Length: 7\r\n\r\n{\"n\":1}"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -758,7 +782,10 @@ mod tests {
         let c = import_collection(&doc, ImportFormat::Bruno).unwrap();
         let text = sent(all_requests(&c)[0].request);
         assert!(text.starts_with("POST /u/7?q=1 HTTP/1.1\r\n"), "{text}");
-        assert!(text.contains("Content-Type: application/json\r\n"), "{text}");
+        assert!(
+            text.contains("Content-Type: application/json\r\n"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -769,8 +796,14 @@ mod tests {
         let all = all_requests(&c);
         assert_eq!(all.len(), 2);
         let first = sent(all[0].request);
-        assert!(first.starts_with("PUT /a HTTP/1.1\r\nHost: h.test:8080\r\n"), "{first}");
-        assert!(first.contains("X-A: 1\r\n") && first.ends_with("k=v"), "{first}");
+        assert!(
+            first.starts_with("PUT /a HTTP/1.1\r\nHost: h.test:8080\r\n"),
+            "{first}"
+        );
+        assert!(
+            first.contains("X-A: 1\r\n") && first.ends_with("k=v"),
+            "{first}"
+        );
         assert_eq!(all[1].request.url, "https://api.test/b");
     }
 
@@ -780,7 +813,11 @@ mod tests {
         assert_eq!(detect_format(text), ImportFormat::Raw);
         let r = from_raw_http(text, None).unwrap();
         assert_eq!(r.url, "https://api.test/login");
-        assert!(sent(&r).ends_with("Content-Length: 6\r\n\r\nuser=a"), "{}", sent(&r));
+        assert!(
+            sent(&r).ends_with("Content-Length: 6\r\n\r\nuser=a"),
+            "{}",
+            sent(&r)
+        );
         let plain = from_raw_http("GET /x HTTP/1.1\nHost: h.test:80", None).unwrap();
         assert!(plain.url.starts_with("http://h.test"), "{}", plain.url);
         assert!(from_raw_http("hello", None).is_err());

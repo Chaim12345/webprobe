@@ -19,10 +19,13 @@ use super::tabs::RequestTab;
 /// How long the browser has to come back with a code.
 const SIGN_IN_WAIT: Duration = Duration::from_secs(300);
 
+/// The fetch in progress: where its result arrives, and how to stop it.
+type Pending = (Receiver<Result<(), OAuthError>>, Arc<CancelToken>);
+
 /// A token being fetched, and how the last try ended.
 #[derive(Default)]
 pub struct TokenState {
-    pending: Option<(Receiver<Result<(), OAuthError>>, Arc<CancelToken>)>,
+    pending: Option<Pending>,
     /// Whether it worked, and the words for it.
     said: Option<(bool, String)>,
 }
@@ -64,8 +67,8 @@ pub fn kinds() -> [Auth; 4] {
             service: "execute-api".into(),
             ..AwsSigV4::default()
         })),
-        Auth::Hmac(Box::new(HmacAuth::default())),
-        Auth::OAuth2(Box::new(OAuth2::default())),
+        Auth::Hmac(Box::default()),
+        Auth::OAuth2(Box::default()),
     ]
 }
 

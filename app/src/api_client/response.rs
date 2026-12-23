@@ -350,7 +350,10 @@ mod tests {
     use super::*;
 
     fn failed(send: &mut SendState, request: Vec<u8>) {
-        send.finish(Arc::new(request), Outcome::Failed("no answer".into(), Some(3)));
+        send.finish(
+            Arc::new(request),
+            Outcome::Failed("no answer".into(), Some(3)),
+        );
     }
 
     #[test]

@@ -1363,8 +1363,8 @@ pub fn ws_client_connect(
     tls: bool,
     handshake: &[u8],
 ) -> Result<(WsClientConn, Vec<u8>), String> {
-    let (conn, resp) = stream_client_connect(shared, host, port, tls, handshake)
-        .map_err(|e| e.to_string())?;
+    let (conn, resp) =
+        stream_client_connect(shared, host, port, tls, handshake).map_err(|e| e.to_string())?;
     let status = util::parse_http(&resp).status;
     if status != "101" {
         return Err(format!(

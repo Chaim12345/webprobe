@@ -35,16 +35,31 @@ fn aws(region: &str, service: &str, session_token: &str) -> AwsSigV4 {
 #[test]
 fn aws_signature_version_4_matches_vectors_computed_from_the_algorithm() {
     let raw = b"GET /a%20b/c?b=x%20y&A=2 HTTP/1.1\r\nHost: api.test\r\n\r\n";
-    let signed = String::from_utf8(aws_sign(raw, &aws("us-east-1", "execute-api", ""), at())).unwrap();
-    assert!(signed.starts_with("GET /a%20b/c?b=x%20y&A=2 HTTP/1.1\r\n"), "{signed}");
-    assert!(signed.contains("X-Amz-Date: 20150830T123600Z\r\n"), "{signed}");
+    let signed =
+        String::from_utf8(aws_sign(raw, &aws("us-east-1", "execute-api", ""), at())).unwrap();
+    assert!(
+        signed.starts_with("GET /a%20b/c?b=x%20y&A=2 HTTP/1.1\r\n"),
+        "{signed}"
+    );
+    assert!(
+        signed.contains("X-Amz-Date: 20150830T123600Z\r\n"),
+        "{signed}"
+    );
     let wanted = "Authorization: AWS4-HMAC-SHA256 Credential=test-access-id/20150830/us-east-1/execute-api/aws4_request, \
 SignedHeaders=host;x-amz-date, Signature=ecccb783a54964367b379b10cbe31e36e43fa0bf1f0a1cdb3b8891972c374892\r\n";
     assert!(signed.contains(wanted), "{signed}");
 
     let raw = b"PUT /bucket/a%20b HTTP/1.1\r\nHost: s3.test\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\nhello";
-    let signed = String::from_utf8(aws_sign(raw, &aws("eu-west-1", "s3", "session-value"), at())).unwrap();
-    assert!(signed.contains("X-Amz-Security-Token: session-value\r\n"), "{signed}");
+    let signed = String::from_utf8(aws_sign(
+        raw,
+        &aws("eu-west-1", "s3", "session-value"),
+        at(),
+    ))
+    .unwrap();
+    assert!(
+        signed.contains("X-Amz-Security-Token: session-value\r\n"),
+        "{signed}"
+    );
     assert!(
         signed.contains("SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date;x-amz-security-token, Signature=9a9264252a06c9e296c78a4041b6298dacd9fbcdedf2bbb1f0d033142987449d\r\n"),
         "{signed}"
@@ -77,7 +92,10 @@ fn hmac_signs_the_message_the_template_describes() {
     };
     let raw = b"POST {path} HTTP/1.1\r\nHost: api.test\r\n\r\n";
     let signed = String::from_utf8(hmac_sign(raw, &cfg, 0)).unwrap();
-    assert!(signed.contains("X-Signature: ZJN+i2YNOB3KIxcOQA4oHEb6Fmc=\r\n"), "{signed}");
+    assert!(
+        signed.contains("X-Signature: ZJN+i2YNOB3KIxcOQA4oHEb6Fmc=\r\n"),
+        "{signed}"
+    );
     assert!(!signed.contains("X-Timestamp"), "{signed}");
 }
 
@@ -226,7 +244,10 @@ fn a_digest_challenge_is_answered_on_the_send() {
         .find_map(|l| l.strip_prefix("Authorization: "))
         .unwrap();
     let challenge = Challenge::parse(challenge).unwrap();
-    assert!(verifies(sent, &challenge, "u", SIGNING_VALUE, "GET"), "{sent}");
+    assert!(
+        verifies(sent, &challenge, "u", SIGNING_VALUE, "GET"),
+        "{sent}"
+    );
 }
 
 #[test]
@@ -255,9 +276,16 @@ fn an_oauth_token_is_fetched_once_and_never_exported() {
     send(&shared, &p);
     let heads = server.join().unwrap();
     assert!(heads[0].starts_with("POST /token "), "{}", heads[0]);
-    assert!(heads[0].contains("grant_type=client_credentials"), "{}", heads[0]);
+    assert!(
+        heads[0].contains("grant_type=client_credentials"),
+        "{}",
+        heads[0]
+    );
     for head in &heads[1..] {
-        assert!(head.contains("Authorization: Bearer held-value\r\n"), "{head}");
+        assert!(
+            head.contains("Authorization: Bearer held-value\r\n"),
+            "{head}"
+        );
     }
 
     let c = Collection {
@@ -266,7 +294,10 @@ fn an_oauth_token_is_fetched_once_and_never_exported() {
         ..Collection::default()
     };
     let doc = export_without_secrets(&ProjectApiClient::default(), &c).to_string();
-    assert!(!doc.contains(SIGNING_VALUE) && !doc.contains("held-value"), "{doc}");
+    assert!(
+        !doc.contains(SIGNING_VALUE) && !doc.contains("held-value"),
+        "{doc}"
+    );
     assert!(doc.contains("accessTokenUrl"), "{doc}");
 }
 
@@ -292,8 +323,16 @@ fn an_expired_token_is_refreshed_and_the_password_grant_is_a_form() {
     let two = access_token(&shared, &cfg, "env", false, &allow).unwrap();
     assert_eq!((one.as_str(), two.as_str()), ("old-value", "new-value"));
     let heads = server.join().unwrap();
-    assert!(heads[0].contains("grant_type=password&username=tester"), "{}", heads[0]);
-    assert!(heads[1].contains("grant_type=refresh_token&refresh_token=again"), "{}", heads[1]);
+    assert!(
+        heads[0].contains("grant_type=password&username=tester"),
+        "{}",
+        heads[0]
+    );
+    assert!(
+        heads[1].contains("grant_type=refresh_token&refresh_token=again"),
+        "{}",
+        heads[1]
+    );
     // Another environment does not share it.
     assert!(cached_token(&shared, &cfg, "env").is_some());
     assert!(cached_token(&shared, &cfg, "other").is_none());
@@ -324,16 +363,27 @@ fn the_authorization_code_comes_back_on_the_loopback_and_is_exchanged() {
         .to_string();
     // The browser: it connects and asks before the listener is waited on.
     let mut browser = std::net::TcpStream::connect(&authority).unwrap();
-    write!(browser, "GET /callback?code=abc&state={state} HTTP/1.1\r\n\r\n").unwrap();
+    write!(
+        browser,
+        "GET /callback?code=abc&state={state} HTTP/1.1\r\n\r\n"
+    )
+    .unwrap();
     let code = sign_in
         .wait(&CancelToken::new(), Duration::from_secs(10))
         .unwrap();
     assert_eq!(code, "abc");
     let shared = Shared::in_memory();
     sign_in.finish(&shared, &code, &|_| None).unwrap();
-    assert_eq!(cached_token(&shared, &cfg, "").as_deref(), Some("code-value"));
+    assert_eq!(
+        cached_token(&shared, &cfg, "").as_deref(),
+        Some("code-value")
+    );
     let heads = server.join().unwrap();
-    assert!(heads[0].contains("grant_type=authorization_code&code=abc"), "{}", heads[0]);
+    assert!(
+        heads[0].contains("grant_type=authorization_code&code=abc"),
+        "{}",
+        heads[0]
+    );
     assert!(heads[0].contains("code_verifier="), "{}", heads[0]);
 }
 

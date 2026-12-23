@@ -824,15 +824,16 @@ fn collection_source(
                             .map_err(|openapi| format!("{what}: {postman}; {openapi}"))
                     })
                 }
-                format => api_client::import_collection(&text, format)
-                    .map_err(|e| format!("{what}: {e}")),
+                format => {
+                    api_client::import_collection(&text, format).map_err(|e| format!("{what}: {e}"))
+                }
             }
             .map(|c| {
-                    // Given ids, as a saved collection's requests have.
-                    let mut own = api_client::ProjectApiClient::default();
-                    api_client::add_collection(&mut own, c);
-                    own.collections.remove(0)
-                })?
+                // Given ids, as a saved collection's requests have.
+                let mut own = api_client::ProjectApiClient::default();
+                api_client::add_collection(&mut own, c);
+                own.collections.remove(0)
+            })?
         }
     };
     let mut env = match environment {

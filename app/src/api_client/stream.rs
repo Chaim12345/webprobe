@@ -127,7 +127,7 @@ pub fn connect(tab: &mut RequestTab, shared: &Arc<net::Shared>, kind: StreamKind
     engine::mark(
         shared,
         &tab.collection,
-        &[tab.id.clone()],
+        std::slice::from_ref(&tab.id),
         engine::Reached::Sent,
     );
     let shared = shared.clone();

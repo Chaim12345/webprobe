@@ -46,8 +46,6 @@ pub use edit::{apply_raw_edit, full_url, raw_template, set_url, variable_names};
 pub use import::{ImportFormat, detect_format, from_raw_http, import_collection};
 pub use live::{add_collection, current, mark, new_id, replace, revision, update};
 pub use oauth::{OAuthError, SignIn, access_token, cached_token, forget_tokens, start_sign_in};
-/// What [`SignIn::wait`] takes to be cancelled by.
-pub use webprobe_support::cancel::CancelToken;
 pub use openapi::import_openapi;
 pub use postman::{export_postman, import_postman};
 pub use raw::ReadFile;
@@ -66,6 +64,8 @@ pub use stream::{
     MAX_STREAM_MESSAGES, Outgoing, StreamError, StreamEvent, StreamKind, run_event_stream,
     run_websocket, stream_kind,
 };
+/// What [`SignIn::wait`] takes to be cancelled by.
+pub use webprobe_support::cancel::CancelToken;
 
 /// Why a collection could not be imported or a request could not be built.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -89,10 +89,7 @@ pub enum ApiClientError {
     #[error("the request could not be authenticated: {0}")]
     Auth(String),
     #[error("not a {format} file: {why}")]
-    Import {
-        format: &'static str,
-        why: String,
-    },
+    Import { format: &'static str, why: String },
 }
 
 fn yes() -> bool {

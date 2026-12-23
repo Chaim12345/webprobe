@@ -101,7 +101,10 @@ pub fn inherited_auth<'a>(c: &'a Collection, above: &[&'a Folder]) -> &'a Auth {
 /// a token from a server or an answer to its challenge.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SendAuth {
-    Digest { username: String, password: String },
+    Digest {
+        username: String,
+        password: String,
+    },
     /// With its variables resolved.
     OAuth2(Box<OAuth2>),
 }

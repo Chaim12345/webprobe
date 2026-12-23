@@ -119,10 +119,7 @@ pub fn forget_tokens(shared: &Shared) {
 }
 
 /// The token request: a form POST to the token endpoint.
-pub(super) fn token_request(
-    cfg: &OAuth2,
-    mut pairs: Vec<Param>,
-) -> Result<Prepared, OAuthError> {
+pub(super) fn token_request(cfg: &OAuth2, mut pairs: Vec<Param>) -> Result<Prepared, OAuthError> {
     if cfg.token_url.is_empty() {
         return Err(OAuthError::Missing("a token URL"));
     }
@@ -409,7 +406,11 @@ impl SignIn {
                 }
                 match redirected(&read_head(&mut stream), &self.state) {
                     Some(Redirect::Code(code)) => {
-                        answer(&mut stream, "200 OK", "Signed in. You can close this window.");
+                        answer(
+                            &mut stream,
+                            "200 OK",
+                            "Signed in. You can close this window.",
+                        );
                         return Ok(code);
                     }
                     Some(Redirect::Error(why)) => {
@@ -489,10 +490,19 @@ mod tests {
             ..OAuth2::default()
         };
         let s = start_sign_in(&cfg, "").unwrap();
-        assert!(s.url.starts_with("https://id.test/authorize?tenant=1&response_type=code"), "{}", s.url);
+        assert!(
+            s.url
+                .starts_with("https://id.test/authorize?tenant=1&response_type=code"),
+            "{}",
+            s.url
+        );
         assert!(s.url.contains("code_challenge_method=S256"), "{}", s.url);
         assert!(s.url.contains(&format!("state={}", s.state)), "{}", s.url);
-        assert!(s.redirect_uri.starts_with("http://127.0.0.1:"), "{}", s.redirect_uri);
+        assert!(
+            s.redirect_uri.starts_with("http://127.0.0.1:"),
+            "{}",
+            s.redirect_uri
+        );
     }
 
     #[test]

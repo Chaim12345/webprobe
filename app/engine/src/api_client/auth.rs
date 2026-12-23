@@ -351,7 +351,10 @@ pub fn aws_sign(raw: &[u8], cfg: &AwsSigV4, now: OffsetDateTime) -> Vec<u8> {
         "AWS4-HMAC-SHA256\n{stamp}\n{scope}\n{}",
         sha256_hex(canonical.as_bytes())
     );
-    let mut key = hmac_sha256(format!("AWS4{}", cfg.secret_key).as_bytes(), date.as_bytes());
+    let mut key = hmac_sha256(
+        format!("AWS4{}", cfg.secret_key).as_bytes(),
+        date.as_bytes(),
+    );
     for part in [cfg.region.as_str(), cfg.service.as_str(), "aws4_request"] {
         key = hmac_sha256(&key, part.as_bytes());
     }
@@ -480,7 +483,13 @@ pub(super) fn from_postman(auth: &Value) -> Option<(Auth, bool)> {
                 region: get("region"),
                 service: get("service"),
             })),
-            &["accessKey", "secretKey", "sessionToken", "region", "service"],
+            &[
+                "accessKey",
+                "secretKey",
+                "sessionToken",
+                "region",
+                "service",
+            ],
         ),
         "webprobe-hmac" => (
             Auth::Hmac(Box::new(HmacAuth {
@@ -562,10 +571,9 @@ pub(super) fn to_postman(auth: &Auth) -> Option<Value> {
         Value::Object(o)
     };
     Some(match auth {
-        Auth::Digest { username, password } => of(
-            "digest",
-            &[("username", username), ("password", password)],
-        ),
+        Auth::Digest { username, password } => {
+            of("digest", &[("username", username), ("password", password)])
+        }
         Auth::AwsSigV4(c) => of(
             "awsv4",
             &[

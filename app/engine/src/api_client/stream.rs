@@ -51,7 +51,10 @@ pub enum StreamEvent {
     Open(String),
     Sent(String),
     /// `kind` is "text", "binary", or an event's name.
-    Received { kind: String, data: Vec<u8> },
+    Received {
+        kind: String,
+        data: Vec<u8>,
+    },
     /// A close, a ping, a cap.
     Note(String),
 }
@@ -406,12 +409,16 @@ mod tests {
                 assert!(n > 0);
                 buf.extend_from_slice(&chunk[..n]);
             };
-            s.write_all(&net::build_ws_frame(0x81, &got, false)).unwrap();
+            s.write_all(&net::build_ws_frame(0x81, &got, false))
+                .unwrap();
             s.write_all(&net::ws_close_frame(1000, "", false)).unwrap();
             head
         });
         let r = saved(format!("ws://127.0.0.1:{port}/chat"));
-        assert_eq!(stream_kind(&r, &Vars::default()), Some(StreamKind::WebSocket));
+        assert_eq!(
+            stream_kind(&r, &Vars::default()),
+            Some(StreamKind::WebSocket)
+        );
         let shared = Shared::in_memory();
         let queued = RefCell::new(vec![Outgoing::Text("hello".into())]);
         let mut seen = Vec::new();
@@ -428,7 +435,10 @@ mod tests {
         let head = server.join().unwrap();
         assert!(head.starts_with("GET /chat HTTP/1.1\r\n"), "{head}");
         assert!(head.contains("Sec-WebSocket-Key: "), "{head}");
-        assert!(seen.contains(&StreamEvent::Sent("hello".into())), "{seen:?}");
+        assert!(
+            seen.contains(&StreamEvent::Sent("hello".into())),
+            "{seen:?}"
+        );
         assert!(
             seen.contains(&StreamEvent::Received {
                 kind: "text".into(),

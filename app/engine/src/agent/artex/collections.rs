@@ -242,10 +242,8 @@ fn document(args: &Value) -> Result<String, ToolError> {
         args.get("path").and_then(Value::as_str),
     ) {
         (Some(text), _) => Ok(text.to_string()),
-        (None, Some(path)) => {
-            util::read_text_file_capped(std::path::Path::new(path), 32 << 20)
-                .map_err(|e| ToolError(format!("could not read {path}: {e}")))
-        }
+        (None, Some(path)) => util::read_text_file_capped(std::path::Path::new(path), 32 << 20)
+            .map_err(|e| ToolError(format!("could not read {path}: {e}"))),
         (None, None) => Err("give text or path".into()),
     }
 }
@@ -306,7 +304,11 @@ fn code(section: &ProjectApiClient, args: &Value) -> ToolReply {
         .ok_or_else(|| ToolError(format!("collection {} has no request {id}", c.id)))?;
     let env = environment(section, args)?;
     let mut vars = variables(c, env);
-    for v in env.into_iter().flat_map(|e| &e.variables).filter(|v| v.secret) {
+    for v in env
+        .into_iter()
+        .flat_map(|e| &e.variables)
+        .filter(|v| v.secret)
+    {
         vars.set(&v.name, &format!("{{{{{}}}}}", v.name));
     }
     let mut r = r.clone();
@@ -720,9 +722,7 @@ fn stream(ctx: &ToolCtx<'_>, args: &Value) -> ToolOutcome {
         .unwrap_or(STREAM_WAIT_MS)
         .min(STREAM_MAX_WAIT_MS);
     let until = Instant::now() + Duration::from_millis(wait);
-    let stop = || {
-        ctx.cancel.load(Ordering::SeqCst) || Instant::now() >= until.min(ctx.deadline)
-    };
+    let stop = || ctx.cancel.load(Ordering::SeqCst) || Instant::now() >= until.min(ctx.deadline);
     let allow = |next: &Prepared| budget(ctx, &used, next);
     let mut events = Vec::new();
     let mut on = |e: StreamEvent| events.push(event_json(&e));
@@ -738,9 +738,7 @@ fn stream(ctx: &ToolCtx<'_>, args: &Value) -> ToolOutcome {
                 &mut on,
             )
         }
-        StreamKind::Events => {
-            api_client::run_event_stream(ctx.shared, &p, &allow, &stop, &mut on)
-        }
+        StreamKind::Events => api_client::run_event_stream(ctx.shared, &p, &allow, &stop, &mut on),
     };
     if let Ok(id) = required(args, "request") {
         api_client::mark(
@@ -974,7 +972,10 @@ mod tests {
         assert!(ok, "{made}");
         let id = made["id"].as_str().unwrap().to_string();
         let (_, tree) = call(&shared, &[], "api_collection_get", json!({"id": id}));
-        let request = tree["items"][0]["items"][0]["id"].as_str().unwrap().to_string();
+        let request = tree["items"][0]["items"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
         let (ok, code) = call(
             &shared,
             &[],
@@ -982,7 +983,13 @@ mod tests {
             json!({"collection": id, "request": request, "language": "python"}),
         );
         assert!(ok, "{code}");
-        assert!(code["code"].as_str().unwrap().contains("https://api.test/a"), "{code}");
+        assert!(
+            code["code"]
+                .as_str()
+                .unwrap()
+                .contains("https://api.test/a"),
+            "{code}"
+        );
         let (ok, same) = call(
             &shared,
             &[],
@@ -1030,4 +1037,3 @@ mod tests {
         assert!(!ok && why.to_string().contains("denied"), "{why}");
     }
 }
-

@@ -5147,7 +5147,7 @@ mod api_runner_tests {
 mod api_more_tests {
     use super::*;
     use crate::api_client::tree::import_text;
-    use webprobe_core::api_client::{self as engine, Auth, Body, Item, OAuth2};
+    use webprobe_core::api_client::{self as engine, Auth, Body, Item};
 
     /// An app on the API tab with `text` imported and its first request open.
     fn opened(text: &str, change: impl FnOnce(&mut engine::SavedRequest)) -> (App, String) {
@@ -5183,7 +5183,12 @@ mod api_more_tests {
         }
         click_text(&ctx, &mut app, show, "Code", egui::PointerButton::Primary);
         let texts = draw(&mut app, &ctx);
-        for want in ["Code snippet", "Python requests", "Include secret values", "Copy"] {
+        for want in [
+            "Code snippet",
+            "Python requests",
+            "Include secret values",
+            "Copy",
+        ] {
             assert!(has_text(&texts, want), "{want:?} painted: {texts:?}");
         }
     }
@@ -5197,9 +5202,20 @@ mod api_more_tests {
         });
         let ctx = egui::Context::default();
         draw(&mut app, &ctx);
-        click_text(&ctx, &mut app, show, "Messages", egui::PointerButton::Primary);
+        click_text(
+            &ctx,
+            &mut app,
+            show,
+            "Messages",
+            egui::PointerButton::Primary,
+        );
         let texts = draw(&mut app, &ctx);
-        for want in ["Connect", "Add message", "hello-message", "Not connected, 0 lines"] {
+        for want in [
+            "Connect",
+            "Add message",
+            "hello-message",
+            "Not connected, 0 lines",
+        ] {
             assert!(has_text(&texts, want), "{want:?} painted: {texts:?}");
         }
     }
@@ -5208,7 +5224,7 @@ mod api_more_tests {
     fn oauth_offers_a_token_and_graphql_its_schema() {
         let (mut app, _) = opened("curl https://api.test/graphql", |r| {
             r.raw = None;
-            r.auth = Auth::OAuth2(Box::new(OAuth2::default()));
+            r.auth = Auth::OAuth2(Box::default());
             r.body = Body::GraphQl {
                 query: "{ me }".into(),
                 variables: String::new(),
@@ -5960,7 +5976,12 @@ mod api_tab_layout_tests {
             modifiers: egui::Modifiers::COMMAND,
         };
         painted_frame(&ctx, vec![select_all], &mut app, show);
-        painted_frame(&ctx, vec![egui::Event::Text("Staging".into())], &mut app, show);
+        painted_frame(
+            &ctx,
+            vec![egui::Event::Text("Staging".into())],
+            &mut app,
+            show,
+        );
         click(&mut app, &ctx, "Add variable");
         let names = |app: &App| {
             engine::current(&app.shared)

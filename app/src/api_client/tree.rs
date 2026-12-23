@@ -1128,14 +1128,28 @@ mod tests {
         // The folder's place shifts when what was above it is taken out.
         move_node(&shared, &key("one", &[0]), &key("one", &[2]), Place::Into).unwrap();
         assert_eq!(held(&shared, 0), "a f(c b)");
-        move_node(&shared, &key("one", &[1, 1]), &key("one", &[0]), Place::Before).unwrap();
+        move_node(
+            &shared,
+            &key("one", &[1, 1]),
+            &key("one", &[0]),
+            Place::Before,
+        )
+        .unwrap();
         assert_eq!(held(&shared, 0), "b a f(c)");
     }
 
     #[test]
     fn a_folder_does_not_go_into_itself_and_a_collection_does_not_move() {
         let shared = shared();
-        assert!(move_node(&shared, &key("one", &[2]), &key("one", &[2, 0]), Place::After).is_none());
+        assert!(
+            move_node(
+                &shared,
+                &key("one", &[2]),
+                &key("one", &[2, 0]),
+                Place::After
+            )
+            .is_none()
+        );
         assert!(move_node(&shared, &key("one", &[]), &key("two", &[]), Place::Into).is_none());
         assert_eq!(held(&shared, 0), "a b f(c)");
     }
@@ -1148,7 +1162,15 @@ mod tests {
         assert_eq!(ids, ["c"]);
         assert_eq!(held(&shared, 1), "f(c)");
         let section = engine::current(&shared);
-        assert!(section.coverage.contains_key(&engine::coverage_key("two", "c")));
-        assert!(!section.coverage.contains_key(&engine::coverage_key("one", "c")));
+        assert!(
+            section
+                .coverage
+                .contains_key(&engine::coverage_key("two", "c"))
+        );
+        assert!(
+            !section
+                .coverage
+                .contains_key(&engine::coverage_key("one", "c"))
+        );
     }
 }

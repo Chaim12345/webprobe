@@ -271,7 +271,9 @@ fn javascript(r: &Request<'_>) -> String {
     if let Some(body) = body {
         out.push_str(&format!("  body: {body},\n"));
     }
-    out.push_str("  redirect: \"manual\",\n});\nconsole.log(response.status, await response.text());\n");
+    out.push_str(
+        "  redirect: \"manual\",\n});\nconsole.log(response.status, await response.text());\n",
+    );
     out
 }
 
@@ -365,7 +367,11 @@ fn rust(r: &Request<'_>) -> String {
         rust_str(&r.url)
     );
     for (k, v) in &r.headers {
-        out.push_str(&format!("        .header({}, {})\n", rust_str(k), rust_str(v)));
+        out.push_str(&format!(
+            "        .header({}, {})\n",
+            rust_str(k),
+            rust_str(v)
+        ));
     }
     if let Some(body) = body {
         out.push_str(&format!("        .body({body})\n"));
@@ -569,7 +575,10 @@ mod tests {
         let p = prepared(b"PUT /f HTTP/1.1\r\nHost: api.test:8443\r\n\r\n\x00\xff\x01");
         for language in Language::ALL {
             let code = generate(language, &p);
-            assert!(code.contains(&util::b64_encode(b"\x00\xff\x01")), "{language:?}: {code}");
+            assert!(
+                code.contains(&util::b64_encode(b"\x00\xff\x01")),
+                "{language:?}: {code}"
+            );
             assert!(code.contains(BINARY_NOTE), "{language:?}: {code}");
             assert_eq!(Language::parse(language.id()), Some(language));
         }
