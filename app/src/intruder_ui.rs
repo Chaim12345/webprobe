@@ -1762,6 +1762,10 @@ pub fn attack_window(
                 }
             }
             let order = w.order.clone();
+            // An index past the rows is one the order has not caught up with.
+            crate::table::keyboard_select(ui.ctx(), &order, &mut w.row_sel, &mut st, 12, |&i| {
+                rows.get(i).map_or(usize::MAX, |r| r.number)
+            });
             let sel = w.row_sel;
             let mut pick = None;
             let mut action: Option<(usize, u8)> = None;

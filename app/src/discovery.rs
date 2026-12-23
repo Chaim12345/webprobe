@@ -166,7 +166,7 @@ fn start_from_ui(app: &mut crate::App) {
     let d_observed = d.observed_names;
     let origin = d.origin.clone();
     if d_observed {
-        let (f, dd) = observed_names(&crate::site_index::site_entries(app), &origin);
+        let (f, dd) = observed_names(&crate::site_index::site_entries(&app.shared), &origin);
         files.extend(f);
         dirs.extend(dd);
     }
@@ -194,18 +194,12 @@ fn add_new_to_site_map(app: &mut crate::App) {
     let Some((https, host, port, _)) = parse_origin(&app.eng.discovery.origin) else {
         return;
     };
-    let found = run.found.lock().clone();
-    if found.len() <= app.eng.discovery.added {
-        return;
-    }
-    let items = site_map_items(
-        &app.shared,
-        https,
-        &host,
-        port,
-        &found[app.eng.discovery.added..],
-    );
-    app.eng.discovery.added = found.len();
+    let new = match run.found.lock().get(app.eng.discovery.added..) {
+        Some(new) if !new.is_empty() => new.to_vec(),
+        _ => return,
+    };
+    let items = site_map_items(&app.shared, https, &host, port, &new);
+    app.eng.discovery.added += new.len();
     app.shared.add_crawl_items(items);
     app.target.map_cache_len = usize::MAX;
 }
@@ -338,7 +332,10 @@ pub fn discovery_window(app: &mut crate::App, ctx: &egui::Context) {
                 ui.label(egui::RichText::new(&d.status).size(11.5).color(crate::theme::ink_dim()));
             }
             ui.separator();
-            let found = d.run.as_ref().map(|r| r.found.lock().clone()).unwrap_or_default();
+            let run = d.run.clone();
+            // Held while the rows are drawn: the messages are not copied.
+            let found = run.as_ref().map(|r| r.found.lock());
+            let found = found.as_deref().map_or(&[][..], |found| found);
             egui::ScrollArea::vertical().id_salt("discover_rows").max_height(200.0).show(ui, |ui| {
                 egui::Grid::new("discover_grid").striped(crate::ui_prefs::striped()).num_columns(4).show(ui, |ui| {
                     for h in ["URL", "Type", "Status", "Length"] {

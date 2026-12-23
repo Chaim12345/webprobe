@@ -512,7 +512,7 @@ fn response_edits_do_not_rewrite_incomplete_response_evidence() {
         .intercept
         .response_rules
         .lock()
-        .update(|r| r.content_type_on = false);
+        .update(|r| r.rules[0].enabled = false);
     for (scope, from, to) in [
         (
             MrScope::ResponseHeader,

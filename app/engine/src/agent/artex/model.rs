@@ -14,6 +14,22 @@ pub struct ToolSpec {
     pub name: String,
     pub description: String,
     pub parameters: serde_json::Value,
+    /// What a call does, for a client that asks before some of them; `None`
+    /// for a tool that does not say, which the catalog's test refuses.
+    #[serde(default)]
+    pub hints: Option<ToolHints>,
+}
+
+/// What calling a tool does: MCP's tool annotations, declared beside each
+/// tool's definition (#1685).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolHints {
+    /// Stores nothing, changes nothing and sends nothing.
+    pub read_only: bool,
+    /// Removes, replaces or stops something the user has.
+    pub destructive: bool,
+    /// Reaches beyond this machine, or lets something else do so.
+    pub open_world: bool,
 }
 
 impl ToolSpec {
@@ -22,7 +38,33 @@ impl ToolSpec {
             name: name.to_string(),
             description: description.to_string(),
             parameters,
+            hints: None,
         }
+    }
+
+    fn hinted(mut self, set: impl FnOnce(&mut ToolHints)) -> Self {
+        set(self.hints.get_or_insert_default());
+        self
+    }
+
+    /// The tool only reads or computes.
+    pub fn reads(self) -> Self {
+        self.hinted(|h| h.read_only = true)
+    }
+
+    /// The tool adds to the session or changes a setting; nothing is lost.
+    pub fn changes(self) -> Self {
+        self.hinted(|h| h.read_only = false)
+    }
+
+    /// The tool removes, replaces or stops something.
+    pub fn destroys(self) -> Self {
+        self.hinted(|h| h.destructive = true)
+    }
+
+    /// The tool sends to a target or another outside service.
+    pub fn sends(self) -> Self {
+        self.hinted(|h| h.open_world = true)
     }
 
     fn to_openai(&self) -> serde_json::Value {

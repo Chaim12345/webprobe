@@ -19,6 +19,12 @@
 // `nocookies` sends the step without the session cookie jar's cookies and
 // `noaccept` keeps its response's cookies out of the jar (Burp's two per-item
 // cookie switches, both on by default).
+// `capture=token:expression` takes a value from this step's response (Burp's
+// custom parameter): what the expression's first group matches, or all it
+// matches without a group. A later `derive=token`, `{token}` in a session
+// rule and the request a rule updates after the macro read it by its name,
+// before a field, member or cookie of that name. `(?i)` ignores case, and
+// blanks, `,` and `%` are written as %XX.
 
 /// One request of a macro.
 #[derive(Clone, Debug, PartialEq)]
@@ -37,6 +43,61 @@ pub struct Step {
     /// Burp's per-item "Add cookies received in responses to the session
     /// handling cookie jar".
     pub accept_cookies: bool,
+    /// Burp's custom parameters: a name, and the expression that finds its
+    /// value in this step's response.
+    pub capture: Vec<(String, String)>,
+}
+
+/// A step's response with the values its custom parameters took from it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Answer {
+    pub response: Vec<u8>,
+    pub captured: Vec<(String, String)>,
+}
+
+impl Answer {
+    pub fn of(step: &Step, response: Vec<u8>) -> Self {
+        let mut captured = Vec::new();
+        if !step.capture.is_empty() {
+            let text = String::from_utf8_lossy(&response);
+            for (name, expression) in &step.capture {
+                if let Some(value) = capture(&text, expression) {
+                    captured.push((name.clone(), value));
+                }
+            }
+        }
+        Self { response, captured }
+    }
+
+    /// The custom parameter `name`, else [`extract_value`].
+    pub fn value(&self, name: &str) -> Option<String> {
+        self.captured
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.clone())
+            .or_else(|| extract_value(&self.response, name))
+    }
+}
+
+/// A response no custom parameters were looked for in.
+impl From<Vec<u8>> for Answer {
+    fn from(response: Vec<u8>) -> Self {
+        Self {
+            response,
+            captured: Vec::new(),
+        }
+    }
+}
+
+/// What a custom parameter's expression finds in a response's text. An empty
+/// or invalid expression finds nothing.
+fn capture(text: &str, expression: &str) -> Option<String> {
+    if expression.is_empty() {
+        return None;
+    }
+    let found = regex::Regex::new(expression).ok()?.captures(text)?;
+    let value = found.get(1).or_else(|| found.get(0))?;
+    Some(value.as_str().to_string())
 }
 
 const STEP_MARK: &str = "###";
@@ -61,6 +122,7 @@ fn step_options(rest: &str) -> Step {
         preset: Vec::new(),
         use_cookies: true,
         accept_cookies: true,
+        capture: Vec::new(),
     };
     for word in rest.split_whitespace() {
         if word.eq_ignore_ascii_case("https") {
@@ -81,6 +143,13 @@ fn step_options(rest: &str) -> Step {
             for item in list.split(',').filter(|n| !n.is_empty()) {
                 if let Some((name, value)) = item.split_once(':') {
                     s.preset.push((name.to_string(), percent_decode(value)));
+                }
+            }
+        } else if let Some(list) = word.strip_prefix("capture=") {
+            for item in list.split(',') {
+                if let Some((name, expression)) = item.split_once(':') {
+                    s.capture
+                        .push((percent_decode(name), percent_decode(expression)));
                 }
             }
         }
@@ -245,6 +314,17 @@ pub fn step_block(step: &Step) -> String {
     }
     if !step.accept_cookies {
         mark.push_str(" noaccept");
+    }
+    if !step.capture.is_empty() {
+        let list: Vec<String> = step
+            .capture
+            .iter()
+            .map(|(n, e)| {
+                let name = percent_encode_preset(n).replace(':', "%3A");
+                format!("{name}:{}", percent_encode_preset(e))
+            })
+            .collect();
+        mark.push_str(&format!(" capture={}", list.join(",")));
     }
     let body = String::from_utf8_lossy(&step.request).replace("\r\n", "\n");
     format!("{mark}\n{}\n", body.trim_end_matches('\n'))
@@ -480,14 +560,15 @@ pub fn substitute_param(request: &[u8], name: &str, value: &str) -> Vec<u8> {
 /// The request to send for `step`, given the previous step's response, and
 /// the values that were derived (name, value).
 pub fn prepare(step: &Step, previous: Option<&[u8]>) -> (Vec<u8>, Vec<(String, String)>) {
-    let prior: Vec<Option<&[u8]>> = previous.into_iter().map(Some).collect();
+    let previous = previous.map(|response| Answer::from(response.to_vec()));
+    let prior: Vec<Option<&Answer>> = previous.iter().map(Some).collect();
     prepare_with(step, &prior)
 }
 
 /// [`prepare`] with every earlier step's response, in order (None for a
 /// step that got none): `name` reads the last one, `name@N` step N's.
 /// Preset values are set after the derived ones.
-pub fn prepare_with(step: &Step, prior: &[Option<&[u8]>]) -> (Vec<u8>, Vec<(String, String)>) {
+pub fn prepare_with(step: &Step, prior: &[Option<&Answer>]) -> (Vec<u8>, Vec<(String, String)>) {
     let mut request = step.request.clone();
     let mut filled = Vec::new();
     for (name, at) in &step.derive {
@@ -495,7 +576,7 @@ pub fn prepare_with(step: &Step, prior: &[Option<&[u8]>]) -> (Vec<u8>, Vec<(Stri
             Some(n) => prior.get(n - 1).copied().flatten(),
             None => prior.last().copied().flatten(),
         };
-        if let Some(value) = source.and_then(|r| extract_value(r, name)) {
+        if let Some(value) = source.and_then(|r| r.value(name)) {
             request = substitute_param(&request, name, &value);
             filled.push((name.clone(), value));
         }
@@ -513,6 +594,47 @@ mod tests {
 
     fn text(b: &[u8]) -> String {
         String::from_utf8_lossy(b).into_owned()
+    }
+
+    fn answer(response: &[u8]) -> Answer {
+        Answer::of(&step_options(""), response.to_vec())
+    }
+
+    /// Burp's custom parameters: found by expression, read before a field of
+    /// the same name, and kept by the text form whatever they contain.
+    #[test]
+    fn a_step_captures_values_from_its_response_by_expression() {
+        let mut step = step_options("");
+        step.request = b"GET / HTTP/1.1\r\nHost: a\r\n\r\n".to_vec();
+        step.capture = vec![
+            ("token".into(), r"data-token='([^']*)'".into()),
+            ("odd: name,%".into(), r"(?i)X-ID: \d{1,4}%?".into()),
+            ("none".into(), "absent".into()),
+            ("bad".into(), "(".into()),
+            (String::new(), String::new()),
+        ];
+        let back = parse(&step_block(&step));
+        assert_eq!(back, [step.clone()], "{}", step_block(&step));
+
+        let response = b"HTTP/1.1 200 OK\r\nx-id: 1234\r\n\r\n\
+            <input name=token value=field><b data-token='from page'>";
+        let got = Answer::of(&step, response.to_vec());
+        assert_eq!(got.value("token").as_deref(), Some("from page"));
+        assert_eq!(got.value("odd: name,%").as_deref(), Some("x-id: 1234"));
+        assert_eq!(got.value("none").or(got.value("bad")), None);
+        assert_eq!(got.captured.len(), 2);
+
+        let next = step_options("derive=token");
+        let next = Step {
+            request: b"GET /?token=old HTTP/1.1\r\nHost: a\r\n\r\n".to_vec(),
+            ..next
+        };
+        let (sent, _) = prepare_with(&next, &[Some(&got)]);
+        assert!(
+            text(&sent).starts_with("GET /?token=from+page "),
+            "{}",
+            text(&sent)
+        );
     }
 
     #[test]
@@ -585,6 +707,7 @@ mod tests {
                 preset: Vec::new(),
                 use_cookies: true,
                 accept_cookies: true,
+                capture: Vec::new(),
             }
         );
     }
@@ -610,7 +733,7 @@ mod tests {
         // csrf from step 1's response, token from the last one, presets after.
         let first = b"HTTP/1.1 200 OK\r\n\r\n<input name=\"csrf\" value=\"one\">".as_slice();
         let second = b"HTTP/1.1 200 OK\r\n\r\n<input name=\"csrf\" value=\"two\"><input name=\"token\" value=\"tk\">".as_slice();
-        let (req, filled) = prepare_with(s, &[Some(first), Some(second)]);
+        let (req, filled) = prepare_with(s, &[Some(&answer(first)), Some(&answer(second))]);
         assert!(
             text(&req).starts_with("POST /x?user=bob&role=a%3ab&csrf=one&token=tk "),
             "{}",
@@ -680,6 +803,7 @@ mod tests {
             preset: Vec::new(),
             use_cookies: true,
             accept_cookies: true,
+            capture: Vec::new(),
         };
         let prev = b"HTTP/1.1 200 OK\r\n\r\n<input name=\"csrf\" value=\"fresh\">";
         let (req, derived) = prepare(&step, Some(prev));

@@ -1,7 +1,7 @@
 // Split from net.rs (L5, issue #35): net is now a module directory.
 
 /// One captured WebSocket frame or handshake record.
-pub use webprobe_session::ws_history::WsEntry;
+pub use webprobe_session::ws_history::{WsEntry, WsRow};
 use webprobe_support::sync::Mutex;
 use webprobe_support::util;
 
@@ -150,6 +150,7 @@ mod conn_reuse;
 pub use conn_reuse::*;
 
 mod api_auth;
+mod ntlm_auth;
 pub mod platform_auth;
 pub use api_auth::{AuthRefresher, add_api_session, clear_api_sessions};
 mod log_store;
@@ -197,6 +198,7 @@ pub use crawl_state::CrawlState;
 mod event_log;
 pub use event_log::{
     EVENT_LOG_MAX, EventRecord, EventType, classify_source, classify_type, event_log_rows,
+    event_log_version,
 };
 pub use id_counters::IdCounters;
 pub use match_replace_state::MatchReplaceState;
@@ -213,6 +215,7 @@ pub use ws_state::WsState;
 
 pub mod legacy_tls;
 mod tls_client;
+pub mod tls_seen;
 pub use tls_client::*;
 
 mod out_of_scope;

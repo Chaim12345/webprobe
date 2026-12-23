@@ -187,7 +187,7 @@ pub(crate) fn finish_item(
                 reusable: false,
             };
             net::jar_response(shared, &ctx, &item.host, request, &up);
-            net::session_after(shared, &ctx, &item.host);
+            net::session_after(shared, &ctx, (&item.host, item.port, item.https), request);
             net::log_tool_exchange(shared, &ctx, &item.host, item.port, item.https, &shown, &up);
             GroupResult {
                 response: Some(resp),
@@ -205,7 +205,7 @@ pub(crate) fn finish_item(
                 ..Upstream::default()
             };
             net::jar_response(shared, &ctx, &item.host, request, &up);
-            net::session_after(shared, &ctx, &item.host);
+            net::session_after(shared, &ctx, (&item.host, item.port, item.https), request);
             net::log_tool_exchange(shared, &ctx, &item.host, item.port, item.https, &shown, &up);
             GroupResult {
                 response: None,

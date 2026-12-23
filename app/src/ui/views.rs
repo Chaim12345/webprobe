@@ -1993,6 +1993,14 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                             let mut status_set: Option<(u64, crate::organizer::Status)> = None;
                             let mut highlight_set: Option<(u64, Option<u8>)> = None;
                             let mut send_to: Option<(u64, &'static str)> = None;
+                            table::keyboard_select(
+                                ui.ctx(),
+                                &items[..],
+                                &mut app.org.sel,
+                                &mut st,
+                                20,
+                                |(it, _)| it.id,
+                            );
                             let sel = app.org.sel;
                             let h = ui.available_height();
 let view = st.view();

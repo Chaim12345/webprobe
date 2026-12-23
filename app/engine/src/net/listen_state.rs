@@ -20,10 +20,27 @@ pub struct ListenState {
     /// host they name.
     pub redirects: Mutex<std::collections::HashMap<u16, (String, u16)>>,
     pub proxy_port: std::sync::atomic::AtomicU16,
+    /// The primary listener is switched off (Burp's "Running" box clear).
+    /// Read, as `proxy_port` is, when the listener starts or restarts.
+    pub off: AtomicBool,
+    /// The primary listener takes connections on all interfaces, not only
+    /// on loopback.
+    pub all_interfaces: AtomicBool,
     /// The port the primary listener is bound to while it accepts, 0 when
     /// it is not. `proxy_port` is the requested port and changes before a
     /// restart binds it (#650 item 3); this one is only ever a live port.
     pub bound_port: std::sync::atomic::AtomicU16,
+}
+
+impl ListenState {
+    /// The address the primary listener binds.
+    pub fn primary_bind(&self) -> &'static str {
+        if self.all_interfaces.load(Ordering::SeqCst) {
+            "0.0.0.0"
+        } else {
+            "127.0.0.1"
+        }
+    }
 }
 
 impl Default for ListenState {
@@ -36,6 +53,8 @@ impl Default for ListenState {
             http2: AtomicBool::new(true),
             redirects: Mutex::new(std::collections::HashMap::new()),
             proxy_port: std::sync::atomic::AtomicU16::new(8080),
+            off: AtomicBool::new(false),
+            all_interfaces: AtomicBool::new(false),
             bound_port: std::sync::atomic::AtomicU16::new(0),
         }
     }

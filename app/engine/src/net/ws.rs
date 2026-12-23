@@ -1348,61 +1348,9 @@ fn finish_tls_websocket<C: ProxyIo, U: ProxyIo>(
     true
 }
 
-/// A WebSocket Repeater connection of its own (plain or TLS).
-pub enum WsClientConn {
-    Plain(TcpStream),
-    Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
-}
-
-impl Read for WsClientConn {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        match self {
-            WsClientConn::Plain(s) => s.read(buf),
-            WsClientConn::Tls(s) => s.read(buf),
-        }
-    }
-}
-
-impl Write for WsClientConn {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        match self {
-            WsClientConn::Plain(s) => s.write(buf),
-            WsClientConn::Tls(s) => s.write(buf),
-        }
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        match self {
-            WsClientConn::Plain(s) => s.flush(),
-            WsClientConn::Tls(s) => s.flush(),
-        }
-    }
-}
-
-impl ProxyIo for WsClientConn {
-    fn set_nonblocking_io(&self, nonblocking: bool) -> std::io::Result<()> {
-        self.set_nonblocking(nonblocking)
-    }
-    fn socket(&self) -> Option<&TcpStream> {
-        match self {
-            WsClientConn::Plain(s) => Some(s),
-            WsClientConn::Tls(s) => Some(s.get_ref()),
-        }
-    }
-}
-
-impl WsClientConn {
-    pub fn set_nonblocking(&self, on: bool) -> std::io::Result<()> {
-        match self {
-            WsClientConn::Plain(s) => s.set_nonblocking(on),
-            WsClientConn::Tls(s) => s.get_ref().set_nonblocking(on),
-        }
-    }
-
-    /// Write all of `bytes` on a non-blocking connection (bounded wait).
-    pub fn write_frame(&mut self, bytes: &[u8]) -> std::io::Result<()> {
-        write_nonblocking(self, bytes)
-    }
-}
+/// A WebSocket connection of WebProbe's own (WebSocket Repeater, the agent
+/// tools and the hijacking check).
+pub type WsClientConn = UpstreamConn;
 
 /// Open a WebSocket for WebSocket Repeater: connect (through the upstream
 /// proxy settings, TLS offering HTTP/1.1 only), send the upgrade request as
@@ -1422,20 +1370,25 @@ pub fn ws_client_connect(
             webprobe_support::dns::read_timeout_ms(),
         ))
         .ok();
-        let name = rustls::pki_types::ServerName::try_from(host.to_string())
-            .map_err(|e| format!("invalid TLS name {host}: {e}"))?;
-        let mut cfg = (*tls_client_config_base(shared, host)).clone();
-        cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
-        let c = rustls::ClientConnection::new(Arc::new(cfg), name)
-            .map_err(|e| format!("configure TLS: {e}"))?;
-        WsClientConn::Tls(Box::new(rustls::StreamOwned::new(c, tcp)))
+        if super::legacy_tls::wanted(shared, host) {
+            // #1709: a host listed as speaking only old TLS.
+            super::legacy_tls::connect(shared, tcp, host, host).map_err(|e| e.to_string())?
+        } else {
+            let name = rustls::pki_types::ServerName::try_from(host.to_string())
+                .map_err(|e| format!("invalid TLS name {host}: {e}"))?;
+            let mut cfg = (*tls_client_config_base(shared, host)).clone();
+            cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+            let c = rustls::ClientConnection::new(Arc::new(cfg), name)
+                .map_err(|e| format!("configure TLS: {e}"))?;
+            UpstreamConn::Tls(Box::new(rustls::StreamOwned::new(c, tcp)))
+        }
     } else {
         let tcp = webprobe_upstream::upstream::connect_target(&config, host, port)?;
         tcp.set_read_timeout(webprobe_support::dns::socket_timeout(
             webprobe_support::dns::read_timeout_ms(),
         ))
         .ok();
-        WsClientConn::Plain(tcp)
+        UpstreamConn::Plain(tcp)
     };
     let req = if tls {
         util::origin_form(handshake).into_owned()
@@ -1447,9 +1400,18 @@ pub fn ws_client_connect(
             port,
         )
     };
-    conn.write_all(&req).map_err(|e| format!("write: {e}"))?;
+    // The handshake runs inside the first write, or inside the read when the
+    // server's refusal arrives late, so either can carry the hint.
+    let failed = |step: &str, e: std::io::Error| {
+        format!(
+            "{step}: {e}{}",
+            super::legacy_tls::hint(&e.to_string(), host)
+        )
+    };
+    conn.write_all(&req).map_err(|e| failed("write", e))?;
     conn.flush().ok();
-    let resp = read_response_head(&mut conn).map_err(|e| format!("read: {e}"))?;
+    let resp = read_response_head(&mut conn).map_err(|e| failed("read", e))?;
+    super::tls_seen::record(shared, host, port, &conn);
     let status = util::parse_http(&resp).status;
     if status != "101" {
         return Err(format!(

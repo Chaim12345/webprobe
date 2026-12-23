@@ -328,10 +328,9 @@ fn restart(app: &mut App, ctx: &egui::Context) {
 
 /// Start this executable again with `args`.
 pub(crate) fn start_again(args: &[OsString]) -> std::io::Result<()> {
-    std::process::Command::new(std::env::current_exe()?)
-        .args(args)
-        .spawn()
-        .map(drop)
+    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    webprobe_core::child_env::restore(&mut cmd);
+    cmd.args(args).spawn().map(drop)
 }
 
 #[cfg(test)]

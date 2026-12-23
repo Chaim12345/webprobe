@@ -7594,6 +7594,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "bolero",
+ "des 0.8.1",
  "hmac 0.12.1",
  "md-5",
  "ntlmclient",

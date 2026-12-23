@@ -53,6 +53,55 @@ pub fn with_session(shared: &Shared, raw: Vec<u8>, host: &str, https: bool) -> V
     }
 }
 
+/// The session a browser crawl of `host` starts with: the project's cookie
+/// jar when the Scanner uses it, then the scan's own login session, whose
+/// cookies win. Empty when the crawl is signed out.
+pub fn browser_cookies(
+    shared: &Shared,
+    host: &str,
+    https: bool,
+) -> Vec<webprobe_session::cookie_jar::Cookie> {
+    let now = util::now_secs();
+    let mut out = {
+        let project = shared.session.cookie_jar.lock();
+        if project.applies_to("Scanner") {
+            project.cookies_for_host(host, https, now)
+        } else {
+            Vec::new()
+        }
+    };
+    if let Some(j) = jar(shared).lock().get(&shared.scan.current_task()) {
+        for c in j.cookies_for_host(host, https, now) {
+            out.retain(|o| !(o.name == c.name && o.domain == c.domain && o.path == c.path));
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Whether following `url` would end the session: its last path segment
+/// says log out. A signed-in browser crawl does not load such a URL, as one
+/// click on it would leave the rest of the crawl signed out.
+pub fn ends_session(url: &str) -> bool {
+    let path = url.split(['?', '#']).next().unwrap_or("");
+    let path = path
+        .split_once("://")
+        .map_or(path, |(_, rest)| rest.find('/').map_or("", |i| &rest[i..]));
+    let last = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    let word: String = last
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    matches!(
+        word.as_str(),
+        "logout" | "signout" | "logoff" | "signoff" | "dologout" | "userlogout"
+    )
+}
+
 /// Keep the cookies a response of the logged-in crawl sets.
 pub fn remember(shared: &Shared, host: &str, path: &str, resp: &[u8]) {
     if let Some(j) = jar(shared).lock().get_mut(&shared.scan.current_task()) {
@@ -75,6 +124,41 @@ pub fn seed(shared: &Shared, host: &str, cookies: &str) -> usize {
         .filter(|c| !c.is_empty())
         .filter(|c| j.set_cookie(host, "/", &format!("{c}; Path=/"), now))
         .count()
+}
+
+/// New scan > Session cookies: a session the tester already has, as
+/// "name=value; other=value". A scan's own; never written to a project file
+/// or a log.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SessionCookies(pub String);
+
+impl std::fmt::Debug for SessionCookies {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SessionCookies(<redacted>)")
+    }
+}
+
+/// [`seed`] `cookies` for the host of each start URL, once per host.
+pub fn seed_starts(shared: &Shared, starts: &[String], cookies: &SessionCookies) {
+    let hosts: std::collections::BTreeSet<String> = starts
+        .iter()
+        .map(|url| {
+            let rest = url.split_once("://").map_or(url.as_str(), |(_, r)| r);
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+            net::split_h_p(authority, 80).0
+        })
+        .filter(|h| !h.is_empty())
+        .collect();
+    let kept: usize = hosts.iter().map(|h| seed(shared, h, &cookies.0)).sum();
+    shared.event(
+        webprobe_support::diagnostics::Level::Info,
+        "crawl.session.cookies",
+        "Scan started in the given session",
+        &[webprobe_support::diagnostics::Field::Count(
+            "cookies",
+            kept as u64,
+        )],
+    );
 }
 
 /// One login form: where it goes and the fields it sends.
@@ -399,6 +483,43 @@ mod tests {
             username: "alice".into(),
             password: PHRASE.into(),
         }
+    }
+
+    #[test]
+    fn a_url_that_logs_out_is_told_by_its_last_segment() {
+        for url in [
+            "http://a.test/logout",
+            "https://a.test:8443/account/Sign-Out/",
+            "http://a.test/app/log_off.php?token=1",
+            "/user/doLogout",
+        ] {
+            assert!(ends_session(url), "{url}");
+        }
+        for url in [
+            "http://logout.test/",
+            "http://logout.test",
+            "http://a.test/logout/help",
+            "http://a.test/blog/how-to-logout-safely",
+            "http://a.test/?next=/logout",
+        ] {
+            assert!(!ends_session(url), "{url}");
+        }
+    }
+
+    /// #1665: a scan's session cookies are set once per start host, and are
+    /// not printed.
+    #[test]
+    fn session_cookies_are_kept_for_each_start_host() {
+        let shared = Shared::in_memory();
+        let cookies = SessionCookies("sid=1; theme=dark".into());
+        let starts: Vec<String> = ["http://a.test:81/x", "http://a.test:81/y", "https://b.test"]
+            .map(String::from)
+            .to_vec();
+        seed_starts(&shared, &starts, &cookies);
+        assert_eq!(browser_cookies(&shared, "a.test:81", false).len(), 2);
+        assert_eq!(browser_cookies(&shared, "b.test", true).len(), 2);
+        assert!(browser_cookies(&shared, "c.test", true).is_empty());
+        assert_eq!(format!("{cookies:?}"), "SessionCookies(<redacted>)");
     }
 
     #[test]

@@ -190,7 +190,7 @@ pub const READ_ERROR_PREFIX: &str = "read: ";
 /// data, not the whole response. A close-delimited body then keeps this
 /// timeout instead of the open-ended one, and a wait that runs out there is
 /// an error (#717).
-struct SendConn<'a> {
+pub(super) struct SendConn<'a> {
     conn: &'a mut UpstreamConn,
     timeout_ms: Option<u64>,
 }
@@ -200,7 +200,7 @@ impl<'a> SendConn<'a> {
     /// socket refuses is an error: the request has not been written yet,
     /// and sending it under another deadline would not be what the caller
     /// asked for (#715 item 3).
-    fn for_send(conn: &'a mut UpstreamConn, ctx: &SendContext) -> std::io::Result<Self> {
+    pub(super) fn for_send(conn: &'a mut UpstreamConn, ctx: &SendContext) -> std::io::Result<Self> {
         let timeout_ms = ctx.response_timeout_ms.filter(|ms| *ms > 0);
         if let Some(ms) = timeout_ms {
             conn.set_read_timeout_ms(ms)?;
@@ -245,7 +245,7 @@ impl ResponseRead for SendConn<'_> {
 
 /// Put the pool's normal read timeout back before a connection that served a
 /// send with its own response timeout goes into the pool.
-fn restore_read_timeout(stream: &UpstreamConn, ctx: &SendContext) {
+pub(super) fn restore_read_timeout(stream: &UpstreamConn, ctx: &SendContext) {
     if ctx.response_timeout_ms.is_some_and(|ms| ms > 0) {
         let _ = stream.set_read_timeout_ms(webprobe_support::dns::read_timeout_ms_for(
             ctx.task_timeouts,
@@ -464,27 +464,40 @@ pub fn send_tls_raw_with(
     }
     let mut tool_sink = tool_sink(shared, ctx, host, port, true, &request);
     let mut sink = sink;
-    let sent = match (sink.as_mut(), tool_sink.as_mut()) {
-        (Some(s), _) => send_tls_inner(shared, ctx, host, port, &request, Some(&mut **s)),
-        (None, Some(t)) => send_tls_inner(shared, ctx, host, port, &request, Some(t)),
-        (None, None) => send_tls_inner(shared, ctx, host, port, &request, None),
+    let to = super::ntlm_auth::Server {
+        host,
+        port,
+        tls: true,
     };
-    let upstream_of = |sent| match sent {
-        Ok((resp, protocol, timing, reusable)) => Upstream {
-            resp: Some(resp),
-            error: None,
-            protocol,
-            timing,
-            handled: None,
-            reusable,
-        },
-        Err(e) => Upstream {
-            resp: None,
-            error: Some(e),
-            ..Upstream::default()
-        },
+    let ntlm = super::ntlm_auth::possible(ctx)
+        .then(|| super::platform_auth::ntlm_login(shared, to, &request, None))
+        .flatten();
+    let send_first =
+        |sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>| match &ntlm {
+            Some(login) => super::ntlm_auth::send(shared, ctx, to, login, &request, sink),
+            None => send_tls_inner(shared, ctx, host, port, &request, sink).map_err(Into::into),
+        };
+    let sent = match (sink.as_mut(), tool_sink.as_mut()) {
+        (Some(s), _) => send_first(Some(&mut **s)),
+        (None, Some(t)) => send_first(Some(t)),
+        (None, None) => send_first(None),
     };
     let mut up = upstream_of(sent);
+    if ntlm.is_none()
+        && super::ntlm_auth::possible(ctx)
+        && let Some(login) = super::platform_auth::ntlm_login(shared, to, &request, Some(&up))
+        && !sink.as_ref().is_some_and(|s| s.streamed())
+    {
+        // The request is recorded as it was, without the login's messages.
+        let send = |sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>| {
+            super::ntlm_auth::send(shared, ctx, to, &login, &request, sink)
+        };
+        up = upstream_of(match (sink.as_mut(), tool_sink.as_mut()) {
+            (Some(s), _) => send(Some(&mut **s)),
+            (None, Some(t)) => send(Some(t)),
+            (None, None) => send(None),
+        });
+    }
     if !ctx.as_written
         && let Some(authed) =
             super::platform_auth::answer(shared, host, port, true, &request, preempted, &up)
@@ -519,9 +532,28 @@ pub fn send_tls_raw_with(
         });
     }
     jar_response(shared, ctx, host, &request, &up);
-    session_after(shared, ctx, host);
+    session_after(shared, ctx, (host, port, true), &request);
     log_tool_exchange(shared, ctx, host, port, true, &request, &up);
     up
+}
+
+/// A send's result as an [`Upstream`].
+pub(super) fn upstream_of<E: ToString>(sent: Result<Answered, E>) -> Upstream {
+    match sent {
+        Ok((resp, protocol, timing, reusable)) => Upstream {
+            resp: Some(resp),
+            error: None,
+            protocol,
+            timing,
+            handled: None,
+            reusable,
+        },
+        Err(e) => Upstream {
+            resp: None,
+            error: Some(e.to_string()),
+            ..Upstream::default()
+        },
+    }
 }
 
 /// Pool identity for an HTTP/2 connection: the origin plus everything that
@@ -689,6 +721,9 @@ pub fn send_tls_inner(
     }
     if let Some(mut conn) = h2conn {
         conn.get_mut().apply_caller_timeouts(ctx.task_timeouts);
+        // The connection is out of the pool, so this is the only send on it:
+        // a stopped scan can cut it short like a fresh one (#1765).
+        let _in_flight = super::send_abort::register(shared, ctx, conn.get_mut());
         let mut h2req = webprobe_h2::h2::request_from_raw(&req, "https")
             .ok_or("h2: request without Host header")?;
         if choice.is_some_and(|c| !c.strip_connection) {
@@ -775,6 +810,9 @@ pub fn send_tls_inner(
             }
             _ => false,
         };
+    if !reused {
+        super::tls_seen::record(shared, host, port, &stream);
+    }
     let use_h2 = alpn_h2 || force_h2;
     let protocol = match (use_h2, alpn_h2) {
         (true, true) => "HTTP/2",
@@ -814,6 +852,7 @@ pub fn send_tls_inner(
                 scanner_send_admission(shared)?;
                 shared.conn.opened.fetch_add(1, Ordering::SeqCst);
                 let fresh = new_tls_conn(&policy, &config, ctx, host, port)?;
+                let _in_flight = super::send_abort::register(shared, ctx, &fresh);
                 let retried = match fresh {
                     UpstreamConn::Tls(mut tls) => {
                         let _ = tls.conn.complete_io(&mut tls.sock);

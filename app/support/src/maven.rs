@@ -136,11 +136,12 @@ pub fn ensure_extension_apis() -> Option<String> {
     if std::env::var_os("WEBPROBE_BURP_JAR").is_some() {
         return None;
     }
-    let mut err = MONTOYA_API.ensure().err().map(|e| e.0);
-    if let Err(e) = LEGACY_EXTENDER_API.ensure() {
-        err.get_or_insert(e.0);
-    }
-    err
+    // In this order, and the second only after the first: the legacy
+    // interfaces are of no use without the API.
+    (MONTOYA_API.ensure())
+        .and_then(|_| LEGACY_EXTENDER_API.ensure())
+        .err()
+        .map(|e| e.0)
 }
 
 /// [`crate::paths::montoya_jar`] after downloading the pinned API from

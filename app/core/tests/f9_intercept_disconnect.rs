@@ -736,7 +736,7 @@ fn held_response_body() {
     // Hold every response: the origin's has no Content-Type to match on.
     shared.intercept.response_rules.lock().update(|r| {
         r.enabled = true;
-        r.content_type_on = false;
+        r.rules[0].enabled = false;
     });
     let proxy = Proxy::start(Arc::clone(&shared));
     let mut guard = HeldQueueGuard::new(Arc::clone(&shared));

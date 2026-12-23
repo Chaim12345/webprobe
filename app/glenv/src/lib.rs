@@ -30,6 +30,20 @@
 //! pointed at d3d12. WSLg's socket lives in `/mnt/wslg/runtime-dir`; when
 //! `XDG_RUNTIME_DIR` points somewhere without it, it is pointed there. If that
 //! window cannot be created, the software retry below takes over.
+//!
+//! The edits are for this process and its window only. [`apply`] returns what
+//! they replaced, so child processes can be given the user's own values, and
+//! the software retry starts from those as well: it then undoes this module's
+//! choices and never the user's (#1682).
+
+use std::ffi::OsString;
+use std::sync::OnceLock;
+
+/// The variables [`apply`] changed, with their values before.
+static ORIGINALS: OnceLock<Vec<(&'static str, Option<OsString>)>> = OnceLock::new();
+
+/// Set in the copy that [`reexec_with_software_gl`] starts.
+const RETRY: &str = "WEBPROBE_GL_RETRY";
 
 /// Environment edits to make before the window is created.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -72,6 +86,12 @@ pub fn plan_for(host: Host, env: impl Fn(&str) -> Option<String>) -> Plan {
         return plan;
     }
     let is_set = |name: &str| env(name).is_some_and(|value| !value.is_empty());
+    // The software retry: whatever the machine seems to offer did not work.
+    let host = if env(RETRY).is_some() {
+        Host::default()
+    } else {
+        host
+    };
 
     // glutin only ever asks for direct contexts, so this can never help.
     if env("LIBGL_ALWAYS_INDIRECT").is_some() {
@@ -108,8 +128,9 @@ pub fn plan_for(host: Host, env: impl Fn(&str) -> Option<String>) -> Plan {
 }
 
 /// Apply the plan to this process. Call first thing in `main`, before any thread
-/// exists: editing the environment is not thread safe.
-pub fn apply() {
+/// exists: editing the environment is not thread safe. Returns the variables
+/// changed, with their values before (`None`: not set).
+pub fn apply() -> Vec<(&'static str, Option<OsString>)> {
     let env = |name: &str| std::env::var(name).ok();
     let host = Host {
         render_node: has_render_node(),
@@ -117,6 +138,13 @@ pub fn apply() {
         wayland_runtime: wayland_runtime(&env),
     };
     let plan = plan_for(host, env);
+    let originals: Vec<_> = plan
+        .unset
+        .iter()
+        .chain(plan.set.iter().map(|(name, _)| name))
+        .map(|name| (*name, std::env::var_os(name)))
+        .collect();
+    let _ = ORIGINALS.set(originals.clone());
     for name in &plan.unset {
         // SAFETY: main calls apply first, before signal setup, workers or window libraries.
         unsafe { std::env::remove_var(name) };
@@ -128,55 +156,46 @@ pub fn apply() {
     if !plan.unset.is_empty() || !plan.set.is_empty() {
         tracing::info!(target: "webprobe", event_code = "ui.renderer.adjusted", "Renderer environment adjusted; WEBPROBE_GL=native disables this");
     }
+    originals
 }
 
 /// Second chance for the render-node guess. A node can exist and still be
 /// unusable from the X server the window lands on (seen 2026-11-17: a kernel
 /// that exposes `/dev/dri/renderD128` under WSL, and Xvfb, which has no DRI;
 /// Mesa falls through to zink and glutin fails with "provided native window
-/// is not supported"). The edits for one software retry: exactly the
-/// no-render-node plan, plus a guard so it happens once. `None` when the user
-/// chose the GL path, software GL was already in use, or this is the retry.
-pub fn software_retry(env: impl Fn(&str) -> Option<String>) -> Option<Plan> {
-    if env("WEBPROBE_GL").as_deref() == Some("native")
-        || env("WEBPROBE_GL_RETRY").is_some()
-        || env("LIBGL_ALWAYS_SOFTWARE").is_some_and(|v| !v.is_empty())
-    {
-        return None;
-    }
-    // The d3d12 driver this module chose would be used for software
-    // rendering too; llvmpipe is the safe choice for the retry.
-    let chose_d3d12 = env("GALLIUM_DRIVER").as_deref() == Some("d3d12");
-    let mut plan = plan(false, env);
-    if chose_d3d12 {
-        plan.unset.push("GALLIUM_DRIVER");
-    }
-    plan.set.push(("WEBPROBE_GL_RETRY", "1"));
-    Some(plan)
+/// is not supported"). Whether one restart on software GL can help: not when
+/// the user chose the GL path, when software GL was in use already, or when
+/// this is the restarted copy. The copy sees [`RETRY`] and plans as if there
+/// were no GPU at all.
+pub fn may_retry(env: impl Fn(&str) -> Option<String>) -> bool {
+    env("WEBPROBE_GL").as_deref() != Some("native")
+        && env(RETRY).is_none()
+        && env("LIBGL_ALWAYS_SOFTWARE").is_none_or(|v| v.is_empty())
 }
 
 /// Replace this process with a fresh copy on software GL, when
-/// [`software_retry`] allows it. Returns only if it does not apply or the exec
+/// [`may_retry`] allows it. Returns only if it does not apply or the exec
 /// failed. Sockets and files are close-on-exec, so the new copy rebinds the
 /// proxy listener; the caller removes its session marker first.
 #[cfg(unix)]
 pub fn reexec_with_software_gl() {
     use std::os::unix::process::CommandExt;
-    let Some(plan) = software_retry(|name| std::env::var(name).ok()) else {
+    if !may_retry(|name| std::env::var(name).ok()) {
         return;
-    };
+    }
     let Ok(exe) = std::env::current_exe() else {
         return;
     };
     tracing::warn!(target: "webprobe", event_code = "ui.renderer.retry", "Window unavailable on hardware GL; restarting once with software GL");
     let mut cmd = std::process::Command::new(exe);
     cmd.args(std::env::args_os().skip(1));
-    for name in &plan.unset {
-        cmd.env_remove(name);
+    for (name, value) in ORIGINALS.get().into_iter().flatten() {
+        match value {
+            Some(value) => cmd.env(name, value),
+            None => cmd.env_remove(name),
+        };
     }
-    for (name, value) in &plan.set {
-        cmd.env(name, value);
-    }
+    cmd.env(RETRY, "1");
     let _err = cmd.exec();
     tracing::error!(target: "webprobe", event_code = "ui.renderer.restart_failed", "Renderer restart failed");
 }
@@ -249,25 +268,26 @@ mod tests {
 
     #[test]
     fn unusable_render_node_gets_one_software_retry() {
-        let p = software_retry(env(&[("DISPLAY", ":97"), ("WAYLAND_DISPLAY", "wayland-0")]))
-            .expect("retry");
-        assert_eq!(
-            p.set,
-            vec![("LIBGL_ALWAYS_SOFTWARE", "1"), ("WEBPROBE_GL_RETRY", "1")]
-        );
-        assert_eq!(p.unset, vec!["WAYLAND_DISPLAY"]);
+        let user = [("DISPLAY", ":97"), ("WAYLAND_DISPLAY", "wayland-0")];
+        assert!(may_retry(env(&user)));
+        assert!(!may_retry(env(&[(RETRY, "1")])), "only once");
         assert!(
-            software_retry(env(&[("WEBPROBE_GL_RETRY", "1")])).is_none(),
-            "only once"
-        );
-        assert!(
-            software_retry(env(&[("LIBGL_ALWAYS_SOFTWARE", "1")])).is_none(),
+            !may_retry(env(&[("LIBGL_ALWAYS_SOFTWARE", "1")])),
             "already software"
         );
         assert!(
-            software_retry(env(&[("WEBPROBE_GL", "native")])).is_none(),
+            !may_retry(env(&[("WEBPROBE_GL", "native")])),
             "user's choice"
         );
+        // The restarted copy has the user's environment and the mark: the
+        // render node no longer counts.
+        let host = Host {
+            render_node: true,
+            ..Host::default()
+        };
+        let p = plan_for(host, env(&[user[0], user[1], (RETRY, "1")]));
+        assert_eq!(p.set, vec![("LIBGL_ALWAYS_SOFTWARE", "1")]);
+        assert_eq!(p.unset, vec!["WAYLAND_DISPLAY"]);
     }
 
     #[test]
@@ -329,16 +349,24 @@ mod tests {
         );
     }
 
+    /// The retry drops the d3d12 this module chose (it is not in the user's
+    /// environment, which the copy starts from) and keeps one the user set.
     #[test]
-    fn the_retry_leaves_d3d12_for_llvmpipe() {
-        let p = software_retry(env(&[
-            ("DISPLAY", ":0"),
-            ("WAYLAND_DISPLAY", "wayland-0"),
-            ("GALLIUM_DRIVER", "d3d12"),
-        ]))
-        .expect("retry");
-        assert!(p.unset.contains(&"GALLIUM_DRIVER"));
-        assert!(p.unset.contains(&"WAYLAND_DISPLAY"));
+    fn the_retry_undoes_only_this_modules_driver() {
+        let host = Host {
+            wsl_gpu: true,
+            wayland_runtime: Some(WSLG_RUNTIME_DIR),
+            ..Host::default()
+        };
+        let user = [("DISPLAY", ":0"), ("WAYLAND_DISPLAY", "wayland-0")];
+        let p = plan_for(host, env(&[user[0], user[1], (RETRY, "1")]));
+        assert_eq!(p.set, vec![("LIBGL_ALWAYS_SOFTWARE", "1")]);
+        let p = plan_for(
+            host,
+            env(&[user[0], user[1], (RETRY, "1"), ("GALLIUM_DRIVER", "d3d12")]),
+        );
+        assert_eq!(p.set, vec![("LIBGL_ALWAYS_SOFTWARE", "1")]);
+        assert_eq!(p.unset, vec!["WAYLAND_DISPLAY"], "the user's driver stays");
     }
 
     #[test]

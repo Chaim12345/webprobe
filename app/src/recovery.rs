@@ -110,11 +110,17 @@ pub fn decide(
     }
 }
 
+/// Whether there is something to restore: the project's file, or only the
+/// recovery log of a session killed before its first save.
+fn saved(project: &Path) -> bool {
+    project.is_file() || webprobe_core::project::recovery_log::exists(project)
+}
+
 /// Read the old marker, decide, then write ours (unless another instance
 /// owns it).
 pub fn begin(project: &Path, own_pid: u32, now: u64, alive: impl Fn(u32) -> bool) -> Startup {
     let marker = marker_path(project);
-    let d = decide(read_marker(&marker), project.is_file(), own_pid, alive);
+    let d = decide(read_marker(&marker), saved(project), own_pid, alive);
     if !matches!(d, Startup::OtherInstance(_)) {
         let _ = write_marker(
             &marker,
@@ -164,9 +170,9 @@ pub fn startup(app: &mut crate::App) -> bool {
     match begin(&project, pid, now, pid_alive) {
         Startup::Normal => {
             app.eng.marker = Some(marker_path(&project));
-            project.is_file()
+            saved(&project)
         }
-        Startup::OtherInstance(_) => project.is_file(),
+        Startup::OtherInstance(_) => saved(&project),
         Startup::Recover(m) => {
             app.eng.marker = Some(marker_path(&project));
             app.eng.recovery = Some(Prompt {
@@ -203,7 +209,7 @@ pub fn prompt_window(app: &mut crate::App, ctx: &egui::Context) -> bool {
             ui.label(egui::RichText::new("WebProbe did not shut down cleanly last time.").strong());
             ui.add_space(4.0);
             ui.label(format!(
-                "The previous session (process {}, started {}) ended without saving on exit. The autosaved project is:",
+                "The previous session (process {}, started {}) ended without saving on exit. What it recorded after its last save is restored with it. The autosaved project is:",
                 p.previous.pid,
                 crate::timefmt::history_time(p.previous.started)
             ));
@@ -246,11 +252,20 @@ pub fn prompt_window(app: &mut crate::App, ctx: &egui::Context) -> bool {
             app.eng.recovery = None;
             app.eng.suppress_autosave = false;
             let backup = backup_path(Path::new(&p.project), now);
-            match std::fs::rename(&p.project, &backup) {
-                Ok(()) => crate::feedback::toast(
-                    crate::feedback::Level::Info,
-                    format!("Old project moved to {}", backup.display()),
-                ),
+            let old = Path::new(&p.project);
+            let moved = match std::fs::rename(old, &backup) {
+                // Killed before its first save: there is only the log.
+                Err(_) if !old.exists() => Ok(()),
+                other => other,
+            };
+            match moved {
+                Ok(()) => {
+                    webprobe_core::project::recovery_log::rename(old, &backup);
+                    crate::feedback::toast(
+                        crate::feedback::Level::Info,
+                        format!("Old project moved to {}", backup.display()),
+                    );
+                }
                 Err(e) => {
                     // Keep the old file safe: fall back to a temporary project.
                     app.proj.path =

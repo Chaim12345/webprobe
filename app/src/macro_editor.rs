@@ -301,18 +301,15 @@ fn actions(app: &mut App, ui: &mut Ui) {
                             .response
                             .as_deref()
                             .map_or_else(|| "no response".to_string(), first_line);
-                        let derived = if r.derived.is_empty() {
-                            String::new()
-                        } else {
-                            format!(
-                                "  filled: {}",
-                                r.derived
-                                    .iter()
-                                    .map(|(n, v)| format!("{n}={v}"))
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            )
+                        let list = |what: &str, values: &[(String, String)]| {
+                            let all: Vec<_> =
+                                values.iter().map(|(n, v)| format!("{n}={v}")).collect();
+                            if all.is_empty() {
+                                return String::new();
+                            }
+                            format!("  {what}: {}", all.join(", "))
                         };
+                        let derived = list("filled", &r.derived) + &list("found", &r.captured);
                         TestStep {
                             line: format!(
                                 "{}. {}  ->  {status}{derived}",
@@ -422,6 +419,7 @@ fn steps_panel(ui: &mut Ui, text: &str) -> Option<Vec<Step>> {
                 &mut step.accept_cookies,
                 "Add cookies received in responses to the session handling cookie jar",
             );
+            captures(ui, i, step);
             let names = step_params(step);
             if names.is_empty() {
                 ui.label(
@@ -535,6 +533,51 @@ fn steps_panel(ui: &mut Ui, text: &str) -> Option<Vec<Step>> {
     (steps != before).then_some(steps)
 }
 
+/// The step's custom parameters: values an expression finds in its response.
+fn captures(ui: &mut Ui, i: usize, step: &mut Step) {
+    let mut removed = None;
+    if !step.capture.is_empty() {
+        ui.label("Custom parameters from the response:");
+    }
+    for (n, (name, expression)) in step.capture.iter_mut().enumerate() {
+        ui.push_id(("macro_capture", i, n), |ui| {
+            ui.horizontal(|ui| {
+                let field = |text, hint, width| {
+                    egui::TextEdit::singleline(text)
+                        .desired_width(width)
+                        .hint_text(hint)
+                        .font(egui::TextStyle::Monospace)
+                };
+                ui.add(field(name, "name", 120.0));
+                ui.add(field(expression, "token\":\"([^\"]*)", 300.0))
+                    .on_hover_text(
+                        "A regular expression over the whole response, headers included. The \
+                         value is what its first group matches.",
+                    );
+                if ui.button("x").on_hover_text("Remove").clicked() {
+                    removed = Some(n);
+                }
+                if regex::Regex::new(expression).is_err() {
+                    ui.colored_label(theme::bad(), "not a valid expression");
+                }
+            });
+        });
+    }
+    if let Some(n) = removed {
+        step.capture.remove(n);
+    }
+    if ui
+        .button("Add custom parameter")
+        .on_hover_text(
+            "Take a value from this step's response by expression, for later steps and the \
+             request a session rule updates",
+        )
+        .clicked()
+    {
+        step.capture.push((String::new(), String::new()));
+    }
+}
+
 /// The whole editor under the macro's name: actions, steps, the last test
 /// run, and the text form.
 pub fn show(app: &mut App, ui: &mut Ui) {
@@ -548,7 +591,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         .show(ui, |ui| {
             crate::tools::hint(
                 ui,
-                "The same macro as text, to copy out or paste in. Separate steps with a line starting with ###. On that line: 'https' sends the step over TLS; 'derive=csrf,token@1' fills parameters from the previous response (or step 1's); 'preset=user:bob' sets a fixed value (%20 for a space); 'nocookies' leaves out the session cookie jar's cookies and 'noaccept' keeps this response's cookies out of the jar.",
+                "The same macro as text, to copy out or paste in. Separate steps with a line starting with ###. On that line: 'https' sends the step over TLS; 'derive=csrf,token@1' fills parameters from the previous response (or step 1's); 'preset=user:bob' sets a fixed value (%20 for a space); 'capture=token:expression' takes a value from this response by regular expression; 'nocookies' leaves out the session cookie jar's cookies and 'noaccept' keeps this response's cookies out of the jar.",
             );
             egui::ScrollArea::vertical()
                 .id_salt("macro_scroll")

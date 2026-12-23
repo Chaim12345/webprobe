@@ -198,7 +198,7 @@ fn streaming_passes_intercept_and_match_replace_and_says_so_once() {
         .intercept
         .response_rules
         .lock()
-        .update(|r| r.content_type_on = false);
+        .update(|r| r.rules[0].enabled = false);
     let mut rule = crate::rules::MrRule::new(crate::rules::MrScope::ResponseBody);
     (rule.match_, rule.replacement) = ("event".into(), "CHANGED".into());
     {

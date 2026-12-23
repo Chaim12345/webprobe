@@ -5,14 +5,14 @@ use super::*;
 
 pub(crate) fn mr_table(ui: &mut Ui, app: &mut App, request_side: bool) {
     let saved = if request_side {
-        app.shared.mr.request.lock().rules().to_vec()
+        app.shared.mr.request.lock().clone()
     } else {
-        app.shared.mr.response.lock().rules().to_vec()
+        app.shared.mr.response.lock().clone()
     };
-    let mut rules = saved.clone();
+    let mut rules = saved.rules().to_vec();
     crate::rules_ui::rules_editor(ui, &mut rules, request_side);
     // Recompile only on an actual edit: this runs every frame.
-    if rules != saved {
+    if rules != saved.rules() {
         let compiled = std::sync::Arc::new(webprobe_core::rules::CompiledMrRules::new(rules));
         if request_side {
             *app.shared.mr.request.lock() = compiled;
@@ -145,6 +145,8 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
                         egui::Stroke::new(1.0, theme::line()),
                     );
                     if app.detail.dock_sel == 0 {
+                        app.detail.insp.tls = (entry.as_ref().filter(|e| e.https))
+                            .and_then(|e| crate::net::tls_seen::last(&app.shared, &e.host, e.port));
                         crate::msgpane::inspector(
                             ui,
                             "hist_insp",
@@ -672,7 +674,7 @@ pub(crate) fn run_issue_action(
         if let Some(i) = issue {
             // Issues keep host and path; the scheme and port come from the
             // item they were found on.
-            let entries = crate::engagement::site_entries(app);
+            let entries = crate::engagement::site_entries(&app.shared);
             let url = entries
                 .iter()
                 .find(|e| e.host == i.host && e.path.split('?').next() == Some(i.path.as_str()))

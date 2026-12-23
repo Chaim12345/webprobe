@@ -34,7 +34,7 @@ pub fn register() {
             "extension_list",
             "The loaded extensions: name, kind, source, whether enabled, and their last error lines.",
             object(json!({}), &[]),
-        ),
+        ).reads(),
         extension_list,
     );
     suite::register_extra(
@@ -49,7 +49,7 @@ pub fn register() {
                 }),
                 &["source"],
             ),
-        ),
+        ).destroys().sends(),
         extension_load,
     );
     suite::register_extra(
@@ -60,7 +60,8 @@ pub fn register() {
                 json!({"name": {"type": "string", "description": "the name extension_list shows"}}),
                 &["name"],
             ),
-        ),
+        )
+        .destroys(),
         extension_unload,
     );
 }
@@ -170,6 +171,19 @@ mod tests {
             out["ok"] == true,
             serde_json::from_str(&content).unwrap_or(Value::String(content)),
         )
+    }
+
+    /// The extension tools declare what they do like the rest (#1685).
+    #[test]
+    fn extension_tools_declare_what_a_call_does() {
+        register();
+        let specs = webprobe_engine::agent::artex::catalog::specs();
+        for name in ["extension_list", "extension_load", "extension_unload"] {
+            let spec = specs.iter().find(|s| s.name == name).expect(name);
+            assert!(spec.hints.is_some(), "{name}");
+        }
+        let load = specs.iter().find(|s| s.name == "extension_load").unwrap();
+        assert!(load.hints.unwrap().destructive, "it runs the code it loads");
     }
 
     #[test]

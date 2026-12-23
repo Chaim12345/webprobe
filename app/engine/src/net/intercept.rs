@@ -60,6 +60,7 @@ pub fn intercept_request(
             body: String::from_utf8_lossy(&req[head..]).into_owned(),
             has_parameters: parts.path.contains('?') || req.len() > head,
             url,
+            ..Default::default()
         };
         if !shared.intercept.rules.lock().should_intercept(&facts) {
             return (Some(req), ReqState::default());
@@ -130,16 +131,8 @@ pub fn intercept_response(
     if !shared.intercept.on.load(Ordering::SeqCst) {
         return Some(resp);
     }
-    let p = util::parse_http(&resp);
-    let ct = util::get_header(&p.headers, "Content-Type").unwrap_or_default();
-    let status = p.status.split_whitespace().next().unwrap_or("").to_string();
     let rules = shared.intercept.response_rules.lock().clone();
-    if !rules.matches(
-        &ct,
-        &status,
-        st,
-        rules.rules().in_scope && in_scope(shared, url),
-    ) {
+    if !rules.hold(shared, &resp, host, method, url, st) {
         return Some(resp);
     }
     let (tx, rx) = mpsc::channel::<Option<String>>();

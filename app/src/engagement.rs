@@ -19,8 +19,10 @@ use eframe::egui;
 
 use std::collections::BTreeSet;
 
-use crate::net::HistEntry;
+use crate::net::{HistEntry, HistRow, Shared};
 use crate::site_map::MapNode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Everything this area keeps between frames. One field on `App` (`eng`).
 #[derive(Default)]
@@ -97,6 +99,25 @@ impl ToolJob {
         }
     }
 
+    /// One of the menu's searches of what was captured; nothing is sent.
+    pub fn find(shared: &Arc<Shared>, find: Find, origin: &str, branch: &str) -> Self {
+        let (title, column) = match find {
+            Find::Comments => (format!("Comments search | {origin}{branch}"), "Comment"),
+            Find::Scripts => (format!("Scripts search | {origin}{branch}"), "Script"),
+            Find::References => (format!("References to {origin}{branch}"), "Reference"),
+            Find::Secrets => (format!("Endpoints and secrets | {origin}"), "Finding"),
+            Find::Technologies => (format!("Technologies | {origin}"), "Technology"),
+        };
+        let entries = site_entries(shared);
+        let (origin, branch) = (origin.to_string(), branch.to_string());
+        Self::start(
+            format!("Reading the captured responses of {origin}"),
+            title,
+            column,
+            move |stop| find.rows(&entries, &origin, &branch, stop),
+        )
+    }
+
     /// Hidden parameter discovery (x8 / Param Miner style) on `url`.
     pub fn guess_params(shared: std::sync::Arc<crate::net::Shared>, url: String) -> Option<Self> {
         use webprobe_core::param_discovery as pd;
@@ -111,9 +132,7 @@ impl ToolJob {
                 let host = webprobe_core::discovery::parse_origin(&origin)
                     .map(|o| o.1)
                     .unwrap_or_default();
-                let mut words = shared
-                    .history
-                    .with_rows(|rows| pd::observed_names(rows, &host));
+                let mut words = pd::observed_names(&shared.history.rows(), &host);
                 words.extend(pd::default_param_words().iter().map(|w| w.to_string()));
                 let cfg = pd::ParamConfig {
                     words,
@@ -368,6 +387,125 @@ impl ToolJob {
     }
 }
 
+/// What the site map menu looks for in the captured responses.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Find {
+    Comments,
+    Scripts,
+    References,
+    Secrets,
+    Technologies,
+}
+
+impl Find {
+    /// The rows for the Find results window, as far as it got when `stop`
+    /// is set. Every response is unpacked for it, so not on the UI thread.
+    pub fn rows(self, entries: &[HistRow], origin: &str, branch: &str, stop: &AtomicBool) -> Rows {
+        match self {
+            Find::Comments => find_in_branch(entries, origin, branch, false, stop),
+            Find::Scripts => find_in_branch(entries, origin, branch, true, stop),
+            Find::References => find_references(entries, origin, branch, stop),
+            Find::Secrets => {
+                let r = webprobe_core::js_recon::from_history(entries, origin, stop);
+                let mut rows: Rows = r
+                    .secrets
+                    .iter()
+                    .map(|s| {
+                        (
+                            s.source.clone(),
+                            format!("Secret: {}  {}", s.kind, s.masked),
+                        )
+                    })
+                    .collect();
+                rows.extend(r.endpoints.iter().map(|e| {
+                    (
+                        e.sources
+                            .first()
+                            .cloned()
+                            .unwrap_or_else(|| origin.to_string()),
+                        format!(
+                            "Endpoint: {}\n\nSeen in:\n{}",
+                            e.value,
+                            e.sources.join("\n")
+                        ),
+                    )
+                }));
+                if rows.is_empty() {
+                    rows.push((
+                        origin.to_string(),
+                        "No endpoints or secrets found in this host's captured responses.".into(),
+                    ));
+                }
+                rows
+            }
+            Find::Technologies => {
+                let found = webprobe_core::tech_detect::from_history(entries, origin, stop);
+                let mut rows: Rows = found
+                    .iter()
+                    .map(|t| {
+                        (
+                            t.urls
+                                .first()
+                                .cloned()
+                                .unwrap_or_else(|| origin.to_string()),
+                            format!(
+                                "{}{} ({})\n\n{}\n\nSeen on:\n{}",
+                                t.name,
+                                t.version
+                                    .as_ref()
+                                    .map(|v| format!(" {v}"))
+                                    .unwrap_or_default(),
+                                t.category,
+                                t.evidence,
+                                t.urls.join("\n")
+                            ),
+                        )
+                    })
+                    .collect();
+                if rows.is_empty() {
+                    rows.push((
+                        origin.to_string(),
+                        "No technologies recognised in this host's captured responses.".into(),
+                    ));
+                }
+                rows
+            }
+        }
+    }
+}
+
+/// "Passively scan this host / branch": every check reads the stored
+/// messages, so it runs on a worker. It ends early when the project is
+/// replaced: its issues are not the new project's.
+fn passive_scan(shared: Arc<Shared>, entries: Vec<HistRow>) {
+    let loads = shared.history.loads();
+    webprobe_core::util::spawn_contained("passive-scan", move || {
+        if passive_check_rows(&shared, &entries, loads) {
+            let n = entries.len();
+            crate::feedback::toast(
+                crate::feedback::Level::Success,
+                webprobe_core::util::plurals(format!("Passive scan of {n} item(s) done")),
+            );
+            shared.wake();
+        }
+    });
+}
+
+/// False when the history became another one (`loads` was its count).
+fn passive_check_rows(shared: &Shared, entries: &[HistRow], loads: u64) -> bool {
+    for e in entries {
+        let issues = crate::scan::passive_check_for(shared, e);
+        if shared.history.loads() != loads {
+            return false;
+        }
+        if !issues.is_empty() {
+            crate::scan::add_passive_issues(shared, issues);
+            shared.wake();
+        }
+    }
+    true
+}
+
 /// The running site-map tool: a small window with a Stop button, replaced
 /// by the Find results window when it ends.
 fn tool_job_window(app: &mut crate::App, ctx: &egui::Context) {
@@ -418,9 +556,14 @@ pub struct FindResults {
 
 /// Items in the branch `prefix` of `origin` (an empty prefix or "/" = the
 /// whole host).
-pub fn in_branch<'a>(entries: &'a [HistEntry], origin: &str, prefix: &str) -> Vec<&'a HistEntry> {
+pub fn in_branch<'a>(
+    entries: &'a [impl std::borrow::Borrow<HistEntry>],
+    origin: &str,
+    prefix: &str,
+) -> Vec<&'a HistEntry> {
     entries
         .iter()
+        .map(|e| e.borrow())
         .filter(|e| is_in_branch(e, origin, prefix))
         .collect()
 }
@@ -428,7 +571,7 @@ pub fn in_branch<'a>(entries: &'a [HistEntry], origin: &str, prefix: &str) -> Ve
 /// "Copy URLs in this host / branch": every requested item plus every
 /// unrequested link the passive crawl found, deduplicated and sorted.
 pub fn urls_in_branch(
-    entries: &[HistEntry],
+    entries: &[impl std::borrow::Borrow<HistEntry>],
     links: &[(String, String)],
     origin: &str,
     prefix: &str,
@@ -616,16 +759,20 @@ pub fn find_scripts(ct: &str, path: &str, body: &str) -> Vec<String> {
         .collect()
 }
 
-/// Run Find comments / Find scripts over the items of a branch.
+/// Run Find comments / Find scripts over the items of a branch, until `stop`.
 pub fn find_in_branch(
-    entries: &[HistEntry],
+    entries: &[impl std::borrow::Borrow<HistEntry>],
     origin: &str,
     prefix: &str,
     scripts: bool,
+    stop: &AtomicBool,
 ) -> Vec<(String, String)> {
     let mut rows = Vec::new();
     let mut seen = BTreeSet::new();
     for e in in_branch(entries, origin, prefix) {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
         let Some(resp) = &e.resp_raw else { continue };
         let (ct, body) = response_text(resp);
         let found = if scripts {
@@ -646,13 +793,21 @@ pub fn find_in_branch(
 /// Find references: items anywhere in the site map whose responses refer to
 /// the selected URL: its absolute form, or (for responses from the same
 /// origin) its path in a quoted attribute or string. Returns (referring URL,
-/// the reference found).
-pub fn find_references(entries: &[HistEntry], origin: &str, path: &str) -> Vec<(String, String)> {
+/// the reference found), as far as it got when `stop` is set.
+pub fn find_references(
+    entries: &[impl std::borrow::Borrow<HistEntry>],
+    origin: &str,
+    path: &str,
+    stop: &AtomicBool,
+) -> Vec<(String, String)> {
     let target_abs = format!("{origin}{path}");
     let bare = path.split('?').next().unwrap_or(path);
     let mut rows = Vec::new();
     let mut seen = BTreeSet::new();
-    for e in entries {
+    for e in entries.iter().map(|e| e.borrow()) {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
         let Some(resp) = &e.resp_raw else { continue };
         let url = url_of(e);
         if !seen.insert(url.clone()) {
@@ -837,7 +992,12 @@ impl Tool {
     fn is_job(self) -> bool {
         matches!(
             self,
-            Tool::GuessParameters
+            Tool::Comments
+                | Tool::Scripts
+                | Tool::References
+                | Tool::Secrets
+                | Tool::Technologies
+                | Tool::GuessParameters
                 | Tool::ScanPorts
                 | Tool::Recon
                 | Tool::Subdomains
@@ -939,26 +1099,17 @@ pub(crate) fn engagement_menu(ui: &mut egui::Ui, job_free: bool, row: bool) -> O
 pub(crate) fn run_engagement_tool(app: &mut crate::App, tool: Tool, origin: &str, branch: &str) {
     let branch = if branch.is_empty() { "/" } else { branch };
     let url = format!("{origin}{branch}");
-    let find = |title: String, column: &'static str, rows: Rows| FindResults {
-        title,
-        column,
-        rows,
-        sel: None,
-    };
     match tool {
         // Burp's first entry: the Search window.
         Tool::Search => app.search.open = true,
         Tool::Comments => {
-            let rows = find_in_branch(&site_entries(app), origin, branch, false);
-            app.eng.find = Some(find(format!("Comments search | {url}"), "Comment", rows));
+            app.eng.job = Some(ToolJob::find(&app.shared, Find::Comments, origin, branch))
         }
         Tool::Scripts => {
-            let rows = find_in_branch(&site_entries(app), origin, branch, true);
-            app.eng.find = Some(find(format!("Scripts search | {url}"), "Script", rows));
+            app.eng.job = Some(ToolJob::find(&app.shared, Find::Scripts, origin, branch))
         }
         Tool::References => {
-            let rows = find_references(&site_entries(app), origin, branch);
-            app.eng.find = Some(find(format!("References to {url}"), "Reference", rows));
+            app.eng.job = Some(ToolJob::find(&app.shared, Find::References, origin, branch))
         }
         Tool::Analyze => {
             // Handles to the rows; the worker picks the branch's.
@@ -971,7 +1122,7 @@ pub(crate) fn run_engagement_tool(app: &mut crate::App, tool: Tool, origin: &str
         // The caller has the row's request and opens these itself.
         Tool::CsrfPoc | Tool::SmugglingProbe => {}
         Tool::GraphqlOperations => {
-            let rows = site_entries(app);
+            let rows = site_entries(&app.shared);
             app.eng.graphql.open_for_branch(&rows, origin, branch);
         }
         Tool::GuessParameters => app.eng.job = ToolJob::guess_params(app.shared.clone(), url),
@@ -985,75 +1136,15 @@ pub(crate) fn run_engagement_tool(app: &mut crate::App, tool: Tool, origin: &str
             app.eng.job = Some(ToolJob::discover_vhosts(app.shared.clone(), origin))
         }
         Tool::Secrets => {
-            let entries = site_entries(app);
-            let r = webprobe_core::js_recon::from_history(&entries, origin);
-            let mut rows: Rows = r
-                .secrets
-                .iter()
-                .map(|s| {
-                    (
-                        s.source.clone(),
-                        format!("Secret: {}  {}", s.kind, s.masked),
-                    )
-                })
-                .collect();
-            rows.extend(r.endpoints.iter().map(|e| {
-                (
-                    e.sources
-                        .first()
-                        .cloned()
-                        .unwrap_or_else(|| origin.to_string()),
-                    format!(
-                        "Endpoint: {}\n\nSeen in:\n{}",
-                        e.value,
-                        e.sources.join("\n")
-                    ),
-                )
-            }));
-            if rows.is_empty() {
-                rows.push((
-                    origin.to_string(),
-                    "No endpoints or secrets found in this host's captured responses.".into(),
-                ));
-            }
-            app.eng.find = Some(find(
-                format!("Endpoints and secrets | {origin}"),
-                "Finding",
-                rows,
-            ));
+            app.eng.job = Some(ToolJob::find(&app.shared, Find::Secrets, origin, branch))
         }
         Tool::Technologies => {
-            let entries = site_entries(app);
-            let found = webprobe_core::tech_detect::from_history(&entries, origin);
-            let mut rows: Rows = found
-                .iter()
-                .map(|t| {
-                    (
-                        t.urls
-                            .first()
-                            .cloned()
-                            .unwrap_or_else(|| origin.to_string()),
-                        format!(
-                            "{}{} ({})\n\n{}\n\nSeen on:\n{}",
-                            t.name,
-                            t.version
-                                .as_ref()
-                                .map(|v| format!(" {v}"))
-                                .unwrap_or_default(),
-                            t.category,
-                            t.evidence,
-                            t.urls.join("\n")
-                        ),
-                    )
-                })
-                .collect();
-            if rows.is_empty() {
-                rows.push((
-                    origin.to_string(),
-                    "No technologies recognised in this host's captured responses.".into(),
-                ));
-            }
-            app.eng.find = Some(find(format!("Technologies | {origin}"), "Technology", rows));
+            app.eng.job = Some(ToolJob::find(
+                &app.shared,
+                Find::Technologies,
+                origin,
+                branch,
+            ))
         }
     }
 }
@@ -1130,29 +1221,18 @@ pub fn site_map_menu(
     }
     ui.separator();
     let scan = |ui: &mut egui::Ui, app: &mut crate::App, prefix: &str, active: bool| {
-        let entries: Vec<HistEntry> = in_branch(&site_entries(app), origin, prefix)
-            .into_iter()
-            .cloned()
-            .collect();
+        let mut entries = site_entries(&app.shared);
+        entries.retain(|e| is_in_branch(e, origin, prefix));
         let n = entries.len();
-        if active {
+        let started = if active {
+            let entries = entries.iter().map(|e| (**e).clone()).collect();
             crate::scan::audit_entries(app.shared.clone(), entries);
-            crate::feedback::toast(
-                crate::feedback::Level::Info,
-                webprobe_core::util::plurals(format!("Active scan of {n} item(s) started")),
-            );
+            webprobe_core::util::plurals(format!("Active scan of {n} item(s) started"))
         } else {
-            for e in &entries {
-                crate::scan::add_passive_issues(
-                    &app.shared,
-                    crate::scan::passive_check_for(&app.shared, e),
-                );
-            }
-            crate::feedback::toast(
-                crate::feedback::Level::Success,
-                webprobe_core::util::plurals(format!("Passive scan of {n} item(s) done")),
-            );
-        }
+            passive_scan(app.shared.clone(), entries);
+            webprobe_core::util::plurals(format!("Passive scan of {n} item(s) started"))
+        };
+        crate::feedback::toast(crate::feedback::Level::Info, started);
         ui.close();
     };
     // Burp's "Scan": an audit of what the node holds.
@@ -1244,7 +1324,7 @@ pub fn site_map_menu(
         ui.close();
     }
     let copy = |ui: &mut egui::Ui, app: &crate::App, prefix: &str| {
-        let entries = site_entries(app);
+        let entries = site_entries(&app.shared);
         let links: Vec<(String, String)> = app.shared.crawl.links.lock().iter().cloned().collect();
         let urls = urls_in_branch(&entries, &links, origin, prefix);
         let n = urls.len();
@@ -1265,7 +1345,7 @@ pub fn site_map_menu(
     // Burp's "Copy links in this host": every link found in the responses
     // of the host's items (the branch's, for a node below the host).
     let copy_links = |ui: &mut egui::Ui, app: &crate::App, prefix: &str| {
-        let entries = site_entries(app);
+        let entries = site_entries(&app.shared);
         let mut links: Vec<String> = in_branch(&entries, origin, prefix)
             .into_iter()
             .flat_map(|e| {
@@ -1299,7 +1379,7 @@ pub fn site_map_menu(
     if ui.button("Save items").clicked() {
         // Numbered in order: the history and the crawl number their items
         // independently, so their ids would name two files alike.
-        let files: Vec<_> = in_branch(&site_entries(app), origin, branch)
+        let files: Vec<_> = in_branch(&site_entries(&app.shared), origin, branch)
             .into_iter()
             .enumerate()
             .map(|(n, e)| {
@@ -1604,6 +1684,56 @@ mod tests {
         );
     }
 
+    /// Not stopped.
+    static GO: AtomicBool = AtomicBool::new(false);
+
+    /// The menu's searches run on a worker and end where Stop finds them.
+    #[test]
+    fn a_menu_search_runs_in_the_background_and_stops() {
+        let shared = Shared::in_memory();
+        let html = "HTTP/1.1 200 OK\r\nServer: nginx/1.2\r\nContent-Type: text/html\r\n\r\n<!-- c1 --><script src=\"/a.js\"></script>";
+        shared.history.push(entry(1, "/p", html));
+        let origin = "http://app.local";
+        let rows = |find| {
+            let job = ToolJob::find(&shared, find, origin, "/");
+            loop {
+                if let Some(rows) = job.out.lock().take() {
+                    return rows;
+                }
+                std::thread::yield_now();
+            }
+        };
+        assert_eq!(rows(Find::Comments)[0].1, "<!-- c1 -->");
+        assert_eq!(rows(Find::Scripts).len(), 1);
+        assert_eq!(rows(Find::References)[0].0, "http://app.local/p");
+        assert!(rows(Find::Technologies)[0].1.starts_with("Nginx 1.2"));
+        assert_eq!(rows(Find::Secrets).len(), 1);
+        let stop = AtomicBool::new(true);
+        let all = shared.history.rows();
+        for find in [Find::Comments, Find::Scripts, Find::References] {
+            assert!(find.rows(&all, origin, "/", &stop).is_empty());
+        }
+    }
+
+    /// Issues of a project's messages do not land in the project opened
+    /// while they were being checked.
+    #[test]
+    fn a_passive_scan_adds_its_issues_and_ends_with_its_project() {
+        let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: session=abc\r\n\r\n<form><input type=password name=p></form>";
+        let scan = |replaced: bool| {
+            let shared = Shared::in_memory();
+            shared.history.push(entry(1, "/login", resp));
+            let loads = shared.history.loads();
+            if replaced {
+                shared.history.replace_all(Vec::new());
+            }
+            passive_check_rows(&shared, &[Arc::new(entry(1, "/login", resp))], loads);
+            shared.issues.lock().len()
+        };
+        assert!(scan(false) > 0);
+        assert_eq!(scan(true), 0);
+    }
+
     #[test]
     fn find_in_branch_reports_each_hit_once() {
         let html = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<!-- c1 --><p>x</p>";
@@ -1613,7 +1743,7 @@ mod tests {
             entry(3, "/q", "HTTP/1.1 200 OK\r\n\r\nnone"),
         ];
         assert_eq!(
-            find_in_branch(&e, "http://app.local", "/", false),
+            find_in_branch(&e, "http://app.local", "/", false, &GO),
             vec![("http://app.local/p".to_string(), "<!-- c1 -->".to_string())]
         );
     }
@@ -1629,13 +1759,13 @@ mod tests {
                 "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<a href=\"../other\">o</a>",
             ),
         ];
-        let r = find_references(&e, "http://app.local", "/admin/");
+        let r = find_references(&e, "http://app.local", "/admin/", &GO);
         assert_eq!(
             r,
             vec![("http://app.local/".to_string(), "/admin/".to_string())]
         );
         assert_eq!(
-            find_references(&e, "http://app.local", "/").len(),
+            find_references(&e, "http://app.local", "/", &GO).len(),
             2,
             "the whole host: both pages link inside it"
         );
@@ -1656,7 +1786,7 @@ mod tests {
             ),
             entry(3, "/none", "HTTP/1.1 200 OK\r\n\r\n/adminx"),
         ];
-        let r = find_references(&e, "http://app.local", "/admin/panel");
+        let r = find_references(&e, "http://app.local", "/admin/panel", &GO);
         assert_eq!(
             r,
             vec![

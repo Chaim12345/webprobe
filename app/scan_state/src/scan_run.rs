@@ -65,6 +65,18 @@ pub struct ScanRun {
     fenced_tasks: Mutex<std::collections::HashSet<u64>>,
 }
 
+/// What a run's `done` and `total` count at the moment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Counting {
+    #[default]
+    Requests,
+    /// The browser crawl: pages loaded of pages known so far.
+    Pages,
+    /// Several items audited at once: items finished of items in all.
+    Items,
+}
+
 /// What belongs to one scan task's run (#1428): its stop token, pause flag
 /// and progress. Scan code reaches it through [`ScanRun::run`].
 #[derive(Default)]
@@ -81,6 +93,8 @@ pub struct TaskRun {
     /// Progress: requests planned and done.
     pub total: AtomicUsize,
     pub done: AtomicUsize,
+    /// What those two count, as a [`Counting`].
+    counting: std::sync::atomic::AtomicU8,
     /// The stored-input store (pass A4): what this run submitted, to be
     /// looked for in later responses of the same run.
     pub stored: Arc<webprobe_stored::stored::StoredInputs>,
@@ -103,6 +117,25 @@ pub struct TaskRun {
 }
 
 impl TaskRun {
+    /// Set the progress: `done` of `total`, and what they count.
+    pub fn set_progress(&self, what: Counting, done: usize, total: usize) {
+        self.counting.store(what as u8, Ordering::SeqCst);
+        self.total.store(total, Ordering::SeqCst);
+        self.done.store(done, Ordering::SeqCst);
+    }
+
+    /// The progress in words, for a task's card.
+    pub fn progress_text(&self) -> String {
+        let done = self.done.load(Ordering::SeqCst);
+        let total = self.total.load(Ordering::SeqCst);
+        match self.counting.load(Ordering::SeqCst) {
+            n if n == Counting::Pages as u8 => format!("Crawling: page {done} of {total} found"),
+            n if n == Counting::Items as u8 => format!("Auditing: item {done} of {total}"),
+            _ if total == 0 => "Crawling and auditing".into(),
+            _ => format!("Auditing: request {done} of {total}"),
+        }
+    }
+
     /// A run for one of a batch's parallel item workers: the same task, stop
     /// token and stored-input store, its own busy flag and progress.
     pub fn child(self: &Arc<Self>) -> Arc<TaskRun> {
@@ -482,6 +515,18 @@ pub fn try_claim(scan: &Arc<ScanRun>) -> Option<ScanGuard> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_says_what_is_counted() {
+        let run = TaskRun::default();
+        assert_eq!(run.progress_text(), "Crawling and auditing");
+        run.set_progress(Counting::Pages, 3, 12);
+        assert_eq!(run.progress_text(), "Crawling: page 3 of 12 found");
+        run.set_progress(Counting::Items, 1, 4);
+        assert_eq!(run.progress_text(), "Auditing: item 1 of 4");
+        run.set_progress(Counting::Requests, 0, 250);
+        assert_eq!(run.progress_text(), "Auditing: request 0 of 250");
+    }
 
     #[test]
     fn one_claim_at_a_time_and_idle_waits_wake() {

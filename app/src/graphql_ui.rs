@@ -12,7 +12,7 @@ use webprobe_core::graphql::{
 
 use crate::dialog::WindowExt as _;
 use crate::feedback::{self, Level};
-use crate::net::HistEntry;
+use crate::net::{HistEntry, HistRow};
 use crate::sync::Mutex;
 use crate::{App, table, theme};
 
@@ -89,9 +89,10 @@ impl State {
 
     /// Open for the branch `branch` of `origin`: from its first
     /// introspection answer, else from its first GraphQL request.
-    pub(crate) fn open_for_branch(&mut self, rows: &[HistEntry], origin: &str, branch: &str) {
+    pub(crate) fn open_for_branch(&mut self, rows: &[HistRow], origin: &str, branch: &str) {
         let inside: Vec<&HistEntry> = rows
             .iter()
+            .map(|e| &**e)
             .filter(|e| crate::site_index::origin_of(e) == origin && e.path.starts_with(branch))
             .collect();
         let entry = inside

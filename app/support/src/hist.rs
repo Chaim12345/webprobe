@@ -8,7 +8,7 @@
 /// from the request being sent to the first and to the last byte of the
 /// response. A duration nobody measured is `None` (Burp's -2^31 marker,
 /// which Montoya reports as a null `Duration`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Timing {
     pub sent_ms: u64,
     pub start_nanos: Option<u64>,

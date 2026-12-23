@@ -48,17 +48,17 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &[],
             ),
-        ),
+        ).sends(),
         ToolSpec::new(
             "api_operations",
             "Read an API definition (OpenAPI/Swagger JSON or YAML, Postman collection, SOAP WSDL, or a file of curl commands) and list its operations, the variables in force (a Postman collection's own plus the workspace's) and any {{variable}} no value answers. Nothing is sent.",
             schema(api_props(), &[]),
-        ),
+        ).reads(),
         ToolSpec::new(
             "api_scan_start",
             "Burp's API-only scan with a Postman-style workspace: each enabled operation is sent in definition order (variables resolved, auth, bulk parameters and headers applied, pre-request and post-response scripts run, so a login's script can hand a token on), then all of them are queued as one audit task. Returns the task id and the run's log.",
             schema(api_props(), &[]),
-        ),
+        ).sends(),
         ToolSpec::new(
             "crawl_start",
             "Queue a crawl (site-map discovery, no auditing) from one or more URLs. Returns the task id.",
@@ -69,7 +69,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["urls"],
             ),
-        ),
+        ).sends(),
         ToolSpec::new(
             "discover_content",
             "Content discovery (Burp's Discover content, feroxbuster-style): brute-force files and directories under a URL with word lists (Burp's, else SecLists raft-medium), skipping soft 404s, walking directories in parallel and following links, and add what it finds to the site map. Runs to the end and returns the results.",
@@ -94,7 +94,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["url"],
             ),
-        ),
+        ).sends(),
         ToolSpec::new(
             "discover_params",
             "Hidden parameter discovery (x8 / Param Miner style): add guessed names to a request in batches with unique values, split any batch that changes the response until the names that change it are left, and report reflected names. Returns each name with what changed.",
@@ -114,7 +114,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &[],
             ),
-        ),
+        ).sends(),
         ToolSpec::new(
             "scan_ports",
             "TCP port scan (RustScan style): connect to many ports at once, then identify each open one (banner, HTTP, HTTPS). Web ports come back with URLs for discover_content or scan_start. Connects go straight to the host, not through an upstream proxy.",
@@ -128,7 +128,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["target"],
             ),
-        ),
+        ).sends(),
         ToolSpec::new(
             "discover_vhosts",
             "Virtual-host discovery (gobuster vhost / ffuf Host fuzzing): send requests to one server with Host: word.domain and report names whose answer differs from a made-up name's, finding sites with no public DNS record behind a shared address.",
@@ -143,7 +143,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["url"],
             ),
-        ),
+        ).sends(),
         ToolSpec::new(
             "identify_technologies",
             "Technology fingerprinting (Wappalyzer style): servers, languages, frameworks, CMSs, JavaScript libraries, CDNs and WAFs, with versions where they show. Reads the captured responses of an origin without sending anything, or fetches the given URLs.",
@@ -154,7 +154,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &[],
             ),
-        ),
+        ).sends(),
         ToolSpec::new(
             "js_recon",
             "JavaScript recon (LinkFinder / jsluice / gitleaks style): endpoints (paths, URLs, fetch and XHR targets) and secrets (cloud keys, tokens, private keys, hard-coded credentials, shown masked) in an origin's captured scripts and pages, without sending anything, or in fetched URLs and the scripts they load.",
@@ -165,7 +165,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &[],
             ),
-        ),
+        ).sends(),
         ToolSpec::new(
             "fuzz",
             "Keyword fuzzing (ffuf style): every FUZZ in a URL, headers or body is replaced by each word, requests go out in parallel, and answers are kept by status, size, words, lines or regex; auto_calibrate drops answers shaped like nonsense words' (soft 404s).",
@@ -188,7 +188,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["url", "words"],
             ),
-        ),
+        ).sends(),
         ToolSpec::new(
             "bypass_forbidden",
             "401/403 bypass testing (403 Bypasser / byp4xx style): ask for a forbidden URL again with path spellings (/%2e/, /., //, ..;/, ;/, case), override headers (X-Original-URL, X-Forwarded-For: 127.0.0.1, ...) and other methods, and report each variant that gets a different successful answer.",
@@ -199,7 +199,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["url"],
             ),
-        ),
+        ).sends(),
         super::smuggling::spec(),
         ToolSpec::new(
             "enumerate_subdomains",
@@ -212,7 +212,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["domain"],
             ),
-        ),
+        ).sends(),
         ToolSpec::new(
             "recon",
             "One-shot recon of a domain or URL (subfinder | httpx | wappalyzer | linkfinder | feroxbuster pipeline): for a domain, certificate-transparency names are resolved and probed; each live, in-scope site is fingerprinted and its page and scripts read for endpoints and masked secrets, and with discover on its content is brute-forced. A domain is sent to Cert Spotter and crt.sh.",
@@ -226,12 +226,12 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["target"],
             ),
-        ),
+        ).sends(),
         ToolSpec::new(
             "scan_status",
             "One task's progress by id, or every task when no id is given.",
             schema(json!({"id": int_prop("task id")}), &[]),
-        ),
+        ).reads(),
         ToolSpec::new(
             "crawl_live_status",
             "What the crawl browser is doing now: the page it is on, its title, the last action, pages loaded and queued, requests seen. With frame=true also the newest picture of the page (JPEG, base64); asking for one makes a running crawl take pictures for the next few seconds, so ask again to get it.",
@@ -239,17 +239,17 @@ pub fn specs() -> Vec<ToolSpec> {
                 json!({"frame": bool_prop("include the newest picture of the page (default false)")}),
                 &[],
             ),
-        ),
+        ).reads(),
         ToolSpec::new(
             "scan_pause",
             "Pause a queued or running task.",
             schema(json!({"id": int_prop("task id")}), &["id"]),
-        ),
+        ).changes(),
         ToolSpec::new(
             "scan_resume",
             "Resume a paused task.",
             schema(json!({"id": int_prop("task id")}), &["id"]),
-        ),
+        ).sends(),
         ToolSpec::new(
             "scan_rename",
             "Give a task a new name; the project keeps it.",
@@ -257,32 +257,32 @@ pub fn specs() -> Vec<ToolSpec> {
                 json!({"id": int_prop("task id"), "name": str_prop("the new name")}),
                 &["id", "name"],
             ),
-        ),
+        ).changes(),
         ToolSpec::new(
             "scan_cancel",
             "Cancel a task and stop its work.",
             schema(json!({"id": int_prop("task id")}), &["id"]),
-        ),
+        ).destroys(),
         ToolSpec::new(
             "scan_remove",
             "Remove a finished, cancelled or queued task from the list.",
             schema(json!({"id": int_prop("task id")}), &["id"]),
-        ),
+        ).destroys(),
         ToolSpec::new(
             "proxy_status",
             "Whether the proxy listener is running, its port, whether interception is on and how many items are held.",
             schema(json!({}), &[]),
-        ),
+        ).reads(),
         ToolSpec::new(
             "intercept_set",
             "Turn request/response interception on or off.",
             schema(json!({"on": bool_prop("true to hold traffic")}), &["on"]),
-        ),
+        ).changes(),
         ToolSpec::new(
             "intercept_list",
             "Held intercept items: id, host, port, kind, method, URL and size.",
             schema(json!({}), &[]),
-        ),
+        ).reads(),
         ToolSpec::new(
             "intercept_release",
             "Forward or drop held items. With id, one item (optionally with an edited message); without id, all held items.",
@@ -294,17 +294,17 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &[],
             ),
-        ),
+        ).sends(),
         ToolSpec::new(
             "project_save",
             "Save the current history, issues, site map, websockets and audit log to a project file.",
             schema(json!({"path": str_prop("project file path")}), &["path"]),
-        ),
+        ).destroys(),
         ToolSpec::new(
             "project_open",
             "Load a project file's history, issues, site map, websockets, audit log and settings into this session.",
             schema(json!({"path": str_prop("project file path")}), &["path"]),
-        ),
+        ).destroys(),
         ToolSpec::new(
             "burp_project_import",
             "Import a Burp Suite project file (.burp): history, site map, issues and WebSocket messages. into=current (default) adds them to this session; into=new replaces its traffic and issues and takes the file's target scope. Running scans stop. Repeater tabs and Organizer items are not added by this tool. Returns what was imported and what was not.",
@@ -315,7 +315,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["path"],
             ),
-        ),
+        ).destroys(),
         ToolSpec::new(
             "burp_project_export",
             "Write this session's new Proxy history into a copy of a Burp project: out must not exist; base defaults to the .burp the project was imported from, and only items it does not hold are appended. Without an import, base is required and every item is appended. Repeater tabs, issues and the site map are not written.",
@@ -326,7 +326,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["out"],
             ),
-        ),
+        ).changes(),
         ToolSpec::new(
             "decode",
             "Run Decoder operations (comma-separated, e.g. base64-decode,url-decode) over input.",
@@ -337,7 +337,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["ops", "input"],
             ),
-        ),
+        ).reads(),
         ToolSpec::new(
             "encode",
             "Run Decoder encode operations (comma-separated, e.g. base64-encode,url-encode) over input.",
@@ -348,7 +348,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["ops", "input"],
             ),
-        ),
+        ).reads(),
         ToolSpec::new(
             "tags_expand",
             "Expand conversion tags such as <@base64-encode>text</@base64-encode> (every Decoder operation by its name, nestable) and return the result. Sends nothing; Repeater and Intruder sends expand them only with their switch on (settings_set).",
@@ -370,7 +370,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["host", "port", "request"],
             ),
-        ),
+        ).changes(),
         ToolSpec::new(
             "repeater_send",
             "Send a raw request through the one-shot port under task scope, optionally from an existing Repeater tab. Records history.",
@@ -384,7 +384,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &[],
             ),
-        ),
+        ).sends(),
         ToolSpec::new(
             "request_convert_body",
             "Convert a request body between URL-encoded form, JSON and XML, with Content-Type and Content-Length set. Refused, with the reason, when something would be lost. Sends nothing; a Repeater tab given by id is updated.",
@@ -397,12 +397,12 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["to"],
             ),
-        ),
+        ).changes(),
         ToolSpec::new(
             "repeater_delete",
             "Delete a Repeater tab by id.",
             schema(json!({"id": int_prop("tab id")}), &["id"]),
-        ),
+        ).destroys(),
         ToolSpec::new(
             "scope_add",
             "Add a Target scope rule.",
@@ -415,17 +415,17 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["pattern"],
             ),
-        ),
+        ).changes(),
         ToolSpec::new(
             "scope_remove",
             "Remove every scope rule whose pattern matches exactly.",
             schema(json!({"pattern": str_prop("rule pattern")}), &["pattern"]),
-        ),
+        ).destroys(),
         ToolSpec::new(
             "settings_get",
             "Current scan speed, accuracy, extra checks, concurrency, whether scanner and crawler requests are listed in HTTP history, proxy port and interception state.",
             schema(json!({}), &[]),
-        ),
+        ).reads(),
         ToolSpec::new(
             "settings_set",
             "Set scan speed (0-2), accuracy (0-2), extra checks, concurrency, whether crawls discover content and guess hidden parameters first, extended link discovery, whether scanner and crawler requests are listed in HTTP history, and whether Repeater and Intruder expand conversion tags.",
@@ -447,7 +447,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &[],
             ),
-        ),
+        ).changes(),
     ]
 }
 
@@ -1028,9 +1028,7 @@ fn identify_technologies(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         td::detect_all(pages.iter().map(|(r, u)| (r.as_slice(), u.clone())))
     } else if let Some(origin) = as_str(args.get("origin")) {
         let origin = origin.trim_end_matches('/');
-        ctx.shared
-            .history
-            .with_rows(|rows| td::from_history(rows, origin))
+        td::from_history(&ctx.shared.history.rows(), origin, ctx.cancel)
     } else {
         return ToolOutcome::err("identify_technologies needs origin or urls".into());
     };
@@ -1073,9 +1071,7 @@ fn js_recon(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         c.finish()
     } else if let Some(origin) = as_str(args.get("origin")) {
         let origin = origin.trim_end_matches('/');
-        ctx.shared
-            .history
-            .with_rows(|rows| jr::from_history(rows, origin))
+        jr::from_history(&ctx.shared.history.rows(), origin, ctx.cancel)
     } else {
         return ToolOutcome::err("js_recon needs origin or urls".into());
     };

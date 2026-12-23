@@ -67,6 +67,9 @@ pub struct ApiView {
     closing: Option<(String, String)>,
     commands: Vec<Command>,
     pub runner: runner::RunnerView,
+    /// The response pane's share of the height (`None`: half), saved with the
+    /// project's layout.
+    pub response_share: Option<f32>,
 }
 
 impl ApiView {
@@ -177,20 +180,39 @@ pub fn show(
                 });
                 return;
             }
+            // Two areas of fixed height with a divider between them. A
+            // resizable panel took the height of what it held, a little more
+            // every frame, and left the response a strip (#1759).
+            const DIVIDER: f32 = 7.0;
             let height = ui.available_height();
-            egui::Panel::top("api_builder")
-                .resizable(true)
-                .default_size(height * 0.5)
-                .size_range(130.0..=(height - 120.0).max(130.0))
-                .show(ui, |ui| {
-                    builder::show(view, shared, ui);
-                    ui.allocate_space(ui.available_size());
-                });
+            let share = view.response_share.unwrap_or(0.5);
+            let mut response_h = (height * share).clamp(90.0, (height - 140.0).max(90.0));
+            let area = egui::vec2(
+                ui.available_width(),
+                (height - response_h - DIVIDER).max(60.0),
+            );
+            ui.spacing_mut().item_spacing.y = 0.0;
+            fixed_area(ui, "api_builder", area, |ui| {
+                builder::show(view, shared, ui);
+            });
+            if crate::widgets::hsplitter(ui, "api_split", &mut response_h, height).dragged() {
+                view.response_share = Some(response_h / height.max(1.0));
+            }
+            let area = ui.available_size();
             if let Some(tab) = view.tabs.get_mut(view.current) {
-                response::show(tab, ui);
+                fixed_area(ui, "api_response", area, |ui| response::show(tab, ui));
             }
         });
     std::mem::take(&mut view.commands)
+}
+
+/// Draw `add` in an area of exactly `size`, whatever it holds.
+fn fixed_area(ui: &mut Ui, id: &str, size: egui::Vec2, add: impl FnOnce(&mut Ui)) {
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let mut inside = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(rect));
+    inside.set_clip_rect(rect.intersect(ui.clip_rect()));
+    inside.spacing_mut().item_spacing = ui.ctx().global_style().spacing.item_spacing;
+    add(&mut inside);
 }
 
 /// Keep a captured exchange's request in a collection (`None`: a new one).

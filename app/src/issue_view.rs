@@ -14,8 +14,7 @@ use crate::report::KnowledgeBase;
 use crate::scan::ScanIssue;
 use crate::theme;
 
-/// Burp's issue definitions, read once from the knowledge-base folder (none
-/// are bundled; without the folder the advisory omits those sections).
+/// The issue definitions, read once: WebProbe's own and the user's set.
 fn knowledge_base() -> &'static KnowledgeBase {
     static KB: OnceLock<KnowledgeBase> = OnceLock::new();
     KB.get_or_init(KnowledgeBase::discover)
@@ -453,21 +452,6 @@ pub fn definition_rows(kb: &KnowledgeBase, filter: &str) -> Vec<DefinitionRow> {
 /// references below (#955).
 pub fn issue_definitions(app: &mut App, ui: &mut Ui) {
     let kb = knowledge_base();
-    if kb.entries.is_empty() {
-        let why = match crate::report::KnowledgeBase::discover_checked() {
-            Err(missing) => missing.to_string(),
-            Ok(_) => "The knowledge base folder has no issue definitions.".into(),
-        };
-        ui.label(
-            RichText::new("Issue definitions")
-                .strong()
-                .size(14.0)
-                .color(theme::ink()),
-        );
-        ui.add_space(4.0);
-        ui.label(RichText::new(why).size(12.5).color(theme::ink_dim()));
-        return;
-    }
     ui.horizontal(|ui| {
         ui.label(
             RichText::new("Issue definitions")

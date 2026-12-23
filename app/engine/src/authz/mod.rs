@@ -813,7 +813,7 @@ impl<'a> Job<'a> {
         let jar = Mutex::new(CookieJar::default());
         let mut why = None;
         let mut ended = false;
-        let results =
+        let (results, _) =
             crate::net::run_macro_steps(&steps, &jar, &mut |host, port, https, request| {
                 let origin = history_host(&HistEntry {
                     host: host.to_string(),

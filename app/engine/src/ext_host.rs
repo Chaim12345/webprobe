@@ -641,6 +641,7 @@ impl JavaSidecar {
         let classes = webprobe_support::paths::montoya_bridge_classes(&java, &api_jar)
             .map_err(SidecarError::Resource)?;
         let mut cmd = Command::new(&java);
+        webprobe_support::child_env::restore(&mut cmd);
         // The bridge talks to WebProbe in UTF-8 whatever the locale is:
         // under a C or POSIX locale Java writes "?" for every non-ASCII
         // character on its standard streams.

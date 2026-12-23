@@ -4,7 +4,7 @@ use webprobe_support::diagnostics::Field;
 
 use super::*;
 
-pub use webprobe_support::issues::{EVIDENCE_MAX_BYTES, ScanEvidence, ScanIssue};
+pub use webprobe_support::issues::{EVIDENCE_MAX_BYTES, KB_ISSUE_TYPES, ScanEvidence, ScanIssue};
 
 /// Burp's numeric issue type for `name` (resources/KnowledgeBase/Issues
 /// `typeIndex`, the names in kb_issue_names.txt), or 0 when Burp has no such

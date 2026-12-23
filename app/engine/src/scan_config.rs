@@ -859,6 +859,9 @@ pub struct CrawlLimits {
     /// in with. Like `exclude`, a scan's own; never written to a project
     /// file.
     pub login: Option<crate::crawl_login::LoginCredentials>,
+    /// New scan > Session cookies (#1665): the session the scan starts in.
+    /// Like `login`, never written to a project file.
+    pub session_cookies: Option<crate::crawl_login::SessionCookies>,
     /// crawler.crawl_project_option_overrides: the crawl's own timeouts.
     pub timeouts: TimeoutOverrides,
     /// crawler.error_handling.
@@ -904,6 +907,7 @@ impl Default for CrawlLimits {
             engine: String::new(),
             exclude: Vec::new(),
             login: None,
+            session_cookies: None,
             timeouts: TimeoutOverrides::default(),
             errors: CrawlErrorHandling::default(),
             strategy: "normal".into(),
@@ -1114,6 +1118,7 @@ impl ScanConfig {
                 engine: s.crawl_engine.clone().unwrap_or_default(),
                 exclude: s.crawl_exclude.clone(),
                 login: None,
+                session_cookies: None,
                 timeouts: s.crawl_timeouts.unwrap_or_default(),
                 errors: s.crawl_errors.unwrap_or_default(),
                 strategy: s.crawl_strategy.clone().unwrap_or_else(|| "normal".into()),
@@ -1579,6 +1584,7 @@ mod tests {
             engine: "Lightpanda".into(),
             exclude: Vec::new(),
             login: None,
+            session_cookies: None,
             timeouts: TimeoutOverrides {
                 connect_secs: Some(10),
                 normal_secs: None,

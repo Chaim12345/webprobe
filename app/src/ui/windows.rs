@@ -3,6 +3,7 @@ pub use crate::nav::SettingsPane;
 // promoted to pub(crate) where siblings across the split need access.
 
 use super::*;
+use crate::dash_view::DashCard;
 use crate::dialog::WindowExt as _;
 
 pub(crate) fn settings_window(app: &mut App, ctx: &egui::Context) {
@@ -48,13 +49,25 @@ pub(crate) fn memory_usage(app: &mut App) -> (f64, f64) {
 
 pub use crate::event_log_view::EventLogView;
 
+/// #1336 item 1: whether an event is a Dashboard card's own, as Burp scopes
+/// a task's Event log (the status bar's window shows every event).
+fn card_has_event(card: DashCard, e: &crate::net::EventRecord) -> bool {
+    match (card, e.task) {
+        (DashCard::Task(c), Some(t)) => c == t,
+        (DashCard::Direct, Some(0)) => true,
+        (DashCard::Audit | DashCard::Crawl, None) => e.source == "Scanner",
+        _ => false,
+    }
+}
+
 /// #1336 items 1 and 2: Burp's Event log table, Time / Type / Source /
 /// Message, newest first, with the type filter, the search box, sorting
 /// and the selected event's detail under the table.
 pub(crate) fn event_log_table(
     ui: &mut Ui,
     salt: &str,
-    events: Vec<crate::net::EventRecord>,
+    shared: &crate::net::Shared,
+    card: Option<DashCard>,
     view: &mut EventLogView,
 ) {
     use crate::net::EventType;
@@ -64,21 +77,33 @@ pub(crate) fn event_log_table(
             ui.checkbox(&mut view.types[t.index()], t.label());
         }
     });
-    let any = !events.is_empty();
-    let shown: Vec<_> = events
-        .into_iter()
-        .rev()
-        .filter(|e| view.types[e.kind.index()])
-        .collect();
-    let mut rows = table::filter_rows(&shown, &view.table, |e| {
-        format!("{} {} {}", e.kind.label(), e.source, e.message)
-    });
-    table::sort_rows(&mut rows, &view.table, |e, col| match col {
-        0 => format!("{:020}{:020}", e.ts, e.n),
-        1 => e.kind.label().to_string(),
-        2 => e.source.to_string(),
-        _ => e.message.clone(),
-    });
+    let shown_for = (
+        crate::net::event_log_version(shared),
+        egui::Id::unique(card),
+        view.types,
+        view.table.filter.clone(),
+        view.table.sort_col,
+        view.table.sort_asc,
+    );
+    if view.rows_for.as_ref() != Some(&shown_for) {
+        let mut events = crate::net::event_log_rows(shared);
+        events.retain(|e| card.is_none_or(|card| card_has_event(card, e)));
+        view.any = !events.is_empty();
+        events.retain(|e| view.types[e.kind.index()]);
+        events.reverse();
+        let mut rows = table::filter_rows(&events, &view.table, |e| {
+            format!("{} {} {}", e.kind.label(), e.source, e.message)
+        });
+        table::sort_rows(&mut rows, &view.table, |e, col| match col {
+            0 => format!("{:020}{:020}", e.ts, e.n),
+            1 => e.kind.label().to_string(),
+            2 => e.source.to_string(),
+            _ => e.message.clone(),
+        });
+        view.rows = std::sync::Arc::new(rows);
+        view.rows_for = Some(shown_for);
+    }
+    let (rows, any) = (view.rows.clone(), view.any);
     let columns = [
         table::Column::new("Time", 140.0),
         table::Column::new("Type", 70.0),
@@ -86,6 +111,14 @@ pub(crate) fn event_log_table(
         table::Column::new("Message", 520.0),
     ];
     let mut selected = view.sel;
+    table::keyboard_select(
+        ui.ctx(),
+        &rows[..],
+        &mut selected,
+        &mut view.table,
+        20,
+        |e| e.n,
+    );
     let table_h = if selected.is_some() {
         (ui.available_height() * 0.6).max(120.0)
     } else {
@@ -204,8 +237,8 @@ pub(crate) fn event_log_window(app: &mut App, ctx: &egui::Context) {
         .default_pos(crate::theme::window_pos(ctx))
         .default_size(egui::vec2(820.0, 380.0))
         .show_panel(ctx, &mut open, |ui| {
-            let events = crate::net::event_log_rows(&app.shared);
-            event_log_table(ui, "event_log", events, &mut app.shell.event_log);
+            let view = &mut app.shell.event_log;
+            event_log_table(ui, "event_log", &app.shared, None, view);
         });
     if !open {
         app.shell.event_log_open = false;

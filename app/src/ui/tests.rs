@@ -4517,11 +4517,19 @@ fn painted_frame(
     app: &mut App,
     draw: fn(&mut App, &mut egui::Ui),
 ) -> Vec<(String, egui::Pos2)> {
+    painted_at(egui::vec2(2600.0, 900.0), ctx, events, app, draw)
+}
+
+/// [`painted_frame`] in a window of `size`.
+fn painted_at(
+    size: egui::Vec2,
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+    app: &mut App,
+    draw: fn(&mut App, &mut egui::Ui),
+) -> Vec<(String, egui::Pos2)> {
     let raw = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(2600.0, 900.0),
-        )),
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
         events,
         ..Default::default()
     };
@@ -4936,11 +4944,22 @@ mod api_tab_tests {
         }
         let texts = draw(&mut app, &ctx);
         assert!(has_text(&texts, "200 OK"), "{texts:?}");
-        // The body is checked in the tab's state: at this window size the
-        // response pane is too short to paint its third line (AC-2: the
-        // split between builder and response still needs a visual pass).
         let response = app.rops.api.tabs[0].send.response.as_ref().unwrap();
         assert!(response.body_bytes().ends_with(b"hello"));
+        // On screen as well, at an ordinary window size and after enough
+        // frames for a pane that grows by itself to have grown (#1759).
+        let mut texts = Vec::new();
+        for _ in 0..60 {
+            texts = painted_at(egui::vec2(1400.0, 930.0), &ctx, Vec::new(), &mut app, show);
+        }
+        let at = |want: &str| {
+            let hit = texts.iter().find(|(t, _)| t.contains(want));
+            hit.unwrap_or_else(|| panic!("{want:?} painted: {texts:?}"))
+                .1
+        };
+        assert!(at("hello").y < 900.0, "{:?}", at("hello"));
+        let status = at("200 OK").y;
+        assert!((380.0..620.0).contains(&status), "about half way: {status}");
         let got = String::from_utf8(server.join().unwrap()).unwrap();
         assert!(got.starts_with("GET /me HTTP/1.1\r\n"), "{got}");
         assert!(

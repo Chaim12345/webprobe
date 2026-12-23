@@ -39,7 +39,7 @@ pub fn specs() -> Vec<ToolSpec> {
             "graphql_operations",
             "List the queries and mutations of a GraphQL schema with their arguments and return types. The schema comes from history_id, schema or path, else from an introspection query sent to url.",
             schema_of(source_props(), json!({})),
-        ),
+        ).sends(),
         ToolSpec::new(
             "graphql_build_request",
             "Build a request for one GraphQL operation, or for each of them, with placeholder variables of the right types and nested selection sets. Needs an endpoint (url, or the history row's). save: api_collection keeps them as a saved API collection, site_map adds them to the site map, scan queues an active scan of them (which sends them, mutations included; the url must be in the call's origins). Without scan no operation is sent.",
@@ -52,7 +52,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "save": {"type": "string", "enum": ["api_collection", "site_map", "scan"]},
                 }),
             ),
-        ),
+        ).sends(),
     ]
 }
 

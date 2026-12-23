@@ -37,24 +37,6 @@ pub struct Check {
     pub done: bool,
 }
 
-/// An exchange the proxy really carried. Seeded test rows (the
-/// WEBPROBE_SEED_HISTORY hook) carry a tiny counter as their timestamp and
-/// must not tick the onboarding steps.
-fn is_real(e: &net::HistEntry) -> bool {
-    e.ts >= 1_000_000_000
-}
-
-/// Real exchanges in history.
-pub fn real_count(history: &[impl std::borrow::Borrow<net::HistEntry>]) -> usize {
-    history.iter().filter(|e| is_real((*e).borrow())).count()
-}
-
-/// Real exchanges that were intercepted over TLS.
-pub fn real_https_count(history: &[impl std::borrow::Borrow<net::HistEntry>]) -> usize {
-    let rows = history.iter().map(|e| e.borrow());
-    rows.filter(|e| is_real(e) && e.https).count()
-}
-
 pub fn checks(app: &App) -> Vec<Check> {
     let port = app
         .shared
@@ -66,12 +48,8 @@ pub fn checks(app: &App) -> Vec<Check> {
         .listen
         .running
         .load(std::sync::atomic::Ordering::SeqCst);
-    // Counted in place: copying the whole history every frame made the
-    // Discover tab slower as the history grew.
-    let (https, real) = app
-        .shared
-        .history
-        .with_rows(|rows| (real_https_count(rows), real_count(rows)));
+    let counts = app.dash.traffic.borrow_mut().now(&app.shared.history);
+    let (https, real) = (counts.real_https, counts.real);
     let waiting = app.shared.count_waiting();
 
     vec![
@@ -415,9 +393,16 @@ mod tests {
             row(1_794_000_000, false),
             row(1_794_000_001, true),
         ];
-        assert_eq!(super::real_count(&history), 2);
-        assert_eq!(super::real_https_count(&history), 1);
-        assert_eq!(super::real_https_count(&history[..3]), 0);
+        let app = App::new(net::Shared::in_memory());
+        let steps = |app: &App| {
+            let counts = app.dash.traffic.borrow_mut().now(&app.shared.history);
+            (counts.real, counts.real_https)
+        };
+        let mut rows = history.into_iter();
+        app.shared.history.extend(rows.by_ref().take(3));
+        assert_eq!(steps(&app), (0, 0));
+        app.shared.history.extend(rows);
+        assert_eq!(steps(&app), (2, 1));
     }
 
     #[test]

@@ -12,6 +12,7 @@
 //! testing proxy) and honours the usual proxy variables. Every step is in the
 //! event log under Extensions.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -103,10 +104,6 @@ pub struct Bapp {
     /// The store's description, HTML.
     pub description_html: String,
     pub repo_url: String,
-    /// Parsed but not used on purpose: the bundle's address is built from
-    /// the uuid and serial on PortSwigger's own host, never taken from the
-    /// list (#1676).
-    pub download_url: String,
 }
 
 impl Bapp {
@@ -118,6 +115,16 @@ impl Bapp {
     /// The store page for this BApp.
     pub fn page_url(&self) -> String {
         format!("{PAGE_URL}{}", self.uuid)
+    }
+
+    /// The bundle's address: built from the uuid and serial on
+    /// PortSwigger's own host. The list's DownloadUrl is left alone on
+    /// purpose, so the list cannot point a download elsewhere (#1676).
+    fn bundle_url(&self) -> String {
+        format!(
+            "https://portswigger.net/bappstore/bapps/download/{}/{}",
+            self.uuid, self.serial
+        )
     }
 
     /// The rating as stars, 0 to 5.
@@ -209,7 +216,6 @@ fn parse_record(record: &str) -> Option<Bapp> {
         revoked: get("Revoked").eq_ignore_ascii_case("true"),
         description_html,
         repo_url: get("RepoUrl"),
-        download_url: get("DownloadUrl"),
         uuid,
     })
 }
@@ -219,19 +225,33 @@ fn parse_record(record: &str) -> Option<Bapp> {
 pub fn html_to_text(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
+    // The open link: its address, and where its text starts in `out`.
+    let mut link: Option<(String, usize)> = None;
     while let Some(i) = rest.find('<') {
         out.push_str(&rest[..i]);
         let Some(j) = rest[i..].find('>') else {
             rest = "";
             break;
         };
-        let tag = rest[i + 1..i + j].trim().to_ascii_lowercase();
+        let source = rest[i + 1..i + j].trim();
+        let tag = source.to_ascii_lowercase();
         let name = tag
             .trim_start_matches('/')
             .split([' ', '/'])
             .next()
             .unwrap_or("");
         match name {
+            "a" if !tag.starts_with('/') => {
+                link = href_of(source).map(|address| (address, out.len()));
+            }
+            // The address follows the link's text, unless it is the text.
+            "a" => {
+                if let Some((address, from)) = link.take()
+                    && out.get(from..).is_some_and(|text| text.trim() != address)
+                {
+                    out.push_str(&format!(" ({address})"));
+                }
+            }
             "li" if !tag.starts_with('/') => {
                 // One bullet per line, with no blank line between them.
                 while out.ends_with([' ', '\t', '\n']) {
@@ -269,6 +289,19 @@ pub fn html_to_text(html: &str) -> String {
         text.push('\n');
     }
     text.trim().to_string()
+}
+
+/// The web address an `<a ...>` tag (without its brackets) links to.
+fn href_of(tag: &str) -> Option<String> {
+    let at = tag.to_ascii_lowercase().find("href")? + 4;
+    let value = tag[at..].trim_start().strip_prefix('=')?.trim_start();
+    let address = match value.chars().next()? {
+        q @ ('"' | '\'') => value[1..].split(q).next()?,
+        _ => value.split_whitespace().next()?,
+    }
+    .trim();
+    let low = address.to_ascii_lowercase();
+    (low.starts_with("https://") || low.starts_with("http://")).then(|| address.to_string())
 }
 
 /// The character references store descriptions use: numeric ones and the
@@ -340,13 +373,37 @@ pub fn store_dir() -> PathBuf {
     crate::paths::Lookup::process().data_dir().join("bapps")
 }
 
-fn list_cache() -> PathBuf {
-    store_dir().join("currentlist.txt")
+const LIST_CACHE: &str = "currentlist.txt";
+
+/// Fetches an address: at most so many bytes, within so many seconds.
+type Get<'a> = &'a dyn Fn(&str, u64, u32) -> Result<Vec<u8>, StoreError>;
+/// Loads an extension into the host: its name, or why it did not load.
+type Start<'a> =
+    &'a dyn Fn(&Arc<Shared>, crate::ext_store::Installed) -> Result<String, StoreError>;
+
+/// Where the store's bytes come from and where its files go: curl and
+/// [`store_dir`], or a test's own.
+struct Source<'a> {
+    get: Get<'a>,
+    dir: PathBuf,
+}
+
+impl Source<'static> {
+    fn online() -> Self {
+        Source {
+            get: &curl_get,
+            dir: store_dir(),
+        }
+    }
 }
 
 /// The list fetched last time, and when, if there is one.
 pub fn load_cached() -> Option<(Vec<Bapp>, std::time::SystemTime)> {
-    let path = list_cache();
+    load_cached_from(&store_dir())
+}
+
+fn load_cached_from(dir: &Path) -> Option<(Vec<Bapp>, std::time::SystemTime)> {
+    let path = dir.join(LIST_CACHE);
     let when = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
     let text = std::fs::read_to_string(&path).ok()?;
     let list = parse_list(&text);
@@ -355,15 +412,19 @@ pub fn load_cached() -> Option<(Vec<Bapp>, std::time::SystemTime)> {
 
 /// Fetch the store's list (and keep it for next time). Logged.
 pub fn fetch(shared: &Shared) -> Result<Vec<Bapp>, StoreError> {
+    fetch_from(shared, &Source::online())
+}
+
+fn fetch_from(shared: &Shared, store: &Source<'_>) -> Result<Vec<Bapp>, StoreError> {
     shared.log(&format!("BApp Store: fetching the list from {LIST_URL}"));
-    let result = curl_get(LIST_URL, 32 << 20, 60).and_then(|bytes| {
+    let result = (store.get)(LIST_URL, 32 << 20, 60).and_then(|bytes| {
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let list = parse_list(&text);
         if list.is_empty() {
             return Err("the store answered, but with no BApps in its list".into());
         }
-        let _ = std::fs::create_dir_all(store_dir());
-        if let Err(e) = write_atomic(&list_cache(), text.as_bytes()) {
+        let _ = std::fs::create_dir_all(&store.dir);
+        if let Err(e) = write_atomic(&store.dir.join(LIST_CACHE), text.as_bytes()) {
             shared.log(&format!(
                 "BApp Store: could not keep the list for offline use: {e}"
             ));
@@ -371,7 +432,12 @@ pub fn fetch(shared: &Shared) -> Result<Vec<Bapp>, StoreError> {
         Ok(list)
     });
     match &result {
-        Ok(list) => shared.log(&format!("BApp Store: {} BApps in the store", list.len())),
+        Ok(list) => {
+            shared.log(&format!("BApp Store: {} BApps in the store", list.len()));
+            for note in installed_notes(list, &sources(shared)) {
+                shared.log(&format!("BApp Store: {note}"));
+            }
+        }
         Err(e) => shared.log(&format!("BApp Store: could not fetch the list: {e}")),
     }
     result
@@ -412,9 +478,70 @@ fn curl_get(url: &str, max_bytes: u64, secs: u32) -> Result<Vec<u8>, StoreError>
     Ok(out.stdout)
 }
 
-/// The directory a BApp's bundle goes in.
-fn bapp_dir(b: &Bapp) -> PathBuf {
-    store_dir().join(&b.uuid).join(b.serial.to_string())
+/// The sources of the installed extensions, those that did not load
+/// included.
+pub fn sources(shared: &Shared) -> Vec<String> {
+    crate::ext_host::with_host(shared, |h| {
+        h.extensions
+            .iter()
+            .filter_map(|e| e.source.as_ref())
+            .chain(&h.not_loaded)
+            .map(|s| s.source.clone())
+            .collect()
+    })
+}
+
+/// How a BApp of the list stands in this installation (#1678).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    NotInstalled,
+    Installed,
+    /// Installed from an older bundle than the store has now.
+    Update {
+        installed: u32,
+    },
+    /// Installed, and withdrawn by the store since.
+    Withdrawn,
+}
+
+impl Standing {
+    /// `serial` is the installed bundle's: `None` when the BApp is not
+    /// installed, `Some(None)` when its folder does not say.
+    pub fn of(b: &Bapp, serial: Option<Option<u32>>) -> Standing {
+        match serial {
+            None => Standing::NotInstalled,
+            Some(_) if b.revoked => Standing::Withdrawn,
+            Some(Some(installed)) if installed < b.serial => Standing::Update { installed },
+            Some(_) => Standing::Installed,
+        }
+    }
+}
+
+/// The installed BApps by uuid, with the serial of the bundle each runs.
+pub fn installed_serials(sources: &[String]) -> BTreeMap<String, Option<u32>> {
+    sources
+        .iter()
+        .filter_map(|s| Some((uuid_of(s)?.to_string(), serial_of(s))))
+        .collect()
+}
+
+/// What the store's list says about the installed BApps that is worth a
+/// line in the event log: updates, and BApps withdrawn since.
+fn installed_notes(list: &[Bapp], sources: &[String]) -> Vec<String> {
+    let serials = installed_serials(sources);
+    list.iter()
+        .filter_map(|b| match Standing::of(b, serials.get(&b.uuid).copied()) {
+            Standing::Update { .. } => Some(format!(
+                "an update of {} is available ({})",
+                b.name, b.version
+            )),
+            Standing::Withdrawn => Some(format!(
+                "{} is installed but PortSwigger has withdrawn it from the store",
+                b.name
+            )),
+            Standing::NotInstalled | Standing::Installed => None,
+        })
+        .collect()
 }
 
 /// The BApp uuid an installed extension's source comes from: the folder
@@ -426,6 +553,16 @@ pub fn uuid_of(source: &str) -> Option<&str> {
     let rest = &source[at..];
     let end = rest.find(sep)?;
     (end > 0).then(|| &rest[..end])
+}
+
+/// The serial of the bundle an installed extension's source is in: the
+/// folder after the uuid.
+fn serial_of(source: &str) -> Option<u32> {
+    let sep = std::path::MAIN_SEPARATOR;
+    let uuid = uuid_of(source)?;
+    let marker = format!("bapps{sep}{uuid}{sep}");
+    let rest = &source[source.find(&marker)? + marker.len()..];
+    rest.split(sep).next()?.parse().ok()
 }
 
 /// Whether an installed extension's source is this BApp (any version).
@@ -441,20 +578,21 @@ pub fn is_from(source: &str, uuid: &str) -> bool {
 /// Download a BApp's bundle and work out what to load: the bundle itself
 /// for Java (the Montoya bridge unpacks its nested jars), the entry-point
 /// script unpacked from it for Python.
-pub fn download(shared: &Shared, b: &Bapp) -> Result<crate::ext_store::Installed, StoreError> {
-    let url = format!(
-        "https://portswigger.net/bappstore/bapps/download/{}/{}",
-        b.uuid, b.serial
-    );
+fn download(
+    shared: &Shared,
+    b: &Bapp,
+    store: &Source<'_>,
+) -> Result<crate::ext_store::Installed, StoreError> {
+    let url = b.bundle_url();
     shared.log(&format!(
         "BApp Store: downloading {} {} from {url}",
         b.name, b.version
     ));
-    let bytes = curl_get(&url, 256 << 20, 300)?;
+    let bytes = (store.get)(&url, 256 << 20, 300)?;
     if !bytes.starts_with(b"PK\x03\x04") {
         return Err("the download is not a BApp bundle (not a zip file)".into());
     }
-    let dir = bapp_dir(b);
+    let dir = store.dir.join(&b.uuid).join(b.serial.to_string());
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let bundle = dir.join(format!("{}.bapp", file_safe(&b.name)));
     // Record what was installed (#1676): the bundle's SHA-256 goes in the
@@ -483,7 +621,14 @@ pub fn download(shared: &Shared, b: &Bapp) -> Result<crate::ext_store::Installed
     ));
     let source = match b.kind {
         BappKind::Python => {
-            let files = unzip(&bytes, &dir.join("files"))?;
+            // A file of an earlier unpacking that this bundle does not have
+            // must not stay importable.
+            let unpacked = dir.join("files");
+            if unpacked.exists() {
+                std::fs::remove_dir_all(&unpacked)
+                    .map_err(|e| format!("{}: {e}", unpacked.display()))?;
+            }
+            let files = unzip(&bytes, &unpacked)?;
             // The manifest's EntryPoint, else the one .py that defines
             // BurpExtender; never a guess by zip order (#1679).
             let entry = entry_point(&bytes)
@@ -592,8 +737,200 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-/// Download, then load in the background and add it to the saved extension
-/// list. `done` gets the loaded extension's name or the reason it failed.
+/// The parts of an install that reach outside the store's own files, so a
+/// test can stand in for the network, the JVM and the user's settings.
+struct Install<'a> {
+    store: Source<'a>,
+    jython: &'a dyn Fn(&Shared) -> Result<PathBuf, StoreError>,
+    start: Start<'a>,
+    /// Save the extension list.
+    save: &'a dyn Fn(&Shared) -> Result<(), StoreError>,
+}
+
+/// Download `b`, load it and add it to the saved extension list, or put it
+/// in the place of the version installed now (#1678). An update that does
+/// not download or load leaves the installed version running.
+fn install(shared: &Arc<Shared>, b: &Bapp, with: &Install<'_>) -> Result<String, StoreError> {
+    let name = &b.name;
+    let failed = |e: StoreError| {
+        shared.log(&format!("BApp Store: could not install {name}: {e}"));
+        e
+    };
+    if b.kind == BappKind::Python {
+        (with.jython)(shared)
+            .map_err(|e| failed(format!("Jython is needed and could not be set up: {e}").into()))?;
+    }
+    let mut item = download(shared, b, &with.store).map_err(failed)?;
+    let old = take_installed(shared, &b.uuid, &item.source);
+    if let Some(old) = &old {
+        item.enabled = old.entry.enabled;
+        item.routing = old.entry.routing.clone();
+        item.auto_reload = old.entry.auto_reload;
+    }
+    let source = item.source.clone();
+    let loaded = match (with.start)(shared, item) {
+        Ok(loaded) => loaded,
+        Err(e) => {
+            shared.log(&format!(
+                "BApp Store: {name} was downloaded but did not load: {e}"
+            ));
+            if let Some(old) = old {
+                put_back(shared, name, &source, old, with);
+            }
+            return Err(e);
+        }
+    };
+    if let Some(old) = &old {
+        if let Some(at) = old.at {
+            move_to(shared, &source, at);
+        }
+        if old.entry.source != source {
+            crate::ext_host::with_host(shared, |h| h.saved_data.remove(&old.entry.source));
+        }
+    }
+    match (with.save)(shared) {
+        // The saved list no longer names the old bundle, so it can go.
+        Ok(()) => clean_up(shared, &with.store.dir, &b.uuid),
+        Err(e) => shared.log(&format!("Could not save the extension list: {e}")),
+    }
+    shared.log(&format!(
+        "BApp Store: installed {name} (loaded as {loaded})"
+    ));
+    Ok(loaded)
+}
+
+/// The version of a BApp an install takes the place of.
+struct Old {
+    entry: crate::ext_store::Installed,
+    /// Where it stood among the loaded extensions; `None` when it was
+    /// remembered but had not loaded.
+    at: Option<usize>,
+}
+
+/// Take the installed version of a BApp out of the host, for the bundle at
+/// `source` to take its place. The data the extension saved is kept by
+/// source, so it is filed under the new one as well.
+fn take_installed(shared: &Shared, uuid: &str, source: &str) -> Option<Old> {
+    let (old, unloaded) = crate::ext_host::with_host(shared, |h| {
+        let from_here = |s: &crate::ext_store::Installed| is_from(&s.source, uuid);
+        let at = h
+            .extensions
+            .iter()
+            .position(|e| e.source.as_ref().is_some_and(from_here));
+        let (entry, live, unloaded) = match at {
+            Some(at) => {
+                let ext = h.extensions.remove(at);
+                let entry = crate::ext_store::Installed {
+                    enabled: ext.enabled,
+                    ..ext.source.clone()?
+                };
+                (entry, ext.hooks.extension_data(), Some(ext))
+            }
+            None => {
+                let i = h.not_loaded.iter().position(from_here)?;
+                (h.not_loaded.remove(i), None, None)
+            }
+        };
+        let key = entry.source.trim().to_string();
+        if let Some(data) = live.or_else(|| h.saved_data.get(&key).cloned()) {
+            h.saved_data.insert(source.to_string(), data.clone());
+            h.saved_data.insert(key, data);
+        }
+        Some((Old { entry, at }, unloaded))
+    })?;
+    // Dropped outside the host's lock: unloading runs the extension's code.
+    drop(unloaded);
+    Some(old)
+}
+
+/// The bundle at `source` did not load: run the version it was to replace.
+fn put_back(shared: &Arc<Shared>, name: &str, source: &str, old: Old, with: &Install<'_>) {
+    let Old { entry, at } = old;
+    if entry.source != source {
+        crate::ext_host::with_host(shared, |h| h.saved_data.remove(source));
+    }
+    let Some(at) = at else {
+        crate::ext_host::with_host(shared, |h| h.not_loaded.push(entry));
+        return;
+    };
+    match (with.start)(shared, entry.clone()) {
+        Ok(_) => {
+            move_to(shared, &entry.source, at);
+            shared.log(&format!(
+                "BApp Store: the installed version of {name} is running again"
+            ));
+        }
+        Err(e) => {
+            shared.log(&format!(
+                "BApp Store: the installed version of {name} did not start again: {e}"
+            ));
+            crate::ext_host::with_host(shared, |h| h.not_loaded.push(entry));
+        }
+    }
+}
+
+/// Move the extension loaded from `source`, just added at the end, to where
+/// the version it replaces stood.
+fn move_to(shared: &Shared, source: &str, at: usize) {
+    crate::ext_host::with_host(shared, |h| {
+        let from = h
+            .extensions
+            .iter()
+            .rposition(|e| e.source.as_ref().is_some_and(|s| s.source == source));
+        if let Some(from) = from
+            && at < from
+        {
+            let ext = h.extensions.remove(from);
+            h.extensions.insert(at, ext);
+        }
+    });
+}
+
+/// Delete the downloaded bundles of a BApp that no installed extension is
+/// loaded from: older serials after an update, all of them after a removal.
+fn clean_up(shared: &Shared, dir: &Path, uuid: &str) {
+    // The uuid is a folder name here: only what the list's parser accepts.
+    if uuid.len() != 32 || !uuid.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return;
+    }
+    let sources = sources(shared);
+    let bapp = dir.join(uuid);
+    let Ok(entries) = std::fs::read_dir(&bapp) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_serial = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|n| n.parse::<u32>().is_ok());
+        let used = sources.iter().any(|s| Path::new(s).starts_with(&path));
+        if !is_serial || used {
+            continue;
+        }
+        shared.log(&match std::fs::remove_dir_all(&path) {
+            Ok(()) => format!("BApp Store: deleted {}", path.display()),
+            Err(e) => format!("BApp Store: could not delete {}: {e}", path.display()),
+        });
+    }
+    // Only when nothing is left in it.
+    let _ = std::fs::remove_dir(&bapp);
+}
+
+/// An extension with this source was removed from the list: delete its
+/// bundle when it came from the store, in the background.
+pub fn removed_in_background(shared: &Arc<Shared>, source: &str) {
+    let Some(uuid) = uuid_of(source).map(str::to_string) else {
+        return;
+    };
+    let shared = Arc::clone(shared);
+    crate::util::spawn_contained("bapp_clean_up", move || {
+        clean_up(&shared, &store_dir(), &uuid);
+    });
+}
+
+/// Install or update `b` in the background. `done` gets the loaded
+/// extension's name or the reason it failed.
 pub fn install_in_background(
     shared: &Arc<Shared>,
     b: Bapp,
@@ -601,47 +938,26 @@ pub fn install_in_background(
 ) {
     let shared = Arc::clone(shared);
     crate::util::spawn_contained("bapp_install", move || {
-        if b.kind == BappKind::Python
-            && let Err(e) = ensure_jython(&shared)
-        {
-            shared.log(&format!(
-                "BApp Store: could not install {}: Jython: {e}",
-                b.name
-            ));
-            shared.wake();
-            done(Err(format!(
-                "Jython is needed and could not be set up: {e}"
-            )
-            .into()));
-            return;
-        }
-        let item = match download(&shared, &b) {
-            Ok(item) => item,
-            Err(e) => {
-                shared.log(&format!("BApp Store: could not install {}: {e}", b.name));
-                shared.wake();
-                done(Err(e));
-                return;
-            }
+        let with = Install {
+            store: Source::online(),
+            jython: &ensure_jython,
+            start: &|shared, item| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                crate::ext_store::start_in_background(shared, item, move |res| {
+                    let _ = tx.send(res);
+                });
+                rx.recv()
+                    .unwrap_or_else(|_| Err("the loader stopped".into()))
+                    .map_err(StoreError)
+            },
+            save: &|shared| {
+                crate::ext_store::save(&crate::ext_store::current(shared))
+                    .map_err(|e| StoreError(e.to_string()))
+            },
         };
-        let name = b.name.clone();
-        let sh = Arc::clone(&shared);
-        crate::ext_store::start_in_background(&shared, item, move |res| {
-            match &res {
-                Ok(loaded) => {
-                    if let Err(e) = crate::ext_store::save(&crate::ext_store::current(&sh)) {
-                        sh.log(&format!("Could not save the extension list: {e}"));
-                    }
-                    sh.log(&format!(
-                        "BApp Store: installed {name} (loaded as {loaded})"
-                    ));
-                }
-                Err(e) => sh.log(&format!(
-                    "BApp Store: {name} was downloaded but did not load: {e}"
-                )),
-            }
-            done(res.map_err(StoreError));
-        });
+        let result = install(&shared, &b, &with);
+        shared.wake();
+        done(result);
     });
 }
 
@@ -769,7 +1085,9 @@ fn read_entry(zip: &[u8], e: &ZipEntry) -> Result<Vec<u8>, StoreError> {
             if e.size > ENTRY_MAX {
                 return Err(too_big(e));
             }
-            let mut out = Vec::with_capacity(e.size);
+            // Deflate gains at most about 1,032 to 1: a size the data cannot
+            // reach is not worth the memory.
+            let mut out = Vec::with_capacity(e.size.min(data.len().saturating_mul(1032)));
             flate2::read::DeflateDecoder::new(data)
                 .take(ENTRY_MAX as u64 + 1)
                 .read_to_end(&mut out)
@@ -777,6 +1095,9 @@ fn read_entry(zip: &[u8], e: &ZipEntry) -> Result<Vec<u8>, StoreError> {
             // A cut entry is an error, never a shorter file (#1679).
             if out.len() > ENTRY_MAX {
                 return Err(too_big(e));
+            }
+            if out.len() != e.size {
+                return Err(bad());
             }
             Ok(out)
         }
@@ -798,7 +1119,9 @@ fn unzip(zip: &[u8], dest: &Path) -> Result<Vec<PathBuf>, StoreError> {
             continue;
         }
         let rel = Path::new(&e.name);
-        if rel.is_absolute()
+        // A colon is a drive or a second stream of a file on Windows.
+        if e.name.contains([':', '\0'])
+            || rel.is_absolute()
             || rel
                 .components()
                 .any(|c| !matches!(c, std::path::Component::Normal(_)))
@@ -1026,5 +1349,327 @@ mod tests {
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const UUID: &str = "e2a137ad44984ccb908375fa5b2c618d";
+
+    struct Quiet;
+    impl webprobe_support::ext::ProxyHooks for Quiet {
+        fn extension_name(&self) -> &str {
+            "Quiet"
+        }
+    }
+
+    /// A folder for one test's store files, removed at its end.
+    struct Folder(PathBuf);
+    impl Folder {
+        fn new(name: &str) -> Folder {
+            let dir = std::env::temp_dir().join(format!("wp-bapp-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            // As in the data directory: a source is matched by this name.
+            let dir = dir.join("bapps");
+            std::fs::create_dir_all(&dir).unwrap();
+            Folder(dir)
+        }
+    }
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(self.0.parent().unwrap());
+        }
+    }
+
+    fn bapp(serial: u32, kind: BappKind) -> Bapp {
+        Bapp {
+            serial,
+            kind,
+            ..parse_list(&record(UUID, "Alpha", 1)).remove(0)
+        }
+    }
+
+    /// Stands in for loading: the extension joins the host, except from a
+    /// bundle that holds the word `broken`.
+    fn start(
+        shared: &Arc<Shared>,
+        item: crate::ext_store::Installed,
+    ) -> Result<String, StoreError> {
+        let bytes = std::fs::read(&item.source).map_err(|e| e.to_string())?;
+        if bytes.windows(6).any(|w| w == b"broken") {
+            return Err("no entry class".into());
+        }
+        let mut ext = crate::ext_host::LoadedExtension::new(Quiet);
+        ext.enabled = item.enabled;
+        ext.source = Some(item);
+        crate::ext_host::with_host(shared, |h| h.extensions.push(ext));
+        Ok("Quiet".into())
+    }
+
+    fn install_with(
+        shared: &Arc<Shared>,
+        dir: &Path,
+        b: &Bapp,
+        get: Get<'_>,
+        saved: &std::cell::RefCell<Vec<Vec<String>>>,
+    ) -> Result<String, StoreError> {
+        install(
+            shared,
+            b,
+            &Install {
+                store: Source {
+                    get,
+                    dir: dir.to_path_buf(),
+                },
+                jython: &|_| Err("no Jython here".into()),
+                start: &start,
+                save: &|shared| {
+                    saved.borrow_mut().push(sources(shared));
+                    Ok(())
+                },
+            },
+        )
+    }
+
+    #[test]
+    fn a_download_is_checked_unpacked_and_recorded() {
+        let folder = Folder::new("download");
+        let shared = Shared::in_memory();
+        let asked = std::cell::RefCell::new(Vec::new());
+        let fetch = |b: &Bapp, body: Vec<u8>| {
+            let get = |url: &str, _: u64, _: u32| {
+                asked.borrow_mut().push(url.to_string());
+                Ok(body.clone())
+            };
+            let store = Source {
+                get: &get,
+                dir: folder.0.clone(),
+            };
+            download(&shared, b, &store)
+        };
+        let java = bapp(7, BappKind::Java);
+        let err = fetch(&java, b"<html>busy</html>".to_vec()).unwrap_err();
+        assert!(err.0.contains("not a zip"), "{err}");
+        assert!(!folder.0.join(UUID).exists(), "nothing is kept of it");
+
+        let first = zip_of(&[("a.jar", b"one", false)]);
+        let item = fetch(&java, first.clone()).unwrap();
+        assert_eq!(std::fs::read(&item.source).unwrap(), first);
+        assert!(asked.borrow()[0].ends_with(&format!("/download/{UUID}/7")));
+        // The same uuid and serial with other bytes is reported.
+        fetch(&java, zip_of(&[("a.jar", b"two", false)])).unwrap();
+        assert!(
+            shared
+                .events
+                .lock()
+                .iter()
+                .any(|e| e.contains("differs from the copy downloaded before")),
+        );
+
+        let python = bapp(8, BappKind::Python);
+        let err = fetch(&python, zip_of(&[("a.py", b"x = 1\n", false)])).unwrap_err();
+        assert!(err.0.contains("no Python entry point"), "{err}");
+        let body = b"class BurpExtender: pass\n";
+        let item = fetch(&python, zip_of(&[("main.py", body, true)])).unwrap();
+        assert!(item.source.ends_with("main.py"));
+        assert!(
+            !folder.0.join(UUID).join("8/files/a.py").exists(),
+            "a file of the unpacking before is gone"
+        );
+    }
+
+    #[test]
+    fn the_list_is_kept_for_offline_use_and_a_bad_answer_does_not_replace_it() {
+        let folder = Folder::new("list");
+        let shared = Shared::in_memory();
+        let good = record(UUID, "Alpha", 1);
+        let answer = |body: Result<&str, &str>| {
+            let get = |_: &str, _: u64, _: u32| match body {
+                Ok(text) => Ok(text.as_bytes().to_vec()),
+                Err(e) => Err(StoreError::from(e)),
+            };
+            fetch_from(
+                &shared,
+                &Source {
+                    get: &get,
+                    dir: folder.0.clone(),
+                },
+            )
+        };
+        assert!(load_cached_from(&folder.0).is_none());
+        assert_eq!(answer(Ok(&good)).unwrap().len(), 1);
+        assert!(answer(Ok("<html>busy</html>")).is_err());
+        assert!(answer(Err("no route")).is_err());
+        assert_eq!(load_cached_from(&folder.0).unwrap().0[0].name, "Alpha");
+        // A cut file is no list, not a half-read record.
+        std::fs::write(folder.0.join(LIST_CACHE), &good[..60]).unwrap();
+        assert!(load_cached_from(&folder.0).is_none());
+    }
+
+    #[test]
+    fn an_update_takes_the_installed_versions_place_and_deletes_its_files() {
+        let folder = Folder::new("update");
+        let shared = Shared::in_memory();
+        let saved = std::cell::RefCell::new(Vec::new());
+        let good = |_: &str, _: u64, _: u32| Ok(zip_of(&[("a.jar", b"fine", false)]));
+        install_with(&shared, &folder.0, &bapp(5, BappKind::Java), &good, &saved).unwrap();
+        // Another extension after it, and the user's own settings on it.
+        crate::ext_host::with_host(&shared, |h| {
+            h.extensions
+                .push(crate::ext_host::LoadedExtension::new(Quiet));
+            h.extensions[0].enabled = false;
+            let key = crate::ext_host::extension_key(&h.extensions[0]);
+            h.saved_data.insert(key, serde_json::json!({"k": 1}));
+        });
+        let standing = |serial| {
+            let serials = installed_serials(&sources(&shared));
+            Standing::of(&bapp(serial, BappKind::Java), serials.get(UUID).copied())
+        };
+        assert_eq!(standing(5), Standing::Installed);
+        assert_eq!(standing(6), Standing::Update { installed: 5 });
+
+        install_with(&shared, &folder.0, &bapp(6, BappKind::Java), &good, &saved).unwrap();
+        assert_eq!(standing(6), Standing::Installed);
+        crate::ext_host::with_host(&shared, |h| {
+            assert_eq!(h.extensions.len(), 2);
+            let first = &h.extensions[0];
+            assert!(!first.enabled, "it stays switched off, in its place");
+            let key = crate::ext_host::extension_key(first);
+            assert_eq!(serial_of(&key), Some(6));
+            assert_eq!(h.saved_data.len(), 1, "the data moved with it");
+            assert_eq!(h.saved_data[&key]["k"], 1);
+        });
+        assert!(!folder.0.join(UUID).join("5").exists());
+        assert!(folder.0.join(UUID).join("6").exists());
+        assert_eq!(saved.borrow().last().unwrap().len(), 1);
+
+        // Removed from the list: the clean-up leaves nothing of it.
+        crate::ext_host::with_host(&shared, |h| h.extensions.clear());
+        clean_up(&shared, &folder.0, "../other");
+        clean_up(&shared, &folder.0, UUID);
+        assert!(!folder.0.join(UUID).exists());
+        assert!(folder.0.exists());
+    }
+
+    #[test]
+    fn an_update_that_fails_leaves_the_installed_version_running() {
+        let folder = Folder::new("failed-update");
+        let shared = Shared::in_memory();
+        let saved = std::cell::RefCell::new(Vec::new());
+        let good = |_: &str, _: u64, _: u32| Ok(zip_of(&[("a.jar", b"fine", false)]));
+        let broken = |_: &str, _: u64, _: u32| Ok(zip_of(&[("a.jar", b"broken", false)]));
+        let offline = |_: &str, _: u64, _: u32| Err(StoreError::from("no route"));
+        install_with(&shared, &folder.0, &bapp(5, BappKind::Java), &good, &saved).unwrap();
+        let before = sources(&shared);
+        let update = bapp(6, BappKind::Java);
+        assert!(install_with(&shared, &folder.0, &update, &offline, &saved).is_err());
+        assert_eq!(sources(&shared), before);
+        let err = install_with(&shared, &folder.0, &update, &broken, &saved).unwrap_err();
+        assert_eq!(err.0, "no entry class");
+        assert_eq!(sources(&shared), before);
+        assert!(Path::new(&before[0]).is_file());
+        // Python without Jython stops before the download.
+        let python = bapp(7, BappKind::Python);
+        let err = install_with(&shared, &folder.0, &python, &good, &saved).unwrap_err();
+        assert!(err.0.contains("Jython is needed"), "{err}");
+        assert_eq!(saved.borrow().len(), 1, "only the first install is saved");
+    }
+
+    #[test]
+    fn a_bapp_withdrawn_after_it_was_installed_is_reported() {
+        let sep = std::path::MAIN_SEPARATOR;
+        let installed = [format!("{sep}d{sep}bapps{sep}{UUID}{sep}5{sep}Alpha.bapp")];
+        let mut b = bapp(5, BappKind::Java);
+        assert!(installed_notes(std::slice::from_ref(&b), &installed).is_empty());
+        b.serial = 6;
+        let notes = installed_notes(std::slice::from_ref(&b), &installed);
+        assert!(notes[0].contains("update of Alpha"), "{notes:?}");
+        b.revoked = true;
+        let notes = installed_notes(std::slice::from_ref(&b), &installed);
+        assert!(notes[0].contains("withdrawn"), "{notes:?}");
+        assert!(installed_notes(&[b], &[]).is_empty());
+    }
+
+    #[test]
+    fn links_in_a_description_keep_their_address() {
+        assert_eq!(
+            html_to_text(
+                "<p>See the <a class='x' HREF=\"https://a.test/Use?a=1&amp;b=2\">guide</a>.</p>\
+                 <a href='https://a.test/'>https://a.test/</a> <a name=top>Top</a> \
+                 <a href=\"javascript:x()\">Run</a>"
+            ),
+            "See the guide (https://a.test/Use?a=1&b=2).\nhttps://a.test/ Top Run"
+        );
+    }
+
+    /// On any input the zip reader gives an error or files inside the
+    /// folder, and never panics.
+    #[test]
+    fn damaged_bundles_never_panic_or_leave_the_folder() {
+        let folder = Folder::new("damaged");
+        let dest = folder.0.join("inside");
+        let good = zip_of(&[
+            ("dir/a.txt", b"hello hello hello hello", true),
+            ("b.txt", b"plain", false),
+        ]);
+        let check = |zip: &[u8]| {
+            if let Ok(files) = unzip(zip, &dest) {
+                assert!(files.iter().all(|f| f.starts_with(&dest)), "{files:?}");
+            }
+            let _ = entry_point(zip);
+        };
+        for cut in 0..good.len() {
+            check(&good[..cut]);
+        }
+        // Every byte set to the values that break counts, sizes and offsets.
+        for at in 0..good.len() {
+            for value in [0, 1, 0x7f, 0xff, good[at] ^ 1] {
+                let mut bad = good.clone();
+                bad[at] = value;
+                check(&bad);
+            }
+        }
+        // Random damage in several places, the same on every run.
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        };
+        for _ in 0..3_000 {
+            let mut bad = good.clone();
+            for _ in 0..=next(6) {
+                let at = next(bad.len());
+                bad[at] = next(256) as u8;
+            }
+            check(&bad);
+        }
+        for name in [
+            "/etc/x",
+            "../x",
+            "a/../../x",
+            "C:/x",
+            "C:\\x",
+            "\\\\host\\x",
+            "a\0b",
+        ] {
+            assert!(
+                unzip(&zip_of(&[(name, b"x", false)]), &dest).is_err(),
+                "{name:?}"
+            );
+        }
+        let outside: Vec<_> = std::fs::read_dir(&folder.0)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert!(outside.iter().all(|n| n == "inside"), "{outside:?}");
+        // An unknown method, and a size the data does not have.
+        let mut method = zip_of(&[("a", b"xyz", false)]);
+        let central = method.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+        method[central + 10] = 12;
+        let err = unzip(&method, &dest).unwrap_err();
+        assert!(err.0.contains("method 12"), "{err}");
+        let mut size = zip_of(&[("a", b"xyz", true)]);
+        let central = size.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+        size[central + 24] = 200;
+        assert!(unzip(&size, &dest).is_err());
     }
 }

@@ -41,7 +41,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["identities"],
             ),
-        ),
+        ).changes(),
         ToolSpec::new(
             "authz_run",
             "Send requests again as every identity and with no credential at all, and compare each answer with the original: bypassed (same answer), enforced (refused) or unclear (different). Give history items or a scope branch URL. A request is sent only when it is in the project's target scope and in the call's origins, and only GET, HEAD and OPTIONS unless include_state_changing is true. Returns the new rows.",
@@ -54,7 +54,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &[],
             ),
-        ),
+        ).sends(),
         ToolSpec::new(
             "authz_results",
             "The authorization matrix's rows: for each request the verdict per identity and with no credential, and the lowest identity that still gets the original answer. Pass evidence (an id from a row) for that request and response, credentials hidden.",
@@ -67,7 +67,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &[],
             ),
-        ),
+        ).reads(),
     ]
 }
 

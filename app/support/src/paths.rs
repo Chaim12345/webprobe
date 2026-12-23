@@ -252,14 +252,14 @@ impl Lookup {
         v
     }
 
-    /// Burp's issue definitions (`KnowledgeBase/Issues/*.json`), used for the
-    /// background and remediation sections of reports.
+    /// The user's own issue definitions (`KnowledgeBase/Issues/*.json`, in
+    /// Burp's form), which replace WebProbe's in reports and advisories.
     pub fn knowledge_base(&self) -> Result<PathBuf, Missing> {
         let looked = self.burp_resource_candidates("WEBPROBE_KB_DIR", "KnowledgeBase/Issues");
         first_dir_with(&looked, |d| has_ext(d, "json")).ok_or(Missing {
-            what: "Burp's issue descriptions (KnowledgeBase/Issues/*.json)",
+            what: "Your own issue texts (KnowledgeBase/Issues/*.json)",
             looked,
-            how: "Report backgrounds and remediation are omitted. Extract resources/ from your burpsuite.jar and set WEBPROBE_BURP_RESOURCES to it, or set WEBPROBE_KB_DIR to the Issues directory.",
+            how: "WebProbe's own texts are used. Set WEBPROBE_KB_DIR to a directory of issue definitions, or WEBPROBE_BURP_RESOURCES to one that holds KnowledgeBase/Issues.",
         })
     }
 
