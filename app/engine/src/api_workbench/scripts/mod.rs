@@ -10,6 +10,9 @@
 
 #[cfg(test)]
 mod corpus;
+pub mod host;
+#[cfg(test)]
+mod host_tests;
 mod legacy;
 mod run;
 #[cfg(test)]
@@ -93,6 +96,8 @@ pub struct ScriptOutcome {
     pub tests: Vec<(String, TestOutcome)>,
     /// What was skipped, and why.
     pub notes: Vec<String>,
+    /// What the script printed, a line each.
+    pub console: Vec<String>,
     /// Why the script ended before its last statement, if it did. What it
     /// had done by then stands.
     pub ended: Option<String>,

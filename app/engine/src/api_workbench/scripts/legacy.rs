@@ -1110,7 +1110,7 @@ fn run_script(src: &str, input: ScriptInput) -> ScriptOutcome {
         effects: it.run.effects,
         tests: it.run.tests,
         notes,
-        ended: None,
+        ..ScriptOutcome::default()
     }
 }
 
