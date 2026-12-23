@@ -1,4 +1,5 @@
 use super::*;
+use webprobe_session::history::Which;
 
 // ---------------------------------------------------------------- point checks
 
@@ -574,9 +575,8 @@ fn jwt_public_keys(cx: &ScanCtx, token: &webprobe_support::jwt::Jwt) -> Vec<(Vec
     let mut seen = Vec::new();
     for store in [&cx.shared.history, &cx.shared.crawl.items] {
         // Proxied rows and crawl items (both stores hold only those,
-        // but for the scan's own requests listed in history, #1666). The
-        // store is not held while their bodies are read.
-        for e in store.proxied_rows().iter().rev().take(5000) {
+        // but for the scan's own requests listed in history, #1666).
+        for e in store.newest(Which::Proxied, 5000, |_| true) {
             if e.host == cx.entry.host
                 && e.port == cx.entry.port
                 && let Some(r) = &e.resp_raw

@@ -2,6 +2,7 @@
 //! Owned as one value of `App`.
 
 use crate::*;
+use webprobe_core::history::Cursor;
 
 /// What the history view was built from, besides the rows themselves: new
 /// rows are merged into the view and edited ones patched in place.
@@ -27,7 +28,8 @@ pub struct HistView {
     /// Cached filtered/sorted view of the history (N-02): recomputing it every
     /// frame is a full scan of every entry, so it is keyed on the inputs.
     pub cache: RowCache<HistoryKey, Vec<net::HistRow>>,
-    pub cache_len: usize,
+    /// How far into the history `cache` was made from.
+    pub cache_at: Cursor,
     /// The ids of the rows in `cache`, kept across updates so the dedup of new
     /// rows against the cache costs the size of the new rows (#1063). Not a
     /// "highest id" mark: a row is numbered when its exchange starts but
@@ -52,13 +54,13 @@ pub struct HistView {
     pub proxy_sub: usize,
 }
 
-/// The filtered and sorted history, and how many rows it was made from.
+/// The filtered and sorted history, and where the history was read to.
 pub struct BuiltHistory {
     pub rows: Vec<net::HistRow>,
     pub order: Vec<u64>,
     pub ids: std::collections::HashSet<u64>,
     pub truncated: bool,
-    pub scanned: usize,
+    pub read_to: Cursor,
 }
 
 impl HistView {
@@ -69,7 +71,7 @@ impl HistView {
         self.cache = Default::default();
         self.cache_order = Default::default();
         self.cache_ids.clear();
-        self.cache_len = 0;
+        self.cache_at = Cursor::default();
         self.sel = None;
     }
 }
@@ -87,7 +89,7 @@ impl Default for HistView {
             },
             filter: history_filter::HistoryFilter::default(),
             cache: Default::default(),
-            cache_len: 0,
+            cache_at: Cursor::default(),
             cache_ids: std::collections::HashSet::new(),
             cache_order: Default::default(),
             build: Default::default(),

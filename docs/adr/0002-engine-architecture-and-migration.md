@@ -131,6 +131,16 @@ Rules for every phase: PRs are mechanical and behaviour-neutral; each merges to 
 - The arch-gate baseline improved: core `shared_fields` 35 -> 0, `path_mounts_core` 8 -> 0, `thread_locals` 11 -> 4, `thread_sleeps` 24 -> 6, `result_string_core` 33 -> 8.
 - Still open: the flat `crates/` directory move and the `report` decision.
 
+#### 8b. State ownership: the proxy history (2026-12-23, task DL-5)
+
+The owner is `ProxyHistory` (`app/session/src/history.rs` and its submodule `walk`), for Proxy history and for the crawl's site map items. Its lock and its list are private.
+
+- **Readers ask for what they need:** a row by id (`row`), the newest rows that match (`newest`), all that match (`select`, `ids`, `count`), a visit (`walk`, `walk_newest`), or what is new since last time (`read_new`). The owner takes handles to at most 1,024 rows at a time and runs the reader's code with no lock held.
+- **Whole copies:** `every_row` is the list as it was at one moment, for saves and exports. It holds the lock for the whole list. DL-6 replaces it with a snapshot by id range, so that a save no longer needs every row in memory or under one lock.
+- **Gate:** `arch-gate.py` counts `history_lock_exposed` (0: no public method hands out the lock or lends the list to a closure) and `history_whole_copies`. The second goes by names, so a call through a variable of another name escapes it.
+- **For DL-6:** the desktop's `HistView.cache` and `SiteContents` still hold a handle to every row they show, and sorting reads the title, notes, IP address and cookies, which the index of ADR 0005 does not hold.
+- **Not included:** WebSocket history (`WsHistory`) still lends its list to closures; task DL-9.
+
 Independent of the sequence: AR-08 (sidecar reply routing, before R-20) and AR-10.
 
 **Changes from the order proposed in the handoff.** The `crates/` layout moves from second to last: it renames every path used by CI, `wp-queue`, scripts, task evidence and Craft targets, and buys nothing until a new crate exists. AR-02 is added as phase 2, because the 18 November review ranks it first and it is still open.

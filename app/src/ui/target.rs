@@ -4,6 +4,7 @@
 use super::*;
 use crate::dialog::WindowExt as _;
 use crate::site_rows::{SITE_KEY_CRAWL, site_key};
+use webprobe_core::history::{ProxyHistory, Which};
 
 /// Discover: WebProbe's own learning page (Burp's Discover tab slot). It
 /// scrolls, so the checklist and its buttons stay reachable in a short
@@ -761,13 +762,8 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         };
                         let rows = app.dash.items_rows.rows_for(key, || {
                             let task_rows = task_rows(&app.shared.tasks.lock(), card);
-                            let mut rows: Vec<net::HistRow> = history.with_rows(|h| {
-                                h.iter()
-                                    .rev()
-                                    .filter(|e| card_row_matches(card, &task_rows, e))
-                                    .take(2000)
-                                    .cloned()
-                                    .collect()
+                            let mut rows = history.newest(Which::Proxied, 2000, |e| {
+                                card_row_matches(card, &task_rows, e)
                             });
                             table::sort_rows(&mut rows, &st, |e, col| match col {
                                 0 => format!("{:020}", e.id),
@@ -1490,17 +1486,11 @@ fn crawl_summary(app: &mut App, ui: &mut Ui) {
                             app.shared.crawl.captured.lock().iter().cloned().collect();
                         // #1329 r3: newest first, filter, stop after 200 - a
                         // full history no longer walks from the front.
-                        let rows = std::sync::Arc::new(app.shared.history.with_rows(|h| {
-                            h.iter()
-                                .rev()
-                                .filter(|e| captured.contains(&e.id))
-                                .take(200)
-                                .cloned()
-                                .collect::<Vec<_>>()
-                                .into_iter()
-                                .rev()
-                                .collect::<Vec<_>>()
-                        }));
+                        let history = &app.shared.history;
+                        let mut rows =
+                            history.newest(Which::All, 200, |e| captured.contains(&e.id));
+                        rows.reverse();
+                        let rows = std::sync::Arc::new(rows);
                         ui.data_mut(|d| d.insert_temp::<Cache>(cache_id, (stamp, rows.clone())));
                         rows
                     }
@@ -2365,12 +2355,21 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
             scripts,
             stamp,
             || {
-                webprobe_core::bambda_rows::site_map_snapshot(
-                    &shared.history.proxied_rows(),
-                    &shared.crawl.items.rows(),
+                let cap = webprobe_core::bambda::MAX_TABLE_ROWS;
+                let newest = |store: &ProxyHistory, which| {
+                    let mut rows = store.newest(which, cap, |_| true);
+                    rows.reverse();
+                    rows
+                };
+                let mut snapshot = webprobe_core::bambda_rows::site_map_snapshot(
+                    &newest(&shared.history, Which::Proxied),
+                    &newest(&shared.crawl.items, Which::All),
                     &shared.issues.lock(),
-                    webprobe_core::bambda::MAX_TABLE_ROWS,
-                )
+                    cap,
+                );
+                // Of the whole site map, not of the rows handed over.
+                snapshot.stamp = stamp;
+                snapshot
             },
         );
     }
@@ -3906,9 +3905,7 @@ mod site_selection_tests {
         site_rows_command(&mut app, &rows, "organizer");
         assert_eq!(shared.organizer().lock().items.len(), 2);
 
-        let ids = |s: &webprobe_core::history::ProxyHistory| {
-            s.with_rows(|r| r.iter().map(|e| e.id).collect::<Vec<_>>())
-        };
+        let ids = |s: &webprobe_core::history::ProxyHistory| s.ids(Which::All, |_| true);
         assert_eq!(history::delete_site_rows(&mut app, &[1], &[2]), 2);
         assert_eq!(
             (ids(&shared.history), ids(&shared.crawl.items)),
@@ -3934,11 +3931,9 @@ mod site_selection_tests {
         annotate_site_rows(&mut app, &keys, &Annotation::Highlight(Some(3)));
         annotate_site_rows(&mut app, &keys, &Annotation::Note(Some("seen".into())));
         let marks = |s: &webprobe_core::history::ProxyHistory| {
-            s.with_rows(|r| {
-                r.iter()
-                    .map(|e| (e.highlight, e.note.clone()))
-                    .collect::<Vec<_>>()
-            })
+            let rows = s.every_row().into_iter();
+            rows.map(|e| (e.highlight, e.note.clone()))
+                .collect::<Vec<_>>()
         };
         let marked = (Some(3), Some("seen".to_string()));
         assert_eq!(marks(&shared.history), [(None, None), marked.clone()]);

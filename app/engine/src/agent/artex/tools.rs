@@ -3,13 +3,16 @@
 //! scope-checked `agent::tools` implementations.
 
 use std::collections::BTreeSet;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use serde_json::json;
+use webprobe_session::history::Which;
 
 use crate::agent::tools as wp;
+use crate::net::HistEntry;
 use crate::net::ScopeRules;
 use crate::net::Shared;
 use crate::net::oneshot::{MemoryIntentLog, StepBudget};
@@ -508,18 +511,16 @@ fn target_analyze(ctx: &ToolCtx<'_>, args: &serde_json::Value) -> ToolOutcome {
         return ToolOutcome::err("target_analyze needs a host".to_string());
     };
     let path = as_str(args.get("path")).unwrap_or("");
-    let mut rows = ctx.shared.history.proxied_rows();
-    rows.extend(ctx.shared.crawl.items.rows());
-    let found = analyze(
-        rows.iter().map(|e| &**e).filter(|e| {
-            selects(e, host, path)
-                && (!ctx.scope.has_includes()
-                    || ctx
-                        .scope
-                        .in_scope_exchange(e.https, &e.host, e.port, &e.path))
-        }),
-        ctx.cancel,
-    );
+    let wanted = |e: &HistEntry| {
+        selects(e, host, path)
+            && (!ctx.scope.has_includes()
+                || ctx
+                    .scope
+                    .in_scope_exchange(e.https, &e.host, e.port, &e.path))
+    };
+    let mut rows = ctx.shared.history.select(Which::Proxied, wanted);
+    rows.extend(ctx.shared.crawl.items.select(Which::All, wanted));
+    let found = analyze(rows.iter().map(|e| &**e), ctx.cancel);
     let summary = found.summary().map(|(_, n)| n);
     let urls = |rows: &[UrlRow]| {
         rows.iter()
@@ -883,7 +884,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
         "list_assets" => {
             let mut counts: std::collections::BTreeMap<(String, u16), u64> =
                 std::collections::BTreeMap::new();
-            for row in ctx.shared.history.proxied_rows() {
+            ctx.shared.history.walk(Which::Proxied, |row| {
                 if ctx.scope.has_includes()
                     && ctx
                         .scope
@@ -891,7 +892,8 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
                 {
                     *counts.entry((row.host.clone(), row.port)).or_insert(0) += 1;
                 }
-            }
+                ControlFlow::Continue(())
+            });
             let assets: Vec<_> = counts
                 .into_iter()
                 .map(|((host, port), requests)| json!({ "host": host, "port": port, "requests": requests }))
@@ -951,19 +953,20 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
             let limit = as_u64(call.args.get("limit")).unwrap_or(200) as usize;
             let mut map: std::collections::BTreeMap<(String, u16, String), (u64, String)> =
                 std::collections::BTreeMap::new();
-            for row in ctx.shared.history.proxied_rows() {
+            ctx.shared.history.walk(Which::Proxied, |row| {
                 if ctx.scope.has_includes()
                     && !ctx
                         .scope
                         .in_scope_exchange(row.https, &row.host, row.port, &row.path)
                 {
-                    continue;
+                    return ControlFlow::Continue(());
                 }
                 let entry = map
                     .entry((row.host.clone(), row.port, row.path.clone()))
                     .or_insert((0, row.method.clone()));
                 entry.0 += 1;
-            }
+                ControlFlow::Continue(())
+            });
             let entries: Vec<_> = map
                 .into_iter()
                 .take(limit)

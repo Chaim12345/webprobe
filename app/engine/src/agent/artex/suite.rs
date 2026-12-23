@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use webprobe_session::history::Which;
 
 use crate::net::Shared;
 
@@ -887,19 +888,17 @@ fn history_rows(shared: &Arc<Shared>, args: &Value) -> ToolReply {
                 || format!("history_rows: unknown source '{name}': use proxy, scanner or crawler"),
             )?),
         };
-    let (total, rows) = shared.history.with_rows(|rows| {
-        let listed: Vec<Value> = rows
-            .iter()
-            .rev()
-            .filter(|e| e.id < before)
-            .filter(|e| source.is_none_or(|source| source == e.source))
-            .filter(|e| {
-                q.as_deref().is_none_or(|q| {
-                    e.host.to_ascii_lowercase().contains(q) || e.path.to_ascii_lowercase().contains(q)
-                })
+    let total = shared.history.len();
+    let listed = shared.history.newest(Which::All, limit, |e| {
+        e.id < before
+            && source.is_none_or(|source| source == e.source)
+            && q.as_deref().is_none_or(|q| {
+                e.host.to_ascii_lowercase().contains(q) || e.path.to_ascii_lowercase().contains(q)
             })
-            .take(limit)
-            .map(|e| {
+    });
+    let rows: Vec<Value> = listed
+        .iter()
+        .map(|e| {
                 json!({
                     "id": e.id,
                     "time": e.ts,
@@ -916,10 +915,8 @@ fn history_rows(shared: &Arc<Shared>, args: &Value) -> ToolReply {
                     "comment": e.note,
                     "highlight": e.highlight.and_then(|i| crate::ext_host::HIGHLIGHT_COLOURS.get(i as usize).copied()),
                 })
-            })
-            .collect();
-        (rows.len(), listed)
-    });
+        })
+        .collect();
     Ok(json!({"total": total, "rows": rows}).to_string())
 }
 

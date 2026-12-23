@@ -97,7 +97,7 @@ fn heap_per_proxied_exchange_besides_the_bodies() {
     let per_row = (live() - before) / ROWS;
 
     // What the history rows themselves hold: the struct and its strings.
-    let rows = shared.history.rows();
+    let rows = shared.history.every_row();
     let after_snapshot = live();
     let row = rows.last().expect("rows were recorded");
     let strings = [

@@ -10,6 +10,7 @@ pub use webprobe_report::report::*;
 use std::path::Path;
 
 use crate::scan::ScanIssue;
+use webprobe_core::history::Which;
 
 /// State of the report dialog.
 #[derive(Clone, Debug, Default)]
@@ -242,7 +243,7 @@ pub fn report_window(app: &mut crate::App, ctx: &egui::Context) {
             .filter_map(|id| all.iter().find(|i| i.id == *id).cloned())
             .collect();
         let selected = select_issues(&chosen, &app.eng.report.options);
-        let history = app.shared.history.proxied_rows();
+        let history = rows_named_by(&selected, &app.shared.history, Which::Proxied);
         if app.eng.kb.is_none() {
             let (kb, note) = KnowledgeBase::discover_checked();
             if let Some(note) = note {

@@ -7,6 +7,7 @@
 //! here and one typed or imported as text are the same thing.
 
 use eframe::egui::{self, RichText, Ui};
+use webprobe_core::history::{ProxyHistory, Which};
 use webprobe_core::macros::{self, Step};
 
 use crate::App;
@@ -121,21 +122,18 @@ struct Recorder {
 /// The rows the recorder lists: newest first, matching `filter` in the
 /// host, path or method, at most `limit`.
 pub fn recorder_rows(
-    rows: &[impl std::borrow::Borrow<net::HistEntry>],
+    history: &ProxyHistory,
     filter: &str,
     limit: usize,
 ) -> Vec<(u64, String, String)> {
     let f = filter.trim().to_ascii_lowercase();
-    rows.iter()
-        .rev()
-        .map(|e| e.borrow())
-        .filter(|e| {
-            f.is_empty()
-                || e.host.to_ascii_lowercase().contains(&f)
-                || e.path.to_ascii_lowercase().contains(&f)
-                || e.method.to_ascii_lowercase().contains(&f)
-        })
-        .take(limit)
+    let matches = |e: &net::HistEntry| {
+        f.is_empty()
+            || e.host.to_ascii_lowercase().contains(&f)
+            || e.path.to_ascii_lowercase().contains(&f)
+            || e.method.to_ascii_lowercase().contains(&f)
+    };
+    (history.newest(Which::All, limit, matches).iter())
         .map(|e| {
             (
                 e.id,
@@ -206,10 +204,7 @@ fn recorder_window(app: &mut App, ctx: &egui::Context) {
                     rec.picked.clear();
                 }
             });
-            let rows = app
-                .shared
-                .history
-                .with_rows(|rows| recorder_rows(rows, &rec.filter, 500));
+            let rows = recorder_rows(&app.shared.history, &rec.filter, 500);
             if rows.is_empty() {
                 ui.add_space(12.0);
                 ui.label(
@@ -673,11 +668,12 @@ mod tests {
             path: path.into(),
             ..Default::default()
         };
-        let rows = [
+        let rows = ProxyHistory::default();
+        rows.extend([
             row(1, "a.test", "/x"),
             row(2, "b.test", "/login"),
             row(3, "a.test", "/y"),
-        ];
+        ]);
         let all = recorder_rows(&rows, "", 10);
         assert_eq!(all.iter().map(|r| r.0).collect::<Vec<_>>(), [3, 2, 1]);
         assert_eq!(recorder_rows(&rows, "LOGIN", 10).len(), 1);

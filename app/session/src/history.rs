@@ -3,14 +3,18 @@
 //! The entries are private: every write goes through a method that moves the
 //! bodies into the on-disk store (`HistEntry::spilled`), so a path that
 //! forgets to spill no longer compiles. Readers get short, scoped access
-//! (`with_rows`, `get`, `snapshot`) and never hold the lock while doing UI or
-//! network work.
+//! (a row by id, or the questions in `walk`): none of them can run code of
+//! its own while the lock is held, or keep it.
 
 use crate::follow::{Change, Followed, Follower};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use webprobe_support::hist::HistEntry;
 use webprobe_support::sync::{Mutex, MutexGuard};
+
+mod walk;
+
+pub use walk::Which;
 
 /// One entry as the history holds it. A reader keeps the handle, not a copy:
 /// an entry has a dozen strings, and copying them for every row was most of
@@ -58,6 +62,14 @@ pub struct Cursor {
 }
 
 impl Cursor {
+    /// The place after the first `n` of `rows`.
+    fn after(rows: &[Row], n: usize) -> Self {
+        Cursor {
+            rows: n,
+            last_id: rows[..n].last().map_or(0, |e| e.id),
+        }
+    }
+
     fn lines_up(&self, rows: &[Row]) -> bool {
         self.rows <= rows.len() && (self.rows == 0 || rows[self.rows - 1].id == self.last_id)
     }
@@ -111,15 +123,31 @@ impl ProxyHistory {
             .set(follower, rows.get(known..).unwrap_or_default());
     }
 
+    /// Take `added` into the largest id and the count of tool rows. Both are
+    /// changed only with the rows' lock held: a recount by a removal running
+    /// at the same time would otherwise lose a row that is counted but not
+    /// yet in the list.
+    fn count_added(&self, added: &[Row]) {
+        for e in added {
+            self.max_id.fetch_max(e.id, Ordering::SeqCst);
+        }
+        self.tool_rows
+            .fetch_add(tool_rows_in(added), Ordering::SeqCst);
+    }
+
+    /// Work the largest id and the count of tool rows out again from `rows`,
+    /// the list under its lock.
+    fn recount(&self, rows: &[Row]) {
+        let max = rows.iter().map(|e| e.id).max().unwrap_or(0);
+        self.max_id.store(max, Ordering::SeqCst);
+        self.tool_rows.store(tool_rows_in(rows), Ordering::SeqCst);
+    }
+
     /// Append one entry (bodies spilled).
     pub fn push(&self, e: HistEntry) {
-        let e = e.spilled();
-        self.max_id.fetch_max(e.id, Ordering::SeqCst);
-        if !e.source.is_proxy() {
-            self.tool_rows.fetch_add(1, Ordering::SeqCst);
-        }
-        let e = Arc::new(e);
+        let e = Arc::new(e.spilled());
         let mut rows = self.locked();
+        self.count_added(std::slice::from_ref(&e));
         self.follower.tell(|| Change::Put(e.clone()));
         rows.push(e);
     }
@@ -127,12 +155,8 @@ impl ProxyHistory {
     /// Append several entries (bodies spilled), in order.
     pub fn extend(&self, entries: impl IntoIterator<Item = HistEntry>) {
         let entries: Vec<Row> = entries.into_iter().map(|e| Arc::new(e.spilled())).collect();
-        for e in &entries {
-            self.max_id.fetch_max(e.id, Ordering::SeqCst);
-        }
-        self.tool_rows
-            .fetch_add(tool_rows_in(&entries), Ordering::SeqCst);
         let mut rows = self.locked();
+        self.count_added(&entries);
         for e in &entries {
             self.follower.tell(|| Change::Put(e.clone()));
         }
@@ -142,12 +166,9 @@ impl ProxyHistory {
     /// Replace every entry (project load), bodies spilled.
     pub fn replace_all(&self, entries: impl IntoIterator<Item = HistEntry>) {
         let entries: Vec<Row> = entries.into_iter().map(|e| Arc::new(e.spilled())).collect();
-        let max = entries.iter().map(|e| e.id).max().unwrap_or(0);
-        self.max_id.store(max, Ordering::SeqCst);
-        self.tool_rows
-            .store(tool_rows_in(&entries), Ordering::SeqCst);
         let mut rows = self.locked();
         *rows = entries;
+        self.recount(&rows);
         self.follower.tell(|| Change::Replaced(rows.clone()));
         self.loads.fetch_add(1, Ordering::SeqCst);
         self.responses.fetch_add(1, Ordering::SeqCst);
@@ -158,12 +179,11 @@ impl ProxyHistory {
     pub fn clear(&self) {
         let mut rows = self.locked();
         rows.clear();
+        self.recount(&rows);
         self.follower.tell(|| Change::Replaced(Vec::new()));
         self.loads.fetch_add(1, Ordering::SeqCst);
         self.responses.fetch_add(1, Ordering::SeqCst);
         drop(rows);
-        self.tool_rows.store(0, Ordering::SeqCst);
-        self.max_id.store(0, Ordering::SeqCst);
         self.edited();
     }
 
@@ -186,24 +206,47 @@ impl ProxyHistory {
 
     /// [`Self::read_new`] for at most `limit` rows, for a reader that must
     /// not be held up by a long history; [`Self::unread`] says what is left.
+    ///
+    /// `pick` runs without the lock. When the rows before `at` change while
+    /// it does, what was read so far is returned, and the next call says
+    /// `None`.
     pub fn read_some<T>(
         &self,
         at: &mut Cursor,
         limit: usize,
-        pick: impl FnMut(&Row) -> Option<T>,
+        mut pick: impl FnMut(&Row) -> Option<T>,
     ) -> Option<Vec<T>> {
-        let rows = self.locked();
-        if !at.lines_up(&rows) {
-            *at = Cursor::default();
-            return None;
+        let mut new = Vec::new();
+        // Where this call ends, and which history it reads.
+        let mut started: Option<(usize, u64)> = None;
+        loop {
+            let (batch, end) = {
+                let rows = self.locked();
+                let (end, loads) = match started {
+                    Some((_, loads)) if loads != self.loads() => return Some(new),
+                    Some(_) if !at.lines_up(&rows) => return Some(new),
+                    Some(started) => started,
+                    None if at.lines_up(&rows) => {
+                        let end = rows.len().min(at.rows.saturating_add(limit));
+                        (end, self.loads())
+                    }
+                    None => {
+                        *at = Cursor::default();
+                        return None;
+                    }
+                };
+                started = Some((end, loads));
+                let from = at.rows;
+                // Rows after `at` may have been removed since.
+                let end = end.min(rows.len());
+                *at = Cursor::after(&rows, end.min(from + walk::BATCH));
+                (rows[from..at.rows].to_vec(), end)
+            };
+            new.extend(batch.iter().filter_map(&mut pick));
+            if at.rows >= end {
+                return Some(new);
+            }
         }
-        let end = rows.len().min(at.rows.saturating_add(limit));
-        let new = rows[at.rows..end].iter().filter_map(pick).collect();
-        *at = Cursor {
-            rows: end,
-            last_id: rows[..end].last().map_or(0, |e| e.id),
-        };
-        Some(new)
     }
 
     /// How many rows [`Self::read_new`] has yet to read from `at`; `None`
@@ -221,7 +264,7 @@ impl ProxyHistory {
         self.len() == 0
     }
 
-    /// How many entries are proxy traffic (see [`Self::proxied_snapshot`]).
+    /// How many entries are proxy traffic: [`Which::Proxied`].
     pub fn proxied_len(&self) -> usize {
         let rows = self.locked();
         rows.len()
@@ -274,41 +317,23 @@ impl ProxyHistory {
         index_of(&rows, id).map(|i| rows[i].clone())
     }
 
-    /// Every entry, oldest first, as handles.
-    pub fn rows(&self) -> Vec<Row> {
-        self.locked().clone()
-    }
-
     /// The newest entry.
     pub fn last(&self) -> Option<HistEntry> {
         self.locked().last().map(|e| HistEntry::clone(e))
     }
 
-    /// A copy of every entry, oldest first, for a caller that takes them
-    /// over or changes them; [`Self::rows`] is for one that reads.
+    /// A copy of every entry, oldest first. For tests: a reader asks for the
+    /// rows it needs, and a save takes [`Self::every_row`].
     pub fn snapshot(&self) -> Vec<HistEntry> {
-        self.rows().into_iter().map(Arc::unwrap_or_clone).collect()
-    }
-
-    /// The entries the proxy recorded, oldest first: every row whose
-    /// source is the proxy. Rows a tool's send added (#1666) are left
-    /// out, for readers that mean "what was browsed".
-    pub fn proxied_snapshot(&self) -> Vec<HistEntry> {
-        let rows = self.proxied_rows().into_iter();
+        let rows = self.every_row().into_iter();
         rows.map(Arc::unwrap_or_clone).collect()
     }
 
-    /// [`Self::proxied_snapshot`] as handles.
-    pub fn proxied_rows(&self) -> Vec<Row> {
-        let mut rows = self.rows();
-        rows.retain(|e| e.source.is_proxy());
-        rows
-    }
-
-    /// Read access for the length of `f`. Keep `f` short: proxy threads
-    /// wait for this lock to record traffic.
-    pub fn with_rows<R>(&self, f: impl FnOnce(&[Row]) -> R) -> R {
-        f(&self.locked())
+    /// [`Self::snapshot`] of the entries the proxy recorded, without the rows
+    /// a tool's send added (#1666).
+    pub fn proxied_snapshot(&self) -> Vec<HistEntry> {
+        let rows = self.select(Which::Proxied, |_| true).into_iter();
+        rows.map(Arc::unwrap_or_clone).collect()
     }
 
     /// Keep the entries `keep` accepts; returns how many were removed.
@@ -326,9 +351,7 @@ impl ProxyHistory {
         let removed = before - rows.len();
         if removed > 0 {
             self.follower.tell(|| Change::Removed(gone));
-            let max = rows.iter().map(|e| e.id).max().unwrap_or(0);
-            self.max_id.store(max, Ordering::SeqCst);
-            self.tool_rows.store(tool_rows_in(&rows), Ordering::SeqCst);
+            self.recount(&rows);
             self.responses.fetch_add(1, Ordering::SeqCst);
         }
         removed
@@ -351,9 +374,7 @@ impl ProxyHistory {
         if !removed.is_empty() {
             self.follower
                 .tell(|| Change::Removed(removed.iter().map(|(_, e)| e.id).collect()));
-            let max = rows.iter().map(|e| e.id).max().unwrap_or(0);
-            self.max_id.store(max, Ordering::SeqCst);
-            self.tool_rows.store(tool_rows_in(&rows), Ordering::SeqCst);
+            self.recount(&rows);
             self.responses.fetch_add(1, Ordering::SeqCst);
             self.edited();
         }
@@ -379,7 +400,6 @@ impl ProxyHistory {
             let due = removed.peek().is_some_and(|(i, _)| *i <= out.len());
             if due || current.peek().is_none() {
                 let Some((_, e)) = removed.next() else { break };
-                self.max_id.fetch_max(e.id, Ordering::SeqCst);
                 self.follower.tell(|| Change::Put(e.clone()));
                 out.push(e);
                 restored += 1;
@@ -389,7 +409,7 @@ impl ProxyHistory {
         }
         *rows = out;
         if restored > 0 {
-            self.tool_rows.store(tool_rows_in(&rows), Ordering::SeqCst);
+            self.recount(&rows);
             self.responses.fetch_add(1, Ordering::SeqCst);
             self.edited();
         }
@@ -493,7 +513,7 @@ mod tests {
         );
         assert_eq!(copy.lock().keys().copied().collect::<Vec<_>>(), [2]);
         let same = |step: &str| {
-            let rows = h.rows();
+            let rows = h.every_row();
             let want: std::collections::BTreeMap<_, _> =
                 rows.iter().map(|e| (e.id, e.note.clone())).collect();
             assert_eq!(*copy.lock(), want, "{step}");
@@ -654,10 +674,7 @@ mod tests {
         assert_eq!(h.get(2).unwrap().note.as_deref(), Some("n"));
         assert_eq!(h.update_where(|e| e.id >= 2, |e| e.highlight = Some(1)), 2);
         assert_eq!(h.retain(|e| e.id != 3), 1);
-        assert_eq!(
-            h.with_rows(|r| r.iter().map(|e| e.id).collect::<Vec<_>>()),
-            [1, 2]
-        );
+        assert_eq!(h.ids(Which::All, |_| true), [1, 2]);
         h.replace_all([HistEntry {
             id: 7,
             ..Default::default()
@@ -676,7 +693,7 @@ mod tests {
                 ..Default::default()
             });
         }
-        let ids = |h: &ProxyHistory| h.with_rows(|r| r.iter().map(|e| e.id).collect::<Vec<_>>());
+        let ids = |h: &ProxyHistory| h.ids(Which::All, |_| true);
         let removed = h.remove_where(|e| matches!(e.id, 2 | 3 | 6));
         assert_eq!(ids(&h), [1, 4, 5]);
         assert_eq!(h.max_id(), 5);
@@ -696,6 +713,38 @@ mod tests {
         });
         assert_eq!(h.restore(removed), 0);
         assert_eq!(ids(&h), [1, 2, 3, 4, 5, 6, 7]);
+    }
+
+    /// A row recorded while others are being removed is counted: the counts
+    /// change together with the list, not before the row is in it.
+    #[test]
+    fn a_row_recorded_during_a_removal_is_counted() {
+        use webprobe_support::hist::HistSource;
+        let row = |id: u64| HistEntry {
+            id,
+            source: HistSource::Scanner,
+            ..Default::default()
+        };
+        let h = ProxyHistory::default();
+        h.extend([row(1), row(2)]);
+        std::thread::scope(|threads| {
+            let mut recording = false;
+            h.retain(|e| {
+                // The removal holds the lock here, so the other thread can
+                // get as far as the lock and no further. It is given time to
+                // count its row too early, which must not happen.
+                if !std::mem::replace(&mut recording, true) {
+                    threads.spawn(|| h.push(row(9)));
+                    let end = std::time::Instant::now() + std::time::Duration::from_millis(300);
+                    while h.max_id() != 9 && std::time::Instant::now() < end {
+                        std::thread::yield_now();
+                    }
+                }
+                e.id != 1
+            });
+        });
+        assert_eq!(h.max_id(), 9);
+        assert_eq!((h.len(), h.proxied_len()), (2, 0));
     }
 
     #[test]
@@ -740,7 +789,7 @@ mod tests {
         assert!(h.update(1, |e| e.note = Some("n".into())));
         assert_eq!(held.note, None);
         assert_eq!(h.row(1).unwrap().note.as_deref(), Some("n"));
-        assert!(Arc::ptr_eq(&h.rows()[0], &h.row(1).unwrap()));
+        assert!(Arc::ptr_eq(&h.every_row()[0], &h.row(1).unwrap()));
     }
 
     #[test]
