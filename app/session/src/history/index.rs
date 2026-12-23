@@ -21,11 +21,14 @@ pub const ROWS: usize = 1024;
 const FIRST_SHELF: usize = 64;
 const SHELVES: usize = 26;
 
+/// One shelf of interned texts: each slot is filled once.
+type Shelf = Box<[OnceLock<Arc<str>>]>;
+
 /// The strings the rows of one history name by number. They are only added
 /// to, so reading one takes no lock.
 pub struct Strings {
     numbers: Mutex<HashMap<Arc<str>, u32>>,
-    shelves: [OnceLock<Box<[OnceLock<Arc<str>>]>>; SHELVES],
+    shelves: [OnceLock<Shelf>; SHELVES],
 }
 
 impl Default for Strings {
@@ -279,7 +282,10 @@ impl Chunk {
             ];
             let bits = flags.iter().enumerate();
             rows.push(bits.fold(0, |all, (n, on)| all | (u8::from(*on) << n)));
-            rows.push(r.highlight.map_or(NO_HIGHLIGHT, |n| n.min(NO_HIGHLIGHT - 1)));
+            rows.push(
+                r.highlight
+                    .map_or(NO_HIGHLIGHT, |n| n.min(NO_HIGHLIGHT - 1)),
+            );
             rows.push(r.source as u8);
         }
         let mut out = Vec::with_capacity(16 + rows.len() + self.text.len());
@@ -488,7 +494,9 @@ mod tests {
     fn a_string_has_one_number_and_is_found_by_it() {
         let strings = Strings::default();
         assert_eq!((strings.number(""), strings.get(0)), (0, ""));
-        let numbers: Vec<u32> = (0..1000).map(|n| strings.number(&format!("s{n}"))).collect();
+        let numbers: Vec<u32> = (0..1000)
+            .map(|n| strings.number(&format!("s{n}")))
+            .collect();
         for (n, number) in numbers.iter().enumerate() {
             assert_eq!(strings.get(*number), format!("s{n}"));
             assert_eq!(strings.number(&format!("s{n}")), *number);
@@ -537,7 +545,10 @@ mod tests {
         let back = Chunk::decode(&strings, &bytes).expect("a chunk");
         assert_eq!(back.encode(), bytes);
         for (line, e) in back.lines().zip(&entries) {
-            assert_eq!((line.host(), line.path()), (e.host.as_str(), e.path.as_str()));
+            assert_eq!(
+                (line.host(), line.path()),
+                (e.host.as_str(), e.path.as_str())
+            );
             assert_eq!((line.method(), line.ip()), (e.method.as_str(), "127.0.0.1"));
             assert_eq!((line.edited, line.https), (e.edited, e.https));
         }

@@ -1978,7 +1978,10 @@ mod tests {
             let e = item.to_entry();
             assert_eq!((line.id, line.path()), (e.id, e.path.as_str()));
             assert_eq!((line.host(), line.status()), (e.host.as_str(), "200"));
-            assert_eq!((line.has_note, line.has_title), (e.note.is_some(), !e.title.is_empty()));
+            assert_eq!(
+                (line.has_note, line.has_title),
+                (e.note.is_some(), !e.title.is_empty())
+            );
             assert_eq!((line.resp_len(), line.mime), (e.resp_len, e.mime_code()));
         }
         Some(lines.iter().map(|line| line.id).collect())
