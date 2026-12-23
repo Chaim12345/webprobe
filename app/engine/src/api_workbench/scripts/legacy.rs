@@ -2,22 +2,28 @@
 //! dialect, one statement at a time. See [`run_script`] for what it knows.
 
 use super::super::{Vars, guid, iso_now, resolve, scalar};
-use super::{ScriptErr, TestOutcome};
+use super::{Effect, ScriptEngine, ScriptErr, ScriptInput, ScriptOutcome, ScriptPort, TestOutcome};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use webprobe_support::util;
 
 type Res<T> = std::result::Result<T, ScriptErr>;
 
-/// What a script can see and change.
-pub struct ScriptRun<'a> {
-    pub vars: &'a mut Vars,
-    /// The `pm.test`s run, with how each ended.
-    pub tests: Vec<(String, TestOutcome)>,
-    /// The request: editable before it is sent, read-only after.
-    pub request: Option<&'a mut Vec<u8>>,
-    /// The response, for a post-response script.
-    pub response: Option<&'a [u8]>,
+/// A script while it runs: its own copies, and what it has done so far.
+struct ScriptRun {
+    vars: Vars,
+    request: Vec<u8>,
+    response: Option<Arc<[u8]>>,
+    effects: Vec<Effect>,
+    tests: Vec<(String, TestOutcome)>,
+}
+
+impl ScriptRun {
+    fn act(&mut self, effect: Effect) {
+        effect.apply(&mut self.vars, &mut self.request);
+        self.effects.push(effect);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -246,8 +252,8 @@ const SCOPES: &[&str] = &[
     "pm.iterationData",
 ];
 
-struct Interp<'r, 'a> {
-    run: &'r mut ScriptRun<'a>,
+struct Interp {
+    run: ScriptRun,
     locals: BTreeMap<String, Value>,
 }
 
@@ -302,10 +308,11 @@ fn num(f: f64) -> Value {
     }
 }
 
-impl Interp<'_, '_> {
+impl Interp {
     fn response_body(&self) -> Vec<u8> {
         self.run
             .response
+            .as_deref()
             .map(crate::subdomains::body_of)
             .unwrap_or_default()
     }
@@ -519,7 +526,7 @@ impl Interp<'_, '_> {
     fn resp_call(&mut self, neg: bool, name: &str, args: &[Value]) -> Res<V> {
         let arg = args.first().cloned().unwrap_or(Value::Null);
         let code = self.status();
-        let resp = self.run.response.unwrap_or_default().to_vec();
+        let resp = self.run.response.as_deref().unwrap_or_default().to_vec();
         let (pass, what) = match name {
             "status" => match &arg {
                 Value::Number(_) => (
@@ -690,6 +697,7 @@ impl Interp<'_, '_> {
     fn status(&self) -> u16 {
         self.run
             .response
+            .as_deref()
             .and_then(|r| {
                 util::parse_http(r)
                     .first
@@ -766,18 +774,14 @@ impl Interp<'_, '_> {
                         let first = self
                             .run
                             .response
+                            .as_deref()
                             .map(|r| util::parse_http(r).first)
                             .unwrap_or_default();
                         Value::String(first.splitn(3, ' ').nth(2).unwrap_or("").to_string())
                     }
                     "pm.response.responseSize" => Value::from(self.response_body().len()),
                     "pm.request.method" | "pm.request.url" => {
-                        let first = self
-                            .run
-                            .request
-                            .as_deref()
-                            .map(|r| util::parse_http(r).first)
-                            .unwrap_or_default();
+                        let first = util::parse_http(&self.run.request).first;
                         let mut it = first.split_whitespace();
                         let m = it.next().unwrap_or("").to_string();
                         Value::String(if name == "method" {
@@ -787,7 +791,7 @@ impl Interp<'_, '_> {
                         })
                     }
                     "pm.request.body" => {
-                        let raw = self.run.request.as_deref().cloned().unwrap_or_default();
+                        let raw = self.run.request.clone();
                         let at = util::find_head_end(&raw).unwrap_or(raw.len());
                         Value::String(String::from_utf8_lossy(&raw[at..]).into_owned())
                     }
@@ -853,25 +857,29 @@ impl Interp<'_, '_> {
                     .get(&Self::arg(&args, 0))
                     .map_or(Value::Null, |s| Value::String(s.to_string())),
                 "set" => {
-                    self.run
-                        .vars
-                        .set(&Self::arg(&args, 0), &Self::arg(&args, 1));
+                    self.run.act(Effect::SetVar {
+                        name: Self::arg(&args, 0),
+                        value: Self::arg(&args, 1),
+                    });
                     Value::Null
                 }
                 "unset" => {
-                    self.run.vars.unset(&Self::arg(&args, 0));
+                    self.run.act(Effect::UnsetVar {
+                        name: Self::arg(&args, 0),
+                    });
                     Value::Null
                 }
                 "has" => Value::Bool(self.run.vars.get(&Self::arg(&args, 0)).is_some()),
-                "replaceIn" => Value::String(resolve(&Self::arg(&args, 0), self.run.vars)),
+                "replaceIn" => Value::String(resolve(&Self::arg(&args, 0), &self.run.vars)),
                 _ => return Err(format!("{full}() is not supported").into()),
             }));
         }
         Ok(V::Data(match full.as_str() {
             "postman.setEnvironmentVariable" | "postman.setGlobalVariable" => {
-                self.run
-                    .vars
-                    .set(&Self::arg(&args, 0), &Self::arg(&args, 1));
+                self.run.act(Effect::SetVar {
+                    name: Self::arg(&args, 0),
+                    value: Self::arg(&args, 1),
+                });
                 Value::Null
             }
             "postman.getEnvironmentVariable" | "postman.getGlobalVariable" => self
@@ -880,7 +888,9 @@ impl Interp<'_, '_> {
                 .get(&Self::arg(&args, 0))
                 .map_or(Value::Null, |s| Value::String(s.to_string())),
             "postman.clearEnvironmentVariable" | "postman.clearGlobalVariable" => {
-                self.run.vars.unset(&Self::arg(&args, 0));
+                self.run.act(Effect::UnsetVar {
+                    name: Self::arg(&args, 0),
+                });
                 Value::Null
             }
             "pm.response.json" => {
@@ -895,20 +905,15 @@ impl Interp<'_, '_> {
             }
             "pm.response.headers.get" => {
                 let want = Self::arg(&args, 0);
-                let hs = Self::headers_of(self.run.response.unwrap_or_default());
+                let hs = Self::headers_of(self.run.response.as_deref().unwrap_or_default());
                 util::get_header(&hs, &want).map_or(Value::Null, Value::String)
             }
             "pm.response.headers.has" => {
-                let hs = Self::headers_of(self.run.response.unwrap_or_default());
+                let hs = Self::headers_of(self.run.response.as_deref().unwrap_or_default());
                 Value::Bool(util::get_header(&hs, &Self::arg(&args, 0)).is_some())
             }
             "pm.request.headers.get" => {
-                let hs = Self::headers_of(
-                    self.run
-                        .request
-                        .as_deref()
-                        .map_or(&[][..], |r| r.as_slice()),
-                );
+                let hs = Self::headers_of(&self.run.request);
                 util::get_header(&hs, &Self::arg(&args, 0)).map_or(Value::Null, Value::String)
             }
             "pm.request.headers.add" | "pm.request.headers.upsert" | "pm.request.addHeader" => {
@@ -923,29 +928,24 @@ impl Interp<'_, '_> {
                     }
                     _ => (Self::arg(&args, 0), Self::arg(&args, 1)),
                 };
-                let Some(req) = self
-                    .run
-                    .request
-                    .as_deref_mut()
-                    .filter(|_| self.run.response.is_none())
-                else {
+                if self.run.response.is_some() {
                     return Err("the request can only be changed before it is sent".into());
-                };
+                }
                 if !k.is_empty() {
-                    *req = util::replace_or_add_header(req, &k, &val);
+                    self.run.act(Effect::SetHeader {
+                        name: k,
+                        value: val,
+                    });
                 }
                 Value::Null
             }
             "pm.request.headers.remove" | "pm.request.removeHeader" => {
-                let Some(req) = self
-                    .run
-                    .request
-                    .as_deref_mut()
-                    .filter(|_| self.run.response.is_none())
-                else {
+                if self.run.response.is_some() {
                     return Err("the request can only be changed before it is sent".into());
-                };
-                *req = util::remove_header(req, &Self::arg(&args, 0));
+                }
+                self.run.act(Effect::RemoveHeader {
+                    name: Self::arg(&args, 0),
+                });
                 Value::Null
             }
             "JSON.parse" => serde_json::from_str(&Self::arg(&args, 0))
@@ -1034,8 +1034,8 @@ impl Interp<'_, '_> {
     }
 }
 
-/// Run a script in Postman's `pm` dialect. Returns a note for each
-/// statement that was skipped (not understood, or failed).
+/// Run a script in Postman's `pm` dialect, with a note for each statement
+/// that was skipped (not understood, or failed).
 ///
 /// Understood, one statement per line or `;`:
 /// - `const|let|var name = expr` and `name = expr`;
@@ -1057,9 +1057,15 @@ impl Interp<'_, '_> {
 ///
 /// Not run: `pm.test`/`pm.expect` (assertions; noted once),
 /// `pm.sendRequest`, `if`/loops, functions, `require`.
-pub fn run_script(src: &str, run: &mut ScriptRun) -> Vec<String> {
+fn run_script(src: &str, input: ScriptInput) -> ScriptOutcome {
     let mut it = Interp {
-        run,
+        run: ScriptRun {
+            vars: input.vars,
+            request: input.request,
+            response: input.response,
+            effects: Vec::new(),
+            tests: Vec::new(),
+        },
         locals: BTreeMap::new(),
     };
     let mut notes = Vec::new();
@@ -1100,7 +1106,21 @@ pub fn run_script(src: &str, run: &mut ScriptRun) -> Vec<String> {
             }
         }
     }
-    notes
+    ScriptOutcome {
+        effects: it.run.effects,
+        tests: it.run.tests,
+        notes,
+        ended: None,
+    }
+}
+
+/// The interpreter as an engine. It has no loops, so it keeps no time.
+pub(super) struct Legacy;
+
+impl ScriptEngine for Legacy {
+    fn run(&self, script: &str, input: ScriptInput, _: &mut dyn ScriptPort) -> ScriptOutcome {
+        run_script(script, input)
+    }
 }
 
 /// `pm.test("name", function () { body })` (or an arrow function): the

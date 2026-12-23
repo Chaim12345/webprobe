@@ -207,17 +207,14 @@ fn response_headers_code_and_legacy_calls() {
     let mut v = Vars::default();
     let mut req = b"GET / HTTP/1.1\r\nHost: h\r\n\r\n".to_vec();
     let resp = b"HTTP/1.1 201 Created\r\nX-Csrf: c1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nab=1\r\n0\r\n\r\n";
-    let mut run = ScriptRun {
-        vars: &mut v,
-        tests: Vec::new(),
-        request: Some(&mut req),
-        response: Some(resp),
-    };
-    let notes = run_script(
+    let out = scripts::run_script(
         "pm.globals.set('csrf', pm.response.headers.get('x-csrf')); postman.setEnvironmentVariable('code', pm.response.code); pm.variables.set('body', responseBody); pm.variables.set('ok', pm.response.code === 201 && 'y')",
-        &mut run,
+        &mut v,
+        &mut req,
+        Some(resp[..].into()),
+        scripts::DEFAULT_TIME,
     );
-    assert!(notes.is_empty(), "{notes:?}");
+    assert!(out.notes.is_empty(), "{:?}", out.notes);
     assert_eq!(v.get("csrf"), Some("c1"));
     assert_eq!(v.get("code"), Some("201"));
     assert_eq!(v.get("body"), Some("ab=1"));

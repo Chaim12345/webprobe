@@ -14,7 +14,7 @@
 //!   request: the query string, a form body, or a JSON body at any depth.
 //!   Bulk headers (`Name: value` lines) are added to or replace headers.
 //! - **Pre-request and post-response scripts**, in a subset of Postman's
-//!   `pm` API: see [`run_script`]. They run in the order Postman runs them
+//!   `pm` API: see [`scripts`]. They run in the order Postman runs them
 //!   (workspace, then the request's own), and the variables they set carry
 //!   on to the requests after them, so a login request's post-response
 //!   script can hand its token to every request that follows.
@@ -24,12 +24,14 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::Duration;
 use webprobe_support::util;
 
 pub mod scripts;
 pub mod session;
 
-pub use scripts::{ScriptErr, ScriptRun, TestOutcome, TestResult, run_script};
+pub use scripts::{ScriptErr, TestOutcome, TestResult};
 
 /// One user variable. A disabled one is kept but not used.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -775,22 +777,31 @@ pub fn prepare(
     vars: &mut Vars,
     notes: &mut Vec<String>,
 ) -> Vec<u8> {
+    prepare_within(op, ws, vars, scripts::DEFAULT_TIME, notes)
+}
+
+/// [`prepare`] with another time limit for each script.
+fn prepare_within(
+    op: &Operation,
+    ws: &ApiWorkspace,
+    vars: &mut Vars,
+    time: Duration,
+    notes: &mut Vec<String>,
+) -> Vec<u8> {
     let mut raw = op.raw.clone();
     notes.extend(op.notes.iter().map(|n| format!("{}: {n}", op.name)));
     for script in [&ws.pre_request_script, &op.pre_request_script] {
         if script.trim().is_empty() {
             continue;
         }
-        let mut run = ScriptRun {
-            vars: &mut *vars,
-            tests: Vec::new(),
-            request: Some(&mut raw),
-            response: None,
-        };
-        let said = run_script(script, &mut run);
-        let tests = std::mem::take(&mut run.tests);
-        notes.extend(said.into_iter().map(|n| format!("{}: {n}", op.name)));
-        notes.extend(tests.into_iter().map(|(name, outcome)| {
+        let out = scripts::run_script(script, vars, &mut raw, None, time);
+        notes.extend(
+            out.notes
+                .into_iter()
+                .chain(out.ended.map(|why| format!("pre-request script: {why}")))
+                .map(|n| format!("{}: {n}", op.name)),
+        );
+        notes.extend(out.tests.into_iter().map(|(name, outcome)| {
             TestResult {
                 operation: op.name.clone(),
                 name,
@@ -826,25 +837,43 @@ pub fn after(
     response: &[u8],
     notes: &mut Vec<String>,
 ) -> Vec<TestResult> {
+    after_within(
+        op,
+        ws,
+        vars,
+        (request, response),
+        scripts::DEFAULT_TIME,
+        notes,
+    )
+}
+
+/// [`after`] with another time limit for each script.
+fn after_within(
+    op: &Operation,
+    ws: &ApiWorkspace,
+    vars: &mut Vars,
+    (request, response): (&[u8], &[u8]),
+    time: Duration,
+    notes: &mut Vec<String>,
+) -> Vec<TestResult> {
     let mut results = Vec::new();
+    let mut request = request.to_vec();
+    let response: Arc<[u8]> = response.into();
     for script in [&ws.post_response_script, &op.post_response_script] {
         if script.trim().is_empty() {
             continue;
         }
-        let mut req = request.to_vec();
-        let mut run = ScriptRun {
-            vars: &mut *vars,
-            tests: Vec::new(),
-            request: Some(&mut req),
-            response: Some(response),
-        };
-        let said = run_script(script, &mut run);
-        results.extend(run.tests.drain(..).map(|(name, outcome)| TestResult {
-            operation: op.name.clone(),
-            name,
-            outcome,
-        }));
-        notes.extend(said.into_iter().map(|n| format!("{}: {n}", op.name)));
+        let mut out = scripts::run_script(script, vars, &mut request, Some(response.clone()), time);
+        results.extend(
+            out.take_results()
+                .into_iter()
+                .map(|(name, outcome)| TestResult {
+                    operation: op.name.clone(),
+                    name,
+                    outcome,
+                }),
+        );
+        notes.extend(out.notes.into_iter().map(|n| format!("{}: {n}", op.name)));
     }
     results
 }

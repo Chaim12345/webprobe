@@ -4,7 +4,7 @@
 //! as JUnit XML and JSON. The desktop, the command line and the agent tools
 //! all run through here.
 //!
-//! The scripts are the workbench's (`api_workbench::run_script`), run in
+//! The scripts are the workbench's (`api_workbench::scripts`), run in
 //! Postman's order: collection, then folders from the outside in, then the
 //! request. What they set stays for the rest of the run.
 
@@ -24,7 +24,8 @@ use super::{
     SavedRequest, apply_raw_edit, decoded_body, find_environment, inherited_auth, prepare,
     raw_template, send_with, variables,
 };
-use crate::api_workbench::{ScriptRun, TestOutcome, Vars, run_script};
+use crate::api_workbench::scripts::{DEFAULT_TIME, run_script};
+use crate::api_workbench::{TestOutcome, Vars};
 use crate::net::{Shared, tool_slot};
 
 /// Iterations of one run at most.
@@ -406,23 +407,22 @@ fn run_scripts(
     list: &[&str],
     vars: &mut Vars,
     request: &mut Vec<u8>,
-    response: Option<&[u8]>,
+    response: Option<&Arc<[u8]>>,
     row: &mut RunRow,
 ) {
     for script in list {
-        let mut run = ScriptRun {
-            vars: &mut *vars,
-            tests: Vec::new(),
-            request: Some(&mut *request),
-            response,
-        };
-        let said = run_script(script, &mut run);
+        let mut out = run_script(script, vars, request, response.cloned(), DEFAULT_TIME);
+        if response.is_none() {
+            let why = out.ended.take();
+            row.notes
+                .extend(why.map(|why| format!("pre-request script: {why}")));
+        }
         row.tests.extend(
-            run.tests
+            out.take_results()
                 .into_iter()
                 .map(|(name, outcome)| TestLine { name, outcome }),
         );
-        row.notes.extend(said);
+        row.notes.extend(out.notes);
     }
 }
 
@@ -489,7 +489,7 @@ pub fn run_request(
     match reply.response {
         Some(mut response) => {
             row.status = status_of(&response);
-            let seen = for_scripts(&response);
+            let seen: Arc<[u8]> = for_scripts(&response).into();
             let mut request = p.raw.clone();
             let post = scripts(c, s, false);
             run_scripts(&post, vars, &mut request, Some(&seen), &mut row);

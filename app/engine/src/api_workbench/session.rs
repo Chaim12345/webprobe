@@ -23,7 +23,11 @@
 //! key header) or the cookies of a cookie auth. An API key in the query
 //! string is not refreshed.
 
-use super::{ApiAuth, ApiWorkspace, Operation, Vars, after, apply_auth, enabled, prepare, resolve};
+use super::scripts::{REFRESH_TIME, TestOutcome};
+use super::{
+    ApiAuth, ApiWorkspace, Operation, Vars, after_within, apply_auth, enabled, prepare_within,
+    resolve,
+};
 use std::collections::HashSet;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -277,12 +281,30 @@ impl ApiSession {
         let _session = crate::net::tool_scope("Session");
         for op in &self.login {
             let mut notes = Vec::new();
-            let raw = prepare(op, &self.ws, &mut vars, &mut notes);
+            let raw = prepare_within(op, &self.ws, &mut vars, REFRESH_TIME, &mut notes);
             if let Ok(entry) = crate::crawl::fetch_request(&shared, op.https, &raw)
                 && let Some(resp) = entry.resp_raw.as_deref()
             {
                 let sent = entry.req_raw.to_vec();
-                let _ = after(op, &self.ws, &mut vars, &sent, resp, &mut notes);
+                let results = after_within(
+                    op,
+                    &self.ws,
+                    &mut vars,
+                    (&sent, resp),
+                    REFRESH_TIME,
+                    &mut notes,
+                );
+                notes.extend(
+                    results
+                        .iter()
+                        .filter(|r| r.outcome != TestOutcome::Passed)
+                        .map(super::TestResult::line),
+                );
+            }
+            // A login that goes wrong here would otherwise only show as
+            // requests that stay refused.
+            for note in notes {
+                shared.log(&format!("API session: signing in again: {note}"));
             }
         }
         let fresh = credential(&self.ws.auth, &vars);
