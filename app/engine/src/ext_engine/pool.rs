@@ -1,6 +1,6 @@
 //! The resource pools of an extension's request engines.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Condvar};
 use std::time::{Duration, Instant};
 
@@ -36,15 +36,67 @@ enum Places {
 #[derive(Clone)]
 pub struct Pool {
     places: Places,
-    /// The time between two starts, if the pool has a throttle.
-    turns: Option<Arc<Turns>>,
+    /// Who starts next, for a pool that may space its starts.
+    line: Option<Arc<Line>>,
 }
 
-/// The clock of a throttled pool.
-struct Turns {
+/// The requests waiting for a turn, first come first served, and the clock of
+/// a throttle. For a pool of the project the clock is the project's; the line
+/// orders the extension's own requests before it.
+#[derive(Default)]
+struct Line {
+    /// The time between two starts; zero when the clock is the project's.
     every: Duration,
-    clock: Mutex<PoolClock>,
-    waiting: Condvar,
+    state: Mutex<LineState>,
+    moved: Condvar,
+}
+
+#[derive(Default)]
+struct LineState {
+    clock: PoolClock,
+    last: u64,
+    waiting: VecDeque<u64>,
+}
+
+/// A request's place in the line, left when this is dropped.
+pub struct Ticket {
+    line: Arc<Line>,
+    number: u64,
+}
+
+impl Ticket {
+    /// Wait to be first, then for the clock.
+    fn wait(&self, gave_up: &impl Fn() -> bool) -> Result<(), GaveUp> {
+        loop {
+            // Asked without the line's lock: it may take locks of its own.
+            if gave_up() {
+                return Err(GaveUp);
+            }
+            let mut s = self.line.state.lock();
+            let wait = if s.waiting.front() != Some(&self.number) {
+                LOOK_AGAIN
+            } else if self.line.every.is_zero() {
+                return Ok(());
+            } else {
+                s.clock.take_start(Instant::now(), Some(self.line.every))
+            };
+            if wait.is_zero() {
+                return Ok(());
+            }
+            drop(self.line.moved.wait_timeout(s, wait.min(LOOK_AGAIN)));
+        }
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        self.line
+            .state
+            .lock()
+            .waiting
+            .retain(|number| *number != self.number);
+        self.line.moved.notify_all();
+    }
 }
 
 impl Pool {
@@ -98,33 +150,43 @@ impl Pool {
         }
     }
 
-    /// Wait until the pool lets the next request start. A wait that was
-    /// given up takes no turn.
-    pub fn turn(&self, host: Option<&dyn Host>, gave_up: impl Fn() -> bool) -> Result<(), GaveUp> {
-        if let Places::Named(name) = &self.places {
-            if let Some(pool) = host.and_then(|h| h.pool(name)) {
-                pool.state.wait_for_start(&gave_up);
-            }
-            return if gave_up() { Err(GaveUp) } else { Ok(()) };
-        }
-        let Some(turns) = &self.turns else {
+    /// Stand in line for a turn; None when the pool has no pace to keep. It
+    /// does not wait, so it can be done where the order is decided.
+    pub fn line_up(&self) -> Option<Ticket> {
+        let line = self.line.as_ref()?;
+        let mut s = line.state.lock();
+        s.last += 1;
+        let number = s.last;
+        s.waiting.push_back(number);
+        Some(Ticket {
+            line: Arc::clone(line),
+            number,
+        })
+    }
+
+    /// Wait until the pool lets the request with this ticket start, in the
+    /// order the tickets were given out. A wait that was given up takes no
+    /// turn. `gave_up` must take no lock: a pool of the project asks it with
+    /// its clock held.
+    pub fn turn(
+        &self,
+        host: Option<&dyn Host>,
+        ticket: Option<Ticket>,
+        gave_up: impl Fn() -> bool,
+    ) -> Result<(), GaveUp> {
+        let Some(ticket) = ticket else {
             return Ok(());
         };
-        let mut clock = turns.clock.lock();
-        loop {
+        ticket.wait(&gave_up)?;
+        if let Places::Named(name) = &self.places
+            && let Some(pool) = host.and_then(|h| h.pool(name))
+        {
+            pool.state.wait_for_start(&gave_up);
             if gave_up() {
                 return Err(GaveUp);
             }
-            let wait = clock.take_start(Instant::now(), Some(turns.every));
-            if wait.is_zero() {
-                return Ok(());
-            }
-            clock = turns
-                .waiting
-                .wait_timeout(clock, wait.min(LOOK_AGAIN))
-                .unwrap_or_else(|e| e.into_inner())
-                .0;
         }
+        Ok(())
     }
 }
 
@@ -140,7 +202,7 @@ impl Default for Pools {
     fn default() -> Self {
         let default = Pool {
             places: Places::Own(ScanPermitsSlot::default(), DEFAULT_LIMIT),
-            turns: None,
+            line: None,
         };
         Pools {
             pools: HashMap::from([(DEFAULT_POOL, default)]),
@@ -170,14 +232,14 @@ impl Pools {
             Places::Free
         };
         let every = Duration::from_nanos(msg["throttleNanos"].as_u64().unwrap_or(0));
-        let turns = (!every.is_zero()).then(|| {
-            Arc::new(Turns {
+        let paced = !every.is_zero() || matches!(places, Places::Named(_));
+        let line = paced.then(|| {
+            Arc::new(Line {
                 every,
-                clock: Mutex::default(),
-                waiting: Condvar::new(),
+                ..Line::default()
             })
         });
-        self.pools.insert(id, Pool { places, turns });
+        self.pools.insert(id, Pool { places, line });
     }
 
     /// The pool `id`, the default one if the bridge never named it.
@@ -188,7 +250,7 @@ impl Pools {
             .or_else(|| self.pools.get(&DEFAULT_POOL));
         pool.cloned().unwrap_or(Pool {
             places: Places::Free,
-            turns: None,
+            line: None,
         })
     }
 }

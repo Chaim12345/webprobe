@@ -6,7 +6,7 @@
 //! queued, so they are sent under it and arrive in the order things happened.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, MutexGuard, mpsc};
 use std::time::{Duration, Instant};
 
@@ -15,7 +15,7 @@ use webprobe_support::ext::HttpService;
 use webprobe_support::sync::Mutex;
 use webprobe_support::util::spawn_contained;
 
-use super::pool::{GaveUp, Pool};
+use super::pool::{GaveUp, Pool, Ticket};
 use super::{Answer, Host};
 use crate::ext_send_pool::{EXT_SEND_LIMIT, SendPool};
 
@@ -84,6 +84,8 @@ pub struct Run {
     begun: Instant,
     state: Mutex<State>,
     changed: Condvar,
+    /// `State::cancelled` for a wait that may not take the lock; set with it.
+    called_off: AtomicBool,
     /// Told when the run has ended, so it can be forgotten.
     over: Box<dyn Fn() + Send + Sync>,
 }
@@ -107,6 +109,7 @@ impl Run {
             begun: Instant::now(),
             state: Mutex::new(state),
             changed: Condvar::new(),
+            called_off: AtomicBool::new(false),
             over,
         })
     }
@@ -180,6 +183,7 @@ impl Run {
             return;
         }
         s.cancelled = true;
+        self.called_off.store(true, Ordering::SeqCst);
         s.paused = false;
         self.settle(&mut s);
         self.changed.notify_all();
@@ -223,15 +227,22 @@ impl Run {
     fn ending(&self, s: &State) -> Option<End> {
         if s.cancelled {
             Some(End::Dropped)
-        } else if self.deadline().is_some_and(|d| Instant::now() > d) {
+        } else if self.late() {
             Some(End::TimedOut)
         } else {
             None
         }
     }
 
+    fn late(&self) -> bool {
+        self.deadline().is_some_and(|d| Instant::now() > d)
+    }
+
+    /// Whether the run is ending, without its lock: asked during the wait for
+    /// a turn, where a pool of the project holds its clock, and that clock is
+    /// taken under the run's lock when the pool's settings have changed.
     fn over(&self) -> bool {
-        self.ending(&self.state.lock()).is_some()
+        self.called_off.load(Ordering::SeqCst) || self.late()
     }
 
     /// Give up what will not start any more, and end the run when nothing is
@@ -333,8 +344,10 @@ impl Run {
             let Ok(place) = self.plan.pool.place(host, || !self.wanted()) else {
                 continue;
             };
-            let Some(job) = self.take() else { continue };
-            let answer = self.send(&job);
+            let Some((job, ticket)) = self.take() else {
+                continue;
+            };
+            let answer = self.send(&job, ticket);
             // The place is free before a response handler runs: one that
             // uses this pool itself must not wait for it.
             drop(place);
@@ -378,7 +391,10 @@ impl Run {
         }
     }
 
-    fn take(&self) -> Option<Job> {
+    /// The next request, already in line for its turn: both under the lock,
+    /// so requests start in the order of the queue whichever worker is
+    /// quicker.
+    fn take(&self) -> Option<(Job, Option<Ticket>)> {
         let mut s = self.state.lock();
         self.settle(&mut s);
         if s.paused {
@@ -386,18 +402,22 @@ impl Run {
         }
         let job = s.pending.pop_front()?;
         s.in_flight += 1;
-        Some(job)
+        Some((job, self.plan.pool.line_up()))
     }
 
     /// Send a request, at the pool's pace and again while it gets no answer
     /// and the pool allows. None when the run ended before it went out.
-    fn send(&self, job: &Job) -> Option<Answer> {
+    fn send(&self, job: &Job, mut ticket: Option<Ticket>) -> Option<Answer> {
         let host = self.tools.host.as_deref();
         let mut last: Option<Answer> = None;
-        for _ in 0..=self.plan.retries {
+        for attempt in 0..=self.plan.retries {
+            if attempt > 0 {
+                // Another attempt goes to the end of the line.
+                ticket = self.plan.pool.line_up();
+            }
             // The turn is the last wait before the wire, so a cancel that
             // has returned is not followed by a new request.
-            let turn = self.plan.pool.turn(host, || self.over());
+            let turn = self.plan.pool.turn(host, ticket.take(), || self.over());
             if turn == Err(GaveUp) || self.over() {
                 break;
             }
