@@ -1311,9 +1311,12 @@ fn prefetch_browser_crawls(
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
     let out = webprobe_support::sync::Mutex::new(std::collections::HashMap::new());
+    // The crawls work for this thread's task: its settings, session and stop.
+    let run = crate::net::current_task_run();
     std::thread::scope(|scope| {
         for _ in 0..PARALLEL_BROWSER_CRAWLS.min(starts.len()) {
             scope.spawn(|| {
+                let _in_run = run.clone().map(crate::net::enter_task_run);
                 loop {
                     let i = next.fetch_add(1, Ordering::SeqCst);
                     let Some(url) = starts.get(i) else { break };
@@ -1381,6 +1384,14 @@ fn crawl_run(
         .login
         .clone();
     let _login = LoginGuard(shared);
+    let session_cookies = crate::scan_config::run_config(shared)
+        .lock()
+        .crawl
+        .session_cookies
+        .clone();
+    if let Some(cookies) = &session_cookies {
+        crate::crawl_login::seed_starts(shared, start_urls, cookies);
+    }
     let mut logged_in = std::collections::BTreeSet::new();
     // Scope and dedup publication is atomic at batch admission above.
     // Items already audited in this run, by location: a page that several

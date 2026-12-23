@@ -100,6 +100,8 @@ pub struct DashView {
     /// New scan > Application login (#1154): username and password.
     pub new_scan_login_user: String,
     pub new_scan_login_pass: String,
+    /// New scan > Session cookies, "name=value; other=value" (#1665).
+    pub new_scan_cookies: String,
     /// New scan type: 0 Crawl and audit (Burp's default), 1 Audit selected
     /// items, 2 Crawl (#1153), 3 API-only scan (R-16).
     pub new_scan_type: usize,
@@ -174,6 +176,7 @@ impl Default for DashView {
             new_scan_exclude: String::new(),
             new_scan_login_user: String::new(),
             new_scan_login_pass: String::new(),
+            new_scan_cookies: String::new(),
             new_scan_type: 0,
             new_scan_api_path: String::new(),
             new_scan_api_base: String::new(),

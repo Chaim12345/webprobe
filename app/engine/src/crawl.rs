@@ -1491,6 +1491,8 @@ struct Cdp {
     next: u64,
     seen: Vec<SeenRequest>,
     dom_route: Option<DomRoute>,
+    /// What a signed-in crawl may load ([`Gate`]).
+    gate: Option<Gate>,
     /// The page's load event fired since the last [`Cdp::settle`] began.
     loaded: bool,
     /// When the last network event arrived.
@@ -1499,6 +1501,49 @@ struct Cdp {
     settled: std::collections::HashSet<String>,
     /// `seen.len()` when the last navigation or script evaluation was sent.
     mark: usize,
+}
+
+/// The requests a signed-in browser crawl may send (#1665). It clicks
+/// controls and submits forms with the tester's session, so every request is
+/// held at the network layer first: a URL the target scope or the scan's own
+/// exclusions leave out is not sent, nor one that would end the session.
+struct Gate {
+    shared: Arc<Shared>,
+    /// The requests refused so far, "METHOD URL".
+    refused: BTreeSet<String>,
+}
+
+impl Gate {
+    fn new(shared: &Arc<Shared>) -> Gate {
+        Gate {
+            shared: shared.clone(),
+            refused: BTreeSet::new(),
+        }
+    }
+
+    /// The answer to one `Fetch.requestPaused`.
+    fn reply(&mut self, event: &serde_json::Value) -> (&'static str, serde_json::Value) {
+        let id = &event["requestId"];
+        let url = event["request"]["url"].as_str().unwrap_or("");
+        let method = event["request"]["method"].as_str().unwrap_or("GET");
+        if self.refuses(url) {
+            self.refused.insert(format!("{method} {url}"));
+            return (
+                "Fetch.failRequest",
+                serde_json::json!({"requestId": id, "errorReason": "BlockedByClient"}),
+            );
+        }
+        (
+            "Fetch.continueRequest",
+            serde_json::json!({"requestId": id}),
+        )
+    }
+
+    fn refuses(&self, url: &str) -> bool {
+        excluded(&self.shared, url)
+            || crate::crawl_login::ends_session(url)
+            || self.shared.scope.lock().excludes(url)
+    }
 }
 
 /// Same-origin GET/HEAD requests one DOM probe may forward through the
@@ -1972,6 +2017,7 @@ impl Cdp {
             next: 1,
             seen: Vec::new(),
             dom_route: None,
+            gate: None,
             loaded: false,
             last_net: std::time::Instant::now(),
             settled: std::collections::HashSet::new(),
@@ -2009,8 +2055,12 @@ impl Cdp {
 
     fn handle_event(&mut self, v: &serde_json::Value) {
         if v["method"] == "Fetch.requestPaused" {
-            if let Some(route) = &mut self.dom_route {
-                let (method, params) = route.reply(&v["params"]);
+            let reply = match (&mut self.dom_route, &mut self.gate) {
+                (Some(route), _) => Some(route.reply(&v["params"])),
+                (None, Some(gate)) => Some(gate.reply(&v["params"])),
+                (None, None) => None,
+            };
+            if let Some((method, params)) = reply {
                 let msg = self.frame(self.next, method, params);
                 self.next += 1;
                 let _ = self.ws.send(tungstenite::Message::text(msg));
@@ -2465,16 +2515,58 @@ pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> BrowserCrawl {
     // installed (lighter than Chromium), and Chromium if it is not or its
     // crawl fails.
     // Someone has the live view open (#1665): Obscura has no renderer and
-    // would give it no picture, so the automatic choice is Chromium then.
-    if engine.is_empty()
-        && !crate::crawl_live::watched(shared)
+    // would give it no picture, so the automatic choice is Chromium then. It
+    // is too for a signed-in crawl, whose every request must pass the
+    // [`Gate`]: Obscura does not hold stylesheets back for it.
+    let obscura = engine.is_empty()
         && webprobe_support::paths::obscura()
-            .is_ok_and(|bin| obscura_ignores_cert_errors(&bin.display().to_string()))
+            .is_ok_and(|bin| obscura_ignores_cert_errors(&bin.display().to_string()));
+    let chromium_first =
+        crate::crawl_live::watched(shared) || !start_cookies(shared, start_url).is_empty();
+    if obscura
+        && !chromium_first
         && let Ok(seen) = browser_crawl_with(shared, start_url, true)
     {
         return Ok(seen);
     }
-    browser_crawl_with(shared, start_url, false)
+    let crawled = browser_crawl_with(shared, start_url, false);
+    if crawled.is_err() && obscura && chromium_first {
+        return browser_crawl_with(shared, start_url, true);
+    }
+    crawled
+}
+
+/// The session cookies a browser crawl of `start_url` begins with.
+fn start_cookies(shared: &Shared, start_url: &str) -> Vec<webprobe_session::cookie_jar::Cookie> {
+    let (https, rest) = split_scheme(start_url);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    crate::crawl_login::browser_cookies(shared, authority, https)
+}
+
+/// `Network.setCookies` for the session: a host-only cookie is named by URL,
+/// so the browser does not send it to subdomains either.
+fn set_cookies_params(
+    origin: &str,
+    cookies: &[webprobe_session::cookie_jar::Cookie],
+) -> serde_json::Value {
+    let list: Vec<serde_json::Value> = cookies
+        .iter()
+        .map(|c| {
+            let mut v = serde_json::json!({
+                "name": c.name, "value": c.value, "path": c.path, "secure": c.secure,
+            });
+            if c.host_only {
+                v["url"] = format!("{origin}/").into();
+            } else {
+                v["domain"] = format!(".{}", c.domain).into();
+            }
+            if let Some(expires) = c.expires {
+                v["expires"] = expires.into();
+            }
+            v
+        })
+        .collect();
+    serde_json::json!({ "cookies": list })
 }
 
 /// [`browser_crawl`] with Obscura (`obscura`) or Chromium. Obscura is
@@ -2628,6 +2720,42 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
                 "Network.setBlockedURLs",
                 serde_json::json!({ "urls": blocked }),
             )?;
+        }
+        // The crawl's session (#1665). The gate comes first: without it the
+        // crawl stays signed out.
+        let cookies = start_cookies(shared, start_url);
+        let mut signed_in = false;
+        if !cookies.is_empty() {
+            cdp.gate = Some(Gate::new(shared));
+            signed_in = cdp
+                .call(
+                    "Fetch.enable",
+                    serde_json::json!({"patterns": [{"urlPattern": "*"}]}),
+                )
+                .and_then(|_| cdp.call("Network.setCookies", set_cookies_params(&origin, &cookies)))
+                .is_ok();
+            let (level, name, message) = if signed_in {
+                (
+                    webprobe_support::diagnostics::Level::Info,
+                    "crawl.browser.session",
+                    "Browser crawl uses the scan's session",
+                )
+            } else {
+                (
+                    webprobe_support::diagnostics::Level::Warn,
+                    "crawl.browser.signed_out",
+                    "The browser did not take the session; it crawls signed out",
+                )
+            };
+            shared.event(
+                level,
+                name,
+                message,
+                &[webprobe_support::diagnostics::Field::Count(
+                    "cookies",
+                    cookies.len() as u64,
+                )],
+            );
         }
         let mut seen: BTreeSet<String> = BTreeSet::new();
         let mut queue: VecDeque<(String, usize)> = VecDeque::new();
@@ -2888,12 +3016,25 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
                 }
             }
         }
+        let refused = cdp.gate.take().map(|g| g.refused).unwrap_or_default();
         let out: Vec<SeenRequest> = cdp
             .seen
             .iter()
             .filter(|r| same_origin(&r.url, &origin))
+            // DevTools announces a request before the gate refuses it.
+            .filter(|r| !refused.contains(&format!("{} {}", r.method, r.url)))
             .cloned()
             .collect();
+        // The site may have renewed the session on the way.
+        if signed_in {
+            for r in &out {
+                if let Some(head) = &r.resp_head {
+                    let (_, rest) = split_scheme(&r.url);
+                    let path = rest.find('/').map_or("/", |i| &rest[i..]);
+                    crate::crawl_login::remember(shared, &authority, path, head.as_bytes());
+                }
+            }
+        }
         Ok(out)
     };
     let kill = |child: &mut std::process::Child| {
@@ -2965,6 +3106,9 @@ pub fn replay_seen(shared: &Arc<Shared>, r: &SeenRequest) -> HistEntry {
     }
     raw.push_str("Connection: close\r\n\r\n");
     raw.push_str(&body);
+    // DevTools leaves the Cookie header out of the request it reports; the
+    // browser sent the login session's cookies, and the audit needs them.
+    let raw = crate::crawl_login::with_session(shared, raw.into_bytes(), &host, https);
     // Never send the request again: the browser already did, and a replay
     // repeats its effect at the origin (a POST would run twice). Missing
     // response metadata is recorded as incomplete evidence instead. A body
@@ -3014,7 +3158,7 @@ pub fn replay_seen(shared: &Arc<Shared>, r: &SeenRequest) -> HistEntry {
         https,
         path: path.to_string(),
         status,
-        req_raw: raw.into_bytes().into(),
+        req_raw: raw.into(),
         resp_len: up.resp.as_ref().map(|x| x.len()).unwrap_or(0),
         resp_raw: up.resp.map(Into::into),
         note: up.error,
@@ -4589,6 +4733,165 @@ mod dom_route_tests {
             }
             stop.scan.run().stop.store(true, Ordering::SeqCst);
         })
+    }
+
+    /// A site whose menu needs the session `sid=s3`: it links to a member
+    /// page, a log-out, and a page the target scope excludes, and a button
+    /// posts to the excluded part. Returns its port and the requests it got,
+    /// "METHOD path signed-in|signed-out".
+    fn member_site() -> (u16, Arc<webprobe_support::sync::Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let got = Arc::new(webprobe_support::sync::Mutex::new(Vec::new()));
+        let log = got.clone();
+        std::thread::spawn(move || {
+            for mut s in l.incoming().flatten() {
+                let log = log.clone();
+                std::thread::spawn(move || {
+                    let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(30)));
+                    let mut raw = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match s.read(&mut buf) {
+                            Ok(n) if n > 0 => raw.extend_from_slice(&buf[..n]),
+                            _ => return,
+                        }
+                    }
+                    let head = String::from_utf8_lossy(&raw).into_owned();
+                    let mut first = head.split(' ');
+                    let (method, path) = (first.next().unwrap(), first.next().unwrap());
+                    let member = head.lines().any(|l| {
+                        l.to_ascii_lowercase().starts_with("cookie:") && l.contains("sid=s3")
+                    });
+                    log.lock().push(format!(
+                        "{method} {path} {}",
+                        if member { "signed-in" } else { "signed-out" }
+                    ));
+                    let page = match (path, member) {
+                        ("/", true) => concat!(
+                            "<a href=/members>members</a> <a href=/log-out.php?x=1>bye</a> ",
+                            "<a href=/admin/users>admin</a> ",
+                            "<button onclick=\"fetch('/admin/wipe',{method:'POST'})\">Wipe</button> ",
+                            "<button onclick=\"fetch('/api/list')\">List</button>"
+                        ),
+                        ("/", false) => "please sign in",
+                        ("/members", true) => "<a href=/members/2>next</a>",
+                        _ => "ok",
+                    };
+                    let renew = if path == "/members/2" {
+                        "Set-Cookie: csrf=new; Path=/\r\n"
+                    } else {
+                        ""
+                    };
+                    let _ = s.write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{renew}Content-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                            page.len()
+                        )
+                        .as_bytes(),
+                    );
+                });
+            }
+        });
+        (port, got)
+    }
+
+    /// #1665: the browser crawl carries the scan's session, and with it
+    /// sends nothing to a URL the scope excludes or one that logs out, not
+    /// even from a clicked control.
+    #[test]
+    fn a_signed_in_browser_crawl_stays_in_the_session_and_in_scope_against_live_browser() {
+        if chromium_binary().is_none() {
+            return;
+        }
+        let (port, got) = member_site();
+        let shared = Shared::in_memory();
+        *shared.scope.lock() = crate::net::ScopeRules::new(vec![crate::net::ScopeRule {
+            include: false,
+            ..crate::net::ScopeRule::include("http://127.0.0.1/admin", false)
+        }]);
+        crate::crawl_login::seed(&shared, "127.0.0.1", "sid=s3");
+        let seen = browser_crawl(&shared, &format!("http://127.0.0.1:{port}/")).unwrap();
+        let requests = got.lock().clone();
+        for wanted in [
+            "GET /members signed-in",
+            "GET /members/2 signed-in",
+            "GET /api/list signed-in",
+        ] {
+            assert!(
+                requests.iter().any(|r| r == wanted),
+                "{wanted}: {requests:?}"
+            );
+        }
+        assert!(
+            !requests
+                .iter()
+                .any(|r| r.contains("/admin") || r.contains("/log-out")),
+            "{requests:?}"
+        );
+        assert!(
+            !seen
+                .iter()
+                .any(|r| r.url.contains("/admin") || r.url.contains("/log-out")),
+            "a refused request is not a crawl item"
+        );
+        let members = seen.iter().find(|r| r.url.ends_with("/members")).unwrap();
+        let item = String::from_utf8(replay_seen(&shared, members).req_raw.to_vec()).unwrap();
+        assert!(item.contains("sid=s3"), "{item}");
+        assert!(
+            item.contains("csrf=new"),
+            "the renewed cookie is kept: {item}"
+        );
+    }
+
+    /// Without a session the browser crawl sends no cookie; the project's
+    /// cookie jar is a session when the Scanner uses the jar.
+    #[test]
+    fn the_cookie_jar_signs_the_browser_crawl_in_only_when_the_scanner_uses_it() {
+        let shared = Shared::in_memory();
+        let names = || -> Vec<String> {
+            start_cookies(&shared, "http://app.test:8080/x")
+                .into_iter()
+                .map(|c| format!("{}={}", c.name, c.value))
+                .collect()
+        };
+        assert!(names().is_empty());
+        {
+            let mut jar = shared.session.cookie_jar.lock();
+            jar.set_cookie("app.test", "/", "sid=jar; Path=/", 0);
+            jar.set_cookie("app.test", "/", "tls=1; Path=/; Secure", 0);
+            jar.set_cookie("other.test", "/", "no=1; Path=/", 0);
+        }
+        assert_eq!(names(), ["sid=jar"]);
+        crate::crawl_login::seed(&shared, "app.test", "sid=login; more=1");
+        assert_eq!(
+            names(),
+            ["sid=login", "more=1"],
+            "the scan's own session wins"
+        );
+        shared.session.cookie_jar.lock().apply_to.clear();
+        crate::crawl_login::clear(&shared);
+        assert!(names().is_empty());
+    }
+
+    #[test]
+    fn a_host_only_cookie_is_given_to_the_browser_by_url() {
+        let mut jar = webprobe_session::cookie_jar::CookieJar::default();
+        jar.set_cookie("a.app.test", "/", "own=1; Path=/x", 0);
+        jar.set_cookie(
+            "a.app.test",
+            "/",
+            "wide=2; Domain=app.test; Path=/; Max-Age=60",
+            0,
+        );
+        let v = set_cookies_params("https://a.app.test", &jar.cookies);
+        assert_eq!(v["cookies"][0]["url"], "https://a.app.test/");
+        assert_eq!(v["cookies"][0]["path"], "/x");
+        assert!(v["cookies"][0].get("domain").is_none());
+        assert_eq!(v["cookies"][1]["domain"], ".app.test");
+        assert_eq!(v["cookies"][1]["expires"], 60);
+        assert!(v["cookies"][1].get("url").is_none());
     }
 
     /// A link that appears only on the page a submitted form leads to is

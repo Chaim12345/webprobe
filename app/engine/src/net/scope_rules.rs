@@ -704,6 +704,29 @@ impl ScopeRules {
         }
     }
 
+    /// An enabled exclude rule matches `url`. Unlike "not in scope", false
+    /// for a URL no rule mentions. A simple rule sees the URL with and
+    /// without its port, as recorded traffic is matched without one.
+    pub fn excludes(&self, url: &str) -> bool {
+        if self.advanced_mode {
+            let parts = UrlParts::parse(url);
+            return parts.is_some_and(|p| {
+                self.advanced_compiled
+                    .iter()
+                    .any(|r| !r.include && r.is_match(&p))
+            });
+        }
+        let bare = UrlParts::parse(url).map(|p| {
+            let scheme = if p.secure { "https" } else { "http" };
+            format!("{scheme}://{}{}", p.host, p.file)
+        });
+        self.compiled.iter().any(|r| {
+            !r.include
+                && (r.matcher.is_match(url)
+                    || bare.as_deref().is_some_and(|b| r.matcher.is_match(b)))
+        })
+    }
+
     /// Nothing can be in scope: advanced mode with no enabled include, or a
     /// scope whose enabled includes all match nothing (#751 J2, #1064): the
     /// [`NEVER_MATCHING`] marker in any field, an invalid regular expression
@@ -953,6 +976,35 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn excludes_names_only_what_an_exclude_rule_matches() {
+        let exclude = |pattern: &str, is_regex| ScopeRule {
+            include: false,
+            ..ScopeRule::include(pattern, is_regex)
+        };
+        let simple = ScopeRules::new(vec![
+            ScopeRule::include("http://a.test/", false),
+            exclude("http://a.test/admin", false),
+            exclude("delete$", true),
+        ]);
+        assert!(simple.excludes("http://a.test/admin/x"));
+        assert!(simple.excludes("http://a.test:8080/admin/x"));
+        assert!(simple.excludes("http://b.test/item/delete"));
+        assert!(!simple.excludes("http://a.test/"));
+        assert!(!simple.excludes("http://b.test/"), "merely not in scope");
+        let advanced = ScopeRules::with_advanced(
+            vec![exclude("http://c.test/", false)],
+            vec![AdvancedScopeRule::from_url("http://a.test:8080/admin", false).unwrap()],
+            true,
+        );
+        assert!(advanced.excludes("http://a.test:8080/admin/x"));
+        assert!(!advanced.excludes("http://a.test:8080/"));
+        assert!(
+            !advanced.excludes("http://c.test/"),
+            "the other list decides"
+        );
+    }
 
     #[test]
     fn compiled_scope_keeps_the_include_exclude_semantics() {

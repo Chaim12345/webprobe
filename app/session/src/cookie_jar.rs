@@ -271,6 +271,25 @@ impl CookieJar {
         out
     }
 
+    /// The cookies this host gets on any path, for a browser that keeps its
+    /// own jar (it picks by path itself).
+    pub fn cookies_for_host(&self, host: &str, https: bool, now: u64) -> Vec<Cookie> {
+        let host = bare_host(host);
+        self.cookies
+            .iter()
+            .filter(|c| {
+                if c.host_only {
+                    host == c.domain
+                } else {
+                    domain_matches(&host, &c.domain)
+                }
+            })
+            .filter(|c| https || !c.secure)
+            .filter(|c| c.expires.is_none_or(|e| e > now))
+            .cloned()
+            .collect()
+    }
+
     /// The request with the jar's cookies for its URL: a cookie the request
     /// already carries takes the jar's value, the others are appended, and
     /// cookies the jar does not know are left alone. Unchanged when the jar
