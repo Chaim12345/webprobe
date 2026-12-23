@@ -1,5 +1,5 @@
 use super::corpus::{REQUEST, RESPONSE, lines};
-use super::quickjs::QuickJs;
+use super::quickjs::{Clock, QuickJs, start};
 use super::*;
 use std::time::Instant;
 
@@ -53,17 +53,72 @@ fn a_script_that_does_not_end_is_stopped_and_what_it_did_before_stands() {
     }
 }
 
+fn stopped_run() -> ScriptRules {
+    ScriptRules {
+        time: Duration::from_secs(600),
+        stop: Some(Arc::new(AtomicBool::new(true))),
+        ..ScriptRules::default()
+    }
+}
+
 #[test]
-fn stopping_the_run_stops_the_script() {
+fn a_script_of_a_stopped_run_does_nothing() {
+    let input = ScriptInput {
+        rules: stopped_run(),
+        ..ScriptInput::default()
+    };
+    let out = QuickJs.run("pm.variables.set('a', 1);", input, &mut NoSending);
+    assert_eq!(out.ended.as_deref(), Some("stopped with the run"));
+    assert!(out.effects.is_empty(), "{:?}", out.effects);
+}
+
+/// The clock can run out before the script's first line, while the prelude is
+/// being read. That is no failure of the engine.
+#[test]
+fn a_stop_or_a_time_limit_during_the_start_is_named_as_such() {
+    for (rules, why) in [
+        (stopped_run(), "stopped with the run"),
+        (
+            ScriptRules::within(Duration::ZERO),
+            "stopped: it ran longer than 0 s. Look for a loop that does not end",
+        ),
+    ] {
+        let clock = Clock::new(&rules);
+        let out = start(
+            "for (;;) {}",
+            ScriptInput::default(),
+            clock,
+            &mut NoSending,
+        );
+        assert_eq!(out.ended.as_deref(), Some(why));
+    }
+}
+
+/// The stop comes while the script is running.
+#[test]
+fn stopping_the_run_stops_the_script_in_it() {
+    let stop = Arc::new(AtomicBool::new(false));
+    /// Stops the run when the script sends, then lets the script go on.
+    struct Stopping(Arc<AtomicBool>);
+    impl ScriptPort for Stopping {
+        fn send(&mut self, _: ScriptRequest) -> ScriptReply {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            Err("the run is stopping".into())
+        }
+    }
     let input = ScriptInput {
         rules: ScriptRules {
             time: Duration::from_secs(600),
-            stop: Some(Arc::new(AtomicBool::new(true))),
+            stop: Some(stop.clone()),
             ..ScriptRules::default()
         },
         ..ScriptInput::default()
     };
-    let out = QuickJs.run("for (;;) {}", input, &mut NoSending);
+    let out = QuickJs.run(
+        "pm.sendRequest('http://api.test/', () => { for (;;) {} });",
+        input,
+        &mut Stopping(stop),
+    );
     assert_eq!(out.ended.as_deref(), Some("stopped with the run"));
 }
 

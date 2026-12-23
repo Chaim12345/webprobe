@@ -30,26 +30,66 @@ pub(super) struct QuickJs;
 
 impl ScriptEngine for QuickJs {
     fn run(&self, script: &str, input: ScriptInput, port: &mut dyn ScriptPort) -> ScriptOutcome {
-        let clock = Rc::new(Clock {
-            rules: input.rules.clone(),
-            until: Cell::new(Instant::now() + input.rules.time),
-            over: Cell::new(false),
-        });
-        let host = Rc::new(RefCell::new(Host::new(input)));
-        let ended = run(script, &host, &clock, port)
-            .unwrap_or_else(|e| Some(format!("the script engine could not start: {e}")));
-        host.borrow_mut().finish(ended)
+        let clock = Clock::new(&input.rules);
+        if clock.is_over() {
+            // The run was stopped before this script's turn.
+            return ScriptOutcome {
+                ended: clock.reason(),
+                ..ScriptOutcome::default()
+            };
+        }
+        start(script, input, clock, port)
     }
 }
 
+/// Run the script under a clock that is already going.
+pub(super) fn start(
+    script: &str,
+    input: ScriptInput,
+    clock: Clock,
+    port: &mut dyn ScriptPort,
+) -> ScriptOutcome {
+    let clock = Rc::new(clock);
+    let host = Rc::new(RefCell::new(Host::new(input)));
+    let ended = run(script, &host, &clock, port).unwrap_or_else(|e| {
+        // The clock can run out while the prelude is still being read.
+        clock
+            .reason()
+            .or_else(|| Some(format!("the script engine could not start: {e}")))
+    });
+    host.borrow_mut().finish(ended)
+}
+
 /// When the script must stop, which the engine asks about while it works.
-struct Clock {
+pub(super) struct Clock {
     rules: ScriptRules,
     until: Cell<Instant>,
     over: Cell<bool>,
 }
 
 impl Clock {
+    pub(super) fn new(rules: &ScriptRules) -> Clock {
+        Clock {
+            rules: rules.clone(),
+            until: Cell::new(Instant::now() + rules.time),
+            over: Cell::new(false),
+        }
+    }
+
+    /// Why the script had to stop, once the clock has said it must.
+    fn reason(&self) -> Option<String> {
+        if !self.over.get() {
+            return None;
+        }
+        if self.is_stopped() {
+            return Some("stopped with the run".into());
+        }
+        Some(format!(
+            "stopped: it ran longer than {} s. Look for a loop that does not end",
+            self.rules.time.as_secs_f32()
+        ))
+    }
+
     /// The user stopped the run.
     fn is_stopped(&self) -> bool {
         let stop = self.rules.stop.as_ref();
@@ -203,14 +243,8 @@ impl Failure {
     /// Why the script ended, for the user. A failed assertion is written
     /// down as a failed test, named after its line, and is no other reason.
     fn report(self, script: &str, host: &RefCell<Host>, clock: &Clock) -> Option<String> {
-        if clock.over.get() && clock.is_stopped() {
-            return Some("stopped with the run".into());
-        }
         if clock.over.get() {
-            return Some(format!(
-                "stopped: it ran longer than {} s. Look for a loop that does not end",
-                clock.rules.time.as_secs_f32()
-            ));
+            return clock.reason();
         }
         if self.message == "out of memory" {
             return Some(format!(
