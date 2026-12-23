@@ -442,7 +442,11 @@ mod tests {
     /// messages, a million of which would be read in the frames after it.
     #[test]
     fn the_items_of_an_opened_project_are_listed_without_their_messages() {
-        let name = format!("wp-logger-{}-{:016x}.wpdb", std::process::id(), rand::random::<u64>());
+        let name = format!(
+            "wp-logger-{}-{:016x}.wpdb",
+            std::process::id(),
+            rand::random::<u64>()
+        );
         let path = std::env::temp_dir().join(name);
         let saved = Shared::in_memory();
         saved.history.extend((1..=5).map(|id| HistEntry {

@@ -512,7 +512,11 @@ fn the_messages_of_an_opened_project_are_read_by_a_worker() {
     }
     let kept: Vec<_> = app.log.rows_cache.iter().map(|row| row.hist_id).collect();
     assert_eq!(kept, [Some(7)]);
-    assert_eq!(project::db::reads_here(), reads, "read for the Logger's rules");
+    assert_eq!(
+        project::db::reads_here(),
+        reads,
+        "read for the Logger's rules"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

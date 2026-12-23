@@ -1242,11 +1242,7 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
             } else {
                 "No Logger rows match the filter."
             };
-            ui.label(
-                RichText::new(text)
-                    .size(12.5)
-                    .color(theme::ink_hint()),
-            );
+            ui.label(RichText::new(text).size(12.5).color(theme::ink_hint()));
             return;
         }
         ui.add_space(ui.available_height() * 0.25);

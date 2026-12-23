@@ -220,7 +220,8 @@ pub(crate) fn bar(app: &mut App, ui: &mut Ui) {
             set_rules(&store, new);
         }
         if state.is_waiting() {
-            ui.spinner().on_hover_text("Reading the messages of the project's items");
+            ui.spinner()
+                .on_hover_text("Reading the messages of the project's items");
         }
         if ui.button("Highlights, columns and export").clicked() {
             state.window = Some(Window {
