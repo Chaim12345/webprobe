@@ -35,6 +35,11 @@ final class Wire {
      *  parsed, started on its lane and answered (System.nanoTime). */
     static final boolean TRACE = Boolean.getBoolean("webprobe.bridge.trace");
 
+    /** Messages in INBOX the main loop has not dealt with. */
+    static final AtomicInteger QUEUED = new AtomicInteger();
+    /** The main loop runs, so lanes may be used from here. */
+    static volatile boolean lanes;
+
     /** WebProbe closed the bridge. */
     static boolean gone() { return gone; }
 
@@ -62,7 +67,12 @@ final class Wire {
                         // Taken here, not by the main loop: a handler may
                         // be waiting for one of these.
                         WsSocket.frame(str(msg, "type", ""), msg);
+                    } else if (lanes && QUEUED.get() == 0 && MontoyaBridge.lane(str(msg, "type", "")) != null) {
+                        // Straight to its lane, which saves the hop through
+                        // the main loop; never past a message that waits there.
+                        MontoyaBridge.dispatch(str(msg, "type", ""), msg);
                     } else {
+                        QUEUED.incrementAndGet();
                         INBOX.add(msg);
                     }
                 }

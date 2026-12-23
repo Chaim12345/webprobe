@@ -2138,6 +2138,8 @@ mod tests {
 
     /// What a proxied exchange costs with an extension loaded (MX-5).
     mod latency_tests;
+    /// The order of messages, and the shutdown (MX-5).
+    mod bridge_tests;
     /// Stages without a handler are not sent (MX-5).
     mod stages_tests;
     use latency_tests::mono_ns;
@@ -7748,6 +7750,16 @@ mod tests {
     #[test]
     fn montoya_stages_without_a_handler_cost_no_round_trip() {
         stages_tests::stages_without_a_handler_cost_no_round_trip();
+    }
+
+    #[test]
+    fn montoya_messages_of_a_lane_keep_their_order() {
+        bridge_tests::messages_of_a_lane_keep_their_order();
+    }
+
+    #[test]
+    fn montoya_a_message_after_the_shutdown_does_not_cut_the_bridge_off() {
+        bridge_tests::a_message_after_the_shutdown_does_not_cut_the_bridge_off();
     }
 
     #[test]
