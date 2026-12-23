@@ -3,14 +3,14 @@
   "generated": "2026-11-18",
   "source": "TASKS.md",
   "summary": {
-    "total": 271,
+    "total": 274,
     "p0": 71,
     "p1": 90,
-    "p2": 110,
+    "p2": 113,
     "by_status": {
-      "done": 224,
+      "done": 247,
       "rejected": 5,
-      "todo": 42
+      "todo": 22
     }
   },
   "tasks": [
@@ -2514,10 +2514,10 @@
       "epic": "DL — Data layer (ADR 0005)",
       "priority": "P2",
       "title": "In-memory history becomes an index",
-      "acceptance": "A million-row project holds under 250 MB of heap and opens in under a second.",
+      "acceptance": "A million-row .wpdb project saved by this version holds under 250 MB of heap with HTTP history open, after opening and after a save, not counting the site map tree (DL-10), message bytes in mapped files, or the project's other lists. On a quiet machine its history table is usable within a second of opening. JSON projects get the same memory layout and no open-time target; a large one is offered conversion to a database project.",
       "effort": "L",
       "status": "todo",
-      "notes": "After DL-4 and DL-5. #1696."
+      "notes": "After DL-4 and DL-5. #1696. 2026-12-23, design agreed (acceptance reworded by the main session; it was: a million-row project holds under 250 MB of heap and opens in under a second). A 64-byte index row in chunks of 1,024; the full row in the session store or the project file; a save writes the index for the next open. Decided: bodies are checked in the background after an open, and when an item is read, not during the open; the diff count remembers the latest 100,000 locations; the UI thread never reads the project file (frame guard); if the index loads in more than about 0.7 s on a quiet machine, the newest rows are shown first. Measured with proj_bench N DIR build / open."
     },
     {
       "id": "DL-7",
@@ -2548,6 +2548,16 @@
       "effort": "S",
       "status": "todo",
       "notes": "Same leak as DL-5, left out of it. WsHistory (app/session/src/ws_history.rs) keeps at most 100,000 rows (MAX_WS_HISTORY_ROWS), so the cost is bounded. The 9 with_rows readers: core/src/bambda_rows.rs websocket_snapshot; core/src/ws_repeater.rs from_history; engine/src/ext_calls.rs proxy.ws-history; engine/src/project.rs recount_ids; engine/src/agent/artex/suite.rs websocket_list; src/ext_menu.rs ws_menu_context; src/repeater_ops.rs, three in the WebSockets history view (row ids for the keyboard, the handshake, the subscription's other messages), which run in frames."
+    },
+    {
+      "id": "DL-10",
+      "epic": "DL — Data layer (ADR 0005)",
+      "priority": "P2",
+      "title": "Site map tree memory: a million distinct URLs under a stated budget",
+      "acceptance": "The heap of the site map tree for a million distinct URLs is measured, a budget is stated, and a test holds it.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "Left out of DL-6's 250 MB. The tree (MapNode in app/src/site_map.rs) takes about 120 bytes for each distinct URL, by calculation from the struct sizes and not measured: a million distinct URLs would be about 120 MB on top of the history."
     },
     {
       "id": "AC-1",

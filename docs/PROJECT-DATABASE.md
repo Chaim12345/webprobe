@@ -73,6 +73,11 @@ table above):
 | 100,000 | JSON | 877 ms | 1,039 ms | 697 ms | 644 MB |
 | 100,000 | database, format 2 | 1,670 ms | 129 ms | 856 ms | 822 MB |
 
+For more items than a JSON project can hold, and for memory, run the same
+benchmark as `-- N DIR build` and then `-- N DIR open`, or `open heap` to
+count the heap. It opens the project as the app does, searches every response
+body, and saves it unchanged, with 100 new items and with those deleted.
+
 ## What is in the file
 
 - `meta`: `format`, `document` (the same JSON document as the file form,
