@@ -227,10 +227,15 @@ mod tests {
         let backup = backup_path(&path);
         let session = webprobe_core::net::Shared::in_memory();
         let data = project::open(&backup).unwrap();
-        session.history.replace_with(project::prepare_history(&data));
+        session
+            .history
+            .replace_with(project::prepare_history(&data));
         write(2);
         assert_eq!(project::load(&backup).unwrap().history.ids(), [2]);
-        assert_eq!(session.history.get(1).unwrap().req_raw, "GET /1 HTTP/1.1\r\n\r\n");
+        assert_eq!(
+            session.history.get(1).unwrap().req_raw,
+            "GET /1 HTTP/1.1\r\n\r\n"
+        );
         drop(session);
         let _ = std::fs::remove_dir_all(&dir);
     }

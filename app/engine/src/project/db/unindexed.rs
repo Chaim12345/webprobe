@@ -9,7 +9,7 @@
 //! items, more than memory holds, that was a read from the disk for each.
 
 use super::filed::{Pass, look_up};
-use super::{BATCH_BYTES, BodyHash, Names, StoredRow, Inflater, par_map, par_map_all};
+use super::{BATCH_BYTES, BodyHash, Inflater, Names, StoredRow, par_map, par_map_all};
 use crate::project::DerivedFields;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -96,20 +96,16 @@ impl Known {
             if rows.is_empty() {
                 return Ok(known);
             }
-            let found = par_map(
-                rows,
-                Inflater::new,
-                |inflater, (hash, packed)| {
-                    // A damaged one tells nothing here; the check reports it.
-                    let message = Body::from(inflater.unpack_all(packed).unwrap_or_default());
-                    let facts = if message.starts_with(b"HTTP/") {
-                        Facts::Response(Box::new(OfResponse::of(message)))
-                    } else {
-                        Facts::Request(Box::new(OfRequest::of(message)))
-                    };
-                    (short(&BodyHash(hash)), facts)
-                },
-            );
+            let found = par_map(rows, Inflater::new, |inflater, (hash, packed)| {
+                // A damaged one tells nothing here; the check reports it.
+                let message = Body::from(inflater.unpack_all(packed).unwrap_or_default());
+                let facts = if message.starts_with(b"HTTP/") {
+                    Facts::Response(Box::new(OfResponse::of(message)))
+                } else {
+                    Facts::Request(Box::new(OfRequest::of(message)))
+                };
+                (short(&BodyHash(hash)), facts)
+            });
             known.facts.extend(found);
         }
     }

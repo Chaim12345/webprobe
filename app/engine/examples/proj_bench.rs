@@ -493,7 +493,10 @@ fn open_bench(n: u64, path: &Path, words: &[String]) {
     println!("  the table can be used after {:?}", opening.elapsed());
     let rest = step("the rest of the index", project::db::load_rest);
     rest.unwrap();
-    println!("  everything of the index is in after {:?}", opening.elapsed());
+    println!(
+        "  everything of the index is in after {:?}",
+        opening.elapsed()
+    );
     let sizes = rusqlite::Connection::open(path).unwrap().query_row(
         "SELECT (SELECT sum(length(data)) FROM history_index),
                 (SELECT sum(length(data)) FROM history_texts)",
@@ -502,7 +505,11 @@ fn open_bench(n: u64, path: &Path, words: &[String]) {
     );
     if let (Some(rows), Some(rest)) = sizes.unwrap_or_default() {
         let mb = |bytes: i64| bytes as f64 / 1e6;
-        println!("  the index has {:.1}MB of rows and {:.1}MB of the rest", mb(rows), mb(rest));
+        println!(
+            "  the index has {:.1}MB of rows and {:.1}MB of the rest",
+            mb(rows),
+            mb(rest)
+        );
     }
     let from_index =
         (shared.history.row(n / 2)).is_some_and(|row| row.request().filed_as().is_some());

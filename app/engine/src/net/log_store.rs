@@ -138,13 +138,12 @@ impl LoggerState {
             newest = newest.max(e.id);
             // #1666: a Scanner or crawl request listed in history has its
             // own row, from the send; its history row would list it twice.
-            (on && e.id > known && e.source.is_proxy())
-                .then(|| {
-                    // Not waited for in a frame when a project was opened just
-                    // now: only the item's identity is then missing.
-                    let content_type = webprobe_support::hist::Listed::content_type(e);
-                    (e.listed(), e.is_in(), content_type)
-                })
+            (on && e.id > known && e.source.is_proxy()).then(|| {
+                // Not waited for in a frame when a project was opened just
+                // now: only the item's identity is then missing.
+                let content_type = webprobe_support::hist::Listed::content_type(e);
+                (e.listed(), e.is_in(), content_type)
+            })
         };
         let new = shared.history.read_some(&mut self.at, limit, &mut pick);
         self.seen = newest;

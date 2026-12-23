@@ -11,7 +11,9 @@ use crate::rows::{self, List as _};
 use blocks::{Blocks, Ready};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use webprobe_support::body::{Bodies, Body};
+use webprobe_support::body::Bodies;
+#[cfg(test)]
+use webprobe_support::body::Body;
 use webprobe_support::hist::HistEntry;
 use webprobe_support::sync::{Mutex, MutexGuard};
 
@@ -1134,7 +1136,10 @@ mod tests {
         let listed = row.listed();
         assert!(!row.is_in(), "not read for the table");
         assert_eq!((&listed.host, &listed.path), (&full(2).host, &full(2).path));
-        assert_eq!((listed.resp_len, listed.mime_code()), (77, full(2).mime_code()));
+        assert_eq!(
+            (listed.resp_len, listed.mime_code()),
+            (77, full(2).mime_code())
+        );
         assert!(listed.title.is_empty() && listed.note.is_none() && listed.req_raw.is_empty());
         assert!(listed.resp_raw.is_some(), "there is a response");
         assert_eq!(h.shot().read_in(), Ok(()));

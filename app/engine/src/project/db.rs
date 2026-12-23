@@ -675,16 +675,12 @@ fn items_with_bodies(
     }
     let mut loaded: HashMap<BodyHash, Body> = HashMap::with_capacity(wanted.len());
     let mut decode = |batch: Vec<(BodyHash, Packed)>| -> Result<(), ProjectError> {
-        let decoded = par_map(
-            batch,
-            Inflater::new,
-            |inflater, (hash, packed)| {
-                let body = inflater
-                    .decode(packed, hash)
-                    .map(|bytes| webprobe_support::body::spill(&bytes.into()));
-                (hash, body)
-            },
-        );
+        let decoded = par_map(batch, Inflater::new, |inflater, (hash, packed)| {
+            let body = inflater
+                .decode(packed, hash)
+                .map(|bytes| webprobe_support::body::spill(&bytes.into()));
+            (hash, body)
+        });
         for (hash, body) in decoded {
             let body = body.map_err(|reason| {
                 let (item, part) = wanted[&hash];
@@ -1825,26 +1821,25 @@ fn open_listed(
             records,
         }
     };
-    let (chunks, parts, blocks): (Vec<Chunk>, Vec<_>, _) = match listed_in(conn)
-        .map_err(db_error(path))?
-    {
-        Some((chunks, blocks)) => {
-            let parts = blocks.iter().map(|b| part(b.0, b.1, None)).collect();
-            (chunks, parts, blocks)
-        }
-        None => {
-            let Some(listed) = unindexed::list(conn).map_err(db_error(path))? else {
-                return Ok(None);
-            };
-            let (chunks, parts) = (listed.into_iter())
-                .map(|(chunk, records)| {
-                    let part = part(0, chunk.len(), Some(records));
-                    (chunk, part)
-                })
-                .unzip();
-            (chunks, parts, Vec::new())
-        }
-    };
+    let (chunks, parts, blocks): (Vec<Chunk>, Vec<_>, _) =
+        match listed_in(conn).map_err(db_error(path))? {
+            Some((chunks, blocks)) => {
+                let parts = blocks.iter().map(|b| part(b.0, b.1, None)).collect();
+                (chunks, parts, blocks)
+            }
+            None => {
+                let Some(listed) = unindexed::list(conn).map_err(db_error(path))? else {
+                    return Ok(None);
+                };
+                let (chunks, parts) = (listed.into_iter())
+                    .map(|(chunk, records)| {
+                        let part = part(0, chunk.len(), Some(records));
+                        (chunk, part)
+                    })
+                    .unzip();
+                (chunks, parts, Vec::new())
+            }
+        };
     let (file, closed) = filed::ProjectFile::open(path, parts, hold)?;
     let Some(rows) = Prepared::of_index(chunks, file.clone()) else {
         return Ok(None);
@@ -1960,10 +1955,8 @@ fn read(path: &Path, for_session: bool) -> Result<ProjectData, ProjectError> {
     // Of an index both are so: a save wrote it with the order.
     let listed_all = from_index
         || in_place && order.len() as i64 == in_file()? && keys(&data.history.ids()) == order;
-    let known = with_bodies
-        && listed_all
-        && generation.is_some()
-        && meta("generation") == generation;
+    let known =
+        with_bodies && listed_all && generation.is_some() && meta("generation") == generation;
     if known && let Some(generation) = generation.and_then(|g| String::from_utf8(g).ok()) {
         // Held as long as the process runs.
         order.shrink_to_fit();
@@ -2076,7 +2069,10 @@ mod tests {
         let items = [&path, &copy].map(|file| load(file).unwrap().history);
         assert_eq!(items[0].len(), 6);
         for (a, b) in items[0].iter().zip(&items[1]) {
-            assert_eq!((a.id, &a.request, &a.response), (b.id, &b.request, &b.response));
+            assert_eq!(
+                (a.id, &a.request, &a.response),
+                (b.id, &b.request, &b.response)
+            );
             assert_eq!(a.note, b.note);
         }
     }
@@ -2105,7 +2101,10 @@ mod tests {
         ];
         for error in refused {
             let error = error.expect("refused").to_string();
-            assert!(error.contains("format 5") && error.contains("up to 4"), "{error}");
+            assert!(
+                error.contains("format 5") && error.contains("up to 4"),
+                "{error}"
+            );
         }
         assert_eq!(std::fs::read(&path).unwrap(), before, "left as it is");
     }
@@ -2936,7 +2935,10 @@ mod tests {
                 assert_eq!(row.extension(), was.extension());
                 let in_file = row.request().filed_as().is_some();
                 assert!(in_file, "{change}: item {} was copied", row.id);
-                assert_eq!((row.request(), row.response()), (was.request(), was.response()));
+                assert_eq!(
+                    (row.request(), row.response()),
+                    (was.request(), was.response())
+                );
             }
             assert_eq!(session.len(), 6);
             save_rows(&path, &session);
@@ -2982,7 +2984,11 @@ mod tests {
             assert_eq!(back.len() as u64, n);
             for (item, was) in back.iter().zip(&data.history) {
                 assert_eq!((item.id, &item.request), (was.id, &was.request));
-                let note = if was.id == 9 { Some("changed") } else { was.note.as_deref() };
+                let note = if was.id == 9 {
+                    Some("changed")
+                } else {
+                    was.note.as_deref()
+                };
                 assert_eq!(item.note.as_deref(), note);
             }
         }

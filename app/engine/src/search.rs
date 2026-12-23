@@ -1016,8 +1016,8 @@ impl Drop for SearchJob {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project::db::formats::{Begin, in_both_formats};
     use crate::net::WsEntry;
+    use crate::project::db::formats::{Begin, in_both_formats};
     use webprobe_support::issues::{ScanEvidence, ScanIssue};
 
     in_both_formats! {
@@ -1344,8 +1344,14 @@ mod tests {
     fn reading_the_project_file_shows_progress_and_can_be_stopped(begin: Begin) {
         let shared = Shared::in_memory();
         let rows = 1..=4000u64;
-        shared.history.extend(rows.map(|id| entry(id, "a.example", "/n", "x=1", "hay")));
-        let name = format!("wp-search-stop-{}-{:016x}.wpdb", std::process::id(), rand::random::<u64>());
+        shared
+            .history
+            .extend(rows.map(|id| entry(id, "a.example", "/n", "x=1", "hay")));
+        let name = format!(
+            "wp-search-stop-{}-{:016x}.wpdb",
+            std::process::id(),
+            rand::random::<u64>()
+        );
         let path = std::env::temp_dir().join(name);
         begin(&path);
         crate::project::save(&path, &crate::project::capture_engine(&shared)).unwrap();
@@ -1368,7 +1374,12 @@ mod tests {
         assert_eq!(looked.load(Ordering::SeqCst), 8000, "each is read once");
         // Told by several workers, so not in order; one of them ends it.
         assert!(shares.lock().contains(&1.0));
-        assert!(shares.lock().iter().all(|share| (0.0..=1.0).contains(share)));
+        assert!(
+            shares
+                .lock()
+                .iter()
+                .all(|share| (0.0..=1.0).contains(share))
+        );
 
         looked.store(0, Ordering::SeqCst);
         let stop = || looked.load(Ordering::SeqCst) >= 100;

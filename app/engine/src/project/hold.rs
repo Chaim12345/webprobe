@@ -164,10 +164,7 @@ pub(super) fn take(path: &Path) -> Result<Hold, ProjectError> {
         state.refused.insert(project);
         return Err(in_use(path));
     };
-    let held = Held {
-        file,
-        users: 1,
-    };
+    let held = Held { file, users: 1 };
     state.held.insert(project.clone(), held);
     Ok(Hold(project))
 }
@@ -179,18 +176,16 @@ fn held_elsewhere(state: &State, project: &Path) -> bool {
     let Ok(file) = File::open(lock_path(project)) else {
         return false;
     };
-    (0..TRIES).all(|_| {
-        match file.try_lock_shared() {
-            Err(TryLockError::WouldBlock) => {
-                std::thread::yield_now();
-                true
-            }
-            Ok(()) => {
-                unlock(&file);
-                false
-            }
-            Err(TryLockError::Error(_)) => false,
+    (0..TRIES).all(|_| match file.try_lock_shared() {
+        Err(TryLockError::WouldBlock) => {
+            std::thread::yield_now();
+            true
         }
+        Ok(()) => {
+            unlock(&file);
+            false
+        }
+        Err(TryLockError::Error(_)) => false,
     })
 }
 
@@ -282,11 +277,8 @@ mod tests {
     /// another process has.
     #[test]
     fn a_project_another_webprobe_has_open_is_read_and_not_saved_over() {
-        let kinds: [(&str, Begin); 3] = [
-            ("p.wpdb", newest),
-            ("p.wpdb", format_3),
-            ("p.json", newest),
-        ];
+        let kinds: [(&str, Begin); 3] =
+            [("p.wpdb", newest), ("p.wpdb", format_3), ("p.json", newest)];
         for (name, begin) in kinds {
             let dir = Dir::new(name);
             let path = dir.0.join(name);
@@ -329,7 +321,9 @@ mod tests {
         std::fs::rename(&made, &path).unwrap();
         let session = Shared::in_memory();
         let data = project::open(&path).unwrap();
-        session.history.replace_with(project::prepare_history(&data));
+        session
+            .history
+            .replace_with(project::prepare_history(&data));
         session.history.update(2, |e| e.note = Some("n".into()));
         project::save(&path, &captured(&session)).unwrap();
         assert!(!project::db::is_db_file(&path), "saved as its name says");

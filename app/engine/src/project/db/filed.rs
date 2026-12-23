@@ -10,9 +10,7 @@
 //! item that is put back by Undo. The save hands it over first
 //! ([`hand_over`]).
 
-use super::{
-    BodyHash, Inflater, PARTS, ProjectError, db_error, open_to_read, par_map_large,
-};
+use super::{BodyHash, Inflater, PARTS, ProjectError, db_error, open_to_read, par_map_large};
 use crate::project::hold::Hold;
 use rusqlite::types::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -192,7 +190,10 @@ fn packed_of(row: &rusqlite::Row<'_>, from: usize) -> Result<Packed, rusqlite::E
     })
 }
 
-pub(super) fn look_up(conn: &rusqlite::Connection, hash: &Hash) -> Result<Option<Packed>, rusqlite::Error> {
+pub(super) fn look_up(
+    conn: &rusqlite::Connection,
+    hash: &Hash,
+) -> Result<Option<Packed>, rusqlite::Error> {
     use rusqlite::OptionalExtension as _;
     conn.prepare_cached("SELECT codec, raw_len, data FROM body WHERE hash = ?1")?
         .query_row([hash], |row| packed_of(row, 0))
@@ -424,7 +425,8 @@ impl ProjectFile {
     fn message(&self, named: &Named) -> Result<Body, ProjectError> {
         let error = |reason| wrong(&self.path, named, reason);
         let packed = self.find(&named.hash, None)?.ok_or_else(|| error(None))?;
-        let bytes = (Inflater::new().decode(packed, BodyHash(named.hash))).map_err(|e| error(Some(e)))?;
+        let bytes =
+            (Inflater::new().decode(packed, BodyHash(named.hash))).map_err(|e| error(Some(e)))?;
         Ok(if bytes.len() >= LARGE {
             store_slice(&bytes)
         } else {

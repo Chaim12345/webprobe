@@ -106,7 +106,10 @@ pub(crate) fn at_hand(shared: &std::sync::Arc<net::Shared>, e: &net::HistEntry) 
 
 /// The history item `id` with its messages, or `None` in the frames before
 /// they are at hand.
-pub(crate) fn item_at_hand(shared: &std::sync::Arc<net::Shared>, id: u64) -> Option<net::HistEntry> {
+pub(crate) fn item_at_hand(
+    shared: &std::sync::Arc<net::Shared>,
+    id: u64,
+) -> Option<net::HistEntry> {
     let row = shared.history.row(id).filter(|row| row.is_in())?;
     let entry = std::sync::Arc::unwrap_or_clone(row.entry());
     at_hand(shared, &entry).then_some(entry)

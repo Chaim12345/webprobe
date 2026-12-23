@@ -88,11 +88,7 @@ fn ids(data: &ProjectData) -> Vec<u64> {
 /// `stop` leaves what a killed process leaves: nothing is saved or deleted.
 #[test]
 fn a_killed_session_comes_back_as_it_was() {
-    let kinds: [(&str, Begin); 3] = [
-        ("p.json", newest),
-        ("p.wpdb", newest),
-        ("p.wpdb", format_3),
-    ];
+    let kinds: [(&str, Begin); 3] = [("p.json", newest), ("p.wpdb", newest), ("p.wpdb", format_3)];
     for (name, begin) in kinds {
         let dir = Dir::new(name);
         let path = dir.0.join(name);
