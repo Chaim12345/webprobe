@@ -18,15 +18,15 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, mpsc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use webprobe_support::ext::HttpService;
 use webprobe_support::sync::Mutex;
-use webprobe_support::util::{b64_decode, spawn_contained};
+use webprobe_support::util::b64_decode;
 
 use crate::ext_send_pool::SendPool;
-use crate::resource_pool::{NamedPool, ScanPermit};
+use crate::resource_pool::NamedPool;
 
 mod pool;
 mod run;
@@ -66,8 +66,6 @@ pub trait Host: Send + Sync {
 struct State {
     pools: pool::Pools,
     runs: HashMap<u64, Arc<Run>>,
-    /// The places workers hold, by the lease id the bridge chose.
-    leases: HashMap<u64, Option<ScanPermit>>,
     /// The extension is unloading: a run that starts now sends nothing.
     unloading: bool,
     /// The sidecar is gone.
@@ -104,12 +102,6 @@ impl Engines {
         match kind {
             "engine.pool" => self.state.lock().pools.add(msg),
             "engine.run" => self.open(msg),
-            "engine.release" => {
-                let lease = msg["lease"].as_u64().unwrap_or(0);
-                // Given back after the lock: a waiter wakes at once.
-                let place = self.state.lock().leases.remove(&lease);
-                drop(place);
-            }
             _ => {
                 let Some(run) = self.run(msg) else { return };
                 match kind {
@@ -163,7 +155,6 @@ impl Engines {
         matches!(
             op,
             "engine.queue" | "engine.control" | "engine.stats" | "engine.stop-all"
-                | "engine.acquire" | "engine.turn"
         )
     }
 
@@ -194,7 +185,6 @@ impl Engines {
                 }
                 Value::Null
             }
-            Some("engine.acquire" | "engine.turn") => return self.wait(msg),
             _ => Value::Null,
         };
         let line = json!({"type": "sent", "sid": msg["sid"], "result": result});
@@ -205,51 +195,10 @@ impl Engines {
         self.state.lock().runs.values().cloned().collect()
     }
 
-    /// Answer `engine.acquire` {pool, lease, waitMs} and `engine.turn`
-    /// {pool, waitMs}: true once granted, false when the wait ran out. For
-    /// the scheduler that is still the bridge's.
-    fn wait(&self, msg: &Value) {
-        let sid = msg["sid"].as_u64().unwrap_or(0);
-        let args = &msg["args"];
-        let until = Instant::now() + Duration::from_millis(args["waitMs"].as_u64().unwrap_or(0));
-        let lease = args["lease"].as_u64().unwrap_or(0);
-        let place = msg["op"] == "engine.acquire";
-        let pool = args["pool"].as_u64().unwrap_or(0);
-        let pool = self.state.lock().pools.get(pool);
-        let engines = self.clone();
-        spawn_contained("ext_engine", move || {
-            let gave_up = || Instant::now() >= until || engines.state.lock().closed;
-            let host = engines.tools.host.as_deref();
-            let granted = if place {
-                pool.place(host, gave_up)
-                    .is_ok_and(|place| engines.lease(lease, place))
-            } else {
-                pool.turn(host, gave_up).is_ok()
-            };
-            let line = json!({"type": "sent", "sid": sid, "result": granted});
-            let _ = engines.tools.back.send(line.to_string());
-        });
-    }
-
-    /// Keep a place for the bridge; not once the sidecar is gone, or nobody
-    /// would give it back.
-    fn lease(&self, lease: u64, place: Option<ScanPermit>) -> bool {
-        let mut state = self.state.lock();
-        if !state.closed {
-            state.leases.insert(lease, place);
-        }
-        !state.closed
-    }
-
     /// The sidecar is gone: nothing more starts, and every place in a pool
     /// is free again once the answers on the wire are in.
     pub fn close(&self) {
-        let held = {
-            let mut state = self.state.lock();
-            state.closed = true;
-            std::mem::take(&mut state.leases)
-        };
-        drop(held);
+        self.state.lock().closed = true;
         for run in self.all() {
             run.abandon();
         }

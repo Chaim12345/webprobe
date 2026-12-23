@@ -456,25 +456,3 @@ fn a_named_pool_that_is_deleted_limits_nothing() {
     rig.release(&["0 0"]);
     rig.sent_exactly(3);
 }
-
-/// The scheduler that is still in the bridge holds places by lease.
-#[test]
-fn a_dead_sidecar_gives_leased_places_back() {
-    let shared = project_with("Leased", 1);
-    let rig = Rig::with(shared.clone());
-    rig.engines
-        .frame("engine.pool", &json!({"pool": 1, "name": "Leased"}));
-    let ask = |lease: u64| {
-        let args = json!({"pool": 1, "lease": lease, "waitMs": 50});
-        rig.call("engine.acquire", args, &mut Vec::new())
-    };
-    assert_eq!(ask(1), true);
-    assert_eq!(ask(2), false);
-    rig.engines.frame("engine.release", &json!({"lease": 1}));
-    assert_eq!(ask(3), true);
-    rig.engines.close();
-    let places = named_pool(&shared, "Leased").unwrap().permits;
-    assert_eq!(places.in_flight(), 0);
-    assert_eq!(ask(4), false);
-    assert_eq!(places.in_flight(), 0);
-}

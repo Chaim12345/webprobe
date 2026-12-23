@@ -883,7 +883,7 @@ fn first_dir_with(cands: &[PathBuf], ok: impl Fn(&Path) -> bool) -> Option<PathB
 /// The Montoya bridge's source (WebProbe's own), compiled into the binary.
 /// The Montoya bridge sources (one per API area; Java's multi-file source
 /// launcher compiles them together from `MontoyaBridge.java`).
-pub const MONTOYA_BRIDGE_SOURCES: [(&str, &str); 24] = [
+pub const MONTOYA_BRIDGE_SOURCES: [(&str, &str); 25] = [
     (
         "MontoyaBridge.java",
         include_str!("../../sidecar/MontoyaBridge.java"),
@@ -922,6 +922,10 @@ pub const MONTOYA_BRIDGE_SOURCES: [(&str, &str); 24] = [
     ("Ranking.java", include_str!("../../sidecar/Ranking.java")),
     ("Shell.java", include_str!("../../sidecar/Shell.java")),
     ("WsSocket.java", include_str!("../../sidecar/WsSocket.java")),
+    (
+        "EngineRun.java",
+        include_str!("../../sidecar/EngineRun.java"),
+    ),
     ("Bytes.java", include_str!("../../sidecar/Bytes.java")),
 ];
 const DEMO_EXT_JAR: &[u8] = include_bytes!("../../sidecar/demo-ext/demo-ext.jar");

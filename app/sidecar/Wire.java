@@ -30,6 +30,11 @@ final class Wire {
     /** Marker queued when stdin closes. */
     static final Map<String, Object> EOF = Map.of("type", "shutdown");
 
+    private static volatile boolean gone;
+
+    /** WebProbe closed the bridge. */
+    static boolean gone() { return gone; }
+
     static void start() {
         out = new PrintStream(new java.io.FileOutputStream(java.io.FileDescriptor.out), true, StandardCharsets.UTF_8);
         // Extensions printing with System.out must not reach the protocol;
@@ -46,6 +51,8 @@ final class Wire {
                     if ("sent".equals(msg.get("type"))) {
                         CompletableFuture<Map<String, Object>> f = PENDING.remove((int) num(msg.get("sid")));
                         if (f != null) f.complete(msg);
+                    } else if (str(msg, "type", "").startsWith("engine.")) {
+                        EngineRun.frame(str(msg, "type", ""), msg);
                     } else if (str(msg, "type", "").startsWith("ws.client-")) {
                         // Taken here, not by the main loop: a handler may
                         // be waiting for one of these.
@@ -57,6 +64,9 @@ final class Wire {
             } catch (Exception e) {
                 Logs.error("[bridge] stdin reader: " + e);
             }
+            // Nothing will be answered any more: whoever waits hears it now.
+            gone = true;
+            for (CompletableFuture<Map<String, Object>> f : PENDING.values()) f.completeExceptionally(new java.io.EOFException("WebProbe is gone"));
             INBOX.add(EOF);
         }, "bridge-stdin");
         t.setDaemon(true);
@@ -86,6 +96,7 @@ final class Wire {
         int sid = NEXT_SID.getAndIncrement();
         CompletableFuture<Map<String, Object>> f = new CompletableFuture<>();
         PENDING.put(sid, f);
+        if (gone) f.completeExceptionally(new java.io.EOFException("WebProbe is gone"));
         String extra = "";
         if (httpMode != null) extra += ",\"httpMode\":" + Json.esc(httpMode);
         if (sni != null) extra += ",\"sni\":" + Json.esc(sni);
@@ -131,6 +142,7 @@ final class Wire {
         int sid = NEXT_SID.getAndIncrement();
         CompletableFuture<Map<String, Object>> f = new CompletableFuture<>();
         PENDING.put(sid, f);
+        if (gone) f.completeExceptionally(new java.io.EOFException("WebProbe is gone"));
         send("{\"type\":\"call\",\"sid\":" + sid + (scan >= 0 ? ",\"scan\":" + scan : "") + ",\"op\":" + Json.esc(op)
                 + ",\"args\":" + (args == null ? "{}" : args) + "}");
         Map<String, Object> r;
