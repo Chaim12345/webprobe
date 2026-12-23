@@ -578,8 +578,12 @@ impl Desk {
             0
         };
         let mut nonsense = Vec::with_capacity(probes);
-        for _ in 0..probes {
-            let word = format!("{:016x}", rand::random::<u64>());
+        for n in 0..probes {
+            // Of different lengths, so that what only follows from a word's
+            // length (a page that names the path) varies among them and is
+            // not held against the real words.
+            let mut word = format!("{:016x}", rand::random::<u64>());
+            word.truncate(16 - (n % 4) * 3);
             let what = What::Values(vec![Some(word); positions]);
             nonsense.extend(self.job(what, 0).map(Unit::One));
         }

@@ -28,6 +28,7 @@ pub fn spec() -> ToolSpec {
             "required": []
         }),
     )
+    .sends()
 }
 
 /// A raw request and the service `origin` names.

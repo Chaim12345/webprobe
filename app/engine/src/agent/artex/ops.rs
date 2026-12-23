@@ -356,7 +356,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 json!({"text": str_prop("text or request holding tags")}),
                 &["text"],
             ),
-        ),
+        ).reads(),
         ToolSpec::new(
             "repeater_create",
             "Create a Repeater tab with a raw request. Returns the tab id.",

@@ -64,7 +64,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["collection"],
             ),
-        ),
+        ).sends(),
         ToolSpec::new(
             "collection_run_results",
             "The last collection run's results: request, status, time and tests. Pass row (its position, from 0) for that request and response. Secret variable values are masked.",
@@ -76,7 +76,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &[],
             ),
-        ),
+        ).reads(),
         ToolSpec::new(
             "collection_scan",
             "Scan a collection or folder: each request is sent once with the collection's auth (signing in first when the auth has no value yet) and all are queued as one audit that refreshes an expired credential. Every target must be in the call's origins. Returns the task id and the log.",
@@ -89,7 +89,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["collection"],
             ),
-        ),
+        ).sends(),
         ToolSpec::new(
             "collection_authz",
             "Authorization matrix from a collection: each request as every identity and with no credential. An identity is {name, environment} (the collection's auth under that environment) or {name, auth} (an auth preset: {type: bearer|basic|api_key, token | username, password | name, value}), highest privilege first. Only GET, HEAD and OPTIONS are sent unless include_state_changing is true; the project's target scope applies. Returns the new rows.",
@@ -104,7 +104,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["collection"],
             ),
-        ),
+        ).sends(),
         ToolSpec::new(
             "collection_fuzz",
             "Fuzz one variable of a saved request with a list of payloads through Intruder (sniper). The target must be in the call's origins. Returns status, length and time for each payload.",
@@ -118,7 +118,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["collection", "request", "variable", "payloads"],
             ),
-        ),
+        ).sends(),
     ]
 }
 

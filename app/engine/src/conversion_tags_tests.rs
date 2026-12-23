@@ -196,7 +196,7 @@ fn server() -> (u16, mpsc::Receiver<String>) {
 #[cfg(feature = "agent")]
 fn tagged_post(port: u16) -> String {
     format!(
-        "POST /a HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 1\r\nConnection: close\r\n\r\nv=<@base64-encode>hello</@base64-encode>"
+        "POST /a HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 40\r\nConnection: close\r\n\r\nv=<@base64-encode>hello</@base64-encode>"
     )
 }
 

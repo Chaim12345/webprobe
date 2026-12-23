@@ -57,12 +57,12 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &["target", "request"],
             ),
-        ),
+        ).sends(),
         ToolSpec::new(
             "fast_send_status",
             "The high-rate attack that is running, or the last one: state, requests queued, sent and answered, requests a second, answers that differ from the baseline, its limits, and what its script logged.",
             schema(json!({}), &[]),
-        ),
+        ).reads(),
         ToolSpec::new(
             "fast_send_results",
             "The rows of the high-rate attack: number, payload, status, length, milliseconds, whether the answer differs from the baseline, gate and connection. Pass row (a number) for that request and response, credentials hidden.",
@@ -76,7 +76,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &[],
             ),
-        ),
+        ).reads(),
         ToolSpec::new(
             "fast_send_cancel",
             "Cancel the high-rate attack: nothing more is sent, and its rows stay readable. With pause true it is held instead, with pause false it goes on again.",
@@ -86,7 +86,7 @@ pub fn specs() -> Vec<ToolSpec> {
                 }),
                 &[],
             ),
-        ),
+        ).destroys(),
     ]
 }
 
