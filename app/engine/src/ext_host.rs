@@ -925,6 +925,17 @@ impl JavaSidecar {
                         },
                     )
                 };
+                // Engine calls run off this thread, on threads that are kept
+                // for the next one. There is no bound: a call never waits
+                // for another, which might be waiting for it.
+                let calls = crate::ext_send_pool::SendPool::new(
+                    crate::ext_send_pool::Limits {
+                        running: usize::MAX,
+                        queued: usize::MAX,
+                        ..Default::default()
+                    },
+                    |_| {},
+                );
                 let sockets = crate::ext_ws::ExtSockets::default();
                 let engines = crate::ext_engine::Engines::new(
                     link.clone().map(|l| l as Arc<dyn crate::ext_engine::Host>),
@@ -967,7 +978,7 @@ impl JavaSidecar {
                         // Calls a scan check makes are answered on the scan's
                         // thread (`exchange_with`); the rest here.
                         Some("call") if !msg["op"].as_str().unwrap_or("").starts_with("scan-") => {
-                            serve_call(&msg, link.clone(), back.clone(), label.clone())
+                            serve_call(&calls, msg, link.clone(), back.clone(), label.clone())
                         }
                         Some("call") => route_scan_call(&router, msg, &back),
                         Some("ui") => {
@@ -1044,6 +1055,7 @@ impl JavaSidecar {
                 // EOF: the JVM is gone, so sends still waiting for a slot
                 // have nobody to answer.
                 sends.close();
+                calls.close();
                 sockets.close_all();
                 engines.close();
                 // EOF: waiting callers see the channel close at once.
@@ -1586,31 +1598,42 @@ fn route_scan_call(
     }
 }
 
-/// Answer one engine call from the bridge on its own thread.
+/// Answer one engine call from the bridge off the reader thread, on a thread
+/// that waits for no other call.
 fn serve_call(
-    msg: &serde_json::Value,
+    calls: &crate::ext_send_pool::SendPool,
+    mut msg: serde_json::Value,
     link: Option<Arc<HostLink>>,
     back: BridgeLink,
     ext: String,
 ) {
     let sid = msg.get("sid").and_then(|v| v.as_u64()).unwrap_or(0);
-    let (op, args) = (
-        msg["op"].as_str().unwrap_or("").to_string(),
-        msg["args"].clone(),
-    );
-    webprobe_support::util::spawn_contained("ext_host", move || {
+    let op = msg["op"].as_str().unwrap_or("").to_string();
+    // Taken, not copied: arguments can hold whole bodies.
+    let args = msg["args"].take();
+    let refused = back.clone();
+    let started = calls.submit_sid(0, move |_| {
         let result = match &link {
             Some(l) => (l.call)(&ext, &op, &args),
             None => Err(format!(
                 "{op}: this extension host is not linked to WebProbe's engine"
             )),
         };
-        let reply = match result {
-            Ok(v) => serde_json::json!({"type": "sent", "sid": sid, "result": v}),
-            Err(e) => serde_json::json!({"type": "sent", "sid": sid, "error": e}),
-        };
+        let mut reply = serde_json::json!({"type": "sent", "sid": sid});
+        // Moved in: named inside `json!` a large result would be copied.
+        match result {
+            Ok(v) => reply["result"] = v,
+            Err(e) => reply["error"] = e.into(),
+        }
         let _ = back.send(reply.to_string());
     });
+    if !started {
+        // The bridge would wait its 120 s for an answer.
+        let line = serde_json::json!({
+            "type": "sent", "sid": sid, "error": "WebProbe could not start a thread for this call",
+        });
+        let _ = refused.send(line.to_string());
+    }
 }
 
 /// Answer one `Http.sendRequest` from the bridge off the reader thread (the

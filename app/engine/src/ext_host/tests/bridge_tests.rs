@@ -70,6 +70,76 @@ fn bodies_written_onto_a_line_read_as_fields_of_it() {
     assert_eq!(line_with(&msg, &[]), msg.to_string());
 }
 
+/// A call that waits for a later one gets it, and calls that follow one
+/// another share a thread.
+#[test]
+fn engine_calls_never_wait_for_each_other_and_reuse_their_threads() {
+    let calls = crate::ext_send_pool::SendPool::new(
+        crate::ext_send_pool::Limits {
+            running: usize::MAX,
+            queued: usize::MAX,
+            ..Default::default()
+        },
+        |_: &str| {},
+    );
+    let (inner_done, inner) = std::sync::mpsc::channel::<()>();
+    let inner = Mutex::new(inner);
+    let threads = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&threads);
+    let link = Arc::new(HostLink {
+        send: Box::new(|_, _, _| Err("unused".into())),
+        event: Box::new(|_, _| {}),
+        call: Box::new(move |_, op, args| {
+            seen.lock().push(std::thread::current().id());
+            match op {
+                "outer" => inner
+                    .lock()
+                    .recv_timeout(Duration::from_secs(20))
+                    .map_err(|e| e.to_string())?,
+                "inner" => inner_done.send(()).unwrap(),
+                "fails" => return Err("on purpose".into()),
+                _ => {}
+            }
+            Ok(args.clone())
+        }),
+        ws: Box::new(|_, _| crate::net::ExtWsOpen::Failed("unused".into())),
+        pool: Box::new(|_| None),
+    });
+    let (back, lines) = BridgeLink::to_channel();
+    let call = |sid: u64, op: &str| {
+        let msg = serde_json::json!({"sid": sid, "op": op, "args": {"n": sid}});
+        serve_call(&calls, msg, Some(link.clone()), back.clone(), "ext".into());
+    };
+    let answer = || {
+        let line = lines.recv_timeout(Duration::from_secs(20)).expect("a reply");
+        serde_json::from_str::<serde_json::Value>(&line).unwrap()
+    };
+    call(1, "outer");
+    call(2, "inner");
+    let mut sids = [answer(), answer()].map(|a| {
+        assert_eq!(a["result"]["n"], a["sid"], "{a}");
+        a["sid"].as_u64()
+    });
+    sids.sort();
+    assert_eq!(sids, [Some(1), Some(2)]);
+    call(3, "fails");
+    assert_eq!(answer()["error"], "on purpose");
+    for sid in 4..54 {
+        call(sid, "plain");
+        assert_eq!(answer()["sid"], sid);
+    }
+    let threads = threads.lock();
+    let distinct: std::collections::HashSet<_> = threads.iter().collect();
+    // A thread that has just answered may not be waiting yet when the next
+    // call comes, which then gets a new one.
+    assert!(
+        distinct.len() < threads.len() / 2,
+        "{} threads for {} calls",
+        distinct.len(),
+        threads.len()
+    );
+}
+
 /// Four hundred requests written without waiting for one, with messages for
 /// the bridge's main loop between them.
 pub(super) fn messages_of_a_lane_keep_their_order() {
