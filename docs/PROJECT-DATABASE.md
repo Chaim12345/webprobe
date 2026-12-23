@@ -54,6 +54,14 @@ compression, spread over up to eight cores). The save after 100 new items is
 slower than format 2's in this table because the benchmark's format 2 writer
 does less than a real save did; it is 18 times faster than the JSON form's.
 
+The save after new items was made cheaper on 2026-12-23 (#1763): a copy of
+the history is shared until one side changes it, and the state of a row that
+did not change stays where it is. Before and after on one 4-core Linux
+container, 100,000 items, three and four runs of the same benchmark: 160 to
+200 ms before, 41 to 52 ms after. It still computes a signature for every
+item, so it grows with the history; writing items as they are recorded is
+ledger task DL-4.
+
 Earlier figures for format 2, from one 4-core Linux container (release
 build, every response the same 6 KB of text, so they do not compare with the
 table above):

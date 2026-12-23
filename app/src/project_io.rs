@@ -202,12 +202,12 @@ impl Recorded {
     }
 
     fn put_into(self, mut data: project::ProjectData) -> project::ProjectData {
-        let rows = |rows: Vec<net::HistRow>| {
+        let rows = |rows: Vec<net::HistRow>| -> Vec<_> {
             (rows.iter())
                 .map(|e| project::ProjectHistory::from_entry(e))
                 .collect()
         };
-        data.history = rows(self.history);
+        data.history = rows(self.history).into();
         data.crawl_items = rows(self.crawl_items);
         data.websockets = (self.websockets.iter())
             .map(|e| project::ProjectWebsocket::from_entry(e))
@@ -387,7 +387,7 @@ pub(crate) fn project_parts(app: &mut App) -> (project::ProjectData, Recorded) {
                 .body_of(r.id, &r.request)
                 .map(|b| webprobe_core::util::b64_encode(&b)),
             result_line: r.result_line.clone(),
-            history: Vec::new(),
+            history: Default::default(),
             sni: app.repeater.sni.get(&r.id).cloned(),
             // #1131: a WebSocket tab's target and upgrade request.
             ws: r
@@ -701,6 +701,7 @@ pub(crate) fn project_parts(app: &mut App) -> (project::ProjectData, Recorded) {
             split_detail: Some(app.detail.split),
             rep_split: Some(app.repeater.split),
             map_split: Some(app.target.map_split),
+            api_split: app.rops.api.response_share,
             site_map_tabs: Some(app.target.site_tabs),
             repeater_tab: Some(app.repeater.sel),
         },
@@ -1570,6 +1571,9 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     }
     if let Some(v) = l.map_split {
         app.target.map_split = v.clamp(0.15, 0.85);
+    }
+    if let Some(v) = l.api_split {
+        app.rops.api.response_share = Some(v.clamp(0.1, 0.9));
     }
     if let Some(v) = l.site_map_tabs {
         app.target.site_tabs = v;

@@ -1894,7 +1894,7 @@ pub fn into_project(burp: BurpProject) -> (ProjectData, ImportSummary) {
         newest_time: rows.0.iter().map(|h| h.timestamp).max().unwrap_or(0),
         imported: (count > 0).then_some((1, count)).into_iter().collect(),
     });
-    data.history = rows.0;
+    data.history = rows.0.into();
     (data, summary)
 }
 

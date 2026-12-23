@@ -2497,7 +2497,7 @@
       "acceptance": "Killing the process under load loses at most the last 100 ms; added proxy latency is no worse; a closed project is one file.",
       "effort": "M",
       "status": "todo",
-      "notes": "After DL-3. 2026-12-22, batch 1: storage half done (format 3: each history body once under its SHA-256, deflated when 10% smaller, hashed, compressed and checked on all cores). 100,000 items: 344 MB against 626 MB as JSON; load 1.7 s against 1.9 s; first save 4.0 s against 2.1 s; a save after 100 new items 122 ms against 2.2 s. Open: write as recorded (the 100 ms bound), which needs the live store."
+      "notes": "After DL-3. 2026-12-22, batch 1: storage half done (format 3: each history body once under its SHA-256, deflated when 10% smaller, hashed, compressed and checked on all cores). 100,000 items: 344 MB against 626 MB as JSON; load 1.7 s against 1.9 s; first save 4.0 s against 2.1 s; a save after 100 new items 122 ms against 2.2 s. 2026-12-23: that save no longer copies or rebuilds the state of rows that did not change (#1763); on one 4-core machine it went from 160-200 ms to 41-52 ms. Open: write as recorded (the 100 ms bound), which needs the live store."
     },
     {
       "id": "DL-5",
@@ -2557,7 +2557,7 @@
       "acceptance": "Import a collection, log in and send an authenticated request without typing a header; 2,000 requests draw under 2 ms.",
       "effort": "L",
       "status": "todo",
-      "notes": "Two pull requests. After AC-1. 2026-12-22, batch 2: part 1 merged: collection tree, request tabs, builder, Send, response, variables, row menu, save from history (12 tests). Open: the response pane's layout (#1759), environments editor, request history, drag to reorder, the 2 ms measurement (the timing test is ignored)."
+      "notes": "Two pull requests. After AC-1. 2026-12-22, batch 2: part 1 merged: collection tree, request tabs, builder, Send, response, variables, row menu, save from history (12 tests). 2026-12-23: the response pane fills its half and the split is saved (#1759). Open: environments editor, request history, drag to reorder, the 2 ms measurement (the timing test is ignored)."
     },
     {
       "id": "AC-3",

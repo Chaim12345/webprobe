@@ -2426,6 +2426,9 @@ pub struct ProjectLayout {
     /// Site map tree | contents split (tree share of the width).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub map_split: Option<f32>,
+    /// API tab: the response pane's share of the height.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_split: Option<f32>,
     /// Site map View > Tab view: the contents table and the messages are in
     /// tabs, not both on screen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2892,6 +2895,73 @@ impl Default for ProjectComparerView {
     }
 }
 
+/// A project's history items: a `Vec` whose clone shares the items until one
+/// side changes them. A save copies the project to take it apart, and a copy
+/// of every item cost more than the rest of a save that adds a few (#1763).
+#[derive(Clone, Default)]
+pub struct HistoryItems(std::sync::Arc<Vec<ProjectHistory>>);
+
+impl std::ops::Deref for HistoryItems {
+    type Target = Vec<ProjectHistory>;
+    fn deref(&self) -> &Vec<ProjectHistory> {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for HistoryItems {
+    fn deref_mut(&mut self) -> &mut Vec<ProjectHistory> {
+        std::sync::Arc::make_mut(&mut self.0)
+    }
+}
+
+impl From<Vec<ProjectHistory>> for HistoryItems {
+    fn from(items: Vec<ProjectHistory>) -> Self {
+        HistoryItems(std::sync::Arc::new(items))
+    }
+}
+
+impl FromIterator<ProjectHistory> for HistoryItems {
+    fn from_iter<I: IntoIterator<Item = ProjectHistory>>(items: I) -> Self {
+        Vec::from_iter(items).into()
+    }
+}
+
+impl IntoIterator for HistoryItems {
+    type Item = ProjectHistory;
+    type IntoIter = std::vec::IntoIter<ProjectHistory>;
+    fn into_iter(self) -> Self::IntoIter {
+        std::sync::Arc::unwrap_or_clone(self.0).into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a HistoryItems {
+    type Item = &'a ProjectHistory;
+    type IntoIter = std::slice::Iter<'a, ProjectHistory>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut HistoryItems {
+    type Item = &'a mut ProjectHistory;
+    type IntoIter = std::slice::IterMut<'a, ProjectHistory>;
+    fn into_iter(self) -> Self::IntoIter {
+        std::sync::Arc::make_mut(&mut self.0).iter_mut()
+    }
+}
+
+impl Serialize for HistoryItems {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for HistoryItems {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Vec::deserialize(d).map(Into::into)
+    }
+}
+
 /// Everything the application persists in a project file.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ProjectData {
@@ -2914,7 +2984,7 @@ pub struct ProjectData {
     #[serde(default)]
     pub appearance: Appearance,
     #[serde(default)]
-    pub history: Vec<ProjectHistory>,
+    pub history: HistoryItems,
     #[serde(default)]
     pub match_request: Vec<ProjectRule>,
     #[serde(default)]
@@ -3114,7 +3184,7 @@ impl Default for ProjectData {
             saved_at: 0,
             project_id: String::new(),
             appearance: Appearance::default(),
-            history: Vec::new(),
+            history: HistoryItems::default(),
             match_request: Vec::new(),
             match_response: Vec::new(),
             scope: Vec::new(),
@@ -3321,7 +3391,7 @@ impl ProjectIssue {
 pub fn settings_only(data: &ProjectData) -> ProjectData {
     let blank = ProjectData::default();
     ProjectData {
-        history: Vec::new(),
+        history: HistoryItems::default(),
         repeaters: Vec::new(),
         repeater_groups: Vec::new(),
         issues: Vec::new(),
@@ -5098,7 +5168,8 @@ mod tests {
                 original_response: None,
                 timing: None,
                 source: Default::default(),
-            }],
+            }]
+            .into(),
             match_request: vec![ProjectRule {
                 enabled: true,
                 kind: "request".into(),
@@ -5481,6 +5552,7 @@ mod tests {
                 split_detail: Some(300.0),
                 rep_split: Some(0.4),
                 map_split: Some(0.3),
+                api_split: Some(0.6),
                 site_map_tabs: Some(true),
                 repeater_tab: Some(1),
             },
@@ -5756,7 +5828,7 @@ mod tests {
         let json_path = temporary_project("source-json");
         let db_path = json_path.with_extension("wpdb");
         let data = ProjectData {
-            history: sourced_rows(),
+            history: sourced_rows().into(),
             ..Default::default()
         };
         for path in [&json_path, &db_path] {
@@ -5804,7 +5876,7 @@ mod tests {
         use webprobe_support::hist::HistSource;
         let path = temporary_project("source-older");
         let mut data = ProjectData {
-            history: sourced_rows(),
+            history: sourced_rows().into(),
             ..Default::default()
         };
         data.history.truncate(1);
@@ -6798,7 +6870,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("p.json");
         let data = ProjectData {
-            history: vec![ProjectHistory::from_entry(&e)],
+            history: vec![ProjectHistory::from_entry(&e)].into(),
             ..Default::default()
         };
         save(&path, &data).unwrap();
@@ -7158,6 +7230,15 @@ mod tests {
         let (t2, none) = encode_message(b"GET / HTTP/1.1\r\n\r\n");
         assert!(none.is_none());
         assert_eq!(decode_message(&t2, None), b"GET / HTTP/1.1\r\n\r\n");
+    }
+
+    #[test]
+    fn a_copy_of_the_history_is_shared_until_one_side_changes_it() {
+        let mut data = sample();
+        let copy = data.clone();
+        assert!(std::ptr::eq(&data.history[0], &copy.history[0]));
+        data.history[0].note = Some("changed".into());
+        assert_ne!(copy.history[0].note, data.history[0].note);
     }
 
     #[test]
