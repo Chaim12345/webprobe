@@ -84,12 +84,7 @@ fn a_stop_or_a_time_limit_during_the_start_is_named_as_such() {
         ),
     ] {
         let clock = Clock::new(&rules);
-        let out = start(
-            "for (;;) {}",
-            ScriptInput::default(),
-            clock,
-            &mut NoSending,
-        );
+        let out = start("for (;;) {}", ScriptInput::default(), clock, &mut NoSending);
         assert_eq!(out.ended.as_deref(), Some(why));
     }
 }
