@@ -201,22 +201,22 @@ fn websocket_row(entry: &WsEntry) -> Option<Exchange> {
 
 /// Newest `cap` WebSocket messages.
 pub fn websocket_snapshot(history: &WsHistory, cap: usize) -> Snapshot {
-    history.with_rows(|rows| {
-        let mut snap = Snapshot {
-            stamp: Stamp {
-                rows: rows.len(),
-                last_id: rows.last().map(|e| e.id).unwrap_or(0),
-            },
-            ..Snapshot::default()
-        };
-        for entry in rows.iter().rev().take(cap) {
-            match websocket_row(entry) {
-                Some(row) => snap.rows.push(row),
-                None => snap.skipped.push(entry.id),
-            }
+    // The stamp first, as for the proxy history: a message recorded in between
+    // then makes the run stale. It is the one the view compares with.
+    let mut snap = Snapshot {
+        stamp: Stamp {
+            rows: history.len(),
+            last_id: history.stamp(),
+        },
+        ..Snapshot::default()
+    };
+    for entry in history.newest(cap, |_| true) {
+        match websocket_row(&entry) {
+            Some(row) => snap.rows.push(row),
+            None => snap.skipped.push(entry.id),
         }
-        snap
-    })
+    }
+    snap
 }
 
 /// Added to a crawl item's id in a site map snapshot: crawl items and

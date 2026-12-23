@@ -191,20 +191,26 @@ def sidecar_java_lines(app):
     return n
 
 
+# The owners of a history, as files of the session crate's src/: the proxy
+# history (DL-5) and the WebSocket history (DL-9).
+HISTORY_OWNERS = ("history", "ws_history")
+
+
 def history_lock_exposed(session):
-    """Ways out of the history's owner (ADR 0002, DL-5) by which other code
-    could run with the rows' lock held for as long as it likes: a public
+    """Ways out of a history's owner (ADR 0002, DL-5 and DL-9) by which other
+    code could run with the rows' lock held for as long as it likes: a public
     method that hands out the guard or lends the whole list to a closure, or
     the list itself made public. `session` is the session crate's src/."""
-    owner = measured_file(os.path.join(session, "history.rs"), "the history's owner")
-    parts = os.path.join(session, "history")
     sites = 0
-    for f in [owner] + (list(rust_files(parts)) if os.path.isdir(parts) else []):
-        text = re.sub(r"//[^\n]*", "", read(f))
-        sites += len(re.findall(r"\bpub(?:\([^)]*\))?\s+rows\s*:\s*(?:Mutex|RwLock)\b", text))
-        for sig in re.findall(r"\bpub\s+fn\s+\w+[^{;]*", text):
-            lends = re.search(r"\bFn(?:Once|Mut)?\s*\(\s*&\s*(?:mut\s+)?(?:\[|Vec\s*<)", sig)
-            sites += bool("Guard<" in sig or lends)
+    for name in HISTORY_OWNERS:
+        owner = measured_file(os.path.join(session, name + ".rs"), "a history's owner")
+        parts = os.path.join(session, name)
+        for f in [owner] + (list(rust_files(parts)) if os.path.isdir(parts) else []):
+            text = re.sub(r"//[^\n]*", "", read(f))
+            sites += len(re.findall(r"\bpub(?:\([^)]*\))?\s+rows\s*:\s*(?:Mutex|RwLock)\b", text))
+            for sig in re.findall(r"\bpub\s+fn\s+\w+[^{;]*", text):
+                lends = re.search(r"\bFn(?:Once|Mut)?\s*\(\s*&\s*(?:mut\s+)?(?:\[|Vec\s*<)", sig)
+                sites += bool("Guard<" in sig or lends)
     return sites
 
 
@@ -257,7 +263,7 @@ def measure(app):
             # Rust, so its non-blank lines only go down; a new Java feature
             # (a stub the JVM must hold) raises it with --update, in review.
             "sidecar_java_lines": sidecar_java_lines(app),
-            # DL-5: readers ask the history for what they need. None of them
+            # DL-5, DL-9: readers ask a history for what they need. None of them
             # holds its lock, and only a save or an export copies the list.
             "history_lock_exposed": history_lock_exposed(session),
             "history_whole_copies": count(readers, WHOLE_COPY),

@@ -1599,9 +1599,12 @@ pub struct State {
     pub ws_filter_open: bool,
     pub ws_sel: Option<u64>,
     pub ws_hex: bool,
-    /// WebSockets history rows passing the filter, as (row number,
-    /// position). Redone only when the history or the filter changes.
-    pub ws_rows: crate::row_cache::RowCache<WsKey, Vec<(usize, usize)>>,
+    /// WebSockets history rows passing the filter, as (row number, message
+    /// id). Redone only when the history or the filter changes.
+    pub ws_rows: crate::row_cache::RowCache<WsKey, Vec<(usize, u64)>>,
+    /// The pane under that table, by (history stamp, message id, hex,
+    /// handshake).
+    ws_detail: crate::row_cache::RowCache<(u64, u64, bool, bool), String>,
     /// The URL of each connection in the history, from its upgrade request
     /// (rebuilt with `ws_rows`).
     pub ws_urls: std::collections::HashMap<u64, String>,
@@ -1789,6 +1792,7 @@ impl Default for State {
             ws_sel: None,
             ws_hex: false,
             ws_rows: Default::default(),
+            ws_detail: Default::default(),
             ws_urls: std::collections::HashMap::new(),
             ws_handshake: false,
             ws_cols: crate::table::TableState::sorted(),
@@ -3664,9 +3668,8 @@ fn ws_table(
         ws_urls: urls,
         ..
     } = st;
-    let rows: &[(usize, usize)] = ws_rows;
-    let id_at = |r: &(usize, usize)| history.with_rows(|all| all.get(r.1).map_or(0, |e| e.id));
-    table::keyboard_select(ui.ctx(), rows, selected, state, 10, id_at);
+    let rows: &[(usize, u64)] = ws_rows;
+    table::keyboard_select(ui.ctx(), rows, selected, state, 10, |r| r.1);
     state.empty_message = Some(
         if history.is_empty() {
             "No WebSocket messages yet."
@@ -3685,9 +3688,9 @@ fn ws_table(
         state,
         ROW_H,
         height,
-        &mut |&(n, at), ui| {
+        &mut |&(n, id), ui| {
             // Only the rows in view are fetched.
-            let Some(e) = history.rows_at(&[at]).pop() else {
+            let Some(e) = history.row(id) else {
                 return;
             };
             let sel = *selected == Some(e.id);
@@ -3868,7 +3871,8 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
             .map(|(socket, (tls, _))| (socket, tls))
             .collect();
         let mut urls = std::collections::HashMap::new();
-        let mut positions = history.positions(|e| {
+        let mut ids = Vec::new();
+        history.walk(|e| {
             if e.direction == "handshake" && e.opcode == "request" && e.socket != 0 {
                 let tls = tls_of.get(&e.socket).copied();
                 if let Some(url) = ws_url(&e.host, &e.text(), tls) {
@@ -3878,21 +3882,23 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
             let keep = e.direction != "handshake"
                 && ws_row_visible(&f, e, scope)
                 && app.bambdas.tables.websocket.keeps(e.id);
-            if keep && let Some((col, _)) = sort {
-                keys.push(ws_sort_key(e, col, edited_ids.contains(&e.id)));
+            if keep {
+                ids.push(e.id);
+                if let Some((col, _)) = sort {
+                    keys.push(ws_sort_key(e, col, edited_ids.contains(&e.id)));
+                }
             }
-            keep
+            std::ops::ControlFlow::Continue(())
         });
         if let Some((_, ascending)) = sort {
-            let mut order: Vec<usize> = (0..positions.len()).collect();
+            let mut order: Vec<usize> = (0..ids.len()).collect();
             order.sort_by(|a, b| keys[*a].cmp(&keys[*b]));
             if !ascending {
                 order.reverse();
             }
-            positions = order.into_iter().map(|i| positions[i]).collect();
+            ids = order.into_iter().map(|i| ids[i]).collect();
         }
-        st.ws_rows
-            .put(&key, positions.into_iter().enumerate().collect());
+        st.ws_rows.put(&key, ids.into_iter().enumerate().collect());
         st.ws_urls = urls;
     }
     let table_h = (ui.available_height() * 0.5).max(120.0);
@@ -3918,7 +3924,7 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
         })
     });
     ui.add_space(4.0);
-    if let Some(e) = st.ws_sel.and_then(|id| history.get(id)) {
+    if let Some(e) = st.ws_sel.and_then(|id| history.row(id)) {
         ui.horizontal(|ui| {
             ui.add_space(6.0);
             ui.label(
@@ -3945,42 +3951,20 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
                 }
             });
         });
-        // Binary messages show as hex unless asked otherwise; never lossy-edited.
-        let text = if st.ws_handshake {
-            ws_handshake_text(&history.with_rows(|rows| {
-                rows.iter()
-                    .filter(|r| r.socket == e.socket && r.direction == "handshake")
-                    .map(|r| (r.opcode.clone(), r.text().into_owned()))
-                    .collect::<Vec<_>>()
-            }))
-        } else if st.ws_hex || (e.is_binary() && std::str::from_utf8(&e.payload).is_err()) {
-            util::hex_view(&e.payload, 65536)
-        } else {
-            let text = e.text();
-            let mut shown = ws_payload_text(&text);
-            // F-27 slice 2b: the other messages of this subscription, on the
-            // same connection and with the same operation id.
-            if let Some(op) = webprobe_core::graphql_ws::decode(&text).and_then(|m| m.id) {
-                let stream = history.with_rows(|rows| {
-                    rows.iter()
-                        .filter(|r| r.socket == e.socket && r.direction != "handshake")
-                        .filter(|r| !r.is_binary() && r.payload.len() <= WS_STREAM_SCAN_LEN)
-                        .map(|r| (r.id, r.direction.clone(), r.text().into_owned()))
-                        .collect::<Vec<_>>()
-                });
-                if let Some(s) = ws_stream_text(&stream, &op, e.id) {
-                    shown.push_str(&s);
-                }
-            }
-            shown
-        };
+        // Made again only when the history, the message or a toggle changes:
+        // the handshake and the subscription's other messages are looked for
+        // in the whole history.
+        let key = (history.stamp(), e.id, st.ws_hex, st.ws_handshake);
+        let text = st.ws_detail.rows_for(key, || {
+            ws_detail_text(history, &e, st.ws_hex, st.ws_handshake)
+        });
         egui::ScrollArea::both()
             .id_salt("ws_hist_payload")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.add(
                     egui::Label::new(
-                        RichText::new(text)
+                        RichText::new(text.as_str())
                             .monospace()
                             .size(theme::mono_size())
                             .color(theme::editor_colours().text),
@@ -3988,6 +3972,48 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
                     .selectable(true),
                 );
             });
+    }
+}
+
+/// What the pane under the WebSockets history shows for message `e`.
+fn ws_detail_text(
+    history: &webprobe_core::ws_history::WsHistory,
+    e: &net::WsEntry,
+    hex: bool,
+    handshake: bool,
+) -> String {
+    // Binary messages show as hex unless asked otherwise; never lossy-edited.
+    if handshake {
+        let rows = history.select(|r| r.socket == e.socket && r.direction == "handshake");
+        ws_handshake_text(
+            &rows
+                .iter()
+                .map(|r| (r.opcode.clone(), r.text().into_owned()))
+                .collect::<Vec<_>>(),
+        )
+    } else if hex || (e.is_binary() && std::str::from_utf8(&e.payload).is_err()) {
+        util::hex_view(&e.payload, 65536)
+    } else {
+        let text = e.text();
+        let mut shown = ws_payload_text(&text);
+        // F-27 slice 2b: the other messages of this subscription, on the
+        // same connection and with the same operation id.
+        if let Some(op) = webprobe_core::graphql_ws::decode(&text).and_then(|m| m.id) {
+            let rows = history.select(|r| {
+                r.socket == e.socket
+                    && r.direction != "handshake"
+                    && !r.is_binary()
+                    && r.payload.len() <= WS_STREAM_SCAN_LEN
+            });
+            let stream: Vec<_> = rows
+                .iter()
+                .map(|r| (r.id, r.direction.clone(), r.text().into_owned()))
+                .collect();
+            if let Some(s) = ws_stream_text(&stream, &op, e.id) {
+                shown.push_str(&s);
+            }
+        }
+        shown
     }
 }
 
@@ -5858,7 +5884,7 @@ mod tests {
             .collect();
         cols.push(crate::table::Column::new("Mine", 160.0));
         let mut st = State {
-            ws_rows: crate::row_cache::RowCache::holding((0..2000).map(|k| (k, k)).collect()),
+            ws_rows: crate::row_cache::RowCache::holding((0..2000).map(|k| (k as usize, k + 1)).collect()),
             ..Default::default()
         };
         let ctx = egui::Context::default();

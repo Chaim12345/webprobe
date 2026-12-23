@@ -180,16 +180,8 @@ pub fn ws_menu_context(shared: &Shared, e: &webprobe_core::net::WsEntry) -> Menu
     // Live or closed: a closed socket keeps its TLS flag and port (#998).
     let live = shared.ws.service_of(e.socket);
     let (host, port, tls) = ws_menu_service(live, &e.host);
-    let upgrade = shared.ws.history.with_rows(|rows| {
-        rows.iter()
-            .find(|r| {
-                r.socket == e.socket
-                    && e.socket != 0
-                    && r.direction == "handshake"
-                    && r.opcode == "request"
-            })
-            .map(|r| r.payload.to_vec())
-    });
+    let upgrade = shared.ws.history.upgrade_request(e.socket);
+    let upgrade = upgrade.map(|r| r.payload.to_vec());
     // The handshake row was evicted: the connection's own record of its
     // upgrade request, live or closed (#650 item 6). Only a row the
     // connection records no longer cover (a reopened project) gets the

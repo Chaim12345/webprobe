@@ -131,15 +131,15 @@ Rules for every phase: PRs are mechanical and behaviour-neutral; each merges to 
 - The arch-gate baseline improved: core `shared_fields` 35 -> 0, `path_mounts_core` 8 -> 0, `thread_locals` 11 -> 4, `thread_sleeps` 24 -> 6, `result_string_core` 33 -> 8.
 - Still open: the flat `crates/` directory move and the `report` decision.
 
-#### 8b. State ownership: the proxy history (2026-12-23, task DL-5)
+#### 8b. State ownership: the histories (2026-12-23, tasks DL-5 and DL-9)
 
-The owner is `ProxyHistory` (`app/session/src/history.rs` and its submodule `walk`), for Proxy history and for the crawl's site map items. Its lock and its list are private.
+The owners are `ProxyHistory` (`app/session/src/history.rs` and its submodule `walk`), for Proxy history and for the crawl's site map items, and `WsHistory` (`app/session/src/ws_history.rs`), for WebSockets history. Their locks and lists are private.
 
-- **Readers ask for what they need:** a row by id (`row`), the newest rows that match (`newest`), all that match (`select`, `ids`, `count`), a visit (`walk`, `walk_newest`), or what is new since last time (`read_new`). The owner takes handles to at most 1,024 rows at a time and runs the reader's code with no lock held.
+- **Readers ask for what they need:** a row by id (`row`), the newest rows that match (`newest`), all that match (`select`, `ids`, `count`), a visit (`walk`, `walk_newest`), or what is new since last time (`read_new`). The owner takes handles to at most 1,024 rows at a time and runs the reader's code with no lock held. The batched walk is `app/session/src/rows.rs`, shared by both.
+- **WebSocket history:** `row`, `walk`, `walk_newest`, `newest`, `select`, `upgrade_request` and `every_row`, with the same meanings. It has no `read_new`: no reader follows it that way (the recovery log uses `follow`). Its rows are evicted from the front at about 100,000, so a list that is kept between frames holds ids, never positions.
 - **Whole copies:** `every_row` is the list as it was at one moment, for saves and exports. It holds the lock for the whole list. DL-6 replaces it with a snapshot by id range, so that a save no longer needs every row in memory or under one lock.
-- **Gate:** `arch-gate.py` counts `history_lock_exposed` (0: no public method hands out the lock or lends the list to a closure) and `history_whole_copies`. The second goes by names, so a call through a variable of another name escapes it.
+- **Gate:** `arch-gate.py` counts `history_lock_exposed` (0: no public method of either owner hands out the lock or lends the list to a closure) and `history_whole_copies`. The second goes by names, so a call through a variable of another name escapes it.
 - **For DL-6:** the desktop's `HistView.cache` and `SiteContents` still hold a handle to every row they show, and sorting reads the title, notes, IP address and cookies, which the index of ADR 0005 does not hold.
-- **Not included:** WebSocket history (`WsHistory`) still lends its list to closures; task DL-9.
 
 Independent of the sequence: AR-08 (sidecar reply routing, before R-20) and AR-10.
 

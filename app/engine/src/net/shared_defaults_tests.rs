@@ -88,11 +88,7 @@ fn the_first_websocket_message_is_numbered_one() {
         b"hi",
     );
     assert_eq!(id, 1);
-    let shown: Vec<u64> = shared.ws.history.with_rows(|rows| {
-        rows.iter()
-            .filter(|e| e.direction != "handshake")
-            .map(|e| e.id)
-            .collect()
-    });
+    let messages = shared.ws.history.select(|e| e.direction != "handshake");
+    let shown: Vec<u64> = messages.iter().map(|e| e.id).collect();
     assert_eq!(shown, vec![1]);
 }

@@ -1,9 +1,10 @@
 //! Proxy WebSockets history (R-07): every message as bytes with its kind
 //! (text, binary, ping, pong, close, handshake), owned by one type with
 //! private rows. Payloads are `body::Body`, so large ones live in the
-//! on-disk store, not in RAM; readers borrow the rows (`with_rows`) or copy
-//! one message (`get`), and the view checks a cheap `stamp` instead of
-//! cloning the history each frame.
+//! on-disk store, not in RAM. Readers ask for what they need (`walk`, `newest`,
+//! `select`, `row`): none of them can run code of its own while the lock is
+//! held. The view checks a cheap `stamp` instead of reading the history each
+//! frame.
 
 use std::ops::{ControlFlow, Deref};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -101,6 +102,81 @@ impl rows::Batched for WsHistory {
     }
 }
 
+impl WsHistory {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Tell `follower` of every change from now on, and first of the rows
+    /// after the first `known`; `None` ends that. Rows dropped for the
+    /// bound are not told.
+    pub fn follow(&self, known: usize, follower: Option<Follower<WsEntry>>) {
+        let rows = self.rows.write();
+        self.follower
+            .set(follower, rows.get(known..).unwrap_or_default());
+    }
+
+    /// Add a message; its payload moves to the body store when large.
+    pub fn push(&self, mut e: WsEntry) {
+        e.payload = webprobe_support::body::spill(&e.payload);
+        self.inline_bytes
+            .fetch_add(inline_len(&e.payload), Ordering::Relaxed);
+        let mut rows = self.rows.write();
+        let e: WsRow = e.into();
+        self.follower.tell(|| Change::Put(e.clone()));
+        rows.push(e);
+        let released = bound_rows(&mut rows);
+        drop(rows);
+        self.inline_bytes.fetch_sub(released, Ordering::Relaxed);
+        self.stamp.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Replace everything (a project was loaded).
+    pub fn set_all(&self, rows: Vec<WsEntry>) {
+        let rows: Vec<WsRow> = rows
+            .into_iter()
+            .map(|mut e| {
+                e.payload = webprobe_support::body::spill(&e.payload);
+                e.into()
+            })
+            .collect();
+        let mut rows = rows;
+        bound_rows(&mut rows);
+        self.inline_bytes.store(
+            rows.iter().map(|e| inline_len(&e.payload)).sum(),
+            Ordering::Relaxed,
+        );
+        let mut held = self.rows.write();
+        self.follower.tell(|| Change::Replaced(rows.clone()));
+        *held = rows;
+        self.loads.fetch_add(1, Ordering::SeqCst);
+        drop(held);
+        self.stamp.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn clear(&self) {
+        self.set_all(Vec::new());
+    }
+
+    pub fn len(&self) -> usize {
+        self.rows.read().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Changes whenever the history changes: views redo their row list only then.
+    pub fn stamp(&self) -> u64 {
+        self.stamp.load(Ordering::SeqCst)
+    }
+
+    /// Payload bytes held in memory (the rest is in the body store).
+    pub fn inline_bytes(&self) -> u64 {
+        self.inline_bytes.load(Ordering::Relaxed)
+    }
+}
+
 /// How each question about the history is asked. In all of them `keep` and
 /// `f` run with no lock held, so they may take their time, take other locks
 /// and record messages.
@@ -187,113 +263,6 @@ impl WsHistory {
     }
 }
 
-impl WsHistory {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Tell `follower` of every change from now on, and first of the rows
-    /// after the first `known`; `None` ends that. Rows dropped for the
-    /// bound are not told.
-    pub fn follow(&self, known: usize, follower: Option<Follower<WsEntry>>) {
-        let rows = self.rows.write();
-        self.follower
-            .set(follower, rows.get(known..).unwrap_or_default());
-    }
-
-    /// Add a message; its payload moves to the body store when large.
-    pub fn push(&self, mut e: WsEntry) {
-        e.payload = webprobe_support::body::spill(&e.payload);
-        self.inline_bytes
-            .fetch_add(inline_len(&e.payload), Ordering::Relaxed);
-        let mut rows = self.rows.write();
-        let e: WsRow = e.into();
-        self.follower.tell(|| Change::Put(e.clone()));
-        rows.push(e);
-        let released = bound_rows(&mut rows);
-        drop(rows);
-        self.inline_bytes.fetch_sub(released, Ordering::Relaxed);
-        self.stamp.fetch_add(1, Ordering::SeqCst);
-    }
-
-    /// Replace everything (a project was loaded).
-    pub fn set_all(&self, rows: Vec<WsEntry>) {
-        let rows: Vec<WsRow> = rows
-            .into_iter()
-            .map(|mut e| {
-                e.payload = webprobe_support::body::spill(&e.payload);
-                e.into()
-            })
-            .collect();
-        let mut rows = rows;
-        bound_rows(&mut rows);
-        self.inline_bytes.store(
-            rows.iter().map(|e| inline_len(&e.payload)).sum(),
-            Ordering::Relaxed,
-        );
-        let mut held = self.rows.write();
-        self.follower.tell(|| Change::Replaced(rows.clone()));
-        *held = rows;
-        self.loads.fetch_add(1, Ordering::SeqCst);
-        drop(held);
-        self.stamp.fetch_add(1, Ordering::SeqCst);
-    }
-
-    pub fn clear(&self) {
-        self.set_all(Vec::new());
-    }
-
-    pub fn len(&self) -> usize {
-        self.rows.read().len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    /// Changes whenever the history changes: views redo their row list only then.
-    pub fn stamp(&self) -> u64 {
-        self.stamp.load(Ordering::SeqCst)
-    }
-
-    /// Payload bytes held in memory (the rest is in the body store).
-    pub fn inline_bytes(&self) -> u64 {
-        self.inline_bytes.load(Ordering::Relaxed)
-    }
-
-    /// Borrow the rows (oldest first) without copying them.
-    pub fn with_rows<R>(&self, f: impl FnOnce(&[WsRow]) -> R) -> R {
-        f(&self.rows.read())
-    }
-
-    /// Every message, oldest first, for a reader that takes its time: new
-    /// messages do not wait for it.
-    pub fn rows(&self) -> Vec<WsRow> {
-        self.rows.read().clone()
-    }
-
-    /// One message by id (payload handles are cheap to copy).
-    pub fn get(&self, id: u64) -> Option<WsRow> {
-        self.with_rows(|rows| rows.iter().find(|e| e.id == id).cloned())
-    }
-
-    /// The messages at these positions (a view's visible window).
-    pub fn rows_at(&self, at: &[usize]) -> Vec<WsRow> {
-        self.with_rows(|rows| at.iter().filter_map(|&i| rows.get(i).cloned()).collect())
-    }
-
-    /// Positions of the rows `keep` accepts (no payload is copied).
-    pub fn positions(&self, mut keep: impl FnMut(&WsEntry) -> bool) -> Vec<usize> {
-        self.with_rows(|rows| {
-            rows.iter()
-                .enumerate()
-                .filter(|(_, e)| keep(e))
-                .map(|(i, _)| i)
-                .collect()
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,18 +292,16 @@ mod tests {
         assert!(h.stamp() > s0);
         // Large payloads went to the body store: only small ones stay inline.
         assert!(h.inline_bytes() <= 100_000 * 256, "{}", h.inline_bytes());
-        let big = h.get(5000).unwrap();
+        let big = h.row(5000).unwrap();
         assert!(
             big.payload.is_stored()
                 && big.payload.len() == 64 * 1024
                 && big.payload.iter().all(|&b| b == (5000 % 251) as u8)
         );
-        // A view takes positions (no payload copies) and only its window.
-        let even = h.positions(|e| e.id % 2 == 0);
+        // A view takes ids (no payload copies) and then only its window.
+        let even: Vec<u64> = h.select(|e| e.id % 2 == 0).iter().map(|e| e.id).collect();
         assert_eq!(even.len(), 50_000);
-        let window = h.rows_at(&even[100..140]);
-        assert_eq!(window.len(), 40);
-        assert_eq!(window[0].id, 200);
+        assert_eq!(h.row(even[100]).map(|e| e.id), Some(200));
     }
 
     #[test]
@@ -345,7 +312,7 @@ mod tests {
         }
         assert_eq!(h.len(), MAX_WS_HISTORY_ROWS);
         assert_eq!(h.inline_bytes(), (MAX_WS_HISTORY_ROWS * 40) as u64);
-        assert_eq!(h.with_rows(|rows| rows[0].id), (EVICT_BATCH + 1) as u64);
+        assert_eq!(h.every_row()[0].id, (EVICT_BATCH + 1) as u64);
     }
 
     /// A history at the size where the next message evicts the oldest batch,
@@ -441,6 +408,6 @@ mod tests {
         let h = WsHistory::new();
         let bytes = vec![0xff, 0xfe, 0x00, 0xc3, 0x28, 0x80];
         h.push(entry(1, bytes.clone()));
-        assert_eq!(&*h.get(1).unwrap().payload, bytes.as_slice());
+        assert_eq!(&*h.row(1).unwrap().payload, bytes.as_slice());
     }
 }

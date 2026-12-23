@@ -1209,23 +1209,26 @@ pub fn dispatch(
         // montoya-websocket).
         "proxy.ws-history" => {
             let notes = shared.ws.annotations.lock().clone();
-            Ok(Value::Array(shared.ws.history.with_rows(|rows| {
-                let upgrade: std::collections::HashMap<u64, String> = rows
-                    .iter()
-                    .filter(|w| w.direction == "handshake" && w.opcode == "request")
-                    .map(|w| (w.socket, util::b64_encode(&w.payload)))
-                    .collect();
-                rows.iter()
-                    .filter(|w| w.id != 0 && (w.opcode == "text" || w.opcode == "binary"))
-                    .map(|w| {
-                        let ann = notes.get(&w.id).cloned().unwrap_or_default();
-                        json!({"id": w.id, "time": w.ts, "host": w.host, "direction": w.direction, "opcode": w.opcode,
-                            "payload": w.text(), "bytes": util::b64_encode(&w.payload), "socket": w.socket,
-                            "upgrade": upgrade.get(&w.socket),
-                            "notes": ann.notes, "highlight": ann.colour_name()})
-                    })
-                    .collect()
-            })))
+            // One pass takes both, so they are of the same history.
+            let mut upgrade = std::collections::HashMap::new();
+            let mut messages = Vec::new();
+            shared.ws.history.walk(|w| {
+                if w.direction == "handshake" && w.opcode == "request" {
+                    upgrade.insert(w.socket, util::b64_encode(&w.payload));
+                }
+                if w.id != 0 && (w.opcode == "text" || w.opcode == "binary") {
+                    messages.push(w.clone());
+                }
+                ControlFlow::Continue(())
+            });
+            let listed = messages.iter().map(|w| {
+                let ann = notes.get(&w.id).cloned().unwrap_or_default();
+                json!({"id": w.id, "time": w.ts, "host": w.host, "direction": w.direction, "opcode": w.opcode,
+                    "payload": w.text(), "bytes": util::b64_encode(&w.payload), "socket": w.socket,
+                    "upgrade": upgrade.get(&w.socket),
+                    "notes": ann.notes, "highlight": ann.colour_name()})
+            });
+            Ok(Value::Array(listed.collect()))
         }
         "proxy.intercept" => {
             crate::net::set_intercept(shared, args["on"].as_bool().unwrap_or(false));
@@ -2938,7 +2941,7 @@ mod tests {
         assert!(closes.iter().all(|(_, f)| f[0] & 0x0f == 8));
         // The relay records an extension's frames (after the handlers and the
         // intercept saw them); the call itself writes no history row.
-        assert!(shared.ws.history.with_rows(|rows| rows.is_empty()));
+        assert!(shared.ws.history.is_empty());
         // A socket that is gone: send says so, close does nothing.
         assert!(
             dispatch(

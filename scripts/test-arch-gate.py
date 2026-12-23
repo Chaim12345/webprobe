@@ -97,7 +97,8 @@ acyclic = {
     "engine/src/net/mod.rs": "pub mod shared;\n",
     "engine/src/net/shared.rs": "pub struct Shared {\n    pub one: u8,\n    two: Vec<u8>,\n}\n",
     "session/Cargo.toml": '[package]\nname = "webprobe-session"\nversion = "0.1.0"\n',
-    "session/src/lib.rs": "pub mod history;\n",
+    "session/src/lib.rs": "pub mod history;\npub mod ws_history;\n",
+    "session/src/ws_history.rs": "pub struct W {\n    rows: RwLock<Vec<Row>>,\n}\n",
     "session/src/history.rs": "pub struct H {\n    rows: Mutex<Vec<Row>>,\n}\n",
     "src/main.rs": "pub struct App {\n    x: u8,\n}\nfn main() {}\n",
 }
@@ -151,6 +152,22 @@ check("a history that moved is a hard error", gate(app).returncode == 2)
 os.rename(history + ".bak", history)
 with open(history, "w") as fh:
     fh.write(owned)
+# DL-9: the WebSocket history is measured the same way.
+sockets = os.path.join(app, "session/src/ws_history.rs")
+owned_sockets = open(sockets).read()
+with open(sockets, "w") as fh:
+    fh.write(owned_sockets + "impl W {\n    pub fn with_rows<R>(&self, f: impl FnOnce(&[Row]) -> R) -> R { f(&self.rows.read()) }\n}\n")
+check("a WebSocket history that lends its list fails",
+      "WORSE   history_lock_exposed: 0 -> 1" in gate(app).stdout)
+with open(sockets, "w") as fh:
+    fh.write(owned_sockets + "impl W {\n    pub fn lock(&self) -> RwLockReadGuard<'_, Vec<Row>> { self.rows.read() }\n}\n")
+check("a WebSocket history that hands out its guard fails",
+      "WORSE   history_lock_exposed: 0 -> 1" in gate(app).stdout)
+os.rename(sockets, sockets + ".bak")
+check("a WebSocket history that moved is a hard error", gate(app).returncode == 2)
+os.rename(sockets + ".bak", sockets)
+with open(sockets, "w") as fh:
+    fh.write(owned_sockets)
 for call in ("shared\n        .history\n        .rows()", "shared.crawl.items.snapshot()", "h.every_row()"):
     with open(os.path.join(app, "core/src/b.rs"), "w") as fh:
         fh.write("pub struct B;\nfn f() { let all = " + call + "; }\n")
