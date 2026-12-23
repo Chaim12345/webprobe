@@ -25,7 +25,7 @@ const REMEDIATION_MARK: &str = "<p><b>Remediation:</b> ";
 const FOUND: u8 = 1;
 
 /// Host, port and TLS of an issue.
-type Service = (String, u16, bool);
+pub(super) type Service = (String, u16, bool);
 
 /// What makes two issues the same one.
 pub(in crate::burp_project) fn issue_key(type_id: u64, name: &str, host: &str, path: &str) -> u64 {
@@ -54,6 +54,23 @@ impl<'a> Seen<'a> {
             hosts.insert(e.host.as_str(), service);
         }
         Seen { paths, hosts }
+    }
+
+    /// The service an issue goes under, or why it cannot be written.
+    pub(super) fn place(&self, issue: &ScanIssue) -> Result<Service, &'static str> {
+        let too_large = |m: &[u8]| m.len() > MAX_MESSAGE;
+        if issue
+            .evidence
+            .iter()
+            .any(|e| too_large(&e.request) || e.response.as_ref().is_some_and(|r| too_large(r)))
+        {
+            return Err("issue with a message too large for Burp");
+        }
+        if !bare_path(&issue.path).starts_with('/') || issue.path.contains([';', '#']) {
+            return Err("issue whose path has a ';' or '#', or is no path");
+        }
+        self.service_of(issue)
+            .ok_or("issue on a host whose port and protocol are not known")
     }
 
     fn service_of(&self, issue: &ScanIssue) -> Option<Service> {
@@ -103,23 +120,13 @@ impl Target<'_> {
     ) -> Result<Vec<u64>, BurpExportError> {
         let mut written = Vec::new();
         for issue in issues {
-            let Some(service) = seen.service_of(issue) else {
-                report.leave_out("issue on a host whose port and protocol are not known");
-                continue;
+            let service = match seen.place(issue) {
+                Ok(service) => service,
+                Err(why) => {
+                    report.leave_out(why);
+                    continue;
+                }
             };
-            let too_large = |m: &[u8]| m.len() > MAX_MESSAGE;
-            if issue
-                .evidence
-                .iter()
-                .any(|e| too_large(&e.request) || e.response.as_ref().is_some_and(|r| too_large(r)))
-            {
-                report.leave_out("issue with a message too large for Burp");
-                continue;
-            }
-            if !bare_path(&issue.path).starts_with('/') || issue.path.contains([';', '#']) {
-                report.leave_out("issue whose path has a ';' or '#', or is no path");
-                continue;
-            }
             self.issue(issue, &service, site, context)?;
             report.issues += 1;
             written.push(issue_key(

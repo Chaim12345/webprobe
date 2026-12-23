@@ -259,7 +259,8 @@ fn key_of_issue(issue: &ScanIssue) -> u64 {
     issue_key(issue.type_id, &issue.name, &issue.host, &issue.path)
 }
 
-/// How many items beside history an export would add to `base` now.
+/// How many items beside history an export would add to `base` now. What it
+/// would leave out is not counted.
 pub fn pending_tools(
     content: &Content<'_>,
     origin: Option<&ProjectBurpOrigin>,
@@ -275,9 +276,24 @@ pub fn pending_tools(
         Some(Some(tools)) => tools,
         None => &none,
     };
-    new_items(content.repeaters, &tools.repeater, tab_key).len()
-        + new_items(content.issues, &tools.issues, key_of_issue).len()
-        + new_items(content.organizer, &tools.organizer, organizer_key).len()
+    let tabs = new_items(content.repeaters, &tools.repeater, tab_key);
+    let issues = new_items(content.issues, &tools.issues, key_of_issue);
+    let items = new_items(content.organizer, &tools.organizer, organizer_key);
+    let placed = if issues.is_empty() {
+        0
+    } else {
+        let traffic = content.history.iter().chain(content.crawl);
+        let seen = issue::Seen::in_entries(traffic);
+        issues.iter().filter(|i| seen.place(i).is_ok()).count()
+    };
+    tabs.iter()
+        .filter(|tab| repeater::is_writable_tab(tab))
+        .count()
+        + placed
+        + items
+            .iter()
+            .filter(|item| organizer::is_writable_item(item))
+            .count()
 }
 
 /// What `base` holds of this project: the imported file's record, or that of

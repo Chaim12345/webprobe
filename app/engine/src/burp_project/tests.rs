@@ -1826,7 +1826,8 @@ fn repeater_tabs_read_back_and_are_written_once() {
     };
 
     let (left, report, burp) = run(&tabs, &origin, "base.burp", "one.burp");
-    assert_eq!((left, report.repeater_tabs, report.items), (4, 3, 0));
+    // The WebSocket tab is not counted: it will not be written.
+    assert_eq!((left, report.repeater_tabs, report.items), (3, 3, 0));
     let whats: Vec<&str> = report.left_out.iter().map(|(w, _)| &w[..]).collect();
     assert!(whats.iter().any(|w| w.contains("WebSocket")), "{whats:?}");
     assert!(
@@ -2212,10 +2213,13 @@ fn issues_read_back_and_are_written_once() {
     let origin = data.burp_origin.clone().unwrap();
     let back: Vec<_> = data.issues.iter().map(ProjectIssue::to_issue).collect();
     let content = Content {
+        history: &history,
         issues: &back,
         ..Default::default()
     };
     assert_eq!(pending_tools(&content, Some(&origin), Some(&out)), 0);
+    // Without the import's record the three on a known host would be new.
+    assert_eq!(pending_tools(&content, None, Some(&out)), 3);
 }
 
 /// The Dashboard's list has a row for each issue, numbered from 0.
@@ -2372,6 +2376,8 @@ fn a_session_exports_its_tabs_issues_and_organizer() {
         report.organizer,
     ];
     assert_eq!(written, [1; 5], "{report:?}");
+    // The empty tab every session starts with is not one that was left out.
+    assert!(report.left_out.is_empty(), "{report:?}");
     // The session remembers the file: onto it, nothing is new.
     assert_eq!(pending_count(&shared, Some(&out)), 0);
     let onto = export_opened(&shared, Some(&opened), Some(&out), &dir.file("more.burp"));
