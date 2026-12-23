@@ -1418,9 +1418,24 @@ fn project_save(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let Some(path) = as_str(args.get("path")) else {
         return ToolOutcome::err("project_save needs a path".into());
     };
-    let data = crate::project::capture_engine(ctx.shared.as_ref());
-    match crate::project::save(std::path::Path::new(path), &data) {
-        Ok(()) => ToolOutcome::ok(json!({"saved": path}).to_string()),
+    use crate::project::recovery_log;
+    let shared: &crate::net::Shared = ctx.shared;
+    let file = std::path::Path::new(path);
+    let id = crate::ext_calls::project_id(shared);
+    let mark = recovery_log::mark(shared, file);
+    // The id tells a load which recovery log is this project's.
+    let data = crate::project::ProjectData {
+        project_id: id.clone(),
+        ..crate::project::capture_engine(shared)
+    };
+    match crate::project::save(file, &data) {
+        Ok(()) => {
+            match mark {
+                Some(mark) => mark.saved(),
+                None => recovery_log::saved_unlogged(shared, file, &id),
+            }
+            ToolOutcome::ok(json!({"saved": path}).to_string())
+        }
         Err(e) => ToolOutcome::err(format!("project_save: {e}")),
     }
 }
@@ -1439,6 +1454,14 @@ fn project_open(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             ) {
                 ctx.shared
                     .log("Project switch: a scan was still stopping when the project was replaced");
+            }
+            // The desktop app's session stays the project its log is for.
+            if crate::project::recovery_log::project(ctx.shared.as_ref()).is_none() {
+                crate::ext_calls::open_project_identity(
+                    ctx.shared.as_ref(),
+                    path,
+                    Some(&data.project_id),
+                );
             }
             let _ = crate::project::apply_engine_settings(ctx.shared.as_ref(), &data);
             crate::project::apply_engine_content(ctx.shared.as_ref(), &data);

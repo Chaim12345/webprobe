@@ -775,6 +775,59 @@ fn ops_tools_cover_scan_decode_scope_repeater_and_project() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// A killed run left a log. The project is opened with the tool, an item is
+/// deleted and the project saved: the next load must not bring it back. A
+/// log of another project is neither applied nor deleted.
+#[test]
+fn an_old_recovery_log_does_not_change_a_project_the_tools_saved() {
+    use crate::project::recovery_log;
+    let dir = std::env::temp_dir().join(format!("wp-tools-old-log-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("p.json");
+    let item = |id: u64| webprobe_support::hist::HistEntry {
+        id,
+        host: "app.test".into(),
+        path: format!("/{id}"),
+        req_raw: format!("GET /{id} HTTP/1.1\r\nHost: app.test\r\n\r\n")
+            .into_bytes()
+            .into(),
+        ..Default::default()
+    };
+    let call = |shared: &Arc<Shared>, name: &str| {
+        let args = json!({"path": path.to_string_lossy()});
+        let out = super::catalog::call(shared, 1, "test", "goal", &[], name, args);
+        assert_eq!(out["ok"], true, "{name}: {out}");
+    };
+    let paths = || -> Vec<String> {
+        let data = crate::project::load(&path).unwrap();
+        data.history.iter().map(|h| h.to_entry().path).collect()
+    };
+    let killed = Shared::in_memory();
+    recovery_log::start(&killed, &path, Default::default()).unwrap();
+    killed.history.extend([item(1), item(2)]);
+    recovery_log::stop(&killed);
+
+    let shared = Shared::in_memory();
+    call(&shared, "project_open");
+    assert_eq!(shared.history.len(), 2, "recovered");
+    shared.history.remove_where(|e| e.path == "/1");
+    call(&shared, "project_save");
+    assert_eq!(paths(), ["/2"]);
+    assert!(!recovery_log::exists(&path), "the save holds it");
+
+    // The log is of the project that was there before.
+    recovery_log::start(&shared, &path, Default::default()).unwrap();
+    shared.history.push(item(3));
+    recovery_log::stop(&shared);
+    let other = Shared::in_memory();
+    other.history.push(item(9));
+    call(&other, "project_save");
+    assert_eq!(paths(), ["/9"]);
+    assert!(recovery_log::exists(&path), "not this project's to delete");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The suite-control tools: the proxy listener starts and moves, the
 /// settings export and import in Burp's JSON, history annotations, issue
 /// detail and the false-positive mark, the cookie jar, Sequencer and the

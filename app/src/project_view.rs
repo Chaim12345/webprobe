@@ -6,6 +6,10 @@ use crate::*;
 
 pub struct ProjectView {
     pub path: String,
+    /// `path` was changed in the "Project file" field and nothing was saved
+    /// to it or restored from it yet: the session's file is still the one
+    /// before, and so is its recovery log.
+    pub path_edited: bool,
     pub status: String,
     /// The start window / Project menu chooser.
     pub chooser: project_start::Chooser,
@@ -68,6 +72,7 @@ impl Default for ProjectView {
     fn default() -> Self {
         ProjectView {
             path: "webprobe-project.json".to_string(),
+            path_edited: false,
             status: String::new(),
             chooser: project_start::Chooser::default(),
             autosave_at: std::time::Instant::now(),

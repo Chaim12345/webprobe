@@ -77,6 +77,7 @@ pub fn keep_recovery_log(app: &mut App) {
     }
     if !crate::autosave_enabled()
         || app.proj.path.is_empty()
+        || app.proj.path_edited
         || app.proj.chooser.open
         || app.proj.load_failed
         || app.proj.restoring_at_start()
@@ -122,6 +123,9 @@ fn report_save_result(
     match result {
         Ok(()) => {
             app.proj.status = format!("saved {target}");
+            if app.proj.path == target {
+                app.proj.path_edited = false;
+            }
             // Issue #571: say it every time keys went into the file. #698 f:
             // the written snapshot decides, not the live opt-in toggle.
             if keys_written {
@@ -853,9 +857,14 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
         app.proj.path.clone()
     };
     let mark = project::recovery_log::mark(&app.shared, std::path::Path::new(&target));
-    let logged = move |result: &Result<(), project::ProjectError>| {
-        if let (Ok(()), Some(mark)) = (result, mark) {
-            mark.saved();
+    let logged = {
+        let shared = app.shared.clone();
+        let file = std::path::PathBuf::from(&target);
+        let id = webprobe_core::ext_calls::project_id(&shared);
+        move |result: &Result<(), project::ProjectError>| match (result, mark) {
+            (Ok(()), Some(mark)) => mark.saved(),
+            (Ok(()), None) => project::recovery_log::saved_unlogged(&shared, &file, &id),
+            (Err(_), _) => {}
         }
     };
     if background {
@@ -1019,6 +1028,7 @@ pub(crate) fn apply_project_with(
         // The log is the outgoing session's; `keep_recovery_log` starts one
         // for this project.
         project::recovery_log::stop(&app.shared);
+        app.proj.path_edited = false;
         app.proj.restored = project::recovery_log::Known::of(data);
         if let Some(text) = project::recovery_log::notice(data) {
             app.shared.log(&text);
@@ -1934,7 +1944,7 @@ pub fn project_controls(app: &mut App, ui: &mut Ui) {
                 .size(12.0)
                 .color(theme::ink_faint()),
         );
-        crate::file_chooser::path_field(
+        let field = crate::file_chooser::path_field(
             ui,
             "project_save_as",
             &mut app.proj.path,
@@ -1942,6 +1952,7 @@ pub fn project_controls(app: &mut App, ui: &mut Ui) {
             360.0,
             crate::file_chooser::Mode::Save,
         );
+        app.proj.path_edited |= field.changed();
         if ui.button("Save project").clicked() {
             let _ = save_project(app, false);
         }
