@@ -211,7 +211,8 @@ final class Engine {
     }
 
     /** WebSockets.createWebSocket: a WebSocket the extension owns, over
-     *  WsClient, connected directly as Burp does. The arguments are checked as Burp
+     *  WsSocket: WebProbe holds the connection, and it does not go through
+     *  the proxy listener, as in Burp. The arguments are checked as Burp
      *  2026.7.1 checks them (burp.Zeeo); a request is sent as given, and
      *  createWebSocket(service, path) sends Burp's own handshake. Whenever
      *  the server answered, its response is upgradeResponse(), a refusal
@@ -235,24 +236,24 @@ final class Engine {
             return wsCreation(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.INVALID_HOST, null, null);
         if (svc.port() < 1 || svc.port() > 65535)
             return wsCreation(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.INVALID_PORT, null, null);
-        if (handshake == null) handshake = WsClient.handshake(svc.host(), svc.secure(), String.valueOf(a[1]));
+        if (handshake == null) handshake = WsSocket.handshake(svc.host(), svc.secure(), String.valueOf(a[1]));
         // Burp 2026.7.1 connects an extension's WebSocket itself: it is tool
         // Extensions, the proxy's handlers and WebSockets history never see
         // it, and the WebSocketCreatedHandlers' MessageHandlers run on its
         // messages (golden montoya-websocket).
-        WsClient.Result r = WsClient.connect(svc.host(), svc.port(), svc.secure(), handshake, 15_000);
-        switch (r.outcome()) {
-            case OPEN -> { }
-            case NOT_UPGRADED -> { return wsCreation(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.NON_UPGRADE_RESPONSE, null, r.response()); }
-            case UNKNOWN_HOST -> { return wsCreation(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.UNKNOWN_HOST, null, null); }
+        WsSocket.Result r = WsSocket.connect(svc.host(), svc.port(), svc.secure(), handshake);
+        switch (r.status()) {
+            case "OPEN" -> { }
+            case "NOT_UPGRADED" -> { return wsCreation(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.NON_UPGRADE_RESPONSE, null, r.response()); }
+            case "UNKNOWN_HOST" -> { return wsCreation(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.UNKNOWN_HOST, null, null); }
             default -> { return wsCreation(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.CONNECTION_FAILED, null, null); }
         }
-        final WsClient ws = r.socket();
+        final WsSocket ws = r.socket();
         List<burp.api.montoya.websocket.extension.ExtensionWebSocketMessageHandler> handlers = new CopyOnWriteArrayList<>();
         List<burp.api.montoya.websocket.MessageHandler> messageHandlers = new CopyOnWriteArrayList<>();
         var incoming = burp.api.montoya.websocket.Direction.SERVER_TO_CLIENT;
         var outgoing = burp.api.montoya.websocket.Direction.CLIENT_TO_SERVER;
-        ws.start(new WsClient.Listener() {
+        ws.start(new WsSocket.Listener() {
             @Override public void text(String whole) {
                 byte[][] data = { whole.getBytes(java.nio.charset.StandardCharsets.UTF_8) };
                 if (runMessageHandlers(messageHandlers, false, incoming, data)) return;
@@ -283,7 +284,8 @@ final class Engine {
         java.util.function.BiConsumer<byte[], Boolean> sendOut = (payload, binary) -> {
             byte[][] data = { payload };
             if (runMessageHandlers(messageHandlers, binary, outgoing, data)) return;
-            send(() -> { if (binary) ws.sendBinary(data[0]); else ws.sendText(new String(data[0], java.nio.charset.StandardCharsets.UTF_8)); });
+            try { ws.send(data[0], binary); }
+            catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
         };
         String label = "WebSocket " + (svc.secure() ? "wss" : "ws") + "://" + svc.host() + ":" + svc.port();
         Object socket = Api.obj()
@@ -307,13 +309,6 @@ final class Engine {
             } catch (Throwable t) { Logs.error("[bridge] WebSocket created handler failed: " + Logs.trace(t)); }
         }
         return wsCreation(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.SUCCESS, socket, r.response());
-    }
-
-    private interface Send { void run() throws java.io.IOException; }
-
-    private static void send(Send s) {
-        try { s.run(); }
-        catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
     }
 
     /** Send one message over a proxied WebSocket. The message is written

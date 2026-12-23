@@ -1,7 +1,8 @@
 // Wire.java: the JSON-lines protocol between the bridge and WebProbe.
 // stdout carries only protocol lines (replies, sendRequest calls, events);
-// a reader thread takes WebProbe's lines from stdin, answers sendRequest
-// replies directly and queues everything else for the main loop.
+// a reader thread takes WebProbe's lines from stdin, hands sendRequest
+// replies and the frames of the extension's own WebSockets over directly and
+// queues everything else for the main loop.
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -45,6 +46,10 @@ final class Wire {
                     if ("sent".equals(msg.get("type"))) {
                         CompletableFuture<Map<String, Object>> f = PENDING.remove((int) num(msg.get("sid")));
                         if (f != null) f.complete(msg);
+                    } else if (str(msg, "type", "").startsWith("ws.client-")) {
+                        // Taken here, not by the main loop: a handler may
+                        // be waiting for one of these.
+                        WsSocket.frame(str(msg, "type", ""), msg);
                     } else {
                         INBOX.add(msg);
                     }

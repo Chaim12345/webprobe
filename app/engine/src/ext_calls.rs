@@ -1110,7 +1110,8 @@ fn start_crawl(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, S
 /// calls to dispatch. Holds the engine weakly (the engine owns its
 /// extensions).
 pub fn host_link(shared: &std::sync::Arc<Shared>) -> std::sync::Arc<crate::ext_host::HostLink> {
-    let (a, b, c) = (
+    let (a, b, c, d) = (
+        std::sync::Arc::downgrade(shared),
         std::sync::Arc::downgrade(shared),
         std::sync::Arc::downgrade(shared),
         std::sync::Arc::downgrade(shared),
@@ -1135,6 +1136,12 @@ pub fn host_link(shared: &std::sync::Arc<Shared>) -> std::sync::Arc<crate::ext_h
                 return audit_add(&shared, args).map_err(|e| e.to_string());
             }
             dispatch(&shared, ext, op, args).map_err(String::from)
+        }),
+        ws: Box::new(move |svc, handshake| match d.upgrade() {
+            Some(shared) => {
+                crate::net::ext_ws_connect(&shared, &svc.host, svc.port, svc.secure, handshake)
+            }
+            None => crate::net::ExtWsOpen::Failed("WebProbe is shutting down".into()),
         }),
     })
 }

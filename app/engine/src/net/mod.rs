@@ -183,6 +183,8 @@ pub use intercept::*;
 
 mod ws;
 pub use ws::*;
+mod ws_client;
+pub use ws_client::*;
 mod conn_state;
 mod egress_state;
 mod id_counters;
