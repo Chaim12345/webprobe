@@ -25,8 +25,25 @@ const TRIES: usize = 100;
 
 struct Held {
     /// `None` where there are no locks.
-    _file: Option<File>,
+    file: Option<File>,
     users: usize,
+}
+
+impl Held {
+    fn give_up(self, project: &Path) {
+        // Removed while it is still locked, so nobody else's goes. The standard
+        // library opens files so that Windows allows that.
+        let _ = std::fs::remove_file(lock_path(project));
+        if let Some(file) = self.file {
+            unlock(&file);
+        }
+    }
+}
+
+/// Give a lock back at once: on Windows, closing the file does it at some later
+/// time.
+fn unlock(file: &File) {
+    let _ = file.unlock();
 }
 
 #[derive(Default)]
@@ -49,10 +66,10 @@ impl Drop for Hold {
             return;
         };
         here.users -= 1;
-        if here.users == 0 {
-            // Removed while it is still locked, so nobody else's goes.
-            let _ = std::fs::remove_file(lock_path(&self.0));
-            held.remove(&self.0);
+        if here.users == 0
+            && let Some(here) = held.remove(&self.0)
+        {
+            here.give_up(&self.0);
         }
     }
 }
@@ -106,14 +123,28 @@ fn lock(path: &Path) -> Result<Option<File>, ()> {
     for _ in 0..TRIES {
         let mut options = std::fs::OpenOptions::new();
         let opened = options.write(true).create(true).truncate(false).open(path);
-        let Ok(file) = opened else { return Ok(None) };
+        let file = match opened {
+            Ok(file) => file,
+            // On Windows a file someone is just removing is there until its
+            // last handle is closed, and is refused with this until then.
+            Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied => {
+                std::thread::yield_now();
+                continue;
+            }
+            Err(_) => return Ok(None),
+        };
         match file.try_lock() {
             Ok(()) if still_there(&file, path) => return Ok(Some(file)),
             Ok(()) | Err(TryLockError::WouldBlock) => std::thread::yield_now(),
             Err(TryLockError::Error(_)) => return Ok(None),
         }
     }
-    Err(())
+    // A held file can be opened. One that never could is in a directory that
+    // cannot be written.
+    match File::open(path) {
+        Ok(_) => Err(()),
+        Err(_) => Ok(None),
+    }
 }
 
 /// Hold the project at `path`. An error when another process does, or did when
@@ -134,7 +165,7 @@ pub(super) fn take(path: &Path) -> Result<Hold, ProjectError> {
         return Err(in_use(path));
     };
     let held = Held {
-        _file: file,
+        file,
         users: 1,
     };
     state.held.insert(project.clone(), held);
@@ -149,11 +180,17 @@ fn held_elsewhere(state: &State, project: &Path) -> bool {
         return false;
     };
     (0..TRIES).all(|_| {
-        let held = matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock));
-        if held {
-            std::thread::yield_now();
+        match file.try_lock_shared() {
+            Err(TryLockError::WouldBlock) => {
+                std::thread::yield_now();
+                true
+            }
+            Ok(()) => {
+                unlock(&file);
+                false
+            }
+            Err(TryLockError::Error(_)) => false,
         }
-        held
     })
 }
 
@@ -193,10 +230,9 @@ pub fn is_refused(path: &Path) -> bool {
 /// Give up every project, for a process that takes the place of this one.
 pub fn release_all() {
     if let Some(state) = &mut *STATE.lock() {
-        for project in state.held.keys() {
-            let _ = std::fs::remove_file(lock_path(project));
+        for (project, held) in state.held.drain() {
+            held.give_up(&project);
         }
-        state.held.clear();
     }
 }
 
@@ -270,6 +306,25 @@ mod tests {
             project::open(&path).unwrap();
             assert!(!is_refused(&path) && !refused(&second), "{name}");
         }
+    }
+
+    /// A database is saved as JSON when its name does not end in .wpdb, and the
+    /// new file replaces it. Windows refuses that while the file is open.
+    #[test]
+    fn a_database_under_another_name_is_not_kept_open() {
+        let dir = Dir::new("renamed");
+        let (made, path) = (dir.0.join("p.wpdb"), dir.0.join("p.burp"));
+        project::save(&made, &captured(&with_items(1..=3))).unwrap();
+        std::fs::rename(&made, &path).unwrap();
+        let session = Shared::in_memory();
+        let data = project::open(&path).unwrap();
+        session.history.replace_with(project::prepare_history(&data));
+        session.history.update(2, |e| e.note = Some("n".into()));
+        project::save(&path, &captured(&session)).unwrap();
+        assert!(!project::db::is_db_file(&path), "saved as its name says");
+        let back = project::load(&path).unwrap().history;
+        assert_eq!((back.len(), back[1].note.as_deref()), (3, Some("n")));
+        assert_eq!(session.history.get(3).unwrap().req_raw, back[2].request);
     }
 
     /// The other side: the lock is there for as long as the messages of the

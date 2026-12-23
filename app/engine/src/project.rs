@@ -4229,7 +4229,10 @@ pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
 /// (DL-6). A project another WebProbe has open is read whole, and saves of this
 /// one to it are refused ([`hold`]).
 pub fn open(path: &Path) -> Result<ProjectData, ProjectError> {
-    if !hold::may_open(path) || !db::is_db_file(path) || recovery_log::is_open_elsewhere(path) {
+    // A database under another name than .wpdb is saved as JSON, which replaces
+    // the file. It is not kept open: Windows does not replace an open file.
+    let in_place = db::is_db_path(path) && db::is_db_file(path);
+    if !hold::may_open(path) || !in_place || recovery_log::is_open_elsewhere(path) {
         return load(path);
     }
     with_recovery(path, db::open(path))

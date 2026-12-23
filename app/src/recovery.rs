@@ -24,6 +24,7 @@ use crate::dialog::WindowExt as _;
 use eframe::egui;
 
 use std::path::{Path, PathBuf};
+use webprobe_core::project::ProjectError;
 
 /// Contents of a session marker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,6 +147,24 @@ pub fn backup_path(project: &Path, now: u64) -> PathBuf {
     project.with_file_name(name)
 }
 
+/// Move the project `old` and its recovery log to `backup`. Not one that
+/// another WebProbe has open: Windows would refuse, and elsewhere the other one
+/// would go on with a file that has another name.
+fn set_aside(old: &Path, backup: &Path) -> Result<(), ProjectError> {
+    webprobe_core::project::hold::check_save(old)?;
+    match std::fs::rename(old, backup) {
+        // Killed before its first save: there is only the log.
+        Err(source) if old.exists() => {
+            return Err(ProjectError::Replace {
+                path: old.to_path_buf(),
+                source,
+            });
+        }
+        _ => webprobe_core::project::recovery_log::rename(old, backup),
+    }
+    Ok(())
+}
+
 /// The crash-recovery dialog.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prompt {
@@ -253,14 +272,8 @@ pub fn prompt_window(app: &mut crate::App, ctx: &egui::Context) -> bool {
             app.eng.suppress_autosave = false;
             let backup = backup_path(Path::new(&p.project), now);
             let old = Path::new(&p.project);
-            let moved = match std::fs::rename(old, &backup) {
-                // Killed before its first save: there is only the log.
-                Err(_) if !old.exists() => Ok(()),
-                other => other,
-            };
-            match moved {
+            match set_aside(old, &backup) {
                 Ok(()) => {
-                    webprobe_core::project::recovery_log::rename(old, &backup);
                     crate::feedback::toast(
                         crate::feedback::Level::Info,
                         format!("Old project moved to {}", backup.display()),
@@ -296,6 +309,26 @@ mod tests {
         ));
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn a_project_is_set_aside_unless_another_webprobe_has_it_open() {
+        let d = tmp("aside");
+        let (old, backup) = (d.join("p.wpdb"), d.join("p.crashed-1.wpdb"));
+        std::fs::write(&old, "a project").unwrap();
+        // The lock another process has while the project is open.
+        let held = std::fs::File::create(d.join(".p.wpdb.open")).unwrap();
+        held.lock().unwrap();
+        let refused = set_aside(&old, &backup);
+        assert!(matches!(refused, Err(ProjectError::InUse { .. })));
+        assert!(old.exists() && !backup.exists(), "left where it is");
+        held.unlock().unwrap();
+        drop(held);
+        set_aside(&old, &backup).unwrap();
+        assert!(!old.exists() && backup.exists());
+        // Killed before its first save: there is nothing to move.
+        set_aside(&old, &backup).unwrap();
+        std::fs::remove_dir_all(&d).ok();
     }
 
     #[test]

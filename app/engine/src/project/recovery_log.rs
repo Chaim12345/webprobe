@@ -180,7 +180,16 @@ fn files(project: &Path) -> Vec<(u64, PathBuf)> {
 
 /// Whether a running WebProbe writes to the log file `path`.
 fn locked(path: &Path) -> bool {
-    File::open(path).is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+    File::open(path).is_ok_and(|f| match f.try_lock() {
+        Err(std::fs::TryLockError::WouldBlock) => true,
+        Ok(()) => {
+            // On Windows a file that is only closed gives its lock back at some
+            // later time, and the next look would take it for a writer's.
+            let _ = f.unlock();
+            false
+        }
+        Err(std::fs::TryLockError::Error(_)) => false,
+    })
 }
 
 /// Whether a running WebProbe writes to one of `files`.

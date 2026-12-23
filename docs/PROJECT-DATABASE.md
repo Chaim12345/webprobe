@@ -188,7 +188,13 @@ that Undo works. After Save as, both files are looked in. If another program
 removes messages from the file meanwhile, and no other copy was saved, they are
 lost to the session too.
 
-Another WebProbe does not do that. While a session has a project open, of
+On Windows a database that is open cannot be moved, renamed or deleted by
+another program; that works again when the project is closed. Saves write into
+the file in place, and a backup is a file of its own. A database whose name does
+not end in `.wpdb` is saved as JSON, which replaces the file, so it is read
+whole and not kept open.
+
+Another WebProbe does not take messages out. While a session has a project open, of
 either form, it holds a lock on `.<file name>.open` beside it. A second
 WebProbe that opens the project reads it whole, says that the other one has it,
 and may not save over it: its autosave skips the file, and Save is refused with

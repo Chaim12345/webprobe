@@ -2648,9 +2648,32 @@ mod tests {
             .execute("DELETE FROM body", [])
             .unwrap();
         assert_eq!(session.get(1).unwrap().resp_raw, data.history[0].response);
-        // And the files themselves go: the first is held open.
+        // Another session is saved over the copy while this one has it open: in
+        // place, so nothing has to be closed, and nothing is lost to it.
         let session = opened(&copy);
-        std::fs::remove_file(&copy).unwrap();
+        let other = webprobe_session::history::ProxyHistory::default();
+        other.extend((20..=22).map(|i| entry(i, "").to_entry()));
+        save_rows(&copy, &other);
+        assert_eq!(indexed(&copy), Some(vec![20, 21, 22]));
+        for (e, was) in session.shot().entries().zip(&data.history) {
+            assert_eq!((&e.req_raw, &e.resp_raw), (&was.request, &was.response));
+        }
+    }
+
+    /// Where a file can be moved or removed while it is open, the session that
+    /// has it goes on reading it. Windows refuses to move it.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_was_removed_is_read_by_the_session_that_has_it_open() {
+        let dir = TestDir::new();
+        let path = dir.0.join("p.wpdb");
+        let data = ProjectData {
+            history: items(3),
+            ..Default::default()
+        };
+        save(&path, &data, false).unwrap();
+        let session = opened(&path);
+        std::fs::remove_file(&path).unwrap();
         assert_eq!(session.get(1).unwrap().resp_raw, data.history[0].response);
     }
 
