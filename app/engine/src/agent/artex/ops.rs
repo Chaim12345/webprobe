@@ -102,9 +102,12 @@ pub fn specs() -> Vec<ToolSpec> {
                 json!({
                     "url": str_prop("URL to test with a GET (give this or history_id)"),
                     "history_id": int_prop("proxy history row whose request is the base (give this or url)"),
-                    "location": str_prop("where names go: query (default), body, json or header"),
-                    "words": arr_prop("names to guess (default: SecLists' 6,453 parameter names, or common headers for location header)", "string"),
-                    "batch": int_prop("names per request (default 128, 32 for headers)"),
+                    "location": str_prop("where names go: query (default), body, json, header or cookie"),
+                    "words": arr_prop("names to guess (default: SecLists' 6,453 parameter names, common headers for location header, common cookies then the parameter names for location cookie)", "string"),
+                    "word_list": str_prop("a built-in payload list to guess from, by its menu name (instead of words)"),
+                    "word_file": str_prop("a file with one name per line to guess from (instead of words); lines that do not look like names are left out"),
+                    "record_issues": bool_prop("record each name found as an Information issue with its request and response (default true)"),
+                    "batch": int_prop("names per request (default 128, 64 for cookies, 32 for headers)"),
                     "threads": int_prop("batches at once, 1-64 (default 8)"),
                     "max_requests": int_prop("request cap; 0 or absent means none"),
                     "cache_buster": bool_prop("add a fresh wpcb query parameter to every request so caches pass it through (default true)"),
@@ -247,6 +250,14 @@ pub fn specs() -> Vec<ToolSpec> {
             schema(json!({"id": int_prop("task id")}), &["id"]),
         ),
         ToolSpec::new(
+            "scan_rename",
+            "Give a task a new name; the project keeps it.",
+            schema(
+                json!({"id": int_prop("task id"), "name": str_prop("the new name")}),
+                &["id", "name"],
+            ),
+        ),
+        ToolSpec::new(
             "scan_cancel",
             "Cancel a task and stop its work.",
             schema(json!({"id": int_prop("task id")}), &["id"]),
@@ -292,6 +303,28 @@ pub fn specs() -> Vec<ToolSpec> {
             "project_open",
             "Load a project file's history, issues, site map, websockets, audit log and settings into this session.",
             schema(json!({"path": str_prop("project file path")}), &["path"]),
+        ),
+        ToolSpec::new(
+            "burp_project_import",
+            "Import a Burp Suite project file (.burp): history, site map, issues and WebSocket messages. into=current (default) adds them to this session; into=new replaces its traffic and issues and takes the file's target scope. Running scans stop. Repeater tabs and Organizer items are not added by this tool. Returns what was imported and what was not.",
+            schema(
+                json!({
+                    "path": str_prop("Burp project file path"),
+                    "into": str_prop("new or current, default current"),
+                }),
+                &["path"],
+            ),
+        ),
+        ToolSpec::new(
+            "burp_project_export",
+            "Write this session's new Proxy history into a copy of a Burp project: out must not exist; base defaults to the .burp the project was imported from, and only items it does not hold are appended. Without an import, base is required and every item is appended. Repeater tabs, issues and the site map are not written.",
+            schema(
+                json!({
+                    "out": str_prop("new .burp file to write"),
+                    "base": str_prop("Burp project to copy, default the imported one"),
+                }),
+                &["out"],
+            ),
         ),
         ToolSpec::new(
             "decode",
@@ -341,6 +374,19 @@ pub fn specs() -> Vec<ToolSpec> {
                     "request": str_prop("raw request bytes"),
                 }),
                 &[],
+            ),
+        ),
+        ToolSpec::new(
+            "request_convert_body",
+            "Convert a request body between URL-encoded form, JSON and XML, with Content-Type and Content-Length set. Refused, with the reason, when something would be lost. Sends nothing; a Repeater tab given by id is updated.",
+            schema(
+                json!({
+                    "to": str_prop("form, json or xml"),
+                    "request": str_prop("raw request (give this, history_id or id)"),
+                    "history_id": int_prop("proxy history row whose request to convert"),
+                    "id": int_prop("Repeater tab whose request to convert in place"),
+                }),
+                &["to"],
             ),
         ),
         ToolSpec::new(
@@ -545,16 +591,20 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
         "scan_resume" => task_control(ctx, args, "resume"),
         "scan_cancel" => task_control(ctx, args, "cancel"),
         "scan_remove" => task_control(ctx, args, "remove"),
+        "scan_rename" => task_rename(ctx, args),
         "proxy_status" => proxy_status(ctx),
         "intercept_set" => intercept_set(ctx, args),
         "intercept_list" => intercept_list(ctx),
         "intercept_release" => intercept_release(ctx, args),
         "project_save" => project_save(ctx, args),
         "project_open" => project_open(ctx, args),
+        "burp_project_import" => burp_project_import(ctx, args),
+        "burp_project_export" => burp_project_export(ctx, args),
         "decode" | "encode" => decode(ctx, args),
         "repeater_create" => repeater_create(ctx, args),
         "repeater_send" => repeater_send(ctx, call),
         "repeater_delete" => repeater_delete(ctx, args),
+        "request_convert_body" => request_convert_body(ctx, args),
         "scope_add" => scope_add(ctx, args),
         "scope_remove" => scope_remove(ctx, args),
         "settings_get" => settings_get(ctx),
@@ -716,7 +766,7 @@ fn discover_content(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
 }
 
 fn discover_params(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
-    use crate::param_discovery::{self as pd, ParamConfig, ParamLocation};
+    use crate::param_discovery::{self as pd, ParamConfig, ParamLocation, WordList};
     let (origin, base) = if let Some(id) = as_u64(args.get("history_id")) {
         let Some(e) = ctx.shared.history.get(id) else {
             return ToolOutcome::err(format!("history id {id} does not exist"));
@@ -737,8 +787,9 @@ fn discover_params(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     } else {
         return ToolOutcome::err("discover_params needs url or history_id".into());
     };
-    if !ctx.scope.in_scope_or_unscoped(&format!("{origin}/")) {
-        return ToolOutcome::err(format!("{origin} is out of scope"));
+    let url = format!("{origin}{}", crate::param_issues::request_path(&base));
+    if !ctx.scope.in_scope_or_unscoped(&url) {
+        return ToolOutcome::err(format!("{url} is out of scope"));
     }
     let location = match as_str(args.get("location")) {
         None => ParamLocation::Query,
@@ -747,25 +798,30 @@ fn discover_params(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             None => return ToolOutcome::err(format!("unknown location {l}")),
         },
     };
+    let host = crate::discovery::parse_origin(&origin)
+        .map(|o| o.1)
+        .unwrap_or_default();
     let mut words = string_list(args.get("words"));
     if words.is_empty() {
-        // Names already seen on this host first, then the word list.
-        let host = crate::discovery::parse_origin(&origin)
-            .map(|o| o.1)
-            .unwrap_or_default();
-        if location != ParamLocation::Header {
-            words = pd::observed_names(&ctx.shared.history.rows(), &host);
+        let list = match (as_str(args.get("word_list")), as_str(args.get("word_file"))) {
+            (Some(_), Some(_)) => {
+                return ToolOutcome::err("give word_list or word_file, not both".into());
+            }
+            (Some(name), None) => WordList::BuiltIn(name.to_string()),
+            (None, Some(path)) => WordList::File(path.into()),
+            (None, None) => WordList::Default,
+        };
+        words = match list.words(location) {
+            Ok(w) => w,
+            Err(e) => return ToolOutcome::err(e.to_string()),
+        };
+        // What is in a file of the caller's choosing goes to the target, so
+        // only lines shaped like names do.
+        if matches!(list, WordList::File(_)) {
+            words.retain(|w| pd::plausible_name(w));
         }
-        words.extend(match location {
-            ParamLocation::Header => pd::DEFAULT_HEADER_WORDS
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            _ => pd::default_param_words()
-                .iter()
-                .map(|s| s.to_string())
-                .collect::<Vec<_>>(),
-        });
+        // Names already seen on this host first, then the word list.
+        words = pd::with_observed(ctx.shared, &host, location, words);
     }
     let num = |k: &str, d: u64| as_u64(args.get(k)).unwrap_or(d) as usize;
     let cfg = ParamConfig {
@@ -779,17 +835,70 @@ fn discover_params(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             .and_then(Value::as_bool)
             .unwrap_or(true),
     };
+    let record = args
+        .get("record_issues")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
     match pd::run_on(ctx.shared.clone(), &origin, &base, &cfg, ctx.cancel) {
-        Ok(done) => ToolOutcome::ok(
-            json!({
-                "parameters": done.hits,
-                "requests_sent": done.sent,
-                "stopped": done.stopped,
-            })
-            .to_string(),
-        ),
+        Ok(done) => {
+            let issues = if record {
+                crate::param_issues::record(ctx.shared, &host, &base, &done.hits)
+            } else {
+                0
+            };
+            ToolOutcome::ok(
+                json!({
+                    "parameters": done.hits,
+                    "requests_sent": done.sent,
+                    "stopped": done.stopped,
+                    "issues_recorded": issues,
+                })
+                .to_string(),
+            )
+        }
         Err(e) => ToolOutcome::err(e.to_string()),
     }
+}
+
+fn request_convert_body(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    use crate::body_convert::{self as bc, BodyFormat};
+    let Some(to) = as_str(args.get("to")).and_then(BodyFormat::parse) else {
+        return ToolOutcome::err("request_convert_body needs to: form, json or xml".into());
+    };
+    let mut tab = None;
+    let request = if let Some(raw) = as_str(args.get("request")) {
+        raw.to_string()
+    } else if let Some(id) = as_u64(args.get("history_id")) {
+        let Some(e) = ctx.shared.history.get(id) else {
+            return ToolOutcome::err(format!("history id {id} does not exist"));
+        };
+        match String::from_utf8(e.req_raw.to_vec()) {
+            Ok(text) => text,
+            Err(_) => return ToolOutcome::err("the request body is binary".into()),
+        }
+    } else if let Some(id) = as_u64(args.get("id")) {
+        let tabs = ctx.shared.repeaters.lock();
+        let Some(t) = tabs.iter().find(|t| t.id == id) else {
+            return ToolOutcome::err(format!("repeater tab {id} does not exist"));
+        };
+        if webprobe_support::util::binary_body_of(t.request.as_bytes()).is_some() {
+            return ToolOutcome::err("the request body is binary".into());
+        }
+        tab = Some(id);
+        t.request.clone()
+    } else {
+        return ToolOutcome::err("request_convert_body needs request, history_id or id".into());
+    };
+    let converted = match bc::convert_request(&request, to) {
+        Ok(c) => c,
+        Err(e) => return ToolOutcome::err(e.to_string()),
+    };
+    if let Some(id) = tab
+        && let Some(t) = ctx.shared.repeaters.lock().iter_mut().find(|t| t.id == id)
+    {
+        t.request = converted.clone();
+    }
+    ToolOutcome::ok(json!({"request": converted, "updated_tab": tab}).to_string())
 }
 
 fn scan_ports(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
@@ -1228,6 +1337,19 @@ fn task_control(ctx: &mut ToolCtx<'_>, args: &Value, action: &str) -> ToolOutcom
     ToolOutcome::ok(json!({"id": id, "action": action, "state": state}).to_string())
 }
 
+fn task_rename(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    let Some(id) = as_u64(args.get("id")) else {
+        return ToolOutcome::err("scan_rename needs an integer id".into());
+    };
+    let Some(name) = as_str(args.get("name")) else {
+        return ToolOutcome::err("scan_rename needs a name".into());
+    };
+    if !tasks::rename(ctx.shared.as_ref(), id, name) {
+        return ToolOutcome::err(format!("task {id} does not exist, or the name is blank"));
+    }
+    ToolOutcome::ok(json!({"id": id, "name": name.trim()}).to_string())
+}
+
 fn proxy_status(ctx: &mut ToolCtx<'_>) -> ToolOutcome {
     ToolOutcome::ok(
         json!({
@@ -1330,6 +1452,70 @@ fn project_open(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             )
         }
         Err(e) => ToolOutcome::err(format!("project_open: {e}")),
+    }
+}
+
+fn burp_project_import(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    let Some(path) = as_str(args.get("path")) else {
+        return ToolOutcome::err("burp_project_import needs a path".into());
+    };
+    let into_new = match as_str(args.get("into")) {
+        None | Some("current") => false,
+        Some("new") => true,
+        Some(_) => return ToolOutcome::err("burp_project_import: into is new or current".into()),
+    };
+    let (imported, mut summary) =
+        match crate::burp_project::import_burp_project(std::path::Path::new(path)) {
+            Ok(read) => read,
+            Err(e) => return ToolOutcome::err(format!("burp_project_import: {e}")),
+        };
+    // As for project_open: the outgoing lists' scans report nothing into
+    // the ones that replace them.
+    if !crate::tasks::fence_for_project_switch(
+        ctx.shared.as_ref(),
+        std::time::Duration::from_secs(3),
+    ) {
+        ctx.shared
+            .log("Burp import: a scan was still stopping when the session was replaced");
+    }
+    if into_new {
+        crate::burp_project::replace_session(ctx.shared.as_ref(), &imported);
+    } else {
+        if summary.scope_rules > 0 {
+            summary.scope_rules = 0;
+            summary
+                .notes
+                .push("The session's target scope was not changed".to_string());
+        }
+        let current = crate::project::capture_engine(ctx.shared.as_ref());
+        let data = crate::burp_project::merge(current, imported, &mut summary);
+        crate::project::apply_engine_content(ctx.shared.as_ref(), &data);
+    }
+    // The tool puts no tabs into a session; say so rather than count them.
+    if summary.repeater_tabs + summary.organizer > 0 {
+        summary.notes.push(format!(
+            "{} Repeater tab(s) and {} Organizer item(s) were not added: use the desktop import",
+            summary.repeater_tabs, summary.organizer
+        ));
+        summary.repeater_tabs = 0;
+        summary.organizer = 0;
+    }
+    ToolOutcome::ok(
+        json!({"imported": path, "summary": summary, "lines": summary.lines()}).to_string(),
+    )
+}
+
+fn burp_project_export(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    let Some(out) = as_str(args.get("out")) else {
+        return ToolOutcome::err("burp_project_export needs out".into());
+    };
+    let base = as_str(args.get("base")).map(std::path::Path::new);
+    match crate::burp_project::export_session(ctx.shared.as_ref(), base, std::path::Path::new(out))
+    {
+        Ok(report) => {
+            ToolOutcome::ok(json!({"report": report, "lines": report.lines()}).to_string())
+        }
+        Err(e) => ToolOutcome::err(format!("burp_project_export: {e}")),
     }
 }
 

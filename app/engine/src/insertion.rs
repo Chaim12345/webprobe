@@ -915,6 +915,72 @@ fn path_extension(path: &str) -> &str {
     last.rfind('.').map(|i| &last[i + 1..]).unwrap_or("")
 }
 
+/// The parameters `req` carries, for the target analyzer: the kind of place
+/// and the name of each, in request order. Every one of them, unlike
+/// [`audit_points`]: no cap, no skip list and no values nested in values. A
+/// JSON value is named after its nearest object key, so the elements of an
+/// array are one parameter.
+pub(crate) fn request_parameters(req: &[u8]) -> Vec<(IpKind, String)> {
+    let parts = util::parse_http(req);
+    let body = String::from_utf8_lossy(&req[parts.head_len.min(req.len())..]);
+    let ct = util::get_header(&parts.headers, "Content-Type").unwrap_or_default();
+    let decode = |s: &str| util::url_decode(&s.replace('+', " "));
+    let mut out: Vec<(IpKind, String)> = query_params_all(&parts.path)
+        .into_iter()
+        .map(|(name, _)| (IpKind::Query, decode(&name)))
+        .collect();
+    match body_kind(&ct, &body) {
+        BodyKind::Multipart(boundary) => out.extend(
+            multipart_parts(&body, &boundary)
+                .into_iter()
+                .enumerate()
+                .map(|(index, p)| {
+                    let filename = p.filename;
+                    (IpKind::Multipart { index, filename }, p.name)
+                }),
+        ),
+        BodyKind::Json => out.extend(json_leaves(&body, usize::MAX).into_iter().map(|l| {
+            let key = l.path.iter().rev().find(|s| s.parse::<usize>().is_err());
+            let name = key.cloned().unwrap_or_default();
+            (IpKind::Json(l.path), name)
+        })),
+        BodyKind::Xml => out.extend(
+            xml_points(&body, None)
+                .into_iter()
+                .map(|p| (p.kind, p.name)),
+        ),
+        // The scanner also reads any other body with a "=" as a form; a
+        // list of parameters must not name the bytes of an upload.
+        BodyKind::Form => {
+            let lower = ct.to_ascii_lowercase();
+            if lower.trim().is_empty() || lower.contains("x-www-form-urlencoded") {
+                out.extend(
+                    body.trim_end()
+                        .split('&')
+                        .filter(|x| !x.is_empty())
+                        .map(|kv| {
+                            let name = kv.split_once('=').map_or(kv, |(k, _)| k);
+                            (IpKind::Body, decode(name))
+                        }),
+                );
+            }
+        }
+        BodyKind::None => {}
+    }
+    for (_, v) in parts
+        .headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("Cookie"))
+    {
+        for pair in v.split(';').map(str::trim).filter(|p| !p.is_empty()) {
+            let name = pair.split_once('=').map_or(pair, |(n, _)| n);
+            out.push((IpKind::Cookie, name.to_string()));
+        }
+    }
+    out.retain(|(_, name)| !name.is_empty());
+    out
+}
+
 /// Every point burp.Zuq.Zs builds for `req`, offered to `sink` (vetoes,
 /// cap) in its order:
 /// 1. the entire body of an XML or JSON request (Zuq.ZT);

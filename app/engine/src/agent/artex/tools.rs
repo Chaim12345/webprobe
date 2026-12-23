@@ -212,7 +212,7 @@ pub fn worker_specs() -> Vec<ToolSpec> {
                     "payloads": arr_prop("payload strings", "string"),
                     "attack_type": str_prop("sniper (default), battering_ram, pitchfork or cluster_bomb"),
                     "payload_sets": json!({ "type": "array", "items": { "type": "array", "items": { "type": "string" } }, "description": "one payload set per position, for pitchfork and cluster_bomb, in place of payloads" }),
-                    "payload_generators": json!({ "type": "array", "items": { "type": "object" }, "description": "one generator per payload set, in place of payloads and payload_sets: {type: numbers, from, to, step?, min_digits?, hex?} (with hex, from, to and step are hex text), {type: brute_forcer, charset, min_len, max_len}, {type: character_blocks, base, min_len, max_len, step?}, {type: \"null\", count}, {type: list, items}, {type: dates, from, to as YYYY-MM-DD, step?, unit?: days|weeks|months|years, format? (a java.time pattern, yyyy-MM-dd when left out) or preset?: 0 to 5 (Burp's list)}, {type: ecb_block_shuffler, base, block_size, hex?, extra?: [strings]}, {type: illegal_unicode, items, max_encodings, match_char?: *, replace_char?: /, max_bytes?: 2, illegal_utf8?, utf8_permute?, illegal_hex?, hex_permute?, percent_prefix?: true, lowercase?: true}, {type: case_modification, items, no_change?, lower?, upper?, propername?, proper_name?}, {type: custom_iterator, lists, separators?}, {type: character_substitution, items, rules?: {from: to}, case_sensitive?}, {type: username_generator, items, max_per_item?}, {type: character_frobber, base}, {type: bit_flipper, base of at most 8 bytes, hex?}, {type: copy_other, from_position (1-based; pitchfork and cluster_bomb only)} or {type: recursive_grep, initial, max_requests: 1 to 64, extract: {regex with one capture group} or {after, until}, plus case_sensitive?, exclude_headers?, max_len?: 100; stop_on_duplicate?: true} (each payload is extracted from the previous response; the walk ends when nothing is extracted; not for cluster_bomb, one per attack); case_modification with no case named makes all five; numbers are whole, items are at most 64 bytes, a payload is at most 64 KiB" }),
+                    "payload_generators": json!({ "type": "array", "items": { "type": "object" }, "description": "one generator per payload set, in place of payloads and payload_sets: {type: numbers, from, to, step?, min_digits?, hex?} (with hex, from, to and step are hex text), {type: brute_forcer, charset, min_len, max_len}, {type: character_blocks, base, min_len, max_len, step?}, {type: \"null\", count}, {type: list, items}, {type: dates, from, to as YYYY-MM-DD, step?, unit?: days|weeks|months|years, format? (a java.time pattern, yyyy-MM-dd when left out) or preset?: 0 to 5 (Burp's list)}, {type: ecb_block_shuffler, base, block_size, hex?, extra?: [strings]}, {type: illegal_unicode, items, max_encodings, match_char?: *, replace_char?: /, max_bytes?: 2, illegal_utf8?, utf8_permute?, illegal_hex?, hex_permute?, percent_prefix?: true, lowercase?: true}, {type: case_modification, items, no_change?, lower?, upper?, propername?, proper_name?}, {type: custom_iterator, lists, separators?}, {type: character_substitution, items, rules?: {from: to}, case_sensitive?}, {type: username_generator, items, max_per_item?}, {type: character_frobber, base}, {type: bit_flipper, base of at most 8 bytes, hex?}, {type: predefined_list, name (a built-in Intruder list such as \"Fuzzing - quick\" or \"Usernames\"), start?, count? (needed when the list is over 64 entries)}, {type: copy_other, from_position (1-based; pitchfork and cluster_bomb only)} or {type: recursive_grep, initial, max_requests: 1 to 64, extract: {regex with one capture group} or {after, until}, plus case_sensitive?, exclude_headers?, max_len?: 100; stop_on_duplicate?: true} (each payload is extracted from the previous response; the walk ends when nothing is extracted; not for cluster_bomb, one per attack); case_modification with no case named makes all five; numbers are whole, items are at most 64 bytes, a payload is at most 64 KiB" }),
                     "payload_processing": json!({ "type": "array", "items": { "type": "object" }, "description": "rules applied in order to every payload set, each {rule: NAME, ...}: prefix or suffix (text), match_replace (regex, replacement), substring (offset, length), reverse, lowercase, uppercase, hash (algorithm, e.g. MD5 or SHA-256), base64_encode, base64_decode, url_encode_all, url_encode_key, html_encode, hex_encode, skip_if_matches (regex), make_unique. skip_if_matches and make_unique shorten each set on its own, so pitchfork pairs can shift" }),
                     "delay_ms": int_prop("optional fixed delay between requests, 0 to 2000 ms; requests go one at a time"),
                     "grep": str_prop("optional response substring"),
@@ -416,6 +416,17 @@ pub fn proxy_specs() -> Vec<ToolSpec> {
             schema(json!({ "limit": int_prop("max rows, default 200") }), &[]),
         ),
         ToolSpec::new(
+            "target_analyze",
+            "Burp's target analyzer for one host or branch: counts of dynamic and static URLs and parameters, the URLs, and each parameter name with its type and number of URLs. Reads captured requests only; sends nothing.",
+            schema(
+                json!({
+                    "host": str_prop("host name, or origin such as http://h.test:8080"),
+                    "path": str_prop("branch of the site map, such as /api/; default the whole host"),
+                }),
+                &["host"],
+            ),
+        ),
+        ToolSpec::new(
             "issues_list",
             "Issues currently in WebProbe's Issues list.",
             schema(json!({}), &[]),
@@ -462,10 +473,74 @@ pub fn catalog_specs() -> Vec<ToolSpec> {
     specs.extend(main_specs());
     specs.extend(proxy_specs());
     specs.extend(super::ops::specs());
+    specs.extend(super::jwt_ops::specs());
     specs.extend(super::suite::specs());
+    specs.extend(super::collections::specs());
+    specs.extend(super::authz::specs());
+    specs.extend(super::graphql::specs());
     specs.sort_by(|a, b| a.name.cmp(&b.name));
     specs.dedup_by(|a, b| a.name == b.name);
     specs
+}
+
+/// Rows of each list `target_analyze` returns at most.
+const ANALYZE_ROWS: usize = 500;
+
+/// `target_analyze`: [`crate::target_analysis`] over what the site map holds
+/// (proxied history and the crawl's items) within the task's scope.
+fn target_analyze(ctx: &ToolCtx<'_>, args: &serde_json::Value) -> ToolOutcome {
+    use crate::target_analysis::{UrlRow, analyze, selects};
+    let Some(host) = as_str(args.get("host")).filter(|h| !h.is_empty()) else {
+        return ToolOutcome::err("target_analyze needs a host".to_string());
+    };
+    let path = as_str(args.get("path")).unwrap_or("");
+    let mut rows = ctx.shared.history.proxied_rows();
+    rows.extend(ctx.shared.crawl.items.rows());
+    let found = analyze(
+        rows.iter().map(|e| &**e).filter(|e| {
+            selects(e, host, path)
+                && (!ctx.scope.has_includes()
+                    || ctx
+                        .scope
+                        .in_scope_exchange(e.https, &e.host, e.port, &e.path))
+        }),
+        ctx.cancel,
+    );
+    let summary = found.summary().map(|(_, n)| n);
+    let urls = |rows: &[UrlRow]| {
+        rows.iter()
+            .take(ANALYZE_ROWS)
+            .map(|u| json!({ "url": u.url, "parameters": u.parameters }))
+            .collect::<Vec<_>>()
+    };
+    let parameters: Vec<_> = found
+        .parameters
+        .iter()
+        .take(ANALYZE_ROWS)
+        .map(|p| json!({ "name": p.name, "type": p.kind.label(), "urls": p.urls }))
+        .collect();
+    let truncated = [
+        found.dynamic_urls.len(),
+        found.static_urls.len(),
+        found.parameters.len(),
+    ]
+    .iter()
+    .any(|n| *n > ANALYZE_ROWS);
+    ToolOutcome::ok(
+        json!({
+            "summary": {
+                "dynamic_urls": summary[0],
+                "static_urls": summary[1],
+                "parameters": summary[2],
+                "unique_parameter_names": summary[3],
+            },
+            "dynamic_urls": urls(&found.dynamic_urls),
+            "static_urls": urls(&found.static_urls),
+            "parameters": parameters,
+            "truncated": truncated,
+        })
+        .to_string(),
+    )
 }
 
 /// `history_search`: the Search engine (`crate::search`) over the task's
@@ -603,7 +678,19 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
     if let Some(outcome) = super::ops::execute(ctx, call) {
         return outcome;
     }
+    if let Some(outcome) = super::jwt_ops::execute(ctx, call) {
+        return outcome;
+    }
     if let Some(outcome) = super::suite::execute(ctx, call) {
+        return outcome;
+    }
+    if let Some(outcome) = super::authz::execute(ctx, call) {
+        return outcome;
+    }
+    if let Some(outcome) = super::collections::execute(ctx, call) {
+        return outcome;
+    }
+    if let Some(outcome) = super::graphql::execute(ctx, call) {
         return outcome;
     }
     match call.name.as_str() {
@@ -872,6 +959,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
                 .collect();
             ToolOutcome::ok(json!({ "entries": entries }).to_string())
         }
+        "target_analyze" => target_analyze(ctx, &call.args),
         "issues_list" => {
             let issues = ctx.shared.issues.lock();
             let rows: Vec<_> = issues

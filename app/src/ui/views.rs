@@ -233,6 +233,9 @@ if row.clicked() {
                             unit,
                         ));
                         app.comparer.window = Some((a, b, bytes));
+                        // "Sync views in new Comparer results windows".
+                        app.comparer.sync =
+                            crate::ui_prefs::with(|p| p.tools.comparer_sync_views);
                         app.comparer.hex = bytes;
                         app.comparer.scroll = egui::Vec2::ZERO;
                     }
@@ -676,9 +679,14 @@ pub(crate) const ORGANIZER_SCAN: &[(&str, &str)] = &[
 
 /// Organizer item menu, slice 5 of #933: the item in WebProbe's browser.
 /// The response entry needs a response.
-pub(crate) const ORGANIZER_BROWSER: &[(&str, &str)] = &[
-    ("Open response in browser", "show_browser"),
-    ("Request in browser", "req_browser"),
+pub(crate) const ORGANIZER_BROWSER: &[(&str, &str)] =
+    &[("Open response in browser", "show_browser")];
+
+/// Burp's "Request in browser" submenu: with the cookies the item was sent
+/// with, or with the browser's own.
+pub(crate) const ORGANIZER_REQUEST_IN_BROWSER: &[(&str, &str)] = &[
+    ("In original session", "req_browser_original"),
+    ("In current session", "req_browser"),
 ];
 
 /// The browser URL for an Organizer item command (`show_browser` or
@@ -692,6 +700,10 @@ pub(crate) fn organizer_browser_url(id: u64, cmd: &str) -> Option<(String, Strin
         "req_browser" => Some((
             "Request in browser".into(),
             format!("http://webprobe/repeat/organizer/{id}"),
+        )),
+        "req_browser_original" => Some((
+            "Request in browser (original session)".into(),
+            format!("http://webprobe/repeat/organizer/{id}?session=original"),
         )),
         _ => None,
     }
@@ -753,7 +765,9 @@ pub(crate) fn organizer_item_action(app: &mut App, ctx: &egui::Context, id: u64,
                 app.org.sel = None;
             }
         }
-        "show_browser" | "req_browser" => app.hist.browser_url = organizer_browser_url(id, cmd),
+        "show_browser" | "req_browser" | "req_browser_original" => {
+            app.hist.browser_url = organizer_browser_url(id, cmd)
+        }
         "notes" => {
             app.org.sel = Some(id);
             ctx.data_mut(|d| d.insert_temp(org_notes_focus_id(), true));
@@ -1103,6 +1117,10 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                         .filter(|e| app.bambdas.tables.logger.keeps(e.id))
                         .cloned()
                         .collect();
+                    let mut rows = rows;
+                    let rules = store.lock().rules.clone();
+                    app.log.rules_ui.compiled(&rules);
+                    rows.retain(|e| app.log.rules_ui.keeps(&app.shared, e));
                     let csv = crate::logger::to_csv(&rows, history_time);
                     match std::fs::write(&app.eng.log_export_path, csv) {
                         Ok(()) => {
@@ -1125,6 +1143,7 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
             });
     });
     ui.add_space(6.0);
+    crate::logger_rules_ui::bar(app, ui);
     // R-16: a Bambda filter or custom column for the Logger table.
     app.bambdas.ensure_loaded();
     {
@@ -1157,9 +1176,12 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
     // Filtered and sorted once per change of the log, the filter or the
     // sort, not on every frame: the copy and the per-row sort keys of a full
     // log cost several milliseconds a frame.
+    let rules = store.lock().rules.clone();
+    app.log.rules_ui.compiled(&rules);
     let rows_key = {
         let logger = &store.lock().logger;
         crate::log_view::RowsKey {
+            rules: rules.clone(),
             revision: logger.revision,
             len: logger.len(),
             next_id: logger.next_id,
@@ -1169,36 +1191,41 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
             sort: (app.log.table.sort_col, app.log.table.sort_asc),
         }
     };
-    let rows = match &app.log.rows_cache {
-        Some((key, rows)) if *key == rows_key => std::sync::Arc::clone(rows),
-        _ => {
-            let mut rows: Vec<crate::logger::LogEntry> = store
-                .lock()
-                .logger
-                .filter(&app.log.filter)
-                .into_iter()
-                .rev()
-                .filter(|e| task.is_none_or(|t| e.task == t))
-                .filter(|e| app.bambdas.tables.logger.keeps(e.id))
-                .cloned()
-                .collect();
-            table::sort_rows(&mut rows, &app.log.table, |e, col| match col {
-                0 => format!("{:020}", e.id),
-                1 => format!("{:020}", e.ts),
-                2 => e.tool.clone(),
-                3 => e.method.clone(),
-                4 => e.host.clone(),
-                5 => e.path.clone(),
-                6 => e.status.clone(),
-                7 => format!("{:020}", e.resp_len),
-                8 => logger_mime_label(&e.mime),
-                _ => e.note.clone(),
-            });
-            let rows = std::sync::Arc::new(rows);
-            app.log.rows_cache = Some((rows_key, std::sync::Arc::clone(&rows)));
-            rows
-        }
-    };
+    let rows = app.log.rows_cache.rows_for(rows_key, || {
+        let mut rows: Vec<crate::logger::LogEntry> = store
+            .lock()
+            .logger
+            .filter(&app.log.filter)
+            .into_iter()
+            .rev()
+            .filter(|e| task.is_none_or(|t| e.task == t))
+            .filter(|e| app.bambdas.tables.logger.keeps(e.id))
+            .cloned()
+            .collect();
+        let oldest = store.lock().logger.entries.front().map_or(0, |e| e.id);
+        app.log.rules_ui.forget_before(oldest);
+        rows.retain(|e| app.log.rules_ui.keeps(&app.shared, e));
+        table::sort_rows(&mut rows, &app.log.table, |e, col| match col {
+            0 => format!("{:020}", e.id),
+            1 => format!("{:020}", e.ts),
+            2 => e.tool.clone(),
+            3 => e.method.clone(),
+            4 => e.host.clone(),
+            5 => e.path.clone(),
+            6 => e.status.clone(),
+            7 => format!("{:020}", e.resp_len),
+            8 => logger_mime_label(&e.mime),
+            9 => e.note.clone(),
+            // A regex column; past them is the Bambda column.
+            _ => app
+                .log
+                .rules_ui
+                .verdict(e.id)
+                .and_then(|v| v.cells.get(col - 10).cloned())
+                .unwrap_or_else(|| e.note.clone()),
+        });
+        rows
+    });
     if rows.is_empty() {
         if !store.lock().logger.is_empty() {
             // Filtered out, not empty: the log still holds rows.
@@ -1232,6 +1259,11 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
         table::Column::new("MIME type", 90.0),
         table::Column::new("Notes", 160.0),
     ];
+    let rule_columns = app.log.rules_ui.column_labels();
+    let rule_column_count = rule_columns.len();
+    for label in rule_columns {
+        cols.push(table::Column::new(label, 160.0));
+    }
     let bambda_run = app.bambdas.tables.logger.column_run();
     let bambda_column = bambda_run.as_ref().map(|applied| {
         cols.push(table::Column::new(applied.label.clone(), 160.0));
@@ -1277,6 +1309,9 @@ let view = st.view();
                         } else {
                             e.highlight
                         };
+                        // A colour set by hand wins over a highlight rule's.
+                        let verdict = app.log.rules_ui.verdict(e.id);
+                        let hl = hl.or_else(|| verdict.and_then(|v| v.colour));
                         if sel == Some(e.id) {
                             ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
                             highlight_strip(ui, rr, hl);
@@ -1314,6 +1349,10 @@ let view = st.view();
                                         ink,
                                     ),
                                 ];
+                                for i in 0..rule_column_count {
+                                    let text = verdict.and_then(|v| v.cells.get(i).cloned());
+                                    cells.push((10 + i, text.unwrap_or_default(), ink));
+                                }
                                 if let Some(index) = bambda_column {
                                     cells.push((
                                         index,
@@ -1721,7 +1760,13 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                     app.org.coll = 0;
                 }
                 if app.org.coll == 0 {
-                    app.shared.organizer().lock().mark_inbox_seen();
+                    // Only when there is something to mark: any write makes
+                    // the Contents rows stale.
+                    let organizer_slot = app.shared.organizer();
+                    let mut org = organizer_slot.lock();
+                    if org.inbox_new > 0 {
+                        org.mark_inbox_seen();
+                    }
                 }
                 // Send to Organizer files into the selected collection.
                 if app.org.tab_coll != app.org.coll {
@@ -1857,22 +1902,35 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                     }
                     return;
                 }
-                let q = app.org.search.to_ascii_lowercase();
-                let items: Vec<crate::organizer::OrganizerItem> = app
-                    .shared
-                    .organizer()
-                    .lock()
-                    .list()
-                    .into_iter()
-                    .filter(|i| i.collection == app.org.coll)
-                    .filter(|i| org_status_filter.is_none_or(|s| i.status == s))
-                    .filter(|i| {
-                        q.is_empty()
-                            || i.name.to_ascii_lowercase().contains(&q)
-                            || i.note.to_ascii_lowercase().contains(&q)
+                // Filtered, copied and sorted once per change of the Organizer
+                // or of the view, not on every frame.
+                let items = {
+                    let organizer_slot = app.shared.organizer();
+                    let org = organizer_slot.lock();
+                    let key = crate::org_view::OrgKey {
+                        revision: org.rev(),
+                        collection: app.org.coll,
+                        status: org_status_filter,
+                        search: app.org.search.to_ascii_lowercase(),
+                        sort: (app.org.table.sort_col, app.org.table.sort_asc),
+                    };
+                    let q = key.search.clone();
+                    app.org.rows.rows_for(key, || {
+                        let items: Vec<crate::organizer::OrganizerItem> = org
+                            .list()
+                            .into_iter()
+                            .filter(|i| i.collection == app.org.coll)
+                            .filter(|i| org_status_filter.is_none_or(|s| i.status == s))
+                            .filter(|i| {
+                                q.is_empty()
+                                    || i.name.to_ascii_lowercase().contains(&q)
+                                    || i.note.to_ascii_lowercase().contains(&q)
+                            })
+                            .cloned()
+                            .collect();
+                        organizer_rows(items, &app.org.table, &mut app.org.columns)
                     })
-                    .cloned()
-                    .collect();
+                };
                 if items.is_empty() {
                     ui.add_space(ui.available_height() * 0.25);
                     ui.vertical_centered(|ui| {
@@ -1929,7 +1987,6 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                     .vertical(|mut col| {
                         col.cell(|ui| {
                             let mut st = app.org.table.clone();
-                            let items = organizer_rows(items, &st, &mut app.org.columns);
                             let mut pick = None;
                             let mut act: Option<(u64, u8, u64)> = None;
                             // #271: status and highlight set from the row menu.
@@ -2004,6 +2061,13 @@ let view = st.view();
                                                 send_to = Some((it.id, *cmd));
                                             }
                                         }
+                                        ui.menu_button(RichText::new("Request in browser").size(13.0), |ui| {
+                                            for (label, cmd) in ORGANIZER_REQUEST_IN_BROWSER {
+                                                if menu_action(ui, label) {
+                                                    send_to = Some((it.id, *cmd));
+                                                }
+                                            }
+                                        });
                                         ui.separator();
                                         // #933 slice 2: copy, export and notes.
                                         for (label, cmd) in ORGANIZER_ITEM_ACTIONS {

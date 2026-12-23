@@ -18,44 +18,125 @@ unless "Store a project named here as a single .burp file" is ticked.
 
 | | JSON (`.burp`, any other name) | Database (`.wpdb`) |
 |---|---|---|
-| A save | rewrites the whole file | writes only history items that are new or changed since this process last saved the file |
+| A save | rewrites the whole file | writes only what is new or changed: history items, their bodies, and the elements of the other long lists (below) |
 | Size limit | 1 GB | none |
-| First save, load | faster | slower |
-| File size | smaller | about a quarter larger |
-| Readable with | a text editor | `sqlite3` |
+| Repeated and compressible bodies | written out every time | stored once, compressed |
+| Readable with | a text editor | `sqlite3` (bodies are deflated) |
 
-Measured on one 4-core Linux container (release build, 6 KB responses,
-`cargo run --release -p webprobe-engine --example proj_bench -- N DIR`):
+The database form helps a long session with a large history, where the
+once-a-minute autosave otherwise rewrites the whole project; it keeps each
+message body once, compressed; and it is the only form that holds more than
+1 GB.
+
+## Measurements
+
+Rerun with
+`cargo run --release -p webprobe-engine --example proj_bench -- N DIR`. The
+traffic is HTML and JSON responses of a few KB built from repeated words,
+with 20% of responses exact repeats and 10% incompressible. The benchmark
+writes the format 2 rows itself, since this build no longer does.
+
+| History items | Form | First save | Save after 100 new items | Load | File |
+|---:|---|---:|---:|---:|---:|
+| 20,000 | JSON | 351 ms | 354 ms | 384 ms | 126 MB |
+| 20,000 | database, format 2 | 539 ms | 12 ms | 545 ms | 140 MB |
+| 20,000 | database, format 3 | 694 ms | 35 ms | 281 ms | 70 MB |
+| 100,000 | JSON | 2,067 ms | 2,187 ms | 1,940 ms | 626 MB |
+| 100,000 | database, format 2 | 3,458 ms | 51 ms | 3,104 ms | 696 MB |
+| 100,000 | database, format 3 | 3,961 ms | 122 ms | 1,699 ms | 344 MB |
+
+Measured 2026-12-22 on a 10-thread machine under WSL2 with other work running
+(load average about 6), the second of two runs; a run under heavier load
+took twice as long for format 3, so read the times as ratios, not absolutes.
+Format 3 is about half the size of either other form, loads faster than
+both, and its first save costs about 15% more than format 2's (the
+compression, spread over up to eight cores). The save after 100 new items is
+slower than format 2's in this table because the benchmark's format 2 writer
+does less than a real save did; it is 18 times faster than the JSON form's.
+
+Earlier figures for format 2, from one 4-core Linux container (release
+build, every response the same 6 KB of text, so they do not compare with the
+table above):
 
 | History items | Form | First save | Save after 100 new items | Load | File |
 |---:|---|---:|---:|---:|---:|
 | 20,000 | JSON | 205 ms | 207 ms | 163 ms | 129 MB |
-| 20,000 | database | 346 ms | 31 ms | 200 ms | 165 MB |
+| 20,000 | database, format 2 | 346 ms | 31 ms | 200 ms | 165 MB |
 | 100,000 | JSON | 877 ms | 1,039 ms | 697 ms | 644 MB |
-| 100,000 | database | 1,670 ms | 129 ms | 856 ms | 822 MB |
-
-The database form helps a long session with a large history, where the
-once-a-minute autosave otherwise rewrites the whole project, and it is
-the only form that holds more than 1 GB. For a small project the JSON
-form is as good or better.
+| 100,000 | database, format 2 | 1,670 ms | 129 ms | 856 ms | 822 MB |
 
 ## What is in the file
 
 - `meta`: `format`, `document` (the same JSON document as the file form,
-  without its history) and `generation`.
-- `history`: one row per proxy history item, as the JSON the file form
-  writes for it.
+  without its history and without the lists below) and `generation`.
+- `history`: one row per proxy history item: the JSON the file form writes
+  for it with its messages left empty, and the hashes of its messages (the
+  request, and when present the response, the original request and the
+  original response).
+- `body`: one row per distinct message: `hash`, `codec`, `raw_len` and
+  `data`.
 - `history_order`: the order of the items.
+- `section_rows` and `section_order`: the other lists that grow with a
+  session, one row per element: issues, the Audit log, WebSocket messages,
+  Logger rows, Organizer items, crawl items, site map items and links,
+  Intruder attacks and Repeater tabs. A row is kept under the hash of its
+  saved form, so a save adds the rows the file does not hold yet, drops the
+  ones nothing names any more, and appends to the order (or rewrites it when
+  elements moved).
 
-Only proxy history is stored row by row. Issues, WebSocket history, the
-Logger and settings are in `document` and are rewritten on every save.
+Settings and small tool state are in `document` and are rewritten on every
+save.
+
+## Bodies
+
+A body is kept under the SHA-256 of its bytes, so a response served a
+thousand times (static files, error pages, a scanner's baselines) is in the
+file once. An empty body has no row.
+
+`codec` 0 is the bytes as they are. `codec` 1 is raw deflate (level 6), used
+for a body of at least 256 bytes that it makes at least 10% smaller, so
+images and already compressed downloads are not slowed down for nothing.
+Higher numbers are unused.
+
+A save hashes only the bodies of the history items it writes, and writes
+only the bodies the file does not hold. Hashing and compression run on all
+cores (up to eight), 64 MB of bodies at a time, and new bodies are written
+in key order so the table grows at its end. The order of the items is
+appended to when items were only added, not rewritten. When it deletes or replaces items,
+bodies that no remaining item names are removed in the same transaction.
+The file does not shrink when that happens: SQLite reuses the free pages for
+later saves, and nothing rewrites the whole file on a save.
+
+Opening a project reads the body table once from end to end and checks
+every body against its length and hash, on all cores. A missing
+or damaged body is an error that names the history item; it never loads as
+an empty message.
+
+Only proxy history uses the body table. Crawl items are the same kind of
+item but are kept in `section_rows` with their messages inside, as before,
+and so are the messages in the other lists.
+
+## Formats
+
+| Format | History | Other long lists |
+|---:|---|---|
+| 1 | one row per item, messages inside | inside `document` |
+| 2 | as format 1 | one row per element |
+| 3 | one row per item, messages in `body` | as format 2 |
+
+A file of format 1 or 2 still opens, and becomes format 3 the next time it
+is saved. The space the old rows used stays in the file for later saves; to
+get a smaller file at once, use Save as under a new name. A build from before
+a format refuses such a file with "not a WebProbe project database" instead
+of opening it with data missing.
 
 The rollback journal is used, not WAL, so a closed project is a single
 file that can be copied. A save is one transaction: a failed save leaves
 the previous project intact.
 
 The first save of a process to an existing database rewrites its history
-whole, as does a save after another process wrote the file.
+rows, as does a save after another process wrote the file. Bodies the file
+already holds are not written again.
 
 ## Converting
 

@@ -280,7 +280,11 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                         app.intr.req = intruder::clear_markers(&app.intr.req);
                     }
                     if ui.add(egui::Button::new(RichText::new("Auto \u{00A7}").strong()).min_size(egui::vec2(76.0, 20.0))).clicked() {
-                        app.intr.req = intruder::auto_mark(&app.intr.req);
+                        app.intr.req = if crate::ui_prefs::with(|p| p.tools.intruder_append_payloads) {
+                            intruder::auto_mark_appending(&app.intr.req)
+                        } else {
+                            intruder::auto_mark(&app.intr.req)
+                        };
                     }
                 });
                 ui.add_space(4.0);
@@ -407,35 +411,32 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                                         let kept: Vec<&str> = set.lines().filter(|l| seen.insert(*l)).collect();
                                         *set = kept.join("\n");
                                     }
-                                    // Burp's "Add from list...": the *.pay files
-                                    // of the resolved PayloadStrings directory
-                                    // (burp.Zckm); the lists are PortSwigger's,
-                                    // resolved at runtime, never bundled.
+                                    // Burp's "Add from list...": WebProbe's own
+                                    // lists, plus the user's directory of *.pay
+                                    // files when one is configured.
                                     egui::menu::MenuButton::new("Add from list ...")
                                         .config(egui::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside))
                                         .ui(ui, |ui| {
-                                            ui.set_min_width(220.0);
-                                            let names = webprobe_core::paths::predefined_payload_lists_with(&app.intr.x.settings.custom_lists_dir);
-                                            if names.is_empty() {
-                                                ui.label(RichText::new("No payload lists found").size(12.5).color(theme::ink_dim()));
-                                                ui.label(RichText::new("Extract resources/ from burpsuite.jar and set WEBPROBE_BURP_RESOURCES").size(11.5).color(theme::ink_faint()));
-                                            }
-                                            for (name, dir) in names {
-                                                if ui.add(egui::Button::new(RichText::new(&name).size(12.5)).wrap_mode(egui::TextWrapMode::Extend)).clicked() {
-                                                    ui.close();
-                                                    match webprobe_core::paths::payload_list(&dir, &name) {
-                                                        Ok(items) => {
-                                                            let set = &mut app.intr.sets[set_n];
-                                                            if !set.is_empty() && !set.ends_with('\n') { set.push('\n'); }
-                                                            set.push_str(&items.join("\n"));
+                                            ui.set_min_width(260.0);
+                                            let lists = webprobe_core::payload_lists::available(&app.intr.x.settings.custom_lists_dir);
+                                            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                                                for list in lists {
+                                                    if ui.add(egui::Button::new(RichText::new(&list.name).size(12.5)).wrap_mode(egui::TextWrapMode::Extend)).clicked() {
+                                                        ui.close();
+                                                        match list.entries() {
+                                                            Ok(items) => {
+                                                                let set = &mut app.intr.sets[set_n];
+                                                                if !set.is_empty() && !set.ends_with('\n') { set.push('\n'); }
+                                                                set.push_str(&items.join("\n"));
+                                                            }
+                                                            Err(e) => feedback::toast(feedback::Level::Error, e.to_string()),
                                                         }
-                                                        Err(e) => feedback::toast(feedback::Level::Error, e),
                                                     }
                                                 }
-                                            }
+                                            });
                                         })
                                         .0
-                                        .on_hover_text("Add every entry of a predefined list");
+                                        .on_hover_text("Add every entry of a predefined list. {domain} and {file} are placeholders: replace them with a Match/replace processing rule.");
                                 });
                                 let set = &mut app.intr.sets[set_n];
                                 egui::Frame::NONE.stroke(egui::Stroke::new(1.0, theme::line())).fill(theme::surface()).show(ui, |ui| {

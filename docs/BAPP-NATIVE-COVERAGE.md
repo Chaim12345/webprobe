@@ -1,0 +1,414 @@
+# Native coverage of the 30 most popular BApps
+
+Ledger task NX-1, GitHub issue #1752. Ranking: the BApp Store list of 2026-12-22 as recorded in
+that issue.
+
+**How this was checked.** By reading WebProbe's code at `c0b5f0df` and searching it. Nothing was
+built or run, and no BApp was loaded. The tests named below exist in the tree; they were not run
+for this document. "No" and "missing" mean a search of the code found nothing, not that a run
+proved it.
+
+**About the BApp descriptions.** They are written from general knowledge of each extension, not
+copied from the BApp Store, and no store page was read for them. Where the knowledge is thin the
+entry says so; check the store page before building against it.
+
+**Verdicts.** "yes": the workflow can be done natively today. "partly": part of it can, and the
+missing part is listed. "no": it cannot.
+
+Paths are relative to `app/` unless they start with `qa/` or `docs/`.
+
+## Summary
+
+| # | BApp | Native | Task for the gap |
+|--:|---|---|---|
+| 1 | MCP Server | yes | |
+| 2 | JWT Editor | partly | NX-3, NX-4 |
+| 3 | JS Miner | partly | NX-11 |
+| 4 | JSON Web Tokens | partly | NX-3 |
+| 5 | Param Miner | partly | NX-8 |
+| 6 | Autorize | partly | NX-5, NX-6 |
+| 7 | Active Scan++ | partly | NX-12 |
+| 8 | Retire.js | yes | |
+| 9 | Turbo Intruder | partly | NX-18, NX-19 |
+| 10 | HTTP Request Smuggler | partly | NX-13 |
+| 11 | Logger++ | partly | NX-14, NX-15 |
+| 12 | Content Type Converter | partly | NX-9 |
+| 13 | Hackvertor | partly | NX-10 |
+| 14 | InQL - GraphQL Scanner | partly | NX-16, NX-17 |
+| 15 | Auth Analyzer | partly | NX-7 |
+| 16 | JS Link Finder | yes | |
+| 17 | Backslash Powered Scanner | partly | |
+| 18 | 403 Bypasser | yes | |
+| 19 | JWT Scanner | partly | |
+| 20 | IIS Tilde Enumeration Scanner | no | |
+| 21 | Software Vulnerability Scanner | partly | |
+| 22 | Sensitive Discoverer | partly | |
+| 23 | Bypass Bot Detection | partly | |
+| 24 | GraphQL Raider | partly | |
+| 25 | Bypass WAF | partly | |
+| 26 | Collaborator Everywhere | partly | |
+| 27 | JSON Web Token Attacker | partly | |
+| 28 | Server-Side Prototype Pollution Scanner | partly | |
+| 29 | Java Deserialization Scanner | partly | |
+| 30 | ViewState Editor | no | |
+
+4 yes, 24 partly, 2 no. In the top 15: 2 yes (MCP Server, Retire.js) and 13 partly, each with a
+task in `tasks.json`. Ranks 16 to 30 have no tasks; NX-1 asks for them only in the top 15.
+
+## The top 15
+
+### 1. MCP Server: yes
+
+Lets an AI client drive Burp over the Model Context Protocol: read traffic and issues, send
+requests, open Repeater and Intruder work, use Collaborator.
+
+- **Native:** `webprobe-mcp` and `webprobe-headless mcp` serve the whole tool catalog
+  (`core/src/mcp_server.rs` `serve_stdio`, `engine/src/agent/artex/catalog.rs` `call`): history,
+  Repeater, Intruder, scanner, issues, Collaborator, decoder, scope and more. `mcp --api URL`
+  drives a running desktop window over its REST API.
+- **Evidence:** tests `tools_list_and_call_project_info` and
+  `every_tool_schema_is_a_plain_object_a_code_client_can_type` in `core/src/mcp_server.rs`.
+- **Differences:** stdio only (no SSE endpoint). Driving the desktop needs its REST API started,
+  which has no on/off control in the window (ledger UG-15 on the 2026-12-22 roadmap).
+
+### 2. JWT Editor: partly
+
+A message editor tab that decodes a JWT, lets the tester edit header and claims, signs or
+encrypts it with keys from a key store, and applies known attacks to the edited token.
+
+- **Exists:** automatic attacks in the active scan (`engine/src/scan_checks/point_checks.rs`
+  `JwtAttacks`): unverified signature, `none`, embedded `jwk`, `jku`/`x5u` through Collaborator,
+  and, with "WebProbe extra checks" on, algorithm confusion and expired tokens. Weak HMAC secrets
+  are found passively (`engine/src/passive_checks.rs` `jwt_weak_secret`). The API workbench
+  signs tokens from a configured key (`src/api_workbench_ui.rs`; signing in
+  `support/src/jwt.rs` `sign_asymmetric`). Test: `a_jwt_rejected_with_a_different_message_is_not_accepted`
+  (`engine/src/scan/tests.rs`); QA record `qa/baseline-2026-12-12/README.md`.
+- **Missing:** any JWT view or editor in the message editor or Inspector, manual signing or
+  re-signing, a key store, JWE.
+
+### 3. JS Miner: partly
+
+Reads the site's JavaScript passively for secrets, endpoints, subdomains, cloud storage URLs,
+source maps and npm package names that could be claimed (dependency confusion), and reports them
+as issues.
+
+- **Exists:** "Find endpoints and secrets" on a site map host (`src/engagement.rs`), the
+  `js_recon` agent tool and `webprobe-headless jsrecon`, all over
+  `engine/src/js_recon.rs` `Collector`. Tests `endpoints_and_secrets_from_a_script` there and
+  `js_recon_reads_captured_scripts` (`engine/src/agent/artex/tests.rs`). The extended crawl
+  setting follows `sourceMappingURL` (`engine/src/crawl_extended.rs`).
+- **Added (NX-11):** passive checks `passive.js-*` (`engine/src/scan/js_mining.rs`) report
+  secrets (masked), source map files, npm package names, cloud storage and API addresses,
+  subdomains and endpoints as issues while traffic arrives; endpoints also become unrequested
+  site map items. Like other WebProbe-only checks they need "WebProbe extra checks".
+- **Missing:** writing a source map's original files out; a source map is read only when it is in
+  the traffic audited.
+
+### 4. JSON Web Tokens: partly
+
+Decodes JWTs in the message editor, checks a signature against a secret or key, and re-signs an
+edited token.
+
+- **Exists:** as for JWT Editor: scan checks and the weak-secret check.
+- **Missing:** the editor tab: decode, edit, verify and re-sign by hand.
+
+### 5. Param Miner: partly
+
+Guesses hidden parameters, headers and cookies, including unkeyed inputs behind web cache
+poisoning.
+
+- **Exists:** `engine/src/param_discovery.rs` (query, form, JSON, header and cookie names; cache
+  buster; names mined from the page), "Guess parameters" on the site map and, with a choice of
+  location and word list, on a request in Proxy history and Repeater (`src/param_guess_ui.rs`),
+  findings recorded as issues (`engine/src/param_issues.rs`), `webprobe-headless params`, the
+  `discover_params` agent tool and a crawl option. Cache poisoning is a scan check
+  (`engine/src/scan_checks/cache_checks.rs`).
+- **Missing:** running by itself on traffic as it arrives; issues from the site-map entry and from
+  `webprobe-headless params`.
+
+### 6. Autorize: partly
+
+While the tester browses as a privileged user, repeats each request with a low-privileged
+session and with none, and marks which ones are not enforced.
+
+- **Exists:** Target > Compare site maps can request a site map again in another session context
+  set up with session handling rules and compare the answers (`core/src/sitemap_compare.rs`
+  `rerequest`, `src/sitemap_compare_ui.rs`; tests `rerequest_fetches_fresh_responses`,
+  `site_maps_pair_up_and_report_added_deleted_modified`). With "WebProbe extra checks" on, the
+  scanner retries administrative paths as other sessions of the batch and anonymously
+  (`engine/src/scan_checks/access_checks.rs`; test `r10_broken_access_control_against_a_live_lab`).
+- **Missing:** live replay of proxied traffic, a per-request enforced / bypassed verdict across
+  several identities and none, and any headless or agent form of the comparison. The API client's
+  auth matrix (`docs/specs/API-CLIENT-plan.md` phase 5, ledger AC-5) is planned, not built.
+
+### 7. Active Scan++: partly
+
+Adds active and passive checks to the scanner: Host header attacks, Edge Side Includes, XML input
+handling, suspicious input transformations, blind code injection and probes for specific
+well-known vulnerabilities such as Shellshock, Log4Shell and Struts.
+
+- **Exists:** host header injection (`engine/src/scan_checks/extra_checks.rs`, extra checks),
+  password reset poisoning (`reset_flow_checks.rs`), ESI (`graphql.rs`, which also holds other
+  checks), XInclude and XML checks (`engine/src/active_checks.rs`), suspicious input
+  transformation (`engine/src/scan/checks_transform.rs`; test
+  `suspicious_input_transformation_against_a_live_lab`), React2Shell
+  (`request_checks.rs`). Log4Shell can be run as an imported BCheck
+  (`engine/src/scan/bcheck_checks.rs`, test `burp_log4shell_example_reports_only_with_a_first_payload_interaction`).
+- **Added (NX-12):** `active.shellshock`, `active.log4shell` (needs a Collaborator server) and
+  `active.struts-content-type` (`engine/src/scan_checks/named_vuln_checks.rs`), run with
+  "WebProbe extra checks" on.
+- **Missing:** the other named CVE probes; Log4Shell payloads in body parameters.
+
+### 8. Retire.js: yes
+
+Passively reports JavaScript libraries with known vulnerabilities.
+
+- **Native:** passive check "Vulnerable JavaScript dependency" (`engine/src/retirejs.rs` `run`,
+  registered in `engine/src/passive_checks.rs`), with a retire.js repository built in
+  (`engine/data/retirejs/`). It runs in the desktop, headless scans and the `scanner_passive`
+  agent tool.
+- **Evidence:** tests `the_embedded_repository_parses` (`retirejs.rs`) and
+  `vulnerable_js_dependency_by_url_content_and_script_tag` (`passive_checks.rs`).
+- **Limits:** the built-in list is as old as the build; extractors that use look-around or
+  back-references are skipped and named in the check list.
+
+### 9. Turbo Intruder: partly
+
+Sends very large numbers of requests from a script that decides what to send next from the
+responses, over reused or pipelined connections, and runs gated race-condition attacks.
+
+- **Exists:** Intruder; Repeater "Send group" in parallel as a single-packet or last-byte attack
+  (`core/src/send_group.rs`, `core/src/h2_group.rs`; tests
+  `parallel_last_byte_synchronizes_twenty_senders`,
+  `parallel_single_packet_one_connection_all_at_once`); keyword fuzzing
+  (`engine/src/fuzz.rs`, headless and agent).
+- **Missing:** a script that queues requests and reacts to responses, pipelining, and a gated
+  burst of generated payloads (group send takes tabs written by hand). Intruder's throughput was
+  not measured here.
+
+### 10. HTTP Request Smuggler: partly
+
+Detects request smuggling and desync variants and helps confirm and exploit them from a chosen
+request.
+
+- **Exists:** scan checks for CL.TE, TE.CL and H2.TE with header obfuscations
+  (`engine/src/scan/timing/smuggling.rs`), CL.0 (`cl0.rs`) and client-side desync including the
+  pause-based pass (`client_desync.rs`). Tests `a_front_end_and_back_end_pair_is_found_and_consistent_ones_are_not`
+  (`smuggling_tests.rs`), `h2_te_smuggling_is_found_on_a_downgrading_front_end`
+  (`engine/src/scan_checks/tests.rs`).
+- **Missing:** H2.CL; a "probe this request" action outside a scan; a follow-up that shows the
+  smuggled request poisoning another (a confirm or exploit helper).
+
+### 11. Logger++: partly
+
+Logs traffic from every tool with a filter expression language, highlight rules, extra columns
+taken from messages, and export to files or a search server.
+
+- **Exists:** the Logger (`support/src/logger.rs`, `src/ui/views.rs` `logger_view_of`): capture
+  filter, view filter by text, tool, status class and MIME type, notes, CSV export, Bambda filter
+  and column, `logger_rows` and `logger_control` agent tools. Tests
+  `the_capture_filter_decides_what_becomes_a_row`, `annotations_are_set_by_id_and_exported`.
+- **Missing:** filter expressions over headers and bodies, highlight rules and regex columns
+  without Java (a Bambda is Java and needs a JVM), and continuous export.
+
+### 12. Content Type Converter: partly
+
+Converts a request body between form, JSON and XML so the same input can be tried against other
+parsers.
+
+- **Exists:** "Change body encoding" swaps URL-encoded and multipart in Repeater
+  (`src/repeater_ops.rs`), "Convert body" converts between URL-encoded, JSON and XML in Repeater
+  and Intercept (`engine/src/body_convert.rs`), and the `request_convert_body` agent tool.
+- **Missing:** XML attributes and namespaces (such a body is refused).
+
+### 13. Hackvertor: partly
+
+Tags written inside a request (encode, hash, encrypt, nested) that are expanded when the request
+is sent, from any tool.
+
+- **Exists:** Decoder with chained operations (`codec/src/decoder_ops.rs`; `decode` and `encode`
+  agent tools), editor hotkeys that convert the selection (`src/msgpane.rs` `transform_text`;
+  test `convert_selection_hotkeys_replace_only_the_selection`), Intruder payload processing.
+- **Missing:** the tags: nothing is expanded when a request is sent.
+
+### 14. InQL - GraphQL Scanner: partly
+
+Turns a GraphQL schema into ready-made queries and mutations, shows queries and variables in the
+editor, and attacks them.
+
+- **Exists:** GraphQL scan checks: endpoint discovery, introspection, suggestions, content type,
+  batching, depth and debug output (`engine/src/scan_checks/graphql.rs`,
+  `graphql_extra_checks.rs`), and string arguments as insertion points
+  (`engine/src/insertion.rs`; test `graphql_arguments_are_nested_points`).
+- **Exists too:** a schema read from an introspection answer or JSON file into a list of queries
+  and mutations, with a request for each to Repeater, Intruder, a scan, the site map or an API
+  collection (`engine/src/graphql`, Engagement tools > GraphQL operations, the tools
+  `graphql_operations` and `graphql_build_request`), and a "GraphQL" tab in the message editor.
+- **Missing:** SDL schema files, subscriptions, batched (array) requests in the editor tab.
+
+### 15. Auth Analyzer: partly
+
+Repeats traffic under several user sessions, taking each session's changing values (CSRF tokens,
+cookies) from its own responses, and compares the results.
+
+- **Exists:** macros and session handling rules update tokens for one session context at a time,
+  and Compare site maps (see Autorize) compares one other context.
+- **Missing:** several named sessions side by side, each with its own extracted values.
+
+## Ranks 16 to 30
+
+### 16. JS Link Finder: yes
+
+Passively pulls endpoints out of JavaScript.
+
+- **Native:** `engine/src/js_recon.rs` `Collector` and `from_history` (LinkFinder's kind of
+  pattern), "Find endpoints and secrets" (`src/engagement.rs`), `js_recon`,
+  `webprobe-headless jsrecon`.
+- **Evidence:** `endpoints_and_secrets_from_a_script`, `js_recon_reads_captured_scripts`.
+- **Difference:** run on demand per host, not automatically.
+
+### 17. Backslash Powered Scanner: partly
+
+Finds unknown kinds of server-side injection by comparing how responses change as syntax
+characters are added.
+
+- **Exists:** suspicious input transformation (`engine/src/scan/checks_transform.rs`) and the
+  differential checks for known injection classes.
+- **Missing:** the general probe that needs no known class. How close the two come was not
+  compared.
+
+### 18. 403 Bypasser: yes
+
+Retries forbidden requests with path spellings, override headers and other methods.
+
+- **Native:** `engine/src/forbidden_bypass.rs`; "Try 403 bypasses" on the site map,
+  `webprobe-headless bypass`, `bypass_forbidden`.
+- **Evidence:** `finds_the_bypasses_and_nothing_else`, `bypass_forbidden_finds_a_path_trick`.
+- **Difference:** run on a chosen path, not on every 403 that passes by.
+
+### 19. JWT Scanner: partly
+
+Runs JWT attacks automatically against tokens in traffic.
+
+- **Exists:** the checks listed under JWT Editor, plus two WebProbe extras in
+  `engine/src/scan_checks/jwt_extra_checks.rs` (exposed credential, signature cut at a null
+  byte). Test and QA record as under JWT Editor.
+- **Missing:** no psychic-signature (ECDSA zero signature) probe was found, and no `x5c`
+  self-signed certificate probe.
+
+### 20. IIS Tilde Enumeration Scanner: no
+
+Uses the Windows 8.3 short name behaviour of IIS to enumerate file names. Nothing for it was
+found in the discovery or scan code.
+
+### 21. Software Vulnerability Scanner: partly
+
+Takes software versions seen in responses and looks up their known vulnerabilities in an online
+database. Knowledge of this one is limited.
+
+- **Exists:** technology and version identification (`engine/src/tech_detect.rs`, "Identify
+  technologies", `identify_technologies`, `webprobe-headless tech`; test
+  `identify_technologies_reads_captured_responses`), and known vulnerabilities for JavaScript
+  libraries (Retire.js) and React2Shell.
+- **Missing:** a vulnerability lookup for server software and other products.
+
+### 22. Sensitive Discoverer: partly
+
+Searches collected traffic for sensitive data with a user-editable list of regular expressions.
+Knowledge of this one is limited.
+
+- **Exists:** the secret patterns in `js_recon`, passive disclosure checks
+  (`engine/src/passive_checks.rs`, `passive_pack.rs`) and the Search tool.
+- **Missing:** a saved, editable rule list run over the whole history.
+
+### 23. Bypass Bot Detection: partly
+
+Changes the TLS handshake so that bot filters take Burp for a browser. Knowledge of this one is
+limited.
+
+- **Exists:** custom TLS protocols and ciphers in the settings (`src/tools.rs`,
+  `support/src/tls.rs`; test `tls_negotiation_narrows_protocols_and_ciphers_only_when_custom`).
+- **Missing:** no browser fingerprint profile or control over handshake order was found. Whether
+  the cipher setting alone gets past any filter was not tested.
+
+### 24. GraphQL Raider: partly
+
+A message editor tab for GraphQL queries and variables, and scan insertion points inside them.
+
+- **Exists:** the insertion points (see InQL).
+- **Exists too:** the editor tab (NX-17).
+
+### 25. Bypass WAF: partly
+
+Adds headers that claim a request comes from a trusted address or host. Knowledge of this one is
+limited.
+
+- **Exists:** Match and replace rules can add the headers by hand
+  (`engine/src/net/match_replace.rs`), 403 bypass and the scanner's spoofed client IP check try
+  them.
+- **Missing:** a one-step preset for all traffic.
+
+### 26. Collaborator Everywhere: partly
+
+Adds Collaborator addresses to headers of all in-scope traffic as it passes, to reveal hidden
+back-end requests.
+
+- **Exists:** the scan check of the same idea, once per host
+  (`engine/src/scan_checks/collaborator_everywhere.rs`; tests
+  `collaborator_everywhere_builds_burps_request_set`,
+  `collaborator_everywhere_sends_the_sni_probe_to_a_tls_lab`).
+- **Missing:** injection into proxied traffic without starting a scan.
+
+### 27. JSON Web Token Attacker: partly
+
+Applies a chosen JWT attack to a chosen token by hand, including key confusion and attacks on
+encrypted tokens. Knowledge of this one is limited.
+
+- **Exists:** the automatic checks (see JWT Editor).
+- **Missing:** choosing and editing an attack by hand, JWE attacks.
+
+### 28. Server-Side Prototype Pollution Scanner: partly
+
+Detects server-side prototype pollution with several non-destructive techniques.
+
+- **Exists:** the JSON indentation probe with clean-up
+  (`engine/src/scan_checks/proto_pollution_checks.rs`; test
+  `a_merge_that_keeps_proto_is_found_and_cleaned_up`).
+- **Missing:** the other techniques (status, charset and similar) and pollution through query
+  parameters.
+
+### 29. Java Deserialization Scanner: partly
+
+Sends known gadget chains, confirmed by delays or Collaborator callbacks, to show that a Java
+deserialization point is exploitable.
+
+- **Exists:** passive "Serialized object in HTTP message" (`engine/src/passive_pack.rs`; test
+  `serialized_object_in_http_message`) and an extra check that names a class which cannot exist
+  and reads the error (`engine/src/scan_checks/crypto_checks.rs` `DeserializationProbe`).
+- **Missing:** gadget chains, delay and Collaborator confirmation, a way to try a chosen payload.
+
+### 30. ViewState Editor: no
+
+Decodes ASP.NET ViewState in the message editor and lets the tester change it. WebProbe parses
+ViewState only inside the passive "without MAC" check (`engine/src/passive_pack.rs`
+`viewstate`); nothing shows or edits it.
+
+## What a tester still needs Java for
+
+Today:
+
+- **Any BApp or other Burp extension.** A Java extension runs in the JVM sidecar; a Python one
+  needs Jython, which also runs on Java. That includes Autorize, JS Link Finder and 403 Bypasser
+  as BApps, although the last two have native equivalents.
+- **Bambdas** (table filters, custom columns, Bambda scan checks and actions). They are Java.
+- **The workflows marked partly or no above**, when the missing part is what the job needs.
+
+After NX-3 to NX-19, Java is still needed for:
+
+- extensions outside this list, and a tester's or client's own Montoya extensions;
+- Bambdas;
+- the gaps in ranks 16 to 30, above all gadget-chain testing, ViewState editing, IIS short names
+  and vulnerability lookup by version.
+
+BChecks and WebProbe's Wasm extensions run without Java. Fetching a Java runtime on first use, so
+that the remaining cases need no set-up, is issue #1753.

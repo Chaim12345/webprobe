@@ -466,6 +466,23 @@ pub fn auto_mark(request: &str) -> String {
     out
 }
 
+/// [`auto_mark`] for "Append to base parameter value": each position is
+/// empty and sits after the value, so a payload is added to it rather than
+/// replacing it.
+pub fn auto_mark_appending(request: &str) -> String {
+    let marked = auto_mark(request);
+    let mut out = String::with_capacity(marked.len());
+    // Markers come in pairs, so every second piece is a marked value.
+    for (i, piece) in marked.split(MARK).enumerate() {
+        out.push_str(piece);
+        if i % 2 == 1 {
+            out.push(MARK);
+            out.push(MARK);
+        }
+    }
+    out
+}
+
 // ---------- payload sources (C-03) ----------
 
 /// Hard cap on a generated set, so a brute forcer or an open-ended number range
@@ -4622,6 +4639,15 @@ mod tests {
         assert_eq!(
             auto_mark("GET /p?a=§1§ HTTP/1.1\r\n\r\n"),
             "GET /p?a=§1§ HTTP/1.1\r\n\r\n"
+        );
+    }
+
+    /// "Append to base parameter value": the position is after the value.
+    #[test]
+    fn auto_mark_appending_keeps_each_value_before_its_position() {
+        assert_eq!(
+            auto_mark_appending("GET /p?a=1&b=2 HTTP/1.1\r\nHost: h\r\n\r\n"),
+            "GET /p?a=1§§&b=2§§ HTTP/1.1\r\nHost: h\r\n\r\n"
         );
     }
 

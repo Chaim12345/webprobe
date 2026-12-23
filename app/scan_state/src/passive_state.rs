@@ -7,7 +7,7 @@
 //! to, the names of those fields, and the last password submitted to each
 //! (burp.Zcn0.ZG / Zc / ZW).
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::Arc;
 use webprobe_js_static::js_static::external::ScriptStore;
 use webprobe_support::hist::HistEntry;
@@ -29,7 +29,25 @@ type Forms = BTreeMap<String, BTreeMap<String, BTreeMap<String, Option<Submitted
 pub struct PassiveState {
     forms: Mutex<Forms>,
     static_js: Mutex<StaticJs>,
+    mined: Mutex<Mined>,
 }
+
+/// NX-11: what the script mining checks keep between responses.
+#[derive(Default)]
+struct Mined {
+    /// Source maps seen: (URL, the files it names).
+    maps: VecDeque<(String, Vec<String>)>,
+    /// Scripts whose source map has not been seen: (map URL, exchange).
+    waiting: VecDeque<(String, HistEntry)>,
+    /// Paths named by scripts, not yet in the site map: (origin, path).
+    links: BTreeSet<(String, String)>,
+}
+
+/// Most source maps remembered, and most scripts kept waiting for one.
+const MAX_SOURCE_MAPS: usize = 64;
+const MAX_WAITING_SCRIPTS: usize = 16;
+/// Most paths held until the site map takes them.
+const MAX_SCRIPT_LINKS: usize = 5_000;
 
 /// S-04: what the static JavaScript analysis keeps between responses, so
 /// a page and its external scripts are analysed as one program whichever
@@ -82,6 +100,63 @@ impl PassiveState {
     pub fn clear(&self) {
         self.forms.lock().clear();
         *self.static_js.lock() = StaticJs::default();
+        *self.mined.lock() = Mined::default();
+    }
+
+    /// The files of the source map seen at `url`.
+    pub fn source_map(&self, url: &str) -> Option<Vec<String>> {
+        let mined = self.mined.lock();
+        mined
+            .maps
+            .iter()
+            .find(|(u, _)| u == url)
+            .map(|(_, files)| files.clone())
+    }
+
+    /// A source map was seen at `url`. Returns the scripts that were
+    /// waiting for it.
+    pub fn source_map_seen(&self, url: &str, files: Vec<String>) -> Vec<HistEntry> {
+        let mut mined = self.mined.lock();
+        mined.maps.retain(|(u, _)| u != url);
+        mined.maps.push_back((url.to_string(), files));
+        while mined.maps.len() > MAX_SOURCE_MAPS {
+            mined.maps.pop_front();
+        }
+        let (hit, rest): (VecDeque<_>, VecDeque<_>) = std::mem::take(&mut mined.waiting)
+            .into_iter()
+            .partition(|(u, _)| u == url);
+        mined.waiting = rest;
+        hit.into_iter().map(|(_, entry)| entry).collect()
+    }
+
+    /// The script of `entry` names a source map at `url` not seen yet (the
+    /// oldest goes when the list is full; a very large one is not kept).
+    pub fn source_map_awaited(&self, url: &str, entry: &HistEntry) {
+        let size = entry.resp_raw.as_ref().map_or(0, |r| r.len());
+        if size > MAX_WAITING_PAGE_BYTES {
+            return;
+        }
+        let mut mined = self.mined.lock();
+        mined.waiting.push_back((url.to_string(), entry.clone()));
+        while mined.waiting.len() > MAX_WAITING_SCRIPTS {
+            mined.waiting.pop_front();
+        }
+    }
+
+    /// Paths on `origin` a script names, for the site map.
+    pub fn add_script_links(&self, origin: &str, paths: &[String]) {
+        let mut mined = self.mined.lock();
+        for path in paths {
+            if mined.links.len() >= MAX_SCRIPT_LINKS {
+                break;
+            }
+            mined.links.insert((origin.to_string(), path.clone()));
+        }
+    }
+
+    /// Take the paths [`Self::add_script_links`] collected.
+    pub fn take_script_links(&self) -> BTreeSet<(String, String)> {
+        std::mem::take(&mut self.mined.lock().links)
     }
 
     /// For [`webprobe_js_static::js_static::report::analyse_page`] and its variants:

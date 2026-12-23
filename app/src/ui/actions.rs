@@ -174,6 +174,32 @@ pub(crate) fn menu_action(ui: &mut Ui, label: &str) -> bool {
     }
 }
 
+/// The API tab, and what it hands to the other tools.
+pub(crate) fn api_tab(app: &mut App, ui: &mut Ui) {
+    let commands =
+        crate::api_client::show(&mut app.rops.api, &app.shared, &mut app.shell.toasts, ui);
+    for command in commands {
+        use crate::api_client::Target;
+        let p = command.request;
+        let parts = util::parse_http(&p.raw);
+        let e = net::HistEntry {
+            method: parts.method.clone(),
+            path: parts.path.clone(),
+            host: p.host,
+            port: p.port,
+            https: p.https,
+            req_raw: p.raw.into(),
+            ..Default::default()
+        };
+        match command.target {
+            Target::Repeater => send_entry_to_repeater(app, &e),
+            Target::Intruder => send_entry_to_intruder(app, &e),
+            Target::ActiveScan => run_active_scan_on(app, &e),
+            Target::CopyCurl => ui.ctx().copy_text(curl_command_of(&e)),
+        }
+    }
+}
+
 /// Run the light active scan on one history entry (shared by the scanner
 /// button and the history context menu): one Collaborator payload per URL
 /// parameter for the OOB family, plus two per parameter for Burp's SMTP
@@ -249,37 +275,6 @@ pub(crate) fn history_url(e: &net::HistEntry) -> String {
 /// "Copy as curl command (bash)": Burp's curl line (Zc2z) for the request.
 pub(crate) fn curl_command_of(e: &net::HistEntry) -> String {
     crate::repeater_ops::curl_command(&e.req_raw, &history_url(e))
-}
-
-/// Links found in a response body (href/src/action attribute values and bare
-/// absolute URLs), for "Copy links in response".
-pub(crate) fn links_in_response(e: &net::HistEntry) -> String {
-    let Some(resp) = &e.resp_raw else {
-        return String::new();
-    };
-    let rp = util::parse_http(resp);
-    let body = String::from_utf8_lossy(&resp[rp.head_len.min(resp.len())..]);
-    let mut links = Vec::new();
-    for attr in ["href", "src", "action"] {
-        // Every index is into `rest` and `rest` only moves forward: the old
-        // loop indexed the whole body with an offset found in `rest`, which
-        // looped forever (or panicked inside a multi-byte character) from
-        // the second link on.
-        let needle = format!("{attr}=\"");
-        let mut rest = body.as_ref();
-        while let Some(at) = rest.find(&needle) {
-            rest = &rest[at + needle.len()..];
-            let Some(end) = rest.find('"') else { break };
-            let link = &rest[..end];
-            if (link.starts_with("http://") || link.starts_with("https://"))
-                && !links.contains(&link)
-            {
-                links.push(link);
-            }
-            rest = &rest[end + 1..];
-        }
-    }
-    links.join("\n")
 }
 
 pub fn send_history_to_repeater(app: &mut App) {
@@ -478,6 +473,11 @@ pub(crate) fn entry_command(app: &mut App, e: &net::HistEntry, cmd: &str, tool: 
             app.sequencer.requests.push(e.clone());
             app.sequencer.req_sel = Some(app.sequencer.requests.len() - 1);
             app.tab = Tab::Sequencer;
+        }
+        // The request, as Repeater's "Send to Decoder" sends it.
+        "decoder" => {
+            app.decoder.input = util::restore_binary_body(request_for_tools(&e.req_raw).as_bytes());
+            app.tab = Tab::Decoder;
         }
         "cmp_req" => {
             {

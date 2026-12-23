@@ -1,0 +1,366 @@
+//! The API client's saved work (docs/specs/API-CLIENT-plan.md, phase 1):
+//! collections of folders and requests, environments, and the project
+//! section that holds them.
+//!
+//! Requests are kept structured, so they can be edited field by field.
+//! [`SavedRequest::from_raw`] also keeps the exact bytes, and
+//! [`SavedRequest::to_raw`] sends those for as long as the structured
+//! fields still say the same: a tester's request is not rewritten behind
+//! their back.
+
+use crate::api_workbench::{ApiAuth, postman_auth};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
+use webprobe_support::util;
+
+mod edit;
+mod live;
+mod openapi;
+#[cfg(test)]
+mod openapi_tests;
+mod postman;
+mod raw;
+mod send;
+#[cfg(test)]
+mod tests;
+
+pub use edit::{apply_raw_edit, full_url, raw_template, set_url, variable_names};
+pub use live::{add_collection, current, new_id, replace, revision, update};
+pub use openapi::import_openapi;
+pub use postman::{export_postman, import_postman};
+pub use raw::ReadFile;
+pub use send::{
+    Prepared, TOOL, active_environment, counts, decoded_body, export_without_secrets,
+    find_environment, find_request, inherited_auth, prepare, rewrite_strings, secrets, send,
+    variables,
+};
+
+/// Why a collection could not be imported or a request could not be built.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum ApiClientError {
+    #[error("the file is not JSON: {0}")]
+    Json(String),
+    #[error("not a Postman collection: {0}")]
+    NotPostman(&'static str),
+    #[error("not an OpenAPI or Swagger document: {0}")]
+    NotOpenApi(&'static str),
+    #[error("the file is neither JSON nor readable YAML: {0}")]
+    Yaml(String),
+    #[error("{0:?} is not an http:// or https:// URL (is a variable missing?)")]
+    BadUrl(String),
+    #[error("{0:?} is a file on disk, and reading it was not allowed here")]
+    FileNotAllowed(String),
+    #[error("the file {path:?} could not be read: {why}")]
+    File { path: String, why: String },
+    #[error("the GraphQL variables are not JSON: {0}")]
+    GraphQlVariables(String),
+    #[error("the request could not be authenticated: {0}")]
+    Auth(String),
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// A query parameter, header, form pair, path variable or collection
+/// variable.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Param {
+    pub name: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub description: String,
+    /// Written without `=` (`?debug`), which is not the same as an empty
+    /// value to a server.
+    #[serde(default)]
+    pub no_value: bool,
+}
+
+impl Param {
+    pub fn new(name: impl Into<String>, value: impl Into<String>) -> Param {
+        Param {
+            name: name.into(),
+            value: value.into(),
+            enabled: true,
+            description: String::new(),
+            no_value: false,
+        }
+    }
+}
+
+/// What a multipart part carries.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PartValue {
+    Text(String),
+    /// A path on disk, read when the request is built.
+    File(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Part {
+    pub name: String,
+    pub value: PartValue,
+    /// Empty: none for text, `application/octet-stream` for a file.
+    #[serde(default)]
+    pub content_type: String,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub description: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum Body {
+    #[default]
+    None,
+    Raw {
+        text: String,
+        /// Used when no Content-Type header is set.
+        #[serde(default)]
+        content_type: String,
+    },
+    /// `application/x-www-form-urlencoded`; names and values are kept
+    /// decoded and encoded when sent.
+    Form {
+        #[serde(default)]
+        pairs: Vec<Param>,
+    },
+    Multipart {
+        #[serde(default)]
+        parts: Vec<Part>,
+    },
+    #[serde(rename = "graphql")]
+    GraphQl {
+        #[serde(default)]
+        query: String,
+        /// JSON text, which may hold `{{variables}}`.
+        #[serde(default)]
+        variables: String,
+    },
+    BinaryFile {
+        path: String,
+    },
+}
+
+/// A saved request's, folder's or collection's auth.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Auth {
+    /// Whatever the folder or collection above uses.
+    #[default]
+    Inherit,
+    None,
+    Bearer {
+        token: String,
+    },
+    Basic {
+        username: String,
+        #[serde(default)]
+        password: String,
+    },
+    ApiKey {
+        name: String,
+        value: String,
+        #[serde(default)]
+        in_query: bool,
+    },
+    /// A Postman auth this model has no fields for (JWT, OAuth 2.0,
+    /// Digest...), kept as Postman wrote it so that nothing is lost.
+    Other {
+        postman: Value,
+    },
+}
+
+impl Auth {
+    /// The auth as the API workbench applies it; None for `Inherit`. A
+    /// kind the workbench cannot apply becomes its `None`.
+    pub fn to_api_auth(&self) -> Option<ApiAuth> {
+        Some(match self {
+            Auth::Inherit => return None,
+            Auth::None => ApiAuth::None,
+            Auth::Bearer { token } => ApiAuth::Bearer {
+                token: token.clone(),
+            },
+            Auth::Basic { username, password } => ApiAuth::Basic {
+                username: username.clone(),
+                password: password.clone(),
+            },
+            Auth::ApiKey {
+                name,
+                value,
+                in_query,
+            } => ApiAuth::ApiKey {
+                name: name.clone(),
+                value: value.clone(),
+                in_query: *in_query,
+            },
+            Auth::Other { postman } => postman_auth(postman),
+        })
+    }
+}
+
+/// Bytes as base64 text, so a saved file stays readable JSON.
+mod base64_bytes {
+    use super::{Deserialize, Deserializer, Serializer, util};
+
+    pub fn serialize<S: Serializer>(v: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+        match v {
+            Some(bytes) => s.serialize_some(&util::b64_encode(bytes)),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<u8>>, D::Error> {
+        Option::<String>::deserialize(d)?
+            .map(|text| util::b64_decode(&text).map_err(serde::de::Error::custom))
+            .transpose()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedRequest {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// Empty only for a request that could not be structured: `raw` is
+    /// then the request.
+    #[serde(default)]
+    pub method: String,
+    /// As written, `{{variables}}` included, without the query string
+    /// (`params` holds that).
+    #[serde(default)]
+    pub url: String,
+    /// The query string, as written on the wire.
+    #[serde(default)]
+    pub params: Vec<Param>,
+    /// Values for the `:name` segments of the URL's path.
+    #[serde(default)]
+    pub path_variables: Vec<Param>,
+    #[serde(default)]
+    pub headers: Vec<Param>,
+    #[serde(default)]
+    pub body: Body,
+    #[serde(default)]
+    pub auth: Auth,
+    #[serde(default)]
+    pub pre_request_script: String,
+    #[serde(default)]
+    pub post_response_script: String,
+    /// Postman's saved example responses, kept as they were.
+    #[serde(default)]
+    pub examples: Vec<Value>,
+    /// The exact bytes of a request that was imported raw.
+    #[serde(default, with = "base64_bytes")]
+    pub raw: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Folder {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub auth: Auth,
+    #[serde(default)]
+    pub pre_request_script: String,
+    #[serde(default)]
+    pub post_response_script: String,
+    #[serde(default)]
+    pub items: Vec<Item>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Item {
+    Folder(Folder),
+    /// Boxed: a request is far larger than a folder.
+    Request(Box<SavedRequest>),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Collection {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub variables: Vec<Param>,
+    #[serde(default)]
+    pub auth: Auth,
+    #[serde(default)]
+    pub pre_request_script: String,
+    #[serde(default)]
+    pub post_response_script: String,
+    #[serde(default)]
+    pub items: Vec<Item>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnvVariable {
+    pub name: String,
+    #[serde(default)]
+    pub value: String,
+    /// Masked on screen, and saved only with `save_secrets`.
+    #[serde(default)]
+    pub secret: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Environment {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub variables: Vec<EnvVariable>,
+    /// Write secret values into the project file too.
+    #[serde(default)]
+    pub save_secrets: bool,
+}
+
+impl Environment {
+    /// The environment as a project file holds it.
+    fn for_saving(&self) -> Environment {
+        let mut out = self.clone();
+        if !out.save_secrets {
+            for v in out.variables.iter_mut().filter(|v| v.secret) {
+                v.value.clear();
+            }
+        }
+        out
+    }
+}
+
+/// Secrets are dropped where the section is serialized, so that no save
+/// path can forget to.
+fn save_environments<S: Serializer>(envs: &[Environment], s: S) -> Result<S::Ok, S::Error> {
+    s.collect_seq(envs.iter().map(Environment::for_saving))
+}
+
+/// The API client's section of a project file.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectApiClient {
+    #[serde(default)]
+    pub collections: Vec<Collection>,
+    #[serde(default, serialize_with = "save_environments")]
+    pub environments: Vec<Environment>,
+    #[serde(default)]
+    pub active_environment_id: Option<String>,
+}
+
+impl ProjectApiClient {
+    pub fn is_empty(&self) -> bool {
+        *self == ProjectApiClient::default()
+    }
+}

@@ -10,56 +10,58 @@ Location: `/root/burp-re/in/extract/resources/PayloadStrings/` - 48 `.pay` files
 
 Display names: `Zckm.java` builds the "Add from list..." dropdown. `Zckm.java:457` loads `/resources/PayloadStrings/<name>.pay`, and the list of `<name>`s is the `Zj` string array assembled in `Zckm.java` (the decompiler left that array's `a(-31250, 19219)` calls; the text is in `/root/burp-re/out/strings/map_merged.tsv` lines 29017-29074, class `burp.Zckm`). Each entry there is used verbatim as the menu item and as the file base name, and `Zckm.java:461` strips a trailing `.pay` when the file name has one (`sipush -31240 / -3093` = ".pay", map_merged.tsv:29026). The "Add from list..." label itself is `Zckm.java:347` with text "Add from list..." (map_merged.tsv:29035).
 
-| # | file | Burp menu display name | lines | first three entries |
-|---|---|---|---|---|
-| 0-9.pay | 0-9 | 10 | 0, 1, 2 |
-| 10 letter words.pay | 10 letter words | 52709 | aardwolves, aaronsburg, abacterial |
-| 11 letter words.pay | 11 letter words | 43106 | abacination, abactinally, abalienated |
-| 12 letter words.pay | 12 letter words | 33529 | abalienating, abalienation, abandonments |
-| 3 letter words.pay | 3 letter words | 4470 | aaa, aae, aaf |
-| 4 letter words.pay | 4 letter words | 10794 | aaaa, aaal, aaas |
-| 5 letter words.pay | 5 letter words | 22861 | aahed, aaium, aaiun |
-| 6 letter words.pay | 6 letter words | 39399 | aaaaaa, aaberg, aachen |
-| 7 letter words.pay | 7 letter words | 51787 | aalborg, aandahl, aaqbiye |
-| 8 letter words.pay | 8 letter words | 59478 | aalesund, aardvark, aardwolf |
-| 9 letter words.pay | 9 letter words | 59212 | aardvarks, aaronical, aaronitic |
-| A-Z .pay | A-Z  | 26 | A, B, C |
-| CGI scripts.pay | CGI scripts | 639 | %2e%2e/abyss.conf, ../../../../../../../../../../WINNT/system32/ipconfig.exe, .access |
-| Directories - long.pay | Directories - long | 1808 | A, About, about-us |
-| Directories - short.pay | Directories - short | 372 | a, about, access |
-| Extensions - long.pay | Extensions - long | 1106 | $er, ^^^, {pb |
-| Extensions - short.pay | Extensions - short | 86 | a, asp, aspx |
-| Filenames - long.pay | Filenames - long | 1470 | A, About, about_us |
-| Filenames - short.pay | Filenames - short | 230 | a, about, aboutus |
-| Form field names - long.pay | Form field names - long | 6456 | access, admin, administration |
-| Form field names - short.pay | Form field names - short | 29 | access, admin, administration |
-| Form field values.pay | Form field values | 18 | 0, 1, 2 |
-| Format strings.pay | Format strings | 10 | AAAAA%c, AAAAA%d, AAAAA%e |
-| Fuzzing - JSON_XML injection.pay | Fuzzing - JSON_XML injection | 11 | {base}","x":", {base}"],"x":[", {base},"x":1 |
-| Fuzzing - SQL injection.pay | Fuzzing - SQL injection | 166 | ', '', \ |
-| Fuzzing - XSS.pay | Fuzzing - XSS | 221 | <script>onerror=alert;throw 1</script>, <script>{onerror=alert}throw 1</script>, <script>throw onerror=alert,1</script> |
-| Fuzzing - email splitting attacks.pay | Fuzzing - email splitting attacks | 80 | =?iso-8859-1?q?{payload}=40{domain}=3e=00?=foo@example.com, =?iso-8859-1?q?{payload}=40{domain}=3e=01?=foo@example.com, =?iso-8859-1?q?{payload}=40{domain}=3e=02?=foo@example.com |
-| Fuzzing - full.pay | Fuzzing - full | 169 | ', '', \ |
-| Fuzzing - out-of-band.pay | Fuzzing - out-of-band | 77 | nslookup {domain}&, `nslookup {domain}`, \|nslookup {domain}& |
-| Fuzzing - path traversal (single file).pay | Fuzzing - path traversal (single file) | 879 | ../{file}, ../../{file}, ../../../{file} |
-| Fuzzing - path traversal.pay | Fuzzing - path traversal | 2200 | /{base}, ./{base}, ../{base} |
-| Fuzzing - quick.pay | Fuzzing - quick | 39 | ', '', \ |
-| Fuzzing - template injection.pay | Fuzzing - template injection | 46 | {77*77}, {{77*77}}, {{{77*77}}} |
-| HTTP headers.pay | HTTP headers | 1137 | accept, accept-charset, accept-encoding |
-| HTTP verbs.pay | HTTP verbs | 54 | GET, POST, HEAD |
-| IIS files and directories.pay | IIS files and directories | 79 | /.printer, /%NETHOOD%/, /AccessPlatform/ |
-| Interesting files and directories.pay | Interesting files and directories | 5462 | !.gitignore, !.htaccess, !.htpasswd |
-| Local files - Java.pay | Local files - Java | 170 | JNLP-INF/APPLICATION.JNLP, META-INF/app-config.xml, META-INF/application-client.xml |
-| Local files - Linux.pay | Local files - Linux | 34 | /etc/issue, /etc/passwd, /etc/shadow |
-| Local files - Windows.pay | Local files - Windows | 247 | c:/$recycle.bin/s-1-5-18/desktop.ini, c:/apache/log/access.log, c:/apache/log/access_log |
-| Passwords.pay | Passwords | 3424 | !@#$%, !@#$%^, !@#$%^& |
-| SSRF targets.pay | SSRF targets | 43 | http://[::ffff:169.254.169.254], http://[0:0:0:0:0:ffff:169.254.169.254], http://169.254.169.254/latest/meta-data/iam/security-credentials/dummy |
-| Server-side variable names.pay | Server-side variable names | 2588 | id, action, page |
-| Short words.pay | Short words | 27771 | aahed, aahing, aahs |
-| User agents - long.pay | User agents - long | 5114 | Alcatel-OT-708/1.0 Profile/MIDP-2.0 Configuration/CLDC-1.1 ObigoInternetBrowser/Q03C, BlackBerry7100i/4.1.0 Profile/MIDP-2.0 Configuration/CLDC-1.1 VendorID/103, BlackBerry7130e/4.1.0 Profile/MIDP-2.0 Configuration/CLDC-1.1 VendorID/104 |
-| User agents - short.pay | User agents - short | 841 | Alcatel-OT-708/1.0 Profile/MIDP-2.0 Configuration/CLDC-1.1 ObigoInternetBrowser/Q03C, BlackBerry7100i/4.1.0 Profile/MIDP-2.0 Configuration/CLDC-1.1 VendorID/103, BlackBerry7230/3.7.0 |
-| Usernames.pay | Usernames | 8894 | !root, $ALOC$, $system |
-| a-z.pay | a-z | 26 | a, b, c |
+The entries of the lists are PortSwigger's and are not quoted here (this repository is public); WebProbe ships its own lists under the same menu names (`app/support/data/payload_lists/`, ledger UG-1).
+
+| file | Burp menu display name | lines |
+|---|---|---|
+| 0-9.pay | 0-9 | 10 |
+| 10 letter words.pay | 10 letter words | 52709 |
+| 11 letter words.pay | 11 letter words | 43106 |
+| 12 letter words.pay | 12 letter words | 33529 |
+| 3 letter words.pay | 3 letter words | 4470 |
+| 4 letter words.pay | 4 letter words | 10794 |
+| 5 letter words.pay | 5 letter words | 22861 |
+| 6 letter words.pay | 6 letter words | 39399 |
+| 7 letter words.pay | 7 letter words | 51787 |
+| 8 letter words.pay | 8 letter words | 59478 |
+| 9 letter words.pay | 9 letter words | 59212 |
+| A-Z .pay | A-Z  | 26 |
+| CGI scripts.pay | CGI scripts | 639 |
+| Directories - long.pay | Directories - long | 1808 |
+| Directories - short.pay | Directories - short | 372 |
+| Extensions - long.pay | Extensions - long | 1106 |
+| Extensions - short.pay | Extensions - short | 86 |
+| Filenames - long.pay | Filenames - long | 1470 |
+| Filenames - short.pay | Filenames - short | 230 |
+| Form field names - long.pay | Form field names - long | 6456 |
+| Form field names - short.pay | Form field names - short | 29 |
+| Form field values.pay | Form field values | 18 |
+| Format strings.pay | Format strings | 10 |
+| Fuzzing - JSON_XML injection.pay | Fuzzing - JSON_XML injection | 11 |
+| Fuzzing - SQL injection.pay | Fuzzing - SQL injection | 166 |
+| Fuzzing - XSS.pay | Fuzzing - XSS | 221 |
+| Fuzzing - email splitting attacks.pay | Fuzzing - email splitting attacks | 80 |
+| Fuzzing - full.pay | Fuzzing - full | 169 |
+| Fuzzing - out-of-band.pay | Fuzzing - out-of-band | 77 |
+| Fuzzing - path traversal (single file).pay | Fuzzing - path traversal (single file) | 879 |
+| Fuzzing - path traversal.pay | Fuzzing - path traversal | 2200 |
+| Fuzzing - quick.pay | Fuzzing - quick | 39 |
+| Fuzzing - template injection.pay | Fuzzing - template injection | 46 |
+| HTTP headers.pay | HTTP headers | 1137 |
+| HTTP verbs.pay | HTTP verbs | 54 |
+| IIS files and directories.pay | IIS files and directories | 79 |
+| Interesting files and directories.pay | Interesting files and directories | 5462 |
+| Local files - Java.pay | Local files - Java | 170 |
+| Local files - Linux.pay | Local files - Linux | 34 |
+| Local files - Windows.pay | Local files - Windows | 247 |
+| Passwords.pay | Passwords | 3424 |
+| SSRF targets.pay | SSRF targets | 43 |
+| Server-side variable names.pay | Server-side variable names | 2588 |
+| Short words.pay | Short words | 27771 |
+| User agents - long.pay | User agents - long | 5114 |
+| User agents - short.pay | User agents - short | 841 |
+| Usernames.pay | Usernames | 8894 |
+| a-z.pay | a-z | 26 |
 
 Notes: line counts are `splitlines()` of each file as shipped (no trailing-newline adjustment). "A-Z .pay" has a trailing space in its file name and in the menu string (`-31265`, map_merged.tsv:29074).
 

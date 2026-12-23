@@ -379,12 +379,51 @@ fn poll_registration(state: &mut CollaboratorState, ui: &egui::Ui) {
     }
 }
 
+/// "Run health check ...": register, make a payload and poll the chosen
+/// server once, off the UI thread, and say how each step went.
+fn run_health_check(state: &CollaboratorState, shared: &webprobe_core::net::Shared, plain: bool) {
+    let server = state.remote_choice.clone();
+    let token = state.remote_token.clone();
+    let route = crate::interactsh::parse_server(&server)
+        .map(|(host, _)| shared.upstream_for(&host))
+        .unwrap_or_default();
+    crate::feedback::toast(
+        crate::feedback::Level::Info,
+        format!("Checking the Collaborator server {server}…"),
+    );
+    webprobe_core::util::spawn_contained("collaborator-health", move || {
+        let steps = crate::interactsh::health_check(&server, Some(&token), &route, plain);
+        let passed = steps.iter().all(|s| s.ok);
+        let lines: Vec<String> = steps
+            .iter()
+            .map(|s| {
+                format!(
+                    "{}: {} ({})",
+                    s.what,
+                    if s.ok { "ok" } else { "failed" },
+                    s.detail
+                )
+            })
+            .collect();
+        crate::feedback::toast(
+            if passed {
+                crate::feedback::Level::Success
+            } else {
+                crate::feedback::Level::Error
+            },
+            format!("Collaborator health check. {}", lines.join("; ")),
+        );
+    });
+}
+
 pub(crate) fn settings_panel(
     state: &mut CollaboratorState,
     ui: &mut egui::Ui,
     shared: &webprobe_core::net::Shared,
 ) {
     poll_registration(state, ui);
+    let settings = webprobe_core::tool_settings::get(shared);
+    let mut edited = settings.clone();
     hint(
         ui,
         "Use a public interactsh server, or your own (see docs/collaborator-private-server.md), so targets on the internet can reach the payloads (DNS, HTTP and SMTP); the loopback listeners only see traffic from this machine.",
@@ -417,7 +456,12 @@ pub(crate) fn settings_panel(
                     ui.spinner();
                     ui.label(RichText::new("Registering...").size(12.0).color(theme::ink_dim()));
                 }
-            } else if ui.button("Use server").clicked() {
+            } else if ui
+                .add_enabled(!edited.collaborator_off, egui::Button::new("Use server"))
+                .on_disabled_hover_text("Burp Collaborator is switched off below")
+                .clicked()
+            {
+                state.poll_http = edited.collaborator_poll_http;
                 let choice = state.remote_choice.clone();
                 // The effective upstream route for the server's host: the
                 // OOB control connection honors the configured proxies
@@ -455,7 +499,23 @@ pub(crate) fn settings_panel(
         });
         status_label(ui, active.is_some(), "server payloads", active.map(|d| format!("*.{d}")));
         error_label(ui, state.remote_error());
+        ui.checkbox(&mut edited.collaborator_poll_http, "Poll over unencrypted HTTP")
+            .on_hover_text("Talk to the server over HTTP from the next registration or health check");
+        ui.checkbox(&mut edited.collaborator_off, "Don't use Burp Collaborator")
+            .on_hover_text("No server is registered and scans get no out-of-band payloads");
+        if ui
+            .add_enabled(
+                !edited.collaborator_off,
+                egui::Button::new("Run health check ..."),
+            )
+            .clicked()
+        {
+            run_health_check(state, shared, edited.collaborator_poll_http);
+        }
     });
+    if edited != settings {
+        webprobe_core::tool_settings::set(shared, edited);
+    }
     ui.add_space(6.0);
 
     // ------------------------- HTTP listener -------------------------

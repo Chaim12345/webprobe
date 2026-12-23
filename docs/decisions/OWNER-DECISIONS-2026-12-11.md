@@ -571,3 +571,24 @@ and carry what it needs itself. Done so far:
   are not committed to this public repository; WebProbe's built-in short
   lists stay the fallback until WebProbe-written or openly licensed
   replacements are added.
+
+## Java is fetched on first use (owner decision 2026-12-22)
+
+Extensions, Bambdas and script rules run in a JVM, and so far the user had to
+install a JDK. WebProbe can now download one (#1753, ledger NX-2).
+
+- **What:** Eclipse Temurin JDK 21 (a JDK, not a JRE, because Bambdas and
+  script rules need javac), about 200 MB, one pinned build each for Linux,
+  macOS and Windows on x64 and aarch64 (`app/support/src/jdk_pins.rs`: version,
+  size and SHA-256).
+- **From where:** Adoptium's releases on GitHub
+  (`github.com/adoptium/temurin21-binaries`), with the system curl over HTTPS.
+  A file of another size or SHA-256 is refused. It is unpacked with the system
+  tar into `<data dir>/jdk/<version>/`.
+- **When:** only on a yes: the button "Download Java" under Extensions >
+  Extensions settings, or `WEBPROBE_FETCH_JAVA=1` for headless runs and tests.
+  A configured or installed JDK (`WEBPROBE_JAVA`, `JAVA_HOME`, `java` on
+  `PATH`) always wins over the downloaded one.
+- **Licence:** Temurin is GPLv2 with the Classpath exception. WebProbe
+  downloads it from Adoptium on the user's machine and does not redistribute
+  it.

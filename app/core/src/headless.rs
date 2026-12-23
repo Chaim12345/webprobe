@@ -228,10 +228,11 @@ impl HeadlessBrowser for Chromium {
             "webprobe-headless-{}-{proxy_port}",
             std::process::id()
         ));
+        let sandbox = crate::browser_sandbox::args_for(std::path::Path::new(&bin));
         let mut cmd = Command::new(bin);
+        cmd.args(sandbox);
         cmd.args([
             "--headless=new",
-            "--no-sandbox",
             "--disable-gpu",
             "--no-first-run",
             "--disable-background-networking",
@@ -263,10 +264,11 @@ impl HeadlessBrowser for Chromium {
             "webprobe-headless-shot-{}-{proxy_port}",
             std::process::id()
         ));
+        let sandbox = crate::browser_sandbox::args_for(std::path::Path::new(&bin));
         let mut cmd = Command::new(bin);
+        cmd.args(sandbox);
         cmd.args([
             "--headless=new",
-            "--no-sandbox",
             "--disable-gpu",
             "--no-first-run",
             "--ignore-certificate-errors",

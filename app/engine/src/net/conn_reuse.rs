@@ -3,6 +3,14 @@
 
 use super::*;
 
+/// Whether the request's `Connection` header asks for the connection to
+/// close after it.
+fn asks_close(req: &[u8]) -> bool {
+    let parts = util::parse_http(req);
+    util::get_header(&parts.headers, "Connection")
+        .is_some_and(|v| v.to_ascii_lowercase().contains("close"))
+}
+
 /// Apply or replace a connection header without dropping the body.
 pub fn set_connection(req: &[u8], value: &str) -> Vec<u8> {
     let parts = util::parse_http(req);
@@ -272,7 +280,12 @@ pub fn send_inner(
     let keep_alive = ctx_choice(ctx)
         .and_then(|c| c.reuse.h1)
         .unwrap_or_else(|| shared.conn.keep_alive.load(Ordering::SeqCst));
-    let routed = if keep_alive {
+    let client_header = ctx_choice(ctx).is_some_and(|c| c.reuse.client_header);
+    // A header left as sent that asks for the close is not pooled.
+    let keep_alive = keep_alive && !(client_header && asks_close(&routed));
+    let routed = if client_header {
+        routed.to_vec()
+    } else if keep_alive {
         set_connection(&routed, "keep-alive")
     } else {
         set_connection(&routed, "close")
@@ -320,7 +333,10 @@ pub fn send_inner(
             .set_read_timeout_ms(ms)
             .map_err(|e| format!("response timeout not applied: {e}"))?;
     }
-    let h2c = shared.conn.h2c_upgrade.load(Ordering::SeqCst);
+    // With the HTTP/2 switch off, only a send that asks for HTTP/2 upgrades.
+    let h2c = shared.conn.h2c_upgrade.load(Ordering::SeqCst)
+        && (shared.conn.http2.load(Ordering::SeqCst)
+            || ctx_choice(ctx).and_then(|c| c.want_h2) == Some(true));
     if h2c && !reused && config.kind == webprobe_upstream::upstream::UpstreamKind::None {
         #[cfg(test)]
         scanner_send_admission(shared)?;
@@ -440,7 +456,9 @@ pub fn send_tls_raw_with(
         request = std::borrow::Cow::Owned(fresh);
     }
     let mut preempted = false;
-    if let Some(authed) = super::platform_auth::preemptive(shared, host, port, true, &request) {
+    if !ctx.as_written
+        && let Some(authed) = super::platform_auth::preemptive(shared, host, port, true, &request)
+    {
         request = std::borrow::Cow::Owned(authed);
         preempted = true;
     }
@@ -467,8 +485,9 @@ pub fn send_tls_raw_with(
         },
     };
     let mut up = upstream_of(sent);
-    if let Some(authed) =
-        super::platform_auth::answer(shared, host, port, true, &request, preempted, &up)
+    if !ctx.as_written
+        && let Some(authed) =
+            super::platform_auth::answer(shared, host, port, true, &request, preempted, &up)
         && !sink.as_ref().is_some_and(|s| s.streamed())
     {
         let sent = match (sink.as_mut(), tool_sink.as_mut()) {
@@ -581,12 +600,15 @@ pub fn send_tls_inner(
     let keep_h2 = choice
         .and_then(|c| c.reuse.h2)
         .unwrap_or(project_keep_alive);
-    let req = if keep_alive {
+    let client_header = choice.is_some_and(|c| c.reuse.client_header);
+    let keep_alive = keep_alive && !(client_header && asks_close(&req));
+    let req = if client_header {
+        req.to_vec()
+    } else if keep_alive {
         set_connection(&req, "keep-alive")
     } else {
         set_connection(&req, "close")
     };
-    let want_h2 = choice.and_then(|c| c.want_h2);
     // A forced send speaks HTTP/2 on a connection of its own (Http2Choice).
     let force_h2 = choice.is_some_and(|c| c.force_h2);
     // A custom SNI (D-12) needs its own connection, and that connection is
@@ -596,6 +618,9 @@ pub fn send_tls_inner(
     // Capture the effective TLS policy once: the pool key and any fresh
     // connection's TLS config below come from the same snapshot.
     let policy = EffectiveTlsPolicy::capture(shared, host);
+    // HTTP/1.1 for a send with no pin while the HTTP/2 switch is off: no
+    // `h2` offer, no pooled HTTP/2 connection and no HTTP/3 upgrade.
+    let want_h2 = policy.want_h2(choice);
     // #1318: Repeater's HTTP/3 entry. HTTP/3 cannot go through an upstream
     // proxy, and a failure is the send's own result: no TCP fallback.
     if choice.is_some_and(|c| c.force_h3) {
@@ -1002,7 +1027,7 @@ fn send_h3(
     if scanner_send_admission(shared).is_err() {
         return H3Send::Fallback;
     }
-    let tls = policy.config_with_choice(None);
+    let tls = policy.quic_config();
     let deadline = webprobe_support::dns::wait(webprobe_support::dns::read_timeout_ms_for(task));
     // F-27 slice 3: QUIC connections are pooled as HTTP/2 ones are, under
     // the same reuse choice (the project's keep-alive, or the sender's own).
@@ -1141,6 +1166,7 @@ pub fn send_burst(
             reuse: ConnReuse {
                 h1: Some(false),
                 h2: None,
+                client_header: false,
             },
         }),
         response_timeout_ms: Some((wait.as_millis() as u64).max(1)),
@@ -1271,6 +1297,7 @@ pub fn send_h2_probe(
             reuse: ConnReuse {
                 h1: Some(false),
                 h2: Some(false),
+                client_header: false,
             },
         }),
         response_timeout_ms: Some((timeout.as_millis() as u64).max(1)),
@@ -1350,6 +1377,7 @@ pub fn send_pair(
             reuse: ConnReuse {
                 h1: Some(false),
                 h2: None,
+                client_header: false,
             },
         }),
         response_timeout_ms: Some((wait.as_millis() as u64).max(1)),

@@ -116,9 +116,16 @@ pub fn start_active_scan_collecting(
     // #1031: the Dashboard's Active phase and Insertion points for the item.
     let audit_id = entry.id;
     let records = super::audit_record::AuditRecords::of(&shared);
+    // A scan on its own is a new audit of the item, so it is timed anew; a
+    // batch has reset the record when it queued the item.
+    let batched = shared.scan.run().stored.in_batch();
     records.update(audit_id, |r| {
+        if !batched {
+            r.started = None;
+        }
         r.active = Some(super::audit_record::Phase::Running);
         r.points = points.iter().map(|p| p.describe()).collect();
+        r.scanned = 0;
     });
     // The stored-input store lives for one scan run: this scan, or the
     // batch (task, crawl) it belongs to.
@@ -202,9 +209,10 @@ pub fn start_active_scan_collecting(
                     host_scope,
                     collect_gen,
                 );
+                let on_scanned = || records.update(audit_id, |r| r.scanned += 1);
                 checks::with_beside_checks(&cx, || {
                     checks::run_stored_seeding(&cx, &points);
-                    let failed = if shared.scan_cfg.concurrency() > 1 {
+                    let failed = if crate::resource_pool::run_concurrency(&shared) > 1 {
                         // AR-05: the request-level checks do not wait for the
                         // insertion points; they run beside them.
                         let context = crate::net::SendContext::capture();
@@ -214,10 +222,10 @@ pub fn start_active_scan_collecting(
                                 let _context = context.install();
                                 checks::run_request_checks(&cx);
                             });
-                            checks::run_point_checks(&cx, &points)
+                            checks::run_point_checks_counted(&cx, &points, &on_scanned)
                         })
                     } else {
-                        let failed = checks::run_point_checks(&cx, &points);
+                        let failed = checks::run_point_checks_counted(&cx, &points, &on_scanned);
                         checks::run_request_checks(&cx);
                         failed
                     };
@@ -1169,6 +1177,23 @@ impl Drop for StoredBatch {
     }
 }
 
+/// Whether static JavaScript analysis has something to read for `e`: a
+/// script of its own (a script response, inline code or handlers), or a
+/// same-origin external script of the page.
+fn has_scripts(e: &HistEntry) -> bool {
+    let Some(response) = e.resp_raw.as_ref() else {
+        return false;
+    };
+    if !webprobe_js_static::js_static::script_units(response).is_empty() {
+        return true;
+    }
+    let parts = util::parse_http(&e.req_raw);
+    let host_header = util::get_header(&parts.headers, "Host").unwrap_or_else(|| e.host.clone());
+    webprobe_js_static::js_static::script_sources(response)
+        .iter()
+        .any(|src| same_origin_path(src, e.https, &host_header, &e.path).is_some())
+}
+
 /// Most scripts fetched for one page.
 const MAX_MISSING_SCRIPTS: usize = 20;
 
@@ -1843,7 +1868,7 @@ fn parallel_items(shared: &Shared, items: usize) -> usize {
         return 1;
     }
     drop(config);
-    (shared.scan_cfg.concurrency() / 3)
+    (crate::resource_pool::run_concurrency(shared) / 3)
         .clamp(1, 8)
         .min(items.max(1))
 }
@@ -1900,10 +1925,21 @@ fn audit_items(
         .collect();
     // #1031: every item is queued for both phases before the first runs.
     let records = super::audit_record::AuditRecords::of(shared);
+    let analyses_scripts = {
+        let config = crate::scan_config::run_config(shared);
+        let config = config.lock();
+        config.static_js && config.static_js_seconds > 0
+    };
     for e in &audited {
+        let queued = Some(super::audit_record::Phase::Queued);
+        let javascript = queued.filter(|_| analyses_scripts && has_scripts(e));
         records.update(e.id, |r| {
-            r.passive = Some(super::audit_record::Phase::Queued);
-            r.active = Some(super::audit_record::Phase::Queued);
+            *r = super::audit_record::AuditRecord {
+                passive: queued,
+                active: queued,
+                javascript,
+                ..Default::default()
+            };
         });
     }
     let outcomes = webprobe_support::sync::Mutex::new(crate::tasks::ItemErrors::default());
@@ -1918,7 +1954,8 @@ fn audit_items(
             return false;
         }
         records.update(e.id, |r| {
-            r.passive = Some(super::audit_record::Phase::Running)
+            r.passive = Some(super::audit_record::Phase::Running);
+            r.javascript = r.javascript.and(r.passive);
         });
         // S-04: the page's external scripts first, so the page is
         // analysed with them.
@@ -1936,7 +1973,10 @@ fn audit_items(
         // The task's own findings (#1483): its card counts them.
         let owner = shared.scan.is_busy().then(|| shared.scan.current_task());
         super::passive_merge::add_passive_issues_owned(shared, passive, owner);
-        records.update(e.id, |r| r.passive = Some(super::audit_record::Phase::Done));
+        records.update(e.id, |r| {
+            r.passive = Some(super::audit_record::Phase::Done);
+            r.javascript = r.javascript.and(r.passive);
+        });
         // scanner.audit_optimization.maintain_session: the run's current
         // session, and a check after the item that it is still there.
         let session = session_upkeep(shared, &e);

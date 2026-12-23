@@ -112,12 +112,171 @@ pub fn burp_items_window(app: &mut App, ctx: &egui::Context) {
     });
 }
 
-/// New-tab behaviour and automatic-position mode chosen in the Intruder menu
-/// (kept in egui memory: they are preferences of this session's UI).
-#[derive(Clone, Copy, PartialEq, Default)]
-struct IntruderPrefs {
-    new_tab: u8,
-    append: bool,
+pub fn burp_project_window_id() -> egui::Id {
+    egui::Id::unique("burp_project_import_window")
+}
+
+/// Project > Import Burp project file (.burp): choose the file and where it
+/// goes. It opens by itself when Project > Open is given a Burp project, and
+/// shows the summary once the import is done.
+pub fn burp_project_window(app: &mut App, ctx: &egui::Context) {
+    let id = burp_project_window_id();
+    let path_id = egui::Id::unique("burp_project_import_path");
+    let mut open: bool = ctx.data_mut(|d| d.get_temp(id)).unwrap_or(false);
+    let mut path: String = ctx.data_mut(|d| d.get_temp(path_id)).unwrap_or_default();
+    if let Some(offered) = app.proj.burp_offer.take() {
+        path = offered;
+        open = true;
+    }
+    burp_summary_window(app, ctx);
+    if open {
+        let mut into = None;
+        crate::dialog::window("Import Burp project").default_pos(crate::theme::window_pos(ctx)).resizable(false).show_dialog(ctx, &mut open, |ui| {
+            ui.label(RichText::new("A Burp Suite project file (.burp), closed in Burp. It is only read. History, site map, Repeater tabs, issues, scope, Organizer and WebSocket messages are imported; the summary lists what is left out.").size(12.5).color(theme::ink_dim()));
+            ui.add_space(4.0);
+            crate::file_chooser::path_field(ui, "burp_project_import", &mut path, "/path/to/project.burp", 420.0, crate::file_chooser::Mode::Open);
+            ui.add_space(4.0);
+            let ready = !path.trim().is_empty() && app.proj.opening.is_none();
+            ui.horizontal(|ui| {
+                if ui.add_enabled(ready, egui::Button::new("New project from this file")).clicked() {
+                    into = Some(false);
+                }
+                if ui
+                    .add_enabled(ready, egui::Button::new("Add to the current project"))
+                    .on_hover_text("Running scans and attacks stop")
+                    .clicked()
+                {
+                    into = Some(true);
+                }
+            });
+        });
+        if let Some(add) = into {
+            match crate::project_start::import_burp_in_background(app, path.trim(), add) {
+                Ok(()) => open = false,
+                Err(e) => feedback::toast(Level::Error, e),
+            }
+        }
+    }
+    ctx.data_mut(|d| {
+        d.insert_temp(id, open);
+        d.insert_temp(path_id, path);
+    });
+}
+
+pub fn burp_export_window_id() -> egui::Id {
+    egui::Id::unique("burp_project_export_window")
+}
+
+/// Project > Export as Burp project file (.burp): append the history Burp
+/// does not have to a copy of the project it came from, or of one named
+/// here. The writing runs on a worker thread; its report is shown in the
+/// same dialog an import uses.
+pub fn burp_export_window(app: &mut App, ctx: &egui::Context) {
+    if let Some(job) = &app.proj.burp_export {
+        let done = job.lock().take();
+        match done {
+            Some(lines) => {
+                app.proj.import_summary = Some(lines);
+                app.proj.burp_export = None;
+            }
+            None => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+        }
+    }
+    let id = burp_export_window_id();
+    let mut open: bool = ctx.data_mut(|d| d.get_temp(id)).unwrap_or(false);
+    if !open {
+        return;
+    }
+    let base_id = egui::Id::unique("burp_project_export_base");
+    let out_id = egui::Id::unique("burp_project_export_out");
+    let count_id = egui::Id::unique("burp_project_export_count");
+    let origin = webprobe_core::burp_project::origin(&app.shared);
+    let mut base: String = ctx
+        .data_mut(|d| d.get_temp(base_id))
+        .unwrap_or_else(|| origin.as_ref().map(|o| o.path.clone()).unwrap_or_default());
+    let mut out: String = ctx.data_mut(|d| d.get_temp(out_id)).unwrap_or_default();
+    let rows = app.shared.history.len();
+    let mut start = false;
+    crate::dialog::window("Export as Burp project").default_pos(crate::theme::window_pos(ctx)).resizable(false).show_dialog(ctx, &mut open, |ui| {
+        ui.label(RichText::new("Appends the history Burp does not have to a copy of a Burp project. The base file is only read. Repeater tabs, issues, the site map and Organizer items are not written.").size(12.5).color(theme::ink_dim()));
+        ui.add_space(4.0);
+        ui.label("Base project");
+        crate::file_chooser::path_field(ui, "burp_export_base", &mut base, "/path/to/project.burp", 420.0, crate::file_chooser::Mode::Open);
+        ui.label("New file");
+        crate::file_chooser::path_field(ui, "burp_export_out", &mut out, "/path/to/continued.burp", 420.0, crate::file_chooser::Mode::Save);
+        ui.add_space(4.0);
+        // Counted again only when the base or the history changes: it reads
+        // the base's header and every row.
+        let key = (base.trim().to_string(), rows);
+        let kept: Option<((String, usize), usize)> = ui.data_mut(|d| d.get_temp(count_id));
+        let count = match kept {
+            Some((held, count)) if held == key => count,
+            _ => {
+                let chosen = (!key.0.is_empty()).then(|| std::path::Path::new(&key.0));
+                let count = webprobe_core::burp_project::pending_count(&app.shared, chosen);
+                ui.data_mut(|d| d.insert_temp(count_id, (key.clone(), count)));
+                count
+            }
+        };
+        ui.label(webprobe_core::util::plurals(format!("{count} item(s) will be written")));
+        let ready = !key.0.is_empty() && !out.trim().is_empty() && app.proj.burp_export.is_none();
+        start = ui.add_enabled(ready, egui::Button::new("Export")).clicked();
+    });
+    if start {
+        let shared = app.shared.clone();
+        let (from, to) = (
+            std::path::PathBuf::from(base.trim()),
+            std::path::PathBuf::from(out.trim()),
+        );
+        let slot = std::sync::Arc::new(webprobe_core::sync::Mutex::new(None));
+        let report = slot.clone();
+        let spawned = webprobe_core::util::try_spawn_named("burp-export", move || {
+            let lines = match webprobe_core::burp_project::export_session(&shared, Some(&from), &to)
+            {
+                Ok(done) => done.lines(),
+                Err(e) => vec![format!("Export failed: {e}")],
+            };
+            *report.lock() = Some(lines);
+        });
+        match spawned {
+            Ok(_) => {
+                app.proj.burp_export = Some(slot);
+                open = false;
+            }
+            Err(e) => feedback::toast(Level::Error, format!("no thread to export on: {e}")),
+        }
+    }
+    ctx.data_mut(|d| {
+        d.insert_temp(id, open);
+        d.insert_temp(base_id, base);
+        d.insert_temp(out_id, out);
+    });
+}
+
+fn burp_summary_window(app: &mut App, ctx: &egui::Context) {
+    let Some(lines) = &app.proj.import_summary else {
+        return;
+    };
+    let mut open = true;
+    let mut done = false;
+    crate::dialog::window("Burp project")
+        .default_pos(crate::theme::window_pos(ctx))
+        .resizable(false)
+        .show_dialog(ctx, &mut open, |ui| {
+            ui.set_max_width(560.0);
+            egui::ScrollArea::vertical()
+                .max_height(360.0)
+                .show(ui, |ui| {
+                    for line in lines {
+                        ui.label(line);
+                    }
+                });
+            ui.add_space(4.0);
+            done = ui.button("Close").clicked();
+        });
+    if done || !open {
+        app.proj.import_summary = None;
+    }
 }
 
 pub fn intruder_menu(app: &mut App, ui: &mut Ui) {
@@ -195,40 +354,50 @@ pub fn intruder_menu(app: &mut App, ui: &mut Ui) {
         }
     });
     ui.separator();
-    let prefs_id = egui::Id::unique("intruder_menu_prefs");
-    let mut prefs: IntruderPrefs = ui.data_mut(|d| d.get_temp(prefs_id)).unwrap_or_default();
+    // The same user settings as Settings > Tools > Intruder.
+    let before = crate::ui_prefs::with(|p| p.tools.clone());
+    let mut prefs = before.clone();
     ui.menu_button("New tab behavior", |ui| {
-        for (i, label) in [
-            "Use default attack configuration",
-            "Copy configuration from first tab",
-            "Copy configuration from last tab",
-        ]
-        .iter()
-        .enumerate()
-        {
-            if ui.radio(prefs.new_tab == i as u8, *label).clicked() {
-                prefs.new_tab = i as u8;
+        use crate::ui_prefs::NewIntruderTab;
+        for (value, label) in [
+            (NewIntruderTab::Default, "Use default attack configuration"),
+            (
+                NewIntruderTab::CopyFirst,
+                "Copy configuration from first tab",
+            ),
+            (NewIntruderTab::CopyLast, "Copy configuration from last tab"),
+        ] {
+            if ui.radio(prefs.intruder_new_tab == value, label).clicked() {
+                prefs.intruder_new_tab = value;
                 ui.close();
             }
         }
     });
     ui.menu_button("Automatic payload positions", |ui| {
         if ui
-            .radio(!prefs.append, "Replace base parameter value")
+            .radio(
+                !prefs.intruder_append_payloads,
+                "Replace base parameter value",
+            )
             .clicked()
         {
-            prefs.append = false;
+            prefs.intruder_append_payloads = false;
             ui.close();
         }
         if ui
-            .radio(prefs.append, "Append to base parameter value")
+            .radio(
+                prefs.intruder_append_payloads,
+                "Append to base parameter value",
+            )
             .clicked()
         {
-            prefs.append = true;
+            prefs.intruder_append_payloads = true;
             ui.close();
         }
     });
-    ui.data_mut(|d| d.insert_temp(prefs_id, prefs));
+    if prefs != before {
+        crate::ui_prefs::update(|p| p.tools = prefs);
+    }
     // Both are Settings > Tools > Intruder: the custom payload-list
     // directory and "Behavior when closing result windows".
     for label in [
@@ -399,15 +568,35 @@ pub fn repeater_menu(app: &mut App, ui: &mut Ui) {
             crate::ui::repeater_send(app);
             ui.close();
         }
-        if ui
-            .button("Send to Repeater")
-            .on_hover_text("Open the request selected in Proxy history in a new tab")
-            .clicked()
-        {
-            crate::ui::send_history_to_repeater(app);
-            ui.close();
-        }
+        ui.separator();
+        repeater_request_entries(app, ui);
     });
+}
+
+/// Repeater > Action: what the request editor's context menu offers, on the
+/// selected tab.
+fn repeater_request_entries(app: &mut App, ui: &mut Ui) {
+    let (selection, has_response) = {
+        let reps = app.shared.repeaters.lock();
+        let tab = reps.get(app.repeater.sel.min(reps.len().saturating_sub(1)));
+        (
+            tab.and_then(|t| {
+                crate::repeater_ops::selected_text(&t.request, app.repeater.req_pane.sel)
+            }),
+            tab.is_some_and(|t| t.response.is_some()),
+        )
+    };
+    if let Some(action) = crate::repeater_ops::request_menu(
+        ui,
+        &mut app.rops,
+        selection.is_some(),
+        selection.as_deref(),
+        has_response,
+        !webprobe_core::tool_settings::get(&app.shared).collaborator_off,
+    ) {
+        let ctx = ui.ctx().clone();
+        crate::ui::run_repeater_action(app, &ctx, action);
+    }
 }
 
 pub fn help_menu(app: &mut App, ui: &mut Ui) {

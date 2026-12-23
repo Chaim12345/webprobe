@@ -9,7 +9,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use webprobe_support::hist::HistEntry;
-use webprobe_support::sync::Mutex;
+use webprobe_support::sync::{Mutex, MutexGuard};
 
 /// One entry as the history holds it. A reader keeps the handle, not a copy:
 /// an entry has a dozen strings, and copying them for every row was most of
@@ -41,6 +41,10 @@ pub struct ProxyHistory {
     /// history, #1666), so [`Self::proxied_len`] is O(1). A row's source
     /// never changes once it is stored.
     tool_rows: AtomicUsize,
+    /// How often the rows' lock was taken, counted in debug builds only:
+    /// the frame guard shows a frame takes it a fixed number of times.
+    #[cfg(debug_assertions)]
+    locks: AtomicU64,
 }
 
 /// How far a reader has followed the history: see
@@ -83,6 +87,19 @@ pub fn index_of(rows: &[Row], id: u64) -> Option<usize> {
 }
 
 impl ProxyHistory {
+    /// The rows under their lock: every access goes through here.
+    fn locked(&self) -> MutexGuard<'_, Vec<Row>> {
+        #[cfg(debug_assertions)]
+        self.locks.fetch_add(1, Ordering::Relaxed);
+        self.rows.lock()
+    }
+
+    /// How often the rows' lock was taken so far.
+    #[cfg(debug_assertions)]
+    pub fn lock_count(&self) -> u64 {
+        self.locks.load(Ordering::Relaxed)
+    }
+
     /// Append one entry (bodies spilled).
     pub fn push(&self, e: HistEntry) {
         let e = e.spilled();
@@ -91,7 +108,7 @@ impl ProxyHistory {
             self.tool_rows.fetch_add(1, Ordering::SeqCst);
         }
         let e = Arc::new(e);
-        self.rows.lock().push(e);
+        self.locked().push(e);
     }
 
     /// Append several entries (bodies spilled), in order.
@@ -102,7 +119,7 @@ impl ProxyHistory {
         }
         self.tool_rows
             .fetch_add(tool_rows_in(&entries), Ordering::SeqCst);
-        self.rows.lock().extend(entries);
+        self.locked().extend(entries);
     }
 
     /// Replace every entry (project load), bodies spilled.
@@ -112,7 +129,7 @@ impl ProxyHistory {
         self.max_id.store(max, Ordering::SeqCst);
         self.tool_rows
             .store(tool_rows_in(&entries), Ordering::SeqCst);
-        let mut rows = self.rows.lock();
+        let mut rows = self.locked();
         *rows = entries;
         self.loads.fetch_add(1, Ordering::SeqCst);
         self.responses.fetch_add(1, Ordering::SeqCst);
@@ -121,7 +138,7 @@ impl ProxyHistory {
     }
 
     pub fn clear(&self) {
-        let mut rows = self.rows.lock();
+        let mut rows = self.locked();
         rows.clear();
         self.loads.fetch_add(1, Ordering::SeqCst);
         self.responses.fetch_add(1, Ordering::SeqCst);
@@ -156,7 +173,7 @@ impl ProxyHistory {
         limit: usize,
         pick: impl FnMut(&Row) -> Option<T>,
     ) -> Option<Vec<T>> {
-        let rows = self.rows.lock();
+        let rows = self.locked();
         if !at.lines_up(&rows) {
             *at = Cursor::default();
             return None;
@@ -173,12 +190,12 @@ impl ProxyHistory {
     /// How many rows [`Self::read_new`] has yet to read from `at`; `None`
     /// when the rows before it changed.
     pub fn unread(&self, at: &Cursor) -> Option<usize> {
-        let rows = self.rows.lock();
+        let rows = self.locked();
         at.lines_up(&rows).then(|| rows.len() - at.rows)
     }
 
     pub fn len(&self) -> usize {
-        self.rows.lock().len()
+        self.locked().len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -187,7 +204,7 @@ impl ProxyHistory {
 
     /// How many entries are proxy traffic (see [`Self::proxied_snapshot`]).
     pub fn proxied_len(&self) -> usize {
-        let rows = self.rows.lock();
+        let rows = self.locked();
         rows.len()
             .saturating_sub(self.tool_rows.load(Ordering::SeqCst))
     }
@@ -216,7 +233,7 @@ impl ProxyHistory {
     /// added or removed, for caches keyed on the history. In-place edits
     /// are counted by [`Self::edits`].
     pub fn stamp(&self) -> (usize, u64) {
-        let rows = self.rows.lock();
+        let rows = self.locked();
         (rows.len(), rows.last().map(|e| e.id).unwrap_or(0))
     }
 
@@ -234,18 +251,18 @@ impl ProxyHistory {
 
     /// The entry with `id`, as a handle: for a reader that only looks.
     pub fn row(&self, id: u64) -> Option<Row> {
-        let rows = self.rows.lock();
+        let rows = self.locked();
         index_of(&rows, id).map(|i| rows[i].clone())
     }
 
     /// Every entry, oldest first, as handles.
     pub fn rows(&self) -> Vec<Row> {
-        self.rows.lock().clone()
+        self.locked().clone()
     }
 
     /// The newest entry.
     pub fn last(&self) -> Option<HistEntry> {
-        self.rows.lock().last().map(|e| HistEntry::clone(e))
+        self.locked().last().map(|e| HistEntry::clone(e))
     }
 
     /// A copy of every entry, oldest first, for a caller that takes them
@@ -272,12 +289,12 @@ impl ProxyHistory {
     /// Read access for the length of `f`. Keep `f` short: proxy threads
     /// wait for this lock to record traffic.
     pub fn with_rows<R>(&self, f: impl FnOnce(&[Row]) -> R) -> R {
-        f(&self.rows.lock())
+        f(&self.locked())
     }
 
     /// Keep the entries `keep` accepts; returns how many were removed.
     pub fn retain(&self, mut keep: impl FnMut(&HistEntry) -> bool) -> usize {
-        let mut rows = self.rows.lock();
+        let mut rows = self.locked();
         let before = rows.len();
         rows.retain(|e| keep(e));
         let removed = before - rows.len();
@@ -293,7 +310,7 @@ impl ProxyHistory {
     /// Remove the entries `pick` selects and hand them back with the index
     /// each one had, oldest first, so [`Self::restore`] can undo the removal.
     pub fn remove_where(&self, mut pick: impl FnMut(&HistEntry) -> bool) -> Vec<(usize, Row)> {
-        let mut rows = self.rows.lock();
+        let mut rows = self.locked();
         let mut removed = Vec::new();
         let mut kept = Vec::with_capacity(rows.len());
         for (i, e) in std::mem::take(&mut *rows).into_iter().enumerate() {
@@ -320,7 +337,7 @@ impl ProxyHistory {
     /// again (traffic recorded since took it) is left out. Returns how many
     /// were put back.
     pub fn restore(&self, removed: Vec<(usize, Row)>) -> usize {
-        let mut rows = self.rows.lock();
+        let mut rows = self.locked();
         let taken: std::collections::HashSet<u64> = rows.iter().map(|e| e.id).collect();
         let mut removed = removed
             .into_iter()
@@ -365,7 +382,7 @@ impl ProxyHistory {
     /// Change the entry with `id` in place (notes, highlight); false when
     /// there is none. Bodies set by `f` are spilled.
     pub fn update(&self, id: u64, f: impl FnOnce(&mut HistEntry)) -> bool {
-        let mut rows = self.rows.lock();
+        let mut rows = self.locked();
         let Some(i) = index_of(&rows, id) else {
             return false;
         };
@@ -377,7 +394,7 @@ impl ProxyHistory {
     /// Give the entries of `host` that have no IP address `ip`, which was
     /// resolved after they were recorded.
     pub fn fill_ip(&self, host: &str, ip: &str) {
-        let mut rows = self.rows.lock();
+        let mut rows = self.locked();
         let mut n = 0;
         let late = |e: &&mut Row| e.host == host && e.ip.is_empty();
         for e in rows.iter_mut().filter(late) {
@@ -395,7 +412,7 @@ impl ProxyHistory {
         mut pick: impl FnMut(&HistEntry) -> bool,
         mut f: impl FnMut(&mut HistEntry),
     ) -> usize {
-        let mut rows = self.rows.lock();
+        let mut rows = self.locked();
         let mut n = 0;
         for e in rows.iter_mut().filter(|e| pick(e)) {
             self.edit(e, &mut f);

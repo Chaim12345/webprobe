@@ -102,7 +102,7 @@ impl ScanCtx {
             .lock()
             .check_enabled(STORED_INPUT_ID);
         let host_hdr = util::get_header(&parts.headers, "Host").unwrap_or_default();
-        let http2_enabled = crate::scan_config::run_config(&shared).lock().http2_enabled;
+        let http2_enabled = crate::scan_config::run_http2(&shared);
         let mut cx = ScanCtx {
             shared,
             entry,

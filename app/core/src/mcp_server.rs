@@ -81,7 +81,11 @@ fn negotiated_version(request: &Value) -> &'static str {
 
 /// Annotations for a tool, from what its name says it does.
 pub fn annotations(name: &str) -> Value {
-    const SENDS: [&str; 22] = [
+    const SENDS: [&str; 26] = [
+        "api_request_send",
+        "authz_run",
+        "graphql_operations",
+        "graphql_build_request",
         "scan_start",
         "crawl_start",
         "api_scan_start",
@@ -105,7 +109,8 @@ pub fn annotations(name: &str) -> Value {
         "proxy_start",
         "scan_resume",
     ];
-    const DESTRUCTIVE: [&str; 9] = [
+    const DESTRUCTIVE: [&str; 11] = [
+        "api_collection_delete",
         "cookie_jar_clear",
         "organizer_remove",
         "repeater_delete",
@@ -115,6 +120,7 @@ pub fn annotations(name: &str) -> Value {
         "extension_unload",
         "project_open",
         "options_import",
+        "burp_project_import",
     ];
     const READ_PARTS: [&str; 12] = [
         "_list",
@@ -130,8 +136,16 @@ pub fn annotations(name: &str) -> Value {
         "options_export",
         "ca_certificate",
     ];
-    const READ_NAMES: [&str; 8] = [
+    // The JWT tools only compute: nothing is stored or sent.
+    const READ_NAMES: [&str; 15] = [
+        "jwt_decode",
+        "jwt_sign",
+        "jwt_attack",
+        "authz_results",
+        "api_collection_get",
+        "api_request_get",
         "sitemap",
+        "target_analyze",
         "decode",
         "encode",
         "compare",
@@ -509,6 +523,23 @@ mod agent_surface_tests {
         assert_eq!(annotations("scan_start")["readOnlyHint"], false);
         assert_eq!(annotations("cookie_jar_clear")["destructiveHint"], true);
         assert_eq!(annotations("cookie_jar_set")["readOnlyHint"], false);
+        for (name, read_only, destructive, open_world) in [
+            ("api_collections_list", true, false, false),
+            ("api_collection_import", false, false, false),
+            ("api_collection_get", true, false, false),
+            ("api_request_get", true, false, false),
+            ("api_collection_export", false, false, false),
+            ("api_collection_delete", false, true, false),
+            ("api_environment_set", false, false, false),
+            ("api_request_send", false, false, true),
+            ("graphql_operations", false, false, true),
+            ("graphql_build_request", false, false, true),
+        ] {
+            let hints = annotations(name);
+            assert_eq!(hints["readOnlyHint"], read_only, "{name}");
+            assert_eq!(hints["destructiveHint"], destructive, "{name}");
+            assert_eq!(hints["openWorldHint"], open_world, "{name}");
+        }
         let shared = Shared::in_memory();
         let listed = handle(
             &shared,

@@ -186,6 +186,7 @@ mod egress_state;
 mod id_counters;
 pub mod issue_owners;
 pub mod issue_store;
+pub mod organizer_store;
 mod scan_settings;
 mod wake_state;
 mod ws_state;
@@ -267,6 +268,8 @@ mod url_scope_tests;
 mod h3_tests;
 #[cfg(test)]
 mod hist_tests;
+#[cfg(test)]
+mod http2_switch_tests;
 
 #[cfg(test)]
 mod shared_defaults_tests;

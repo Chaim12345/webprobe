@@ -14,7 +14,7 @@ use crate::theme;
 use crate::tools::{burp_options_json, hint};
 
 /// Top-level tool names for the project layout (same words as WEBPROBE_TAB).
-const TAB_NAMES: [(&str, crate::nav::Tab); 17] = [
+const TAB_NAMES: [(&str, crate::nav::Tab); 18] = [
     ("dashboard", crate::nav::Tab::Dashboard),
     ("target", crate::nav::Tab::Target),
     ("proxy", crate::nav::Tab::Proxy),
@@ -32,6 +32,7 @@ const TAB_NAMES: [(&str, crate::nav::Tab); 17] = [
     ("extensions", crate::nav::Tab::Extensions),
     ("burp_ai", crate::nav::Tab::BurpAi),
     ("discover", crate::nav::Tab::Discover),
+    ("api", crate::nav::Tab::Api),
 ];
 
 fn tab_name(t: crate::nav::Tab) -> &'static str {
@@ -491,7 +492,7 @@ pub(crate) fn project_parts(app: &mut App) -> (project::ProjectData, Recorded) {
         embed_client_keys,
         streaming_responses: app.shared.streaming().lock().clone(),
         listener_http2: app.shared.listen.http2.load(Ordering::SeqCst),
-        http2_enabled: settings.scan.http2_enabled,
+        http2_enabled: settings.http2,
         http1_keep_alive: settings.keep_alive,
         http3: app.shared.conn.http3.load(Ordering::SeqCst),
         ws_match_replace_rules: app.shared.ws.rules.lock().rules().to_vec(),
@@ -526,7 +527,7 @@ pub(crate) fn project_parts(app: &mut App) -> (project::ProjectData, Recorded) {
     };
     // Read in one go: the lock must not still be held where another field of
     // the document below takes it.
-    let (logger_rows, logging_on, capture) = {
+    let (logger_rows, logging_on, capture, rules) = {
         let log = app.log.store.lock();
         let rows = log
             .logger
@@ -560,6 +561,7 @@ pub(crate) fn project_parts(app: &mut App) -> (project::ProjectData, Recorded) {
             rows,
             log.on,
             (!capture.is_default()).then(|| capture.clone()),
+            (*log.rules).clone(),
         )
     };
     let data = project::ProjectData {
@@ -586,6 +588,10 @@ pub(crate) fn project_parts(app: &mut App) -> (project::ProjectData, Recorded) {
         },
         tls_negotiation: {
             let n = webprobe_core::net::tls_negotiation(&app.shared);
+            (!n.is_default()).then_some(n)
+        },
+        network: {
+            let n = webprobe_core::net::network_options(&app.shared);
             (!n.is_default()).then_some(n)
         },
         traffic_logging: {
@@ -695,6 +701,7 @@ pub(crate) fn project_parts(app: &mut App) -> (project::ProjectData, Recorded) {
             split_detail: Some(app.detail.split),
             rep_split: Some(app.repeater.split),
             map_split: Some(app.target.map_split),
+            site_map_tabs: Some(app.target.site_tabs),
             repeater_tab: Some(app.repeater.sel),
         },
         editors: project::ProjectEditors {
@@ -721,6 +728,8 @@ pub(crate) fn project_parts(app: &mut App) -> (project::ProjectData, Recorded) {
             h2_alpn_override: app.rops.h2_alpn_override,
             normalize_line_endings: app.rops.normalize_line_endings,
             enforce_protocol_in_redirections: app.rops.enforce_protocol_in_redirections,
+            reuse_h1: app.rops.reuse_h1,
+            reuse_h2: app.rops.reuse_h2,
         }),
         // Issue #508: the display filters and the Organizer / Comparer view.
         // The Organizer status menu stays in egui's memory (issue #271).
@@ -732,6 +741,7 @@ pub(crate) fn project_parts(app: &mut App) -> (project::ProjectData, Recorded) {
             mime: app.log.filter.mime.clone(),
             logging_on,
             capture,
+            rules,
         },
         site_filter: project::ProjectSiteFilter {
             text: app.target.site_filter.text.clone(),
@@ -766,8 +776,14 @@ pub(crate) fn project_parts(app: &mut App) -> (project::ProjectData, Recorded) {
             selector: app.sequencer.selector.clone(),
             field: app.sequencer.field.clone(),
             custom: app.sequencer.custom.clone(),
+            keep_abnormal_length: !app.sequencer.ignore_abnormal,
         },
+        tool_settings: webprobe_core::tool_settings::get(&app.shared),
         ca_fingerprint: Some(app.shared.mitm.ca_fingerprint()),
+        api_client: (*webprobe_core::api_client::current(&app.shared)).clone(),
+        burp_origin: webprobe_core::burp_project::origin(&app.shared),
+        jwt_keys: (*webprobe_core::jwt_keys::current(&app.shared)).clone(),
+        authz: (*webprobe_core::authz::current(&app.shared)).clone(),
         ..project::ProjectData::default()
     };
     (data, recorded)
@@ -953,6 +969,9 @@ pub(crate) fn apply_project_with(
     content: bool,
     history: Option<Vec<net::HistEntry>>,
 ) {
+    // A scope that arrives with a project or a settings file is not the
+    // user's first entry.
+    app.shell.scope_had_entry = None;
     // Another project's messages must not stay held for this one, and what
     // it was running must not keep sending into this one.
     if content {
@@ -1103,11 +1122,17 @@ pub(crate) fn apply_project_with(
             webprobe_core::send_group::from_project(&data.repeater_groups, &fresh, || {
                 app.shared.rep.new_tab_id()
             });
+        // Restored tabs keep the groups the file gave them.
+        app.repeater.groups.seen_tab = None;
         *app.shared.issues.lock() = data
             .issues
             .iter()
             .map(project::ProjectIssue::to_issue)
             .collect();
+        webprobe_core::api_client::replace(&app.shared, data.api_client.clone());
+        webprobe_core::burp_project::set_origin(&app.shared, data.burp_origin.clone());
+        webprobe_core::jwt_keys::replace(&app.shared, data.jwt_keys.clone());
+        webprobe_core::authz::replace(&app.shared, data.authz.clone());
         // Cross-response passive state belongs to the project it was built in.
         app.shared.passive().clear();
         // Montoya extensions get this project's extensionData().
@@ -1286,6 +1311,7 @@ pub(crate) fn apply_config_file_options(app: &mut App) -> Vec<String> {
     let mut notes = Vec::new();
     for tree in &trees {
         webprobe_core::burp_config::apply_project_connections(tree, &app.shared, &mut notes);
+        webprobe_core::burp_config::apply_network_options(tree, &app.shared, &mut notes);
         webprobe_core::burp_config::apply_proxy_message_options(tree, &app.shared, &mut notes);
         crate::tools::apply_view_options(app, tree, &mut notes);
     }
@@ -1403,11 +1429,12 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         .conn
         .http3
         .store(data.proxy.http3, Ordering::SeqCst);
-    // Again after the library entries above, which rebuild the scan
-    // configuration this lives in.
-    webprobe_core::scan_config::shared_config(&app.shared)
-        .lock()
-        .http2_enabled = data.proxy.http2_enabled;
+    // Again after the library entries above, which can carry their own
+    // `http.http2.enable_http2`: the project's saved switch wins.
+    app.shared
+        .conn
+        .http2
+        .store(data.proxy.http2_enabled, Ordering::SeqCst);
     app.shared
         .ws
         .intercept_in_scope
@@ -1456,6 +1483,8 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         app.rops.h2_alpn_override = o.h2_alpn_override;
         app.rops.normalize_line_endings = o.normalize_line_endings;
         app.rops.enforce_protocol_in_redirections = o.enforce_protocol_in_redirections;
+        app.rops.reuse_h1 = o.reuse_h1;
+        app.rops.reuse_h2 = o.reuse_h2;
     } else {
         app.repeater.update_cl = true;
         app.rops.follow = crate::repeater_ops::FollowMode::default();
@@ -1463,6 +1492,8 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         app.rops.h2_alpn_override = false;
         app.rops.normalize_line_endings = true;
         app.rops.enforce_protocol_in_redirections = false;
+        app.rops.reuse_h1 = false;
+        app.rops.reuse_h2 = true;
     }
     // #1253: "Behavior when closing result windows" is a setting too; older
     // files and Restore defaults carry none (Burp's defaults: ask).
@@ -1510,7 +1541,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         app.hist.proxy_sub = v.min(4);
     }
     if let Some(v) = l.target_sub {
-        app.target.sub = v.min(2);
+        app.target.sub = v.min(3);
     }
     if let Some(v) = l.target_view {
         app.target.view = v.min(1);
@@ -1540,6 +1571,9 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     if let Some(v) = l.map_split {
         app.target.map_split = v.clamp(0.15, 0.85);
     }
+    if let Some(v) = l.site_map_tabs {
+        app.target.site_tabs = v;
+    }
     if let Some(v) = l.repeater_tab {
         app.repeater.sel = v;
     }
@@ -1566,6 +1600,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     }
     app.sequencer.field = seq.field.clone();
     app.sequencer.custom = seq.custom.clone();
+    app.sequencer.ignore_abnormal = !seq.keep_abnormal_length;
     // Intruder (#663: every tab) and Decoder buffers.
     for v in app.intr.tabs.parked.iter_mut().flatten() {
         v.stop_attack();
@@ -1685,6 +1720,8 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         let mut log = app.log.store.lock();
         let revision = log.logger.revision.wrapping_add(1);
         log.on = data.logger_filter.logging_on;
+        // NX-15: these rows are saved ones, not new traffic to export.
+        log.loaded += 1;
         log.logger = crate::logger::Logger::new(log.logger.cap);
         log.logger.revision = revision;
         log.logger.entries = data

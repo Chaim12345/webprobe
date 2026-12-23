@@ -1315,9 +1315,9 @@ impl RequestCheck for JwkSetDisclosed {
 /// burp.Zpf9.Zq). WebProbe keeps no such record: the probe's own handshake
 /// stands in for it, and a host whose ALPN selected `h2` is not reported.
 /// Burp also returns, logging Zm8i.H2_DISABLED, when the project option
-/// project_options.http.http2.enable_http2 is off (Zps6.ZUp). WebProbe's
-/// upstream connections always offer HTTP/2, so that option gates only
-/// this check (`scan_config::run_config().http2_enabled`).
+/// project_options.http.http2.enable_http2 is off (Zps6.ZUp). WebProbe
+/// reads it for the running task (`scan_config::run_http2`); the same
+/// switch keeps `h2` out of ordinary sends' ALPN (`net::EffectiveTlsPolicy`).
 /// After reporting, Zpfw.Zd marks the host in the scan task (Zggr.Z_o),
 /// which only the request smuggling check reads (burp.Zg3d.Zn, to pick its
 /// HTTP/2 techniques); WebProbe has no such check, so nothing is marked.

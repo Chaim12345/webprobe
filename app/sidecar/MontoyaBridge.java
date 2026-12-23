@@ -37,7 +37,10 @@
 //   <= {"type":"ui","tabs":[..],"headless","visible","menus","requestEditors","responseEditors"}
 //   <= {"type":"persist.put","path":[..],"kind":K,"key":k,"value":v}
 //   <= {"type":"persist.delete","path":[..],"kind":K,"key":k}  (extensionData() changed)
-//   <= {"type":"persist","data":{..}}                 (whole snapshot, after unload)
+//   <= {"type":"persist.list","path":[..],"kind":K,"key":k,"op":"splice"|"drop"|"order",..}
+//                                        (a PersistedList edited in place; also "prefs.list")
+//   -> {"type":"persist-snapshot"}       <= {"type":"persist","data":{..}}
+//                                        (whole store; WebProbe asks after a "restore" only)
 //   <= {"type":"prefs.put"|"prefs.delete","file":F,"path":[..],"kind":K,"key":k[,"value":v]}
 //                                                      (preferences() changed; WebProbe writes F)
 //   -> {"type":"show"}                                (open / raise the window)
@@ -131,9 +134,7 @@ public class MontoyaBridge {
             Logs.error("usage: java -cp montoya-api.jar MontoyaBridge.java [--startup] [--data FILE] [--prefs DIR] <ext.jar>");
             System.exit(2);
         }
-        // M5 (#635, ADR 0004): each extensionData() change is one delta frame;
-        // a whole snapshot goes once more after the unloading handlers, which
-        // also carries in-place edits of a PersistedList.
+        // M5 (#635, ADR 0004): each extensionData() change is one delta frame.
         Persist.ROOT.deltaSink = Wire::send;
         Bridge.jarPath = new File(jar).getAbsolutePath();
         ObjectFactoryLocator.FACTORY = Factory.create();
@@ -203,6 +204,7 @@ public class MontoyaBridge {
                 Persist.fromJson(Persist.ROOT, data);
                 continue;
             }
+            if (type.equals("persist-snapshot")) { Wire.send("{\"type\":\"persist\",\"data\":" + Persist.toJson(Persist.ROOT) + "}"); continue; }
             if (type.equals("ping")) {
                 Ui.pushState();
                 Wire.send("{\"type\":\"pong\",\"name\":" + Wire.Json.esc(Bridge.name) + ",\"httpHandlers\":" + Bridge.HTTP_HANDLERS.size()
@@ -227,7 +229,6 @@ public class MontoyaBridge {
             if (!e.awaitTermination(Math.max(0, until - System.nanoTime()), TimeUnit.NANOSECONDS)) break;
         }
         Bridge.unloadHandlers();
-        Wire.send("{\"type\":\"persist\",\"data\":" + Persist.toJson(Persist.ROOT) + "}");
         Ui.dispose();
         Wire.out.flush();
         System.exit(0);

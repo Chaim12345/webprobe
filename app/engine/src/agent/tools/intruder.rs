@@ -195,7 +195,9 @@ impl std::fmt::Display for GeneratorError {
 /// `step`, `unit` and a java.time `format` or Burp `preset`),
 /// `ecb_block_shuffler` (`base`, `block_size`, optional `hex` and `extra`)
 /// or `illegal_unicode` (`items`, `max_encodings`, optional `match_char`,
-/// `replace_char`, `max_bytes` and Burp's six switches). Sources that read a file or call an extension are not
+/// `replace_char`, `max_bytes` and Burp's six switches) or
+/// `predefined_list` (`name` of a built-in list, optional `start` and
+/// `count`). Sources that read a file or call an extension are not
 /// offered here: the caller names the payloads, not a path.
 ///
 /// The caller is an agent over the API, so the count and the payload
@@ -399,6 +401,35 @@ fn generated_set(spec: &serde_json::Value) -> Result<Vec<String>, GeneratorError
                 .map(|v| v.as_str().map(str::to_string))
                 .collect::<Option<Vec<String>>>()
                 .ok_or_else(|| need("items that are all strings"))?;
+            PayloadSource::SimpleList { items }
+        }
+        "predefined_list" => {
+            // Built-in lists only: a custom directory is a path, and the
+            // caller names no paths.
+            let name = text("name").ok_or_else(|| need("name, a predefined payload list"))?;
+            let entries = webprobe_support::payload_lists::built_in(name).ok_or_else(|| {
+                let names: Vec<&str> = webprobe_support::payload_lists::built_in_names().collect();
+                GeneratorError(format!(
+                    "there is no predefined payload list '{name}' ({})",
+                    names.join(", ")
+                ))
+            })?;
+            let items: Vec<String> = entries
+                .into_iter()
+                .skip(size("start").unwrap_or(0))
+                .take(size("count").unwrap_or(usize::MAX))
+                .collect();
+            if items.is_empty() {
+                return Err(none());
+            }
+            // Refused rather than cut: a silently shortened list would read
+            // as a whole one.
+            if items.len() > INTRUDER_MAX_PAYLOADS {
+                return Err(GeneratorError(format!(
+                    "the list '{name}' gives {} payloads; intruder.attack takes at most {INTRUDER_MAX_PAYLOADS}, so pass start (from 0) and count",
+                    items.len()
+                )));
+            }
             PayloadSource::SimpleList { items }
         }
         "case_modification" => {
@@ -709,7 +740,7 @@ fn generated_set(spec: &serde_json::Value) -> Result<Vec<String>, GeneratorError
         }
         other => {
             return Err(GeneratorError(format!(
-                "unknown payload generator '{other}' (dates, ecb_block_shuffler, illegal_unicode, numbers, brute_forcer, character_blocks, null, list, case_modification, custom_iterator, character_substitution, username_generator, character_frobber, bit_flipper)"
+                "unknown payload generator '{other}' (dates, ecb_block_shuffler, illegal_unicode, numbers, brute_forcer, character_blocks, null, list, case_modification, custom_iterator, character_substitution, username_generator, character_frobber, bit_flipper, predefined_list)"
             )));
         }
     };
@@ -1380,6 +1411,31 @@ mod tests {
             json!({"type": "dates", "from": "2026-01-01", "to": "2026-01-02", "format": "'unclosed"}),
         ] {
             assert!(dates(refused.clone()).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn the_predefined_list_generator_takes_a_window_and_refuses_to_cut() {
+        use serde_json::json;
+        let set = generated_set(&json!({"type": "predefined_list", "name": "a-z"})).unwrap();
+        assert_eq!(set.len(), 26);
+        let window = generated_set(
+            &json!({"type": "predefined_list", "name": "0-9", "start": 8, "count": 5}),
+        )
+        .unwrap();
+        assert_eq!(window, ["8", "9"]);
+        let whole = generated_set(&json!({"type": "predefined_list", "name": "Passwords"}));
+        assert!(whole.unwrap_err().0.contains("pass start"));
+        let first =
+            generated_set(&json!({"type": "predefined_list", "name": "Passwords", "count": 64}))
+                .unwrap();
+        assert_eq!(first.len(), INTRUDER_MAX_PAYLOADS);
+        for bad in [
+            json!({"type": "predefined_list", "name": "../Passwords"}),
+            json!({"type": "predefined_list"}),
+            json!({"type": "predefined_list", "name": "a-z", "start": 26}),
+        ] {
+            assert!(generated_set(&bad).is_err(), "{bad}");
         }
     }
 

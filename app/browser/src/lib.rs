@@ -1,5 +1,7 @@
 //! Launching the embedded browser: finding Burp's bundled Chromium or Chrome, a private profile with the proxy CA, and its command line.
 
+use webprobe_core::tool_settings::BrowserUserOptions;
+
 /// Where Burp's own embedded Chromium lives, if the Burp installation is
 /// present on this machine. build 52685 ships a versioned Chromium directory
 /// next to burpsuite.jar (/opt/BurpSuite/burpbrowser/<version>/chrome); the
@@ -79,23 +81,6 @@ fn browser_candidates() -> Vec<String> {
         }
     }
     v
-}
-
-/// True when WebProbe runs as root: Chromium refuses to start as root unless
-/// its sandbox is off (Burp's equivalent is Settings > Burp's browser >
-/// "Allow Burp's browser to run without a sandbox").
-fn running_as_root() -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        std::fs::metadata("/proc/self")
-            .map(|m| m.uid() == 0)
-            .unwrap_or(false)
-    }
-    #[cfg(not(unix))]
-    {
-        false
-    }
 }
 
 /// The profile for the browser of the listener on `port` (the private browser
@@ -242,6 +227,54 @@ fn clear_stale_lock(profile: &std::path::Path) {
     }
 }
 
+/// The profile to start with: the user's browser data folder when "Store
+/// browser data" is on, unless a browser WebProbe did not start holds it
+/// (another WebProbe's: opening there would use that one's proxy), else the
+/// temporary one of this run.
+fn chosen_profile(
+    options: &BrowserUserOptions,
+    port: u16,
+    ours: &[String],
+) -> (std::path::PathBuf, Option<String>) {
+    if !options.store_data || options.data_folder.is_empty() {
+        return (browser_profile(port), None);
+    }
+    let folder = std::path::PathBuf::from(&options.data_folder);
+    clear_stale_lock(&folder);
+    let held = std::fs::symlink_metadata(folder.join("SingletonLock")).is_ok();
+    if held && !ours.iter().any(|p| std::path::Path::new(p) == folder) {
+        let why = format!(
+            "The browser data folder {} is in use by another browser: this one starts with a temporary profile",
+            folder.display()
+        );
+        return (browser_profile(port), Some(why));
+    }
+    (folder, None)
+}
+
+/// Put the Embedded browser settings on the command line: the profile, "Use
+/// the GPU" off, and "Log browser communication" as Chromium's network log.
+fn apply_settings_args(
+    args: &mut Vec<String>,
+    profile: &std::path::Path,
+    disable_gpu: bool,
+    net_log: Option<&std::path::Path>,
+) {
+    for arg in args.iter_mut() {
+        if arg.starts_with("--user-data-dir=") {
+            *arg = format!("--user-data-dir={}", profile.display());
+        }
+    }
+    // Before the first tab's URL, which stays last.
+    let at = args.len().saturating_sub(1);
+    if disable_gpu {
+        args.insert(at, "--disable-gpu".into());
+    }
+    if let Some(file) = net_log {
+        args.insert(at, format!("--log-net-log={}", file.display()));
+    }
+}
+
 /// The launch arguments: proxy preconfigured, the per-port profile, Burp's own
 /// embedded-browser flags (burp.Zi9a.java:57 passes `--class=burp-browser`
 /// and `--ignore-certificate-errors`, so HTTPS through the proxy's MITM CA
@@ -296,8 +329,45 @@ pub fn launch_preconfigured_browser(
     // fetches its own content from the network through the proxy and into
     // the history. WebProbe's own page stays at http://webprobe/.
     let start = "about:blank";
-    let args = browser_args(port, running_as_root(), start);
-    let profile = browser_profile(port);
+    // Root, or the user's wish (WEBPROBE_BROWSER_NO_SANDBOX=1; Burp's
+    // "Allow Burp's browser to run without a sandbox"). No trial start for a
+    // window the user watches.
+    // The setting reaches that decision through `tool_settings::set`.
+    let no_sandbox = webprobe_core::browser_sandbox::off_without_trial().is_some();
+    let settings = webprobe_core::tool_settings::get(shared);
+    let user = webprobe_core::tool_settings::browser_user(shared);
+    let ours: Vec<String> = shared
+        .tool_state
+        .get_or_insert::<LaunchedBrowsers>()
+        .lock()
+        .iter()
+        .map(|(_, profile)| profile.clone())
+        .collect();
+    let (profile, why) = chosen_profile(&user, port, &ours);
+    if let Some(why) = why {
+        shared.log(&why);
+    }
+    let net_log = (user.log_communication && !user.log_folder.is_empty()).then(|| {
+        std::path::PathBuf::from(&user.log_folder).join(format!(
+            "browser-net-{}.json",
+            webprobe_core::util::now_millis()
+        ))
+    });
+    if let Some(dir) = net_log.as_ref().and_then(|f| f.parent())
+        && let Err(e) = std::fs::create_dir_all(dir)
+    {
+        shared.log(&format!(
+            "Browser log folder {} could not be made: {e}",
+            dir.display()
+        ));
+    }
+    let mut args = browser_args(port, no_sandbox, start);
+    apply_settings_args(
+        &mut args,
+        &profile,
+        settings.browser_disable_gpu,
+        net_log.as_deref(),
+    );
     let _ = std::fs::create_dir_all(&profile);
     clear_stale_lock(&profile);
     let log_path = std::env::temp_dir().join(format!("webprobe-browser-{port}.log"));
@@ -399,6 +469,49 @@ pub fn launch_preconfigured_browser(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Embedded browser settings reach the command line, and a data
+    /// folder another browser holds is not used.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_browser_settings_change_the_command_line() {
+        let dir = std::env::temp_dir().join(format!("wp-browser-data-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let off = BrowserUserOptions::default();
+        assert_eq!(chosen_profile(&off, 4001, &[]).0, browser_profile(4001));
+        let on = BrowserUserOptions {
+            store_data: true,
+            data_folder: dir.display().to_string(),
+            ..Default::default()
+        };
+        assert_eq!(chosen_profile(&on, 4001, &[]).0, dir);
+        let mut args = browser_args(4001, false, "about:blank");
+        apply_settings_args(&mut args, &dir, true, Some(&dir.join("net.json")));
+        assert!(args.contains(&format!("--user-data-dir={}", dir.display())));
+        assert!(args.contains(&"--disable-gpu".to_string()));
+        assert!(args.iter().any(|a| a.starts_with("--log-net-log=")));
+        assert_eq!(args.last().map(String::as_str), Some("about:blank"));
+        let mut plain = browser_args(4001, false, "about:blank");
+        apply_settings_args(&mut plain, &browser_profile(4001), false, None);
+        assert_eq!(plain, browser_args(4001, false, "about:blank"));
+        // Held by a live process that is not one of ours.
+        let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        std::os::unix::fs::symlink(
+            format!("{host}-{}", std::process::id()),
+            dir.join("SingletonLock"),
+        )
+        .unwrap();
+        let (profile, why) = chosen_profile(&on, 4001, &[]);
+        assert_eq!(profile, browser_profile(4001));
+        assert!(why.is_some());
+        let ours = [dir.display().to_string()];
+        assert_eq!(chosen_profile(&on, 4001, &ours).0, dir);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn browser_launch_configuration_is_grounded() {

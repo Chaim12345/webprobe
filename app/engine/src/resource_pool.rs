@@ -314,6 +314,64 @@ crate::net::tool_slot!(
     pub PoolStateSlot(PoolState)
 );
 
+/// A resource pool a task made for itself (a live task's "Create new
+/// resource pool").
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewPool {
+    pub name: String,
+    /// "Maximum concurrent requests", used when the options switch it on.
+    pub limit: usize,
+    pub options: PoolOptions,
+}
+
+/// The pool of one running scan task that does not use the default one.
+#[derive(Clone)]
+struct OwnPool {
+    state: PoolStateSlot,
+    permits: ScanPermitsSlot,
+    limit: usize,
+}
+
+crate::net::tool_slot!(
+    /// Each task's own pool, by scan task id.
+    OwnPools(webprobe_support::sync::Mutex<std::collections::HashMap<u64, OwnPool>>)
+);
+
+/// Scan task `id` sends through a pool of its own.
+pub fn set_task_pool(shared: &crate::net::Shared, id: u64, pool: &NewPool) {
+    let own = OwnPool {
+        state: PoolStateSlot::default(),
+        permits: ScanPermitsSlot::default(),
+        limit: pool.limit.clamp(1, crate::net::MAX_SCAN_CONCURRENCY),
+    };
+    own.state.set_options(pool.options.clone());
+    let pools: OwnPools = shared.tool_state.get_or_insert();
+    pools.lock().insert(id, own);
+}
+
+/// Scan task `id` has ended: its pool goes.
+pub fn drop_task_pool(shared: &crate::net::Shared, id: u64) {
+    let pools: OwnPools = shared.tool_state.get_or_insert();
+    pools.lock().remove(&id);
+}
+
+/// The own pool of the task this thread works for.
+fn own_pool(shared: &crate::net::Shared) -> Option<OwnPool> {
+    let id = shared.scan.run().id;
+    let pools: OwnPools = shared.tool_state.get_or_insert();
+    pools.lock().get(&id).cloned()
+}
+
+/// The request limit this thread's scan works under.
+pub fn run_concurrency(shared: &crate::net::Shared) -> usize {
+    own_pool(shared).map_or_else(|| shared.scan_cfg.concurrency(), |p| p.limit)
+}
+
+/// The pool settings and clock this thread's requests go by.
+pub fn run_pool_state(shared: &crate::net::Shared) -> PoolStateSlot {
+    own_pool(shared).map_or_else(|| pool_state(shared), |p| p.state)
+}
+
 /// The scan pool settings of `shared`.
 pub fn pool_state(shared: &crate::net::Shared) -> PoolStateSlot {
     shared.tool_state.get_or_insert()
@@ -438,7 +496,7 @@ pub(crate) fn pooled_with(
         crate::net::send_raw_with(shared, ctx, host, port, raw, None)
     };
     if let Some(resp) = &up.resp {
-        pool_state(shared).observe(resp);
+        run_pool_state(shared).observe(resp);
     }
     up
 }
@@ -459,9 +517,10 @@ crate::net::tool_slot!(
     pub ScanPermitsSlot(ScanPermits)
 );
 
-/// The scan request pool of `shared`.
+/// The scan request pool this thread's requests wait in: its task's own,
+/// else the default pool of `shared`.
 pub fn scan_permits(shared: &crate::net::Shared) -> ScanPermitsSlot {
-    shared.tool_state.get_or_insert()
+    own_pool(shared).map_or_else(|| shared.tool_state.get_or_insert(), |p| p.permits)
 }
 
 /// One request's place in the pool, given back on drop.
@@ -492,11 +551,11 @@ impl ScanPermitsSlot {
         // and any back-off last (#1477): the clock is asked when the request
         // can really start, so one that queued behind a full pool cannot
         // start on a turn it was given before a back-off or a new delay.
-        let state = pool_state(shared);
+        let state = run_pool_state(shared);
         let mut n = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             let limit = if state.options().concurrent_request_limit_enabled {
-                shared.scan_cfg.concurrency()
+                run_concurrency(shared)
             } else {
                 crate::net::MAX_SCAN_CONCURRENCY
             };

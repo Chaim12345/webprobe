@@ -7,9 +7,13 @@ use webprobe_core::analysis;
 use webprobe_core::burp_config;
 use webprobe_core::codec;
 mod analysis_ui;
+mod api_client;
 mod background_view;
+mod backup;
 mod diag_state;
 mod file_chooser;
+mod gql_tab;
+mod graphql_ui;
 mod live_task_ui;
 use diag_state::DiagState;
 mod project_view;
@@ -25,6 +29,7 @@ use search_view::SearchView;
 #[cfg(feature = "agent")]
 mod agent_card;
 mod api_workbench_ui;
+mod authz_view;
 mod crawl_live_ui;
 mod dash_view;
 mod event_log_view;
@@ -43,6 +48,7 @@ use intruder_view::IntruderView;
 mod org_view;
 use org_view::OrgView;
 mod log_view;
+mod logger_rules_ui;
 use log_view::LogView;
 mod bambda_tables;
 mod bambda_ui;
@@ -55,6 +61,7 @@ use webprobe_core::crawl;
 mod collab_runtime;
 mod collaborator_ui;
 mod confirm;
+mod convert_body_ui;
 use webprobe_core::decoder_ops;
 mod discovery;
 mod engagement;
@@ -67,6 +74,7 @@ use webprobe_glenv as gl_env;
 mod history_filter;
 use webprobe_core::intruder;
 mod issue_view;
+mod jwt_tab;
 use webprobe_core::intruder_run;
 mod intruder_history;
 mod intruder_ui;
@@ -75,6 +83,7 @@ mod manual_issue_ui;
 mod mcp_hook;
 mod msgpane;
 mod nav;
+mod param_guess_ui;
 mod reqfmt;
 mod timefmt;
 use webprobe_core::net;
@@ -98,6 +107,8 @@ mod report;
 mod sequencer_ui;
 mod sessions_ui;
 use webprobe_core::rules;
+mod row_cache;
+use row_cache::RowCache;
 mod rules_ui;
 mod save_as;
 mod save_dir;
@@ -107,6 +118,7 @@ use webprobe_core::seq_bits;
 mod scan_config_ui;
 mod scan_library_ui;
 mod settings_dialog;
+mod settings_pages;
 mod shortcuts;
 mod site_index;
 mod site_map;
@@ -116,9 +128,11 @@ use webprobe_core::sync;
 use webprobe_core::tasks;
 mod tab_order;
 mod table;
+mod target_analysis_ui;
 mod team_ui;
 mod theme;
 use webprobe_core::tls;
+mod tool_pages;
 mod tool_state;
 mod tools;
 mod traffic_counts;
@@ -205,6 +219,11 @@ fn should_save_on_exit(autosave: bool, app: &App) -> bool {
         && app.proj.team.is_none()
 }
 
+/// Whether closing now would save the project, for what Restart says.
+pub(crate) fn saves_on_exit(app: &App) -> bool {
+    should_save_on_exit(autosave_enabled(), app)
+}
+
 /// Autosave once a minute when the project changed. While the project file
 /// failed to load the tick is inert: no save is queued, and neither the
 /// timer nor the latched signature moves, so a change made before the next
@@ -252,6 +271,10 @@ fn settings_signature(app: &App) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     app.shared.scope.lock().cache_key().hash(&mut h);
+    // The API tools change the project's collections without any traffic.
+    webprobe_core::api_client::revision(&app.shared).hash(&mut h);
+    webprobe_core::jwt_keys::revision(&app.shared).hash(&mut h);
+    webprobe_core::authz::revision(&app.shared).hash(&mut h);
     format!("{:?}", *app.shared.streaming().lock()).hash(&mut h);
     format!(
         "{:?}",
@@ -287,6 +310,8 @@ impl eframe::App for App {
         // Held messages (HTTP and WebSocket) go on as they are: no proxy
         // thread stays blocked waiting for a verdict.
         webprobe_core::net::intercept_release_all(&self.shared, false);
+        // NX-15: the continuous export writes what is left and closes.
+        webprobe_core::logger_export::stop(&self.shared);
         crate::browser_launch_task::wait_for_pending_launch(&self.shared);
         browser_launch::close_launched_browsers(&self.shared);
         // A background save still writing finishes first: the process must
@@ -295,14 +320,21 @@ impl eframe::App for App {
             |name| name == "project-save",
             std::time::Duration::from_secs(10),
         );
-        if should_save_on_exit(autosave_enabled(), self) {
-            let _ = project_io::save_project(self, true);
-        }
+        let saved = should_save_on_exit(autosave_enabled(), self)
+            && project_io::save_project(self, true).is_ok();
+        backup::on_exit(self, saved);
         // #881: extensions unload while the app is still up (after the save
         // above, which collects their data), so their unloading handlers
         // run, as when Burp exits.
         webprobe_core::ext_store::unload_all(&self.shared);
         recovery::shutdown(self);
+        // Menu > Restart: after the save above, so the next instance reads
+        // the project as this one left it.
+        if let Some(args) = self.shell.restart.take()
+            && let Err(e) = ui::settings_menu::start_again(&args)
+        {
+            tracing::error!(target: "webprobe", event_code = "app.restart.failed", error = %e, "Could not start WebProbe again");
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -314,6 +346,7 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         theme::apply_current(ctx);
+        settings_pages::confirm_close(self, ctx);
         // #1694: the restore at start reads the project behind the window.
         // Until it is in, the window shows only that; the tools, the
         // autosave and everything else below wait for the project.
@@ -330,6 +363,8 @@ impl eframe::App for App {
         save_dir::set_project(&self.proj.path);
         // Autosave once a minute when the project changed.
         tick_minute_autosave(self);
+        let temporary = ui::title_bar::is_temporary_path(&self.proj.path);
+        backup::tick(self, temporary);
         // A project being read for Open: switch over when it is ready, and
         // keep looking while it is not.
         if project_start::poll_opening(self) {
@@ -374,6 +409,8 @@ impl eframe::App for App {
         }
         feedback::drain(&mut self.shell.toasts);
         self.shell.toasts.tick(std::time::Instant::now());
+        // The message panes reach the project's JWT keys through this.
+        jwt_tab::publish(ctx, &self.shared);
         // Mirror new proxy traffic before drawing, so the Logger view and the
         // history table show the same frame's entries.
         if net::sync_logger_for_a_frame(&self.shared) {
@@ -393,6 +430,7 @@ impl eframe::App for App {
         self.shell.toasts.show(ctx);
         // A toast's Undo, whichever tab is shown.
         ui::poll_history_undo(self);
+        api_client::poll_undo(&self.shared, &mut self.shell.toasts);
         // After the UI: frame-time stats cover the whole build, highlights
         // draw on top.
         self.diag.mcp.frame(ctx);
@@ -943,6 +981,7 @@ fn main() {
     // cannot be used notes itself and is skipped, like the other config
     // keys) and put in front of the project's after the restore.
     let mut config_client_certs: Vec<net::ClientCertRule> = Vec::new();
+    let mut config_network: Option<net::NetworkOptions> = None;
     for f in &config_files {
         let text = read_config(f);
         let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|e| {
@@ -975,6 +1014,10 @@ fn main() {
         }
         if let Some(n) = burp_config::tls_negotiation_from_options(&json, &mut notes) {
             config_tls_negotiation = Some(n);
+        }
+        let current = config_network.clone().unwrap_or_default();
+        if let Some(n) = burp_config::network_from_options(&json, &current, &mut notes) {
+            config_network = Some(n);
         }
         for n in notes {
             eprintln!("{f}: {n}");
@@ -1122,6 +1165,11 @@ fn main() {
         }
         if let Some(a) = config_platform_auth.clone() {
             net::platform_auth::set(&shared, a);
+        }
+        if let Some(n) = config_network.clone() {
+            for note in net::set_network_options(&shared, n) {
+                shared.log(&format!("--config-file: {note}"));
+            }
         }
         if let Some(n) = config_tls_negotiation.clone()
             && let Err(e) = net::set_tls_negotiation(&shared, n)
@@ -1283,6 +1331,8 @@ fn main() {
     // for the pool instead of skipping out-of-band probes.
     shared.oob.set_supplier(true);
     net::start_proxy(shared.clone());
+    // UG-2: live active audits, those restored with a project included.
+    webprobe_core::live_active::ensure_feeder(&shared);
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder {
@@ -1309,6 +1359,11 @@ fn main() {
     let port_txt = shared.listen.proxy_port.load(Ordering::SeqCst).to_string();
     // The user's UI customizations (accent, colours, tabs, status bar...).
     crate::ui_prefs::load();
+    // Before the first body is recorded: the store takes its directory once.
+    let temp_dir = crate::ui_prefs::with(|p| p.suite.temp_dir.trim().to_string());
+    if !temp_dir.is_empty() {
+        webprobe_core::body::set_store_dir(std::path::PathBuf::from(temp_dir));
+    }
     // The user's chosen startup tab (Settings > Appearance), unless a
     // scripted run names one.
     let startup = crate::ui_prefs::with(|p| p.startup_tab.clone())
@@ -1334,6 +1389,7 @@ fn main() {
         "logger" => ui::Tab::Logger,
         "organizer" => ui::Tab::Organizer,
         "discover" => ui::Tab::Discover,
+        "api" => ui::Tab::Api,
         _ => startup,
     };
     // The default project lives in WebProbe's data directory, not in the
@@ -1378,6 +1434,8 @@ fn main() {
         sel: 0,
     };
     let mut app = App::new(shared);
+    // Interception state at start, tab view and Intruder panel (user settings).
+    tool_pages::apply_start(&mut app);
     if let Some(p) = std::env::var("WEBPROBE_COLLAB_PORT")
         .ok()
         .and_then(|v| v.trim().parse::<u16>().ok())
@@ -1431,11 +1489,14 @@ fn main() {
     // `--unpause-spider-and-scanner` starts unpaused, as Burp's documentation
     // describes the flag (the 2026.11.3 desktop build ignored it). Scripted
     // runs (a fixed tab, no start screen) are not paused either.
-    if start_paused(
-        unpause,
-        std::env::var_os("WEBPROBE_TAB").is_some()
-            || std::env::var_os("WEBPROBE_NO_START_SCREEN").is_some(),
-    ) {
+    // Settings > Suite > Startup behavior can turn the pause off.
+    if crate::ui_prefs::with(|p| p.suite.pause_tasks_on_start)
+        && start_paused(
+            unpause,
+            std::env::var_os("WEBPROBE_TAB").is_some()
+                || std::env::var_os("WEBPROBE_NO_START_SCREEN").is_some(),
+        )
+    {
         webprobe_core::tasks::set_pause_on_open(&app.shared, true);
         webprobe_core::tasks::set_task_execution_paused(&app.shared, true);
     }

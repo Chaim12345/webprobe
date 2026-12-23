@@ -88,6 +88,58 @@ fn jar_has_entry(path: &Path, entry: &str) -> bool {
     }
 }
 
+/// Which candidate the Java lookup took.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JavaSource {
+    /// `WEBPROBE_JAVA`.
+    Configured,
+    /// `$JAVA_HOME/bin`.
+    JavaHome,
+    /// `java` on `$PATH`.
+    Path,
+    /// The pinned JDK WebProbe downloaded (the jdk module).
+    Downloaded,
+}
+
+impl JavaSource {
+    /// How the settings row names it.
+    pub fn label(self) -> &'static str {
+        match self {
+            JavaSource::Configured => "configured",
+            JavaSource::JavaHome => "JAVA_HOME",
+            JavaSource::Path => "PATH",
+            JavaSource::Downloaded => "downloaded by WebProbe",
+        }
+    }
+}
+
+/// The launcher's file names in a `bin` directory.
+const JAVA_NAMES: &[&str] = if cfg!(windows) {
+    &["java", "java.exe"]
+} else {
+    &["java"]
+};
+
+/// The java of a JDK unpacked in `dir`: `<top>/bin/java`, or on macOS
+/// `<top>/Contents/Home/bin/java`, whatever the archive named `<top>`.
+pub(crate) fn java_in(dir: &Path) -> Option<PathBuf> {
+    let name = format!("java{}", std::env::consts::EXE_SUFFIX);
+    let mut tops: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    tops.sort();
+    tops.iter()
+        .flat_map(|top| {
+            [
+                top.join("Contents/Home/bin").join(&name),
+                top.join("bin").join(&name),
+            ]
+        })
+        .find(|p| p.is_file())
+}
+
 /// Where a set of Burp resource files is read from: an extracted
 /// directory (for scan configurations, the `BuiltInConfigs` directory; its
 /// sibling `Preferences` holds Burp's defaults) or the burpsuite.jar itself.
@@ -463,18 +515,56 @@ impl Lookup {
         })
     }
 
+    /// Where the downloaded JDK is kept (the jdk module).
+    pub fn jdk_dir(&self) -> PathBuf {
+        self.data_dir().join("jdk")
+    }
+
+    /// The java of the pinned JDK, when it has been downloaded and unpacked.
+    pub fn downloaded_java(&self) -> Option<PathBuf> {
+        let pin = crate::jdk_pins::pin()?;
+        java_in(&self.jdk_dir().join(pin.version))
+    }
+
     /// A `java` launcher (11+, it runs the bridge as a source file):
-    /// `$WEBPROBE_JAVA`, then `$JAVA_HOME/bin/java`, then `java` on `$PATH`.
+    /// `$WEBPROBE_JAVA`, then `$JAVA_HOME/bin/java`, then `java` on `$PATH`,
+    /// then the pinned JDK when WebProbe has downloaded it. Never downloads.
     pub fn java(&self) -> Result<PathBuf, Missing> {
-        let mut looked: Vec<PathBuf> = self.var("WEBPROBE_JAVA").into_iter().collect();
-        looked.extend(self.var("JAVA_HOME").map(|h| h.join("bin/java")));
-        if let Some(path) = self.var("PATH") {
-            looked.extend(std::env::split_paths(&path).map(|d| d.join("java")));
+        self.java_with_source().map(|(java, _)| java)
+    }
+
+    /// [`Lookup::java`], saying which candidate it took.
+    pub fn java_with_source(&self) -> Result<(PathBuf, JavaSource), Missing> {
+        let mut candidates: Vec<(PathBuf, JavaSource)> = self
+            .var("WEBPROBE_JAVA")
+            .map(|p| (p, JavaSource::Configured))
+            .into_iter()
+            .collect();
+        if let Some(home) = self.var("JAVA_HOME") {
+            let bin = home.join("bin");
+            candidates.extend(
+                JAVA_NAMES
+                    .iter()
+                    .map(|n| (bin.join(n), JavaSource::JavaHome)),
+            );
         }
-        looked.iter().find(|p| p.is_file()).cloned().ok_or(Missing {
+        if let Some(path) = self.var("PATH") {
+            for dir in std::env::split_paths(&path) {
+                candidates.extend(JAVA_NAMES.iter().map(|n| (dir.join(n), JavaSource::Path)));
+            }
+        }
+        if let Some(found) = candidates.iter().find(|(p, _)| p.is_file()) {
+            return Ok(found.clone());
+        }
+        if let Some(java) = self.downloaded_java() {
+            return Ok((java, JavaSource::Downloaded));
+        }
+        let mut looked: Vec<PathBuf> = candidates.into_iter().map(|(p, _)| p).collect();
+        looked.push(self.jdk_dir());
+        Err(Missing {
             what: "a JDK, Java 17 or later (the Montoya API jar targets Java 17; the bridge is compiled with the JDK's compiler on first use)",
             looked,
-            how: "Java (Montoya) extensions cannot load. Install a JDK, or set WEBPROBE_JAVA (or JAVA_HOME) to it.",
+            how: "Java (Montoya) extensions cannot load. Install a JDK, set WEBPROBE_JAVA (or JAVA_HOME) to it, or let WebProbe download one (Extensions > Extensions settings, or WEBPROBE_FETCH_JAVA=1).",
         })
     }
 
@@ -595,46 +685,6 @@ pub fn payload_strings() -> Result<PathBuf, Missing> {
     Lookup::process().payload_strings()
 }
 
-/// The predefined Intruder payload lists (Burp's "Add from list..." menu,
-/// burp.Zckm): the *.pay files of the resolved PayloadStrings directory as
-/// display names, sorted. Empty where no directory resolves; the lists are
-/// PortSwigger's, resolved at runtime and never copied into this repository.
-pub fn predefined_payload_lists() -> Vec<String> {
-    let Ok(dir) = payload_strings() else {
-        return Vec::new();
-    };
-    payload_list_names(&dir)
-}
-
-/// Burp's predefined lists, then the `*.pay` lists of the user's own
-/// directory (`custom`, empty for none) that are not already named. Each
-/// name comes with the directory it is read from.
-pub fn predefined_payload_lists_with(custom: &str) -> Vec<(String, PathBuf)> {
-    let mut out: Vec<(String, PathBuf)> = match payload_strings() {
-        Ok(dir) => payload_list_names(&dir)
-            .into_iter()
-            .map(|n| (n, dir.clone()))
-            .collect(),
-        Err(_) => Vec::new(),
-    };
-    let custom = custom.trim();
-    if !custom.is_empty() {
-        let dir = PathBuf::from(custom);
-        for n in payload_list_names(&dir) {
-            if !out.iter().any(|(m, _)| *m == n) {
-                out.push((n, dir.clone()));
-            }
-        }
-    }
-    out
-}
-
-/// One predefined list's entries, from the resolved directory.
-pub fn predefined_payload_list(name: &str) -> Result<Vec<String>, String> {
-    let dir = payload_strings().map_err(|m| m.to_string())?;
-    payload_list(&dir, name)
-}
-
 /// The display names of the *.pay lists in `dir`: the file stems (burp.Zckm
 /// strips a trailing ".pay"), sorted.
 pub fn payload_list_names(dir: &Path) -> Vec<String> {
@@ -651,7 +701,7 @@ pub fn payload_list_names(dir: &Path) -> Vec<String> {
     out
 }
 
-/// One predefined list's entries: one per line, CRs stripped, blank lines
+/// One `*.pay` list's entries: one per line, CRs stripped, blank lines
 /// dropped. `name` is a display name from [`payload_list_names`].
 pub fn payload_list(dir: &Path, name: &str) -> Result<Vec<String>, String> {
     if name.is_empty() || name.contains(['/', '\\']) {
@@ -907,22 +957,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
-    }
-
-    /// "Configure predefined payload lists": the user's directory adds
-    /// its lists, read from that directory; an empty setting adds none.
-    #[test]
-    fn a_custom_list_directory_adds_its_lists() {
-        let dir = scratch("customlists");
-        std::fs::write(dir.join("zz-mine-only.pay"), "x\ny\n").unwrap();
-        let base = predefined_payload_lists_with("");
-        let with = predefined_payload_lists_with(&dir.to_string_lossy());
-        assert_eq!(with.len(), base.len() + 1);
-        let (_, from) = with
-            .iter()
-            .find(|(n, _)| n == "zz-mine-only")
-            .expect("the custom list");
-        assert_eq!(payload_list(from, "zz-mine-only").unwrap(), vec!["x", "y"]);
     }
 
     #[test]

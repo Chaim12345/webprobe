@@ -453,11 +453,139 @@ pub struct Originals {
     pub timing: Option<webprobe_support::hist::Timing>,
 }
 
+/// How many messages offered by "Request in browser" stay answerable.
+const BROWSER_REQUESTS_KEPT: usize = 20;
+
+/// Messages a tool offered to the browser that are in neither the history
+/// nor the Organizer (a Repeater tab's request), oldest first.
+#[derive(Default)]
+pub struct BrowserRequests {
+    last_id: u64,
+    kept: Vec<(u64, HistEntry)>,
+}
+
+crate::net::tool_slot!(
+    /// [`BrowserRequests`] as a tool-state slot of `Shared`.
+    pub BrowserRequestsSlot(webprobe_support::sync::Mutex<BrowserRequests>)
+);
+
+/// Keep `entry` for the browser; the returned id is the `<id>` of
+/// `/repeat/tool/<id>`.
+pub fn offer_browser_request(shared: &Shared, entry: HistEntry) -> u64 {
+    let slot: BrowserRequestsSlot = shared.tool_state.get_or_insert();
+    let mut requests = slot.lock();
+    requests.last_id += 1;
+    let id = requests.last_id;
+    if requests.kept.len() >= BROWSER_REQUESTS_KEPT {
+        requests.kept.remove(0);
+    }
+    requests.kept.push((id, entry));
+    id
+}
+
+fn offered_browser_entry(shared: &Shared, id: u64) -> Option<HistEntry> {
+    let slot: BrowserRequestsSlot = shared.tool_state.get_or_insert();
+    let requests = slot.lock();
+    requests
+        .kept
+        .iter()
+        .find(|(i, _)| *i == id)
+        .map(|(_, e)| e.clone())
+}
+
+crate::net::tool_slot!(
+    /// Requests the browser is about to repeat "in original session": the
+    /// next matching request through the proxy gets the cookies the stored
+    /// item was sent with, once.
+    RepeatSessions(Mutex<Vec<RepeatSession>>)
+);
+
+/// One pending "Request in browser > In original session".
+#[derive(Clone, Debug)]
+pub struct RepeatSession {
+    https: bool,
+    host: String,
+    port: u16,
+    method: String,
+    /// Origin-form target (path and query) of the stored request.
+    target: String,
+    /// The stored request's Cookie header; None when it had none.
+    cookie: Option<String>,
+    until: std::time::Instant,
+}
+
+/// How long a browser has to make the request after it asked for
+/// `/repeat/<id>?session=original`.
+const REPEAT_SESSION_SECS: u64 = 60;
+
+fn request_target(raw: &[u8]) -> String {
+    String::from_utf8_lossy(&util::origin_form(raw))
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("/")
+        .to_string()
+}
+
+/// A request from the browser that repeats a stored item "in original
+/// session": the same request with the stored item's cookies in place of
+/// the browser's. None for every other request. The match is used up.
+pub fn apply_repeat_session(
+    shared: &Shared,
+    req: &[u8],
+    host: &str,
+    port: u16,
+    https: bool,
+) -> Option<Vec<u8>> {
+    let slot: RepeatSessions = shared.tool_state.get_or_insert();
+    let mut pending = slot.lock();
+    if pending.is_empty() {
+        return None;
+    }
+    let now = std::time::Instant::now();
+    pending.retain(|p| p.until > now);
+    let parts = util::parse_http(req);
+    let method = parts.method.clone();
+    let target = request_target(req);
+    let at = pending.iter().position(|p| {
+        p.https == https
+            && p.port == port
+            && p.host.eq_ignore_ascii_case(host)
+            && p.method.eq_ignore_ascii_case(&method)
+            && p.target == target
+    })?;
+    let session = pending.remove(at);
+    drop(pending);
+    let without = util::remove_header(req, "Cookie");
+    Some(match session.cookie {
+        None => without,
+        Some(cookie) => {
+            // After the request line: header order does not matter here.
+            let line_end = without
+                .windows(2)
+                .position(|w| w == b"\r\n")
+                .map_or(without.len(), |i| i + 2);
+            let mut out = Vec::with_capacity(without.len() + cookie.len() + 10);
+            out.extend_from_slice(&without[..line_end]);
+            out.extend_from_slice(format!("Cookie: {cookie}\r\n").as_bytes());
+            out.extend_from_slice(&without[line_end..]);
+            out
+        }
+    })
+}
+
 /// `/show/<id>`: the stored response verbatim. `/repeat/<id>`: make the
 /// browser issue the stored request (a redirect for GET, an auto-submitting
-/// form otherwise). `<id>` is a Proxy history id, or `organizer/<id>` for
-/// an Organizer item (#933).
+/// form otherwise). `<id>` is a Proxy history id, `organizer/<id>` for
+/// an Organizer item (#933), or `tool/<id>` for a message given to
+/// [`offer_browser_request`]. `/repeat/<id>?session=original` is Burp's
+/// "Request in browser > In original session": the request the browser
+/// then makes is sent with the stored item's cookies, not the browser's
+/// ([`apply_repeat_session`]); without it the browser's own cookies go
+/// ("In current session").
 pub fn browser_item_response(shared: &Shared, path: &str) -> Option<Vec<u8>> {
+    let original_session = path
+        .split_once('?')
+        .is_some_and(|(_, q)| q.split('&').any(|kv| kv == "session=original"));
     let p = path.split('?').next().unwrap_or(path);
     let (kind, id) = if let Some(n) = p.strip_prefix("/show/") {
         ("show", n)
@@ -465,9 +593,12 @@ pub fn browser_item_response(shared: &Shared, path: &str) -> Option<Vec<u8>> {
         let n = p.strip_prefix("/repeat/")?;
         ("repeat", n)
     };
-    let e = match id.strip_prefix("organizer/") {
-        Some(id) => organizer_browser_entry(shared, id.trim_end_matches('/').parse().ok()?)?,
-        None => shared.history.get(id.trim_end_matches('/').parse().ok()?)?,
+    let e = if let Some(id) = id.strip_prefix("organizer/") {
+        organizer_browser_entry(shared, id.trim_end_matches('/').parse().ok()?)?
+    } else if let Some(id) = id.strip_prefix("tool/") {
+        offered_browser_entry(shared, id.trim_end_matches('/').parse().ok()?)?
+    } else {
+        shared.history.get(id.trim_end_matches('/').parse().ok()?)?
     };
     if kind == "show" {
         let resp = e.resp_raw.clone()?;
@@ -490,6 +621,22 @@ pub fn browser_item_response(shared: &Shared, path: &str) -> Option<Vec<u8>> {
         .unwrap_or("/")
         .to_string();
     let url = format!("{origin}{req_path}");
+    if original_session {
+        let cookie = util::get_header(&util::parse_http(&e.req_raw).headers, "Cookie");
+        let slot: RepeatSessions = shared.tool_state.get_or_insert();
+        let mut pending = slot.lock();
+        let now = std::time::Instant::now();
+        pending.retain(|p| p.until > now);
+        pending.push(RepeatSession {
+            https: e.https,
+            host: e.host.clone(),
+            port: e.port,
+            method: e.method.clone(),
+            target: req_path.clone(),
+            cookie,
+            until: now + std::time::Duration::from_secs(REPEAT_SESSION_SECS),
+        });
+    }
     if e.method.eq_ignore_ascii_case("GET") {
         return Some(format!("HTTP/1.1 302 Found\r\nLocation: {url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes());
     }

@@ -14,6 +14,7 @@
 
 pub mod db;
 
+pub use crate::burp_origin::ProjectBurpOrigin;
 pub use crate::scan_config::{ProjectLibraryConfig, ProjectScanner};
 use std::io::Write;
 
@@ -49,6 +50,22 @@ pub enum ProjectError {
     },
     #[error("{} is not a WebProbe project database", .path.display())]
     NotADatabase { path: PathBuf },
+    #[error("project database {}: history item {item}: its {part} body is missing", .path.display())]
+    MissingBody {
+        path: PathBuf,
+        item: u64,
+        part: &'static str,
+    },
+    #[error(
+        "project database {}: history item {item}: its {part} body is damaged: {reason}",
+        .path.display()
+    )]
+    DamagedBody {
+        path: PathBuf,
+        item: u64,
+        part: &'static str,
+        reason: &'static str,
+    },
     #[error("cannot read project {}: file exceeds {max} bytes", .path.display())]
     TooLarge { path: PathBuf, max: u64 },
     #[error("project path has no file name: {}", .path.display())]
@@ -72,7 +89,7 @@ pub enum ProjectError {
     #[error("not a WebProbe project file {label}: missing \"{magic} <version>\" header")]
     MissingHeader { label: String, magic: &'static str },
     #[error(
-        "{label} looks like a Burp Suite project file. WebProbe cannot read Burp's binary project format. In Burp, select the items you need (Proxy history or Target site map) and use Save items to write them as XML, then import that file in WebProbe with Project > Import Burp items (XML)."
+        "{label} looks like a Burp Suite project file. It cannot be opened as a WebProbe project. In Burp, select the items you need (Proxy history or Target site map) and use Save items to write them as XML, then import that file in WebProbe with Project > Import Burp items (XML). Or import this file with Project > Import Burp project file (.burp), which reads what it can and lists what it leaves out."
     )]
     BurpProject { label: String },
     #[error(
@@ -120,6 +137,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use webprobe_upstream::upstream::UpstreamConfig;
+
+use crate::api_client::ProjectApiClient;
+use crate::authz::ProjectAuthz;
+use crate::jwt_keys::ProjectJwtKeys;
 
 /// First token of the header line that identifies a WebProbe project file.
 pub const PROJECT_MAGIC: &str = "WEBPROBE PROJECT";
@@ -210,7 +231,14 @@ const MIN_PROJECT_VERSION: u32 = 1;
 /// drops them on save, and their requests, payloads and results are lost.
 /// Floor 14: crawl-only scan tasks (#1153). An older build reads them as
 /// crawl-and-audit tasks and audits the site when the task resumes.
-pub const PROJECT_VERSION_FLOOR: u32 = 14;
+/// Floor 15: the API client's collections and environments. An older build
+/// drops them on save.
+/// Floor 16: the tool settings (Sequencer live capture, embedded browser,
+/// Collaborator polling, new task auto-start, default Repeater tab group). An
+/// older build drops them on save, and each goes back to its default.
+/// Floor 17: the Burp file a project was imported from. An older build drops
+/// it on save, and an export to Burp then appends the imported rows again.
+pub const PROJECT_VERSION_FLOOR: u32 = 17;
 
 fn is_zero_floor(value: &u32) -> bool {
     *value == 0
@@ -2121,7 +2149,13 @@ impl ProjectScanTask {
     /// Progress inside a task is not kept: a task starts again from its
     /// first item.
     pub fn save_all(shared: &crate::net::Shared) -> Vec<Self> {
-        let tasks = shared.tasks.lock().clone();
+        // UG-2: a live audit's own scan task is not saved: the live task is
+        // the record, and it takes its items again when they are next seen.
+        let live = crate::net::live_tasks(shared);
+        let tasks: Vec<crate::tasks::ScanTask> = (shared.tasks.lock().iter())
+            .filter(|t| !live.is_batch(t.id))
+            .cloned()
+            .collect();
         let mut saved = Self::save_tasks(&tasks);
         for (s, t) in saved.iter_mut().zip(tasks.iter().filter(|t| kept_task(t))) {
             s.settings = crate::tasks::settings_of(shared, t.id).map(|x| x.to_saved());
@@ -2392,6 +2426,10 @@ pub struct ProjectLayout {
     /// Site map tree | contents split (tree share of the width).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub map_split: Option<f32>,
+    /// Site map View > Tab view: the contents table and the messages are in
+    /// tabs, not both on screen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site_map_tabs: Option<bool>,
     #[serde(default)]
     pub repeater_tab: Option<usize>,
 }
@@ -2414,6 +2452,10 @@ pub struct ProjectSequencer {
     pub field: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub custom: String,
+    /// "Ignore tokens whose length deviates by ..." switched off. Older
+    /// files carry none: tokens of a deviating length are ignored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_abnormal_length: bool,
 }
 
 /// Editor buffers not covered by the Repeater / Intruder / Decoder sections.
@@ -2522,6 +2564,12 @@ pub struct ProjectRepeaterOptions {
     /// carry none: off.
     #[serde(default)]
     pub enforce_protocol_in_redirections: bool,
+    /// "HTTP/1 connection reuse". Older files carry none: off.
+    #[serde(default)]
+    pub reuse_h1: bool,
+    /// "HTTP/2 connection reuse". Older files carry none: on.
+    #[serde(default = "yes")]
+    pub reuse_h2: bool,
 }
 
 fn default_normalize_line_endings() -> bool {
@@ -2640,6 +2688,12 @@ pub struct ProjectLoggerFilter {
     /// absent for the defaults, which capture everything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture: Option<webprobe_support::logger::CaptureFilter>,
+    /// NX-14: the filter expression, highlight rules and extra columns.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::log_expr::LoggerRules::is_empty"
+    )]
+    pub rules: crate::log_expr::LoggerRules,
 }
 
 impl Default for ProjectLoggerFilter {
@@ -2651,6 +2705,7 @@ impl Default for ProjectLoggerFilter {
             mime: String::new(),
             logging_on: true,
             capture: None,
+            rules: Default::default(),
         }
     }
 }
@@ -2891,6 +2946,10 @@ pub struct ProjectData {
     /// Burp's defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls_negotiation: Option<webprobe_support::tls::TlsNegotiation>,
+    /// Settings > Network > DNS preference and TLS custom CA certificates.
+    /// Absent: the system's order and the public roots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<crate::net::NetworkOptions>,
     /// Settings > Project > Logging (`misc.logging`): the files requests
     /// and responses are appended to, per tool. Absent: nothing is logged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3004,6 +3063,28 @@ pub struct ProjectData {
     /// Comparer selection and the open comparison.
     #[serde(default)]
     pub comparer_view: ProjectComparerView,
+    /// The API client's collections and environments; absent in older
+    /// files, and not written while there are none.
+    #[serde(default, skip_serializing_if = "ProjectApiClient::is_empty")]
+    pub api_client: ProjectApiClient,
+    /// The JWT editor's keys and secrets; absent in older files, and not
+    /// written while there are none.
+    #[serde(default, skip_serializing_if = "ProjectJwtKeys::is_empty")]
+    pub jwt_keys: ProjectJwtKeys,
+    /// The authorization matrix's identities (names only) and results, with
+    /// credentials taken out.
+    #[serde(default, skip_serializing_if = "ProjectAuthz::is_empty")]
+    pub authz: ProjectAuthz,
+    /// Sequencer live capture, embedded browser, Collaborator polling, new
+    /// task auto-start and the default Repeater tab group.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::tool_settings::ToolSettings::is_default"
+    )]
+    pub tool_settings: crate::tool_settings::ToolSettings,
+    /// Set by a Burp project import; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub burp_origin: Option<ProjectBurpOrigin>,
 }
 
 fn default_listener_port() -> u16 {
@@ -3045,6 +3126,7 @@ impl Default for ProjectData {
             traffic_logging: None,
             platform_authentication: None,
             tls_negotiation: None,
+            network: None,
             session_rules: Vec::new(),
             cookie_jar: None,
             intercept_rules: None,
@@ -3083,6 +3165,11 @@ impl Default for ProjectData {
             site_filter: ProjectSiteFilter::default(),
             organizer_view: ProjectOrganizerView::default(),
             comparer_view: ProjectComparerView::default(),
+            api_client: ProjectApiClient::default(),
+            jwt_keys: ProjectJwtKeys::default(),
+            authz: ProjectAuthz::default(),
+            tool_settings: Default::default(),
+            burp_origin: None,
         }
     }
 }
@@ -3250,6 +3337,7 @@ pub fn settings_only(data: &ProjectData) -> ProjectData {
         extension_data: Default::default(),
         // A settings file is not this project.
         project_id: String::new(),
+        burp_origin: None,
         intruder: blank.intruder,
         // #1253: saved attacks are project content.
         intruder_attacks: Vec::new(),
@@ -3261,6 +3349,12 @@ pub fn settings_only(data: &ProjectData) -> ProjectData {
         site_filter: blank.site_filter,
         organizer_view: blank.organizer_view,
         comparer_view: blank.comparer_view,
+        // Collections and environments are project content, and may hold
+        // credentials.
+        api_client: blank.api_client,
+        // Keys never leave the project in an exported settings file.
+        jwt_keys: blank.jwt_keys,
+        authz: blank.authz,
         cookie_jar: data.cookie_jar.as_ref().map(|j| ProjectCookieJar {
             cookies: Vec::new(),
             ..j.clone()
@@ -3308,10 +3402,12 @@ pub fn apply_settings(current: &ProjectData, settings: &ProjectData) -> ProjectD
         traffic_logging: settings.traffic_logging.clone(),
         platform_authentication: settings.platform_authentication.clone(),
         tls_negotiation: settings.tls_negotiation.clone(),
+        network: settings.network.clone(),
         listener_port: settings.listener_port,
         scanner: settings.scanner.clone(),
         proxy: settings.proxy.clone(),
         tasks: settings.tasks.clone(),
+        tool_settings: settings.tool_settings.clone(),
         repeater_options: settings.repeater_options,
         intruder_close: settings.intruder_close,
         ..current.clone()
@@ -3385,9 +3481,12 @@ pub fn with_section_defaults(current: &ProjectData, section: SettingsSection) ->
             out.collaborator.server = None;
             out.collaborator.poll_secs = None;
             out.collaborator.retention_secs = None;
+            out.tool_settings.collaborator_poll_http = d.tool_settings.collaborator_poll_http;
+            out.tool_settings.collaborator_off = d.tool_settings.collaborator_off;
         }
         SettingsSection::Tasks => {
             out.scanner = d.scanner;
+            out.tool_settings.pause_new_tasks = d.tool_settings.pause_new_tasks;
             out.tasks = ProjectTasks {
                 scans: current.tasks.scans.clone(),
                 // Restoring the task settings keeps the tasks themselves.
@@ -3406,7 +3505,85 @@ pub fn with_section_defaults(current: &ProjectData, section: SettingsSection) ->
             out.hostname_resolution = d.hostname_resolution;
             out.platform_authentication = d.platform_authentication;
             out.tls_negotiation = d.tls_negotiation;
+            out.network = d.network;
         }
+    }
+    out
+}
+
+/// The entries of Project > Project settings > Restore defaults, one per
+/// tool as Burp groups them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectReset {
+    All,
+    Target,
+    Proxy,
+    Repeater,
+    Sequencer,
+    Logger,
+    /// Every project setting that belongs to none of the tools above.
+    Other,
+}
+
+impl ProjectReset {
+    /// Whether this entry covers the settings of `part`.
+    pub fn covers(self, part: ProjectReset) -> bool {
+        self == ProjectReset::All || self == part
+    }
+}
+
+/// `current` with the project settings of one tool back at their defaults.
+/// Data, appearance (a user setting) and the listening port are kept. The
+/// Sequencer's and the Logger's options are not applied from a project by a
+/// settings install, so the front end resets those on its live state.
+pub fn with_project_reset(current: &ProjectData, reset: ProjectReset) -> ProjectData {
+    let mut out = current.clone();
+    if reset.covers(ProjectReset::Target) {
+        out = with_section_defaults(&out, SettingsSection::Scope);
+    }
+    if reset.covers(ProjectReset::Proxy) {
+        let kept = out.proxy.clone();
+        out = with_section_defaults(&out, SettingsSection::Proxy);
+        // These share the proxy block of the file, but Burp keeps them
+        // under Network and HTTP: "Other project settings".
+        out.proxy.client_certificates = kept.client_certificates;
+        out.proxy.embed_client_keys = kept.embed_client_keys;
+        out.proxy.streaming_responses = kept.streaming_responses;
+        out.proxy.http2_enabled = kept.http2_enabled;
+        out.proxy.http1_keep_alive = kept.http1_keep_alive;
+        out.proxy.http3 = kept.http3;
+        out.proxy.redirections = kept.redirections;
+    }
+    if reset.covers(ProjectReset::Repeater) {
+        out.repeater_options = None;
+        out.tool_settings.default_tab_group = String::new();
+    }
+    if reset.covers(ProjectReset::Sequencer) {
+        let d = crate::tool_settings::ToolSettings::default();
+        out.tool_settings.capture_threads = d.capture_threads;
+        out.tool_settings.capture_throttle_ms = d.capture_throttle_ms;
+        out.tool_settings.max_length_deviation = d.max_length_deviation;
+    }
+    if reset.covers(ProjectReset::Other) {
+        for section in [
+            SettingsSection::Sessions,
+            SettingsSection::Network,
+            SettingsSection::Collaborator,
+            SettingsSection::Tasks,
+        ] {
+            out = with_section_defaults(&out, section);
+        }
+        let d = ProjectData::default();
+        out.proxy.streaming_responses = d.proxy.streaming_responses;
+        out.proxy.http2_enabled = d.proxy.http2_enabled;
+        out.proxy.http1_keep_alive = d.proxy.http1_keep_alive;
+        out.proxy.http3 = d.proxy.http3;
+        out.proxy.redirections = d.proxy.redirections;
+        out.out_of_scope_requests = d.out_of_scope_requests;
+        out.traffic_logging = d.traffic_logging;
+        out.intruder_close = d.intruder_close;
+        out.tool_settings.browser_without_sandbox = false;
+        out.tool_settings.browser_disable_gpu = false;
     }
     out
 }
@@ -3715,6 +3892,7 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
         .map(|e| ProjectWebsocket::from_entry(e))
         .collect();
     let websocket_services = ws_services_of(&shared.ws.known_services(), &websockets);
+    let logger_rules = (*crate::net::log_store(shared).lock().rules).clone();
     ProjectData {
         history: shared
             .history
@@ -3742,6 +3920,15 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
         cookie_jar: Some(ProjectCookieJar::from_jar(
             &shared.session.cookie_jar.lock(),
         )),
+        api_client: (*crate::api_client::current(shared)).clone(),
+        logger_filter: ProjectLoggerFilter {
+            rules: logger_rules,
+            ..Default::default()
+        },
+        jwt_keys: (*crate::jwt_keys::current(shared)).clone(),
+        authz: (*crate::authz::current(shared)).clone(),
+        tool_settings: crate::tool_settings::get(shared),
+        burp_origin: crate::burp_origin::origin(shared),
         ..Default::default()
     }
 }
@@ -3762,6 +3949,14 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
         websockets: now.websockets,
         websocket_services: now.websocket_services,
         cookie_jar: now.cookie_jar,
+        api_client: now.api_client,
+        burp_origin: now.burp_origin.or_else(|| base.burp_origin.clone()),
+        logger_filter: ProjectLoggerFilter {
+            rules: now.logger_filter.rules,
+            ..base.logger_filter.clone()
+        },
+        jwt_keys: now.jwt_keys,
+        authz: now.authz,
         // #642: the id in force (an older file's migrated id included).
         project_id: crate::ext_calls::project_id(shared),
         ..base
@@ -3778,6 +3973,15 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
     out.platform_authentication = (auth != Default::default()).then_some(auth);
     let negotiation = crate::net::tls_negotiation(shared);
     out.tls_negotiation = (!negotiation.is_default()).then_some(negotiation);
+    let network = crate::net::network_options(shared);
+    out.network = (!network.is_default()).then_some(network);
+    // The tool settings in force: `--config-file` may have set them.
+    out.tool_settings = now.tool_settings;
+    // Hosts the run added to TLS pass through after a client refused the
+    // certificate are kept, as the desktop keeps them.
+    if crate::net::incoming_request_edits(shared).tls_pass_through_auto_add {
+        out.proxy.tls_pass_through = shared.egress.tls_bypass.lock().clone();
+    }
     // #1666: whether the run listed its scanner and crawler requests in
     // history (`--scanner-history` over the project's setting), so the
     // file's switch agrees with the rows it holds.
@@ -3838,6 +4042,10 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
         shared,
         data.platform_authentication.clone().unwrap_or_default(),
     );
+    // Before the negotiation settings, whose verifying config reads the roots.
+    for note in crate::net::set_network_options(shared, data.network.clone().unwrap_or_default()) {
+        shared.log(&note);
+    }
     // Settings this build cannot honour leave the defaults in force.
     if let Some(e) = crate::net::restore_tls_negotiation(
         shared,
@@ -3865,6 +4073,8 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
             .collect(),
         data.scope_advanced_mode,
     );
+    crate::net::log_store(shared).lock().rules =
+        std::sync::Arc::new(data.logger_filter.rules.clone());
     *shared.session.cookie_jar.lock() = data
         .cookie_jar
         .as_ref()
@@ -3937,6 +4147,7 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
         .store(data.proxy.strip_sec_websocket_extensions, Ordering::SeqCst);
     crate::net::set_response_modification(shared, data.proxy.response_modification);
     crate::net::set_incoming_request_edits(shared, data.proxy.incoming_request_edits);
+    crate::tool_settings::set(shared, data.tool_settings.clone());
     crate::net::set_redirections(shared, data.proxy.redirections);
     *shared.egress.tls_bypass.lock() = data.proxy.tls_pass_through.clone();
     shared
@@ -3976,6 +4187,10 @@ pub fn apply_engine_content(shared: &crate::net::Shared, data: &ProjectData) {
     shared.crawl.reset_for_project();
     *shared.issues.lock() = data.issues.iter().map(ProjectIssue::to_issue).collect();
     ProjectAuditLogEntry::restore(shared, &data.audit_log);
+    crate::api_client::replace(shared, data.api_client.clone());
+    crate::burp_origin::set_origin(shared, data.burp_origin.clone());
+    crate::jwt_keys::replace(shared, data.jwt_keys.clone());
+    crate::authz::replace(shared, data.authz.clone());
     shared
         .crawl
         .items
@@ -4810,6 +5025,28 @@ mod tests {
         );
     }
 
+    #[test]
+    fn tool_settings_are_kept_by_a_project_file_and_put_in_force() {
+        let shared = crate::net::Shared::in_memory();
+        let want = crate::tool_settings::ToolSettings {
+            capture_threads: 2,
+            capture_throttle_ms: 100,
+            max_length_deviation: 1,
+            collaborator_poll_http: true,
+            default_tab_group: "Login".into(),
+            ..Default::default()
+        };
+        crate::tool_settings::set(&shared, want.clone());
+        let data = capture_engine(&shared);
+        let loaded = import_json(&export_json(&data).unwrap()).unwrap();
+        assert_eq!(loaded.tool_settings, want);
+        assert_eq!(settings_only(&loaded).tool_settings, want);
+        assert!(with_default_settings(&loaded).tool_settings.is_default());
+        let fresh = crate::net::Shared::in_memory();
+        apply_engine_settings(&fresh, &loaded);
+        assert_eq!(crate::tool_settings::get(&fresh), want);
+    }
+
     fn sample() -> ProjectData {
         ProjectData {
             out_of_scope_requests: None,
@@ -4818,6 +5055,7 @@ mod tests {
             traffic_logging: None,
             platform_authentication: None,
             tls_negotiation: None,
+            network: None,
             audit_log: Vec::new(),
             intruder_tabs: Vec::new(),
             intruder_active: None,
@@ -5204,6 +5442,8 @@ mod tests {
                     update_response_length: false,
                     disable_web_interface: true,
                     tool_requests_in_history: false,
+                    set_connection_header_on_requests: false,
+                    tls_pass_through_auto_add: true,
                 },
                 response_modification: webprobe_analysis::response_mod::ResponseModification {
                     unhide_hidden_form_fields: true,
@@ -5241,6 +5481,7 @@ mod tests {
                 split_detail: Some(300.0),
                 rep_split: Some(0.4),
                 map_split: Some(0.3),
+                site_map_tabs: Some(true),
                 repeater_tab: Some(1),
             },
             editors: ProjectEditors {
@@ -5259,6 +5500,8 @@ mod tests {
                 h2_alpn_override: true,
                 normalize_line_endings: false,
                 enforce_protocol_in_redirections: true,
+                reuse_h1: true,
+                reuse_h2: false,
             }),
             history_filter: ProjectHistoryFilter {
                 text: "admin".into(),
@@ -5295,6 +5538,10 @@ mod tests {
                     },
                     ..Default::default()
                 }),
+                rules: crate::log_expr::LoggerRules {
+                    expression: "status >= 400".into(),
+                    ..Default::default()
+                },
             },
             site_filter: ProjectSiteFilter {
                 text: "shop".into(),
@@ -5321,6 +5568,18 @@ mod tests {
                 bytes: true,
                 window_open: true,
             },
+            api_client: ProjectApiClient::default(),
+            jwt_keys: ProjectJwtKeys::default(),
+            authz: ProjectAuthz::default(),
+            tool_settings: Default::default(),
+            burp_origin: Some(ProjectBurpOrigin {
+                path: "/home/user/engagement.burp".into(),
+                length: 524_288,
+                next_free: 453_879,
+                last_number: 9,
+                newest_time: 1_797_936_926,
+                imported: vec![(1, 9)],
+            }),
         }
     }
 
@@ -5404,14 +5663,28 @@ mod tests {
                 add_all_urls: true,
                 ..Default::default()
             },
+            active: false,
+            configs: Vec::new(),
+            settings: None,
+            pool: None,
+        };
+        // UG-2: an active audit keeps its configuration and pool too.
+        let active = crate::net::LiveTask {
+            id: 4,
+            kind: crate::net::LiveKind::Audit,
+            active: true,
+            configs: vec!["Lightweight".into()],
+            settings: Some(serde_json::json!({"speed": 2})),
+            pool: Some(serde_json::json!({"name": "slow", "limit": 2})),
+            ..task.clone()
         };
         let tasks = ProjectTasks {
-            live_tasks: vec![task.clone()],
+            live_tasks: vec![task.clone(), active.clone()],
             ..Default::default()
         };
         let back: ProjectTasks =
             serde_json::from_str(&serde_json::to_string(&tasks).unwrap()).unwrap();
-        assert_eq!(back.live_tasks, [task]);
+        assert_eq!(back.live_tasks, [task, active]);
         let old: ProjectTasks = serde_json::from_str("{}").unwrap();
         assert!(old.live_tasks.is_empty());
     }
@@ -7380,4 +7653,63 @@ mod intruder_settings_tests {
 
 fn is_zero_u64(v: &u64) -> bool {
     *v == 0
+}
+
+#[cfg(test)]
+mod project_reset_tests {
+    use super::*;
+
+    fn changed() -> ProjectData {
+        let mut data = ProjectData {
+            scope_advanced_mode: true,
+            repeater_options: Some(ProjectRepeaterOptions {
+                update_cl: false,
+                follow: 3,
+                process_cookies: true,
+                h2_alpn_override: true,
+                normalize_line_endings: false,
+                enforce_protocol_in_redirections: true,
+                reuse_h1: true,
+                reuse_h2: false,
+            }),
+            ..ProjectData::default()
+        };
+        data.proxy.ws_intercept_client = false;
+        data.proxy.http1_keep_alive = true;
+        data.appearance.palette = "dark".into();
+        data
+    }
+
+    #[test]
+    fn a_tool_reset_changes_only_that_tools_settings() {
+        let out = with_project_reset(&changed(), ProjectReset::Target);
+        assert!(!out.scope_advanced_mode);
+        assert!(!out.proxy.ws_intercept_client);
+        assert!(out.repeater_options.is_some());
+
+        let out = with_project_reset(&changed(), ProjectReset::Proxy);
+        assert!(out.proxy.ws_intercept_client);
+        assert!(out.proxy.http1_keep_alive, "an HTTP setting stays");
+        assert!(out.scope_advanced_mode);
+        assert!(out.repeater_options.is_some());
+
+        let out = with_project_reset(&changed(), ProjectReset::Repeater);
+        assert!(out.repeater_options.is_none());
+        assert!(out.scope_advanced_mode);
+
+        let out = with_project_reset(&changed(), ProjectReset::Other);
+        assert!(!out.proxy.http1_keep_alive);
+        assert!(!out.proxy.ws_intercept_client);
+        assert!(out.scope_advanced_mode);
+    }
+
+    #[test]
+    fn resetting_all_project_settings_keeps_the_user_appearance() {
+        let out = with_project_reset(&changed(), ProjectReset::All);
+        assert!(!out.scope_advanced_mode);
+        assert!(out.proxy.ws_intercept_client);
+        assert!(!out.proxy.http1_keep_alive);
+        assert!(out.repeater_options.is_none());
+        assert_eq!(out.appearance.palette, "dark");
+    }
 }

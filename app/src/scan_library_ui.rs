@@ -597,9 +597,19 @@ fn edit_window(app: &mut App, ctx: &egui::Context) {
 /// New scan dialog: "Select from library", several configurations in
 /// order. Returns nothing; the choice is in `app.scan_lib.launch`.
 pub fn launch_picker(app: &mut App, ui: &mut Ui) {
+    picker(
+        app,
+        ui,
+        "Configurations are applied in order onto the current scan settings; where two set the same setting, the later one wins. The result becomes the current scan configuration (Settings > Scanner).",
+    );
+}
+
+/// [`launch_picker`] with its explanation given (a live task's settings stay
+/// with the task).
+pub fn picker(app: &mut App, ui: &mut Ui, note: &str) {
     app.dash.scan_lib.ensure_loaded();
     ui.label(RichText::new("Scan configuration").strong().size(13.0));
-    ui.label(RichText::new("Configurations are applied in order onto the current scan settings; where two set the same setting, the later one wins. The result becomes the current scan configuration (Settings > Scanner).").size(11.5).color(theme::ink_hint()));
+    ui.label(RichText::new(note).size(11.5).color(theme::ink_hint()));
     let mut remove = None;
     let mut swap = None;
     let n = app.dash.scan_lib.launch.len();

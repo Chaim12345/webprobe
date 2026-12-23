@@ -2,8 +2,9 @@
 use crate::dialog::WindowExt as _;
 pub(crate) use crate::repeater_groups::{CloseWhich, ClosedTab, close_tabs, new_tab};
 pub(crate) use crate::reqfmt::is_http2;
+use crate::reqfmt::paste_line_breaks;
 #[cfg(test)]
-use crate::reqfmt::{encode_typed, live_url_encode, paste_line_breaks, with_protocol};
+use crate::reqfmt::{encode_typed, live_url_encode, with_protocol};
 // B-09 history view). Pure functions live here with their tests; ui.rs only
 // wires them to widgets.
 //
@@ -30,9 +31,11 @@ use crate::reqfmt::{encode_typed, live_url_encode, paste_line_breaks, with_proto
 
 use eframe::egui::{self, RichText, Ui};
 
+use crate::msgpane::Transform;
 use crate::net;
 use crate::theme;
 use crate::util;
+use webprobe_core::body_convert::BodyFormat;
 
 // ====================== E-02 Follow redirections ======================
 
@@ -895,11 +898,68 @@ pub fn toggle_request_method(req: &str) -> String {
     }
 }
 
-/// Burp's "Change body encoding": a urlencoded body becomes
-/// multipart/form-data (one part per parameter, values decoded) and a
-/// multipart body becomes urlencoded (values encoded). Content-Type and
-/// Content-Length follow. Requests without such a body are left alone.
-pub fn toggle_body_encoding(req: &str, boundary: &str) -> String {
+/// The targets of Burp's "Change body encoding".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BodyEncoding {
+    Form,
+    Multipart,
+    Json,
+}
+
+/// A JSON object's members in the order written (`serde_json::Map` sorts
+/// them).
+struct OrderedObject(Vec<(String, serde_json::Value)>);
+
+impl<'de> serde::Deserialize<'de> for OrderedObject {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Members;
+        impl<'de> serde::de::Visitor<'de> for Members {
+            type Value = OrderedObject;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut out = Vec::new();
+                while let Some(member) = map.next_entry()? {
+                    out.push(member);
+                }
+                Ok(OrderedObject(out))
+            }
+        }
+        d.deserialize_map(Members)
+    }
+}
+
+/// A flat JSON object of strings; a repeated name becomes an array.
+fn json_body(params: &[(String, String)]) -> String {
+    let quoted = |s: &str| serde_json::Value::from(s).to_string();
+    let mut members: Vec<(&str, Vec<String>)> = Vec::new();
+    for (name, value) in params {
+        match members.iter_mut().find(|(n, _)| n == name) {
+            Some((_, values)) => values.push(quoted(value)),
+            None => members.push((name, vec![quoted(value)])),
+        }
+    }
+    let members: Vec<String> = members
+        .into_iter()
+        .map(|(name, values)| match values.as_slice() {
+            [one] => format!("{}:{one}", quoted(name)),
+            _ => format!("{}:[{}]", quoted(name), values.join(",")),
+        })
+        .collect();
+    format!("{{{}}}", members.join(","))
+}
+
+/// Burp's "Change body encoding": the parameters of a urlencoded, multipart
+/// or JSON-object body written in the encoding `to`, with Content-Type and
+/// Content-Length to match. A JSON value that is not a string keeps its JSON
+/// text. `None` when the request has no such body.
+pub fn convert_body_encoding(req: &str, to: BodyEncoding, boundary: &str) -> Option<String> {
     let (mut lines, body) = head_lines_and_body(req);
     let ct = lines
         .iter()
@@ -915,45 +975,180 @@ pub fn toggle_body_encoding(req: &str, boundary: &str) -> String {
         .unwrap_or_default();
     let lct = ct.to_ascii_lowercase();
     let decode = |t: &str| crate::util::url_decode(&t.replace('+', " "));
-    let new_body = if lct.contains("application/x-www-form-urlencoded") {
-        let mut out = String::new();
-        for (k, v) in split_params(&body) {
-            out.push_str(&format!(
-                "--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"\r\n\r\n{}\r\n",
-                decode(&k),
-                decode(&v)
-            ));
+    let (from, params): (BodyEncoding, Vec<(String, String)>) =
+        if lct.contains("application/x-www-form-urlencoded") {
+            let params = split_params(&body)
+                .into_iter()
+                .map(|(k, v)| (decode(&k), decode(&v)))
+                .collect();
+            (BodyEncoding::Form, params)
+        } else if lct.starts_with("multipart/") {
+            (BodyEncoding::Multipart, multipart_params(&body, &ct))
+        } else if lct.contains("json") {
+            let object: OrderedObject = serde_json::from_str(&body).ok()?;
+            let params = object
+                .0
+                .into_iter()
+                .map(|(k, v)| match v {
+                    serde_json::Value::String(s) => (k, s),
+                    other => (k, other.to_string()),
+                })
+                .collect();
+            (BodyEncoding::Json, params)
+        } else {
+            return None;
+        };
+    if from == to {
+        return Some(req.to_string());
+    }
+    let (content_type, new_body) = match to {
+        BodyEncoding::Form => (
+            "application/x-www-form-urlencoded".to_string(),
+            params
+                .iter()
+                .map(|(k, v)| {
+                    format!(
+                        "{}={}",
+                        url_encode_all_special(k),
+                        url_encode_all_special(v)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("&"),
+        ),
+        BodyEncoding::Multipart => {
+            let mut out = String::new();
+            for (k, v) in &params {
+                out.push_str(&format!(
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n"
+                ));
+            }
+            out.push_str(&format!("--{boundary}--\r\n"));
+            (format!("multipart/form-data; boundary={boundary}"), out)
         }
-        out.push_str(&format!("--{boundary}--\r\n"));
-        set_header(
-            &mut lines,
-            "Content-Type",
-            &format!("multipart/form-data; boundary={boundary}"),
-        );
-        out
-    } else if lct.starts_with("multipart/") {
-        let out = multipart_params(&body, &ct)
-            .into_iter()
-            .map(|(k, v)| {
-                format!(
-                    "{}={}",
-                    url_encode_all_special(&k),
-                    url_encode_all_special(&v)
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("&");
-        set_header(
-            &mut lines,
-            "Content-Type",
-            "application/x-www-form-urlencoded",
-        );
-        out
-    } else {
-        return req.to_string();
+        BodyEncoding::Json => ("application/json".to_string(), json_body(&params)),
     };
+    set_header(&mut lines, "Content-Type", &content_type);
     set_header(&mut lines, "Content-Length", &new_body.len().to_string());
-    join_message(&lines, &new_body)
+    Some(join_message(&lines, &new_body))
+}
+
+/// `text` with the characters `sel` replaced by `insert` (appended without
+/// a selection), and the empty selection just after what went in. Offsets
+/// count characters, as the editor does.
+pub fn insert_at(
+    text: &str,
+    sel: Option<(usize, usize)>,
+    insert: &str,
+) -> (String, (usize, usize)) {
+    let len = text.chars().count();
+    let (a, b) = sel.unwrap_or((len, len));
+    let (a, b) = (a.min(b).min(len), a.max(b).min(len));
+    let byte = |n: usize| text.char_indices().nth(n).map_or(text.len(), |(i, _)| i);
+    let mut out = text.to_string();
+    out.replace_range(byte(a)..byte(b), insert);
+    let end = a + insert.chars().count();
+    (out, (end, end))
+}
+
+/// The characters `sel` of `text`; None for no selection.
+pub fn selected_text(text: &str, sel: Option<(usize, usize)>) -> Option<String> {
+    let (a, b) = sel.filter(|(a, b)| a < b)?;
+    Some(text.chars().skip(a).take(b - a).collect())
+}
+
+/// "Save entire history": every exchange of a tab, oldest first, each under
+/// a numbered line. A binary request body is written as it was captured.
+pub fn history_dump<E: std::borrow::Borrow<net::RepHistoryEntry>>(history: &[E]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (i, e) in history.iter().enumerate() {
+        let e = e.borrow();
+        out.extend_from_slice(format!("===== {} of {} =====\r\n", i + 1, history.len()).as_bytes());
+        match (&e.request_body, e.request.find("\r\n\r\n")) {
+            (Some(body), Some(head)) => {
+                out.extend_from_slice(&e.request.as_bytes()[..head + 4]);
+                out.extend_from_slice(body);
+            }
+            _ => out.extend_from_slice(e.request.as_bytes()),
+        }
+        out.extend_from_slice(b"\r\n\r\n");
+        if let Some(response) = &e.response {
+            out.extend_from_slice(response);
+        }
+        out.extend_from_slice(b"\r\n");
+    }
+    out
+}
+
+/// Where "Paste text from file" keeps the tab it was asked for.
+pub(crate) const PASTE_CHOOSER: &str = "repeater_paste_file";
+
+/// The largest file "Paste text from file" puts into an editor.
+pub(crate) const PASTE_LIMIT: u64 = 2 * 1024 * 1024;
+
+fn paste_tab_id() -> egui::Id {
+    egui::Id::unique("repeater_paste_file_tab")
+}
+
+/// The text of `path`, refused when it is too long or not text.
+fn read_paste_file(path: &std::path::Path) -> std::io::Result<String> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)?
+        .take(PASTE_LIMIT + 1)
+        .read_to_end(&mut bytes)?;
+    // The length first: the cut can fall inside a character.
+    if bytes.len() as u64 > PASTE_LIMIT {
+        return Err(std::io::Error::other("the file is larger than 2 MB"));
+    }
+    String::from_utf8(bytes).map_err(|_| std::io::Error::other("the file is not UTF-8 text"))
+}
+
+/// Paste the text of `path` into the request of tab `tab`, over the selection
+/// or at the cursor. Returns the message to show when the file is refused.
+pub(crate) fn paste_file(app: &mut crate::App, tab: u64, path: &std::path::Path) -> Option<String> {
+    match read_paste_file(path) {
+        Ok(text) => {
+            // The selection belongs to the tab on show.
+            let shown = selected_tab_id(app) == Some(tab);
+            let sel = app.repeater.req_pane.sel.filter(|_| shown);
+            replace_in_request(app, tab, sel, &text);
+            None
+        }
+        Err(e) => Some(format!("Could not paste {}: {e}", path.display())),
+    }
+}
+
+/// Draw "Paste text from file"'s chooser and paste the picked file into the
+/// tab it was asked for. Called every frame.
+pub fn paste_file_window(app: &mut crate::App, ctx: &egui::Context) {
+    let crate::file_chooser::SaveChoice::Picked(path) =
+        crate::file_chooser::show_open(ctx, PASTE_CHOOSER)
+    else {
+        return;
+    };
+    let Some(tab) = ctx.data(|d| d.get_temp::<u64>(paste_tab_id())) else {
+        return;
+    };
+    if let Some(refused) = paste_file(app, tab, &path) {
+        crate::feedback::toast(crate::feedback::Level::Error, refused);
+    }
+}
+
+/// Put `insert` into the request of tab `tab`, over the selection.
+fn replace_in_request(app: &mut crate::App, tab: u64, sel: Option<(usize, usize)>, insert: &str) {
+    let changed = {
+        let mut reps = app.shared.repeaters.lock();
+        let Some(t) = reps.iter_mut().find(|t| t.id == tab) else {
+            return;
+        };
+        let insert = paste_line_breaks(&t.request, insert);
+        let (text, sel) = insert_at(&t.request, sel, &insert);
+        t.request = text.clone();
+        app.repeater.req_pane.sel = Some(sel);
+        text
+    };
+    app.repeater.capture_body(tab, &changed);
 }
 
 // ====================== E-03 Copy as curl ======================
@@ -1217,7 +1412,7 @@ pub const INTERCEPT_COLUMNS: [(&str, bool); 20] = [
 
 /// WebSockets history display filter (ProjectDefaults.json
 /// web_sockets_history_display_filter).
-#[derive(Clone, Debug, Default, Hash)]
+#[derive(Clone, Debug, Default, Hash, PartialEq)]
 pub struct WsFilter {
     pub hide_incoming: bool,
     pub hide_outgoing: bool,
@@ -1378,6 +1573,16 @@ pub fn normalize_http1_line_endings(req: &str) -> String {
     out
 }
 
+/// What the WebSockets history rows were built from.
+#[derive(Clone, PartialEq)]
+pub struct WsKey {
+    pub stamp: u64,
+    pub filter: WsFilter,
+    pub bambda: u64,
+    /// The sorted column and whether ascending; `None` is arrival order.
+    pub sort: Option<(usize, bool)>,
+}
+
 /// Repeater / intercept / WebSockets UI state owned by this module.
 pub struct State {
     /// #1334: the request editor's selection when "Record an issue" was
@@ -1427,9 +1632,9 @@ pub struct State {
     pub ws_filter_open: bool,
     pub ws_sel: Option<u64>,
     pub ws_hex: bool,
-    /// WebSockets history rows passing the filter: (history stamp, filter
-    /// hash, (row number, position)). Redone only when either changes.
-    pub ws_rows: (u64, u64, Vec<(usize, usize)>),
+    /// WebSockets history rows passing the filter, as (row number,
+    /// position). Redone only when the history or the filter changes.
+    pub ws_rows: crate::row_cache::RowCache<WsKey, Vec<(usize, usize)>>,
     /// The URL of each connection in the history, from its upgrade request
     /// (rebuilt with `ws_rows`).
     pub ws_urls: std::collections::HashMap<u64, String>,
@@ -1444,6 +1649,9 @@ pub struct State {
     pub send_mode: SendMode,
     /// #1205: the Custom actions panel's run state and last output.
     pub actions: crate::custom_actions::Panel,
+    /// The API tab (`crate::api_client`): the other place requests are
+    /// written and sent by hand.
+    pub api: crate::api_client::ApiView,
 }
 
 /// What the Repeater Send button sends (#971, Burp's caret menu).
@@ -1613,11 +1821,12 @@ impl Default for State {
             ws_filter_open: false,
             ws_sel: None,
             ws_hex: false,
-            ws_rows: (u64::MAX, 0, Vec::new()),
+            ws_rows: Default::default(),
             ws_urls: std::collections::HashMap::new(),
             ws_handshake: false,
             ws_cols: crate::table::TableState::sorted(),
             actions: Default::default(),
+            api: Default::default(),
         }
     }
 }
@@ -1630,6 +1839,8 @@ impl State {
         use webprobe_core::burp_config::{RepeaterFollow, RepeaterOptions};
         RepeaterOptions {
             allow_http2_alpn_override: self.h2_alpn_override,
+            enable_http1_keep_alive: self.reuse_h1,
+            enable_http2_connection_reuse: self.reuse_h2,
             enforce_protocol_in_redirections: self.enforce_protocol_in_redirections,
             follow_redirections: match self.follow {
                 FollowMode::Never => RepeaterFollow::Never,
@@ -1657,6 +1868,8 @@ impl State {
         self.normalize_line_endings = options.normalize_line_endings;
         self.process_cookies = options.process_cookies_in_redirections;
         self.h2_strip_connection = options.strip_connection_header_over_http2;
+        self.reuse_h1 = options.enable_http1_keep_alive;
+        self.reuse_h2 = options.enable_http2_connection_reuse;
     }
 }
 
@@ -1675,8 +1888,27 @@ pub enum RepAction {
     ToDecoder,
     ToOrganizer,
     ChangeMethod,
-    ChangeBodyEncoding,
+    BodyEncoding(BodyEncoding),
+    /// "Convert body": form, JSON and XML into one another.
+    ConvertBody(BodyFormat),
+    /// Engagement tools > GraphQL operations, for the tab's request.
+    GraphqlOperations,
+    /// Engagement tools > Guess parameters, on this request.
+    GuessParameters,
+    ConvertSelection(Transform),
+    InsertCollaboratorPayload,
+    RequestInBrowser,
+    FindReferences,
+    DiscoverContent,
+    ScheduleTask,
+    CsrfPoc,
     PasteUrl,
+    CopySelection,
+    CopyPrettified,
+    SaveSelection,
+    PasteFromFile,
+    SaveHistory,
+    AddToSiteMap,
     CopyUrl,
     CopyCurl,
     CopyPython,
@@ -1691,123 +1923,360 @@ pub enum RepAction {
     AddToIssue,
 }
 
-/// The Repeater request editor's context menu (Burp's order, the items
-/// WebProbe implements). Returns the chosen action.
+/// When a menu entry can be used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Needs {
+    Nothing,
+    /// Greyed out until text is selected.
+    Selection,
+    /// Left out until the tab has a response.
+    Response,
+    /// Greyed out while Burp Collaborator is switched off.
+    Collaborator,
+}
+
+/// Why "Insert Collaborator payload" cannot be used.
+pub(crate) const COLLABORATOR_OFF: &str =
+    "Burp Collaborator is switched off in the Collaborator settings";
+
+/// One row of the Repeater request menu.
+#[derive(Clone, Copy, Debug)]
+pub enum MenuEntry {
+    Item(&'static str, RepAction, Needs),
+    Sub(&'static str, &'static [MenuEntry]),
+    Separator,
+    /// "Record an issue" (drawn by the manual-issue module).
+    RecordIssue,
+    /// The "URL-encode as you type" switch.
+    UrlEncodeSwitch,
+}
+
+use MenuEntry::{Item, RecordIssue, Separator, Sub, UrlEncodeSwitch};
+
+/// The request editor's context menu, which Repeater > Action shows too:
+/// Burp's entries in Burp's order, with WebProbe's own beside their kin.
+pub const REQUEST_MENU: &[MenuEntry] = &[
+    Item(
+        "Passive scan selected message",
+        RepAction::PassiveScan,
+        Needs::Nothing,
+    ),
+    Item(
+        "Active scan selected message",
+        RepAction::ActiveScan,
+        Needs::Nothing,
+    ),
+    Separator,
+    Item(
+        "Send to Intruder\tCtrl+I",
+        RepAction::ToIntruder,
+        Needs::Nothing,
+    ),
+    Item(
+        "Send to Repeater\tCtrl+R",
+        RepAction::ToRepeater,
+        Needs::Nothing,
+    ),
+    Item("Send to Sequencer", RepAction::ToSequencer, Needs::Nothing),
+    Item(
+        "Send to Comparer",
+        RepAction::ToComparerRequest,
+        Needs::Nothing,
+    ),
+    Item("Send to Decoder", RepAction::ToDecoder, Needs::Nothing),
+    Item(
+        "Send to Organizer\tCtrl+O",
+        RepAction::ToOrganizer,
+        Needs::Nothing,
+    ),
+    Item(
+        "Insert Collaborator payload",
+        RepAction::InsertCollaboratorPayload,
+        Needs::Collaborator,
+    ),
+    Sub("More comparisons", COMPARE_MENU),
+    RecordIssue,
+    Separator,
+    Sub("Request in browser", BROWSER_MENU),
+    Separator,
+    Sub("Engagement tools", ENGAGEMENT_MENU),
+    Separator,
+    Item(
+        "Change request method",
+        RepAction::ChangeMethod,
+        Needs::Nothing,
+    ),
+    Item(
+        "Paste host / URL as request",
+        RepAction::PasteUrl,
+        Needs::Nothing,
+    ),
+    Item("Copy\tCtrl+C", RepAction::CopySelection, Needs::Selection),
+    Item(
+        "Copy prettified\tCtrl+Alt+C",
+        RepAction::CopyPrettified,
+        Needs::Nothing,
+    ),
+    Item(
+        "Save selected text to file",
+        RepAction::SaveSelection,
+        Needs::Selection,
+    ),
+    Item(
+        "Paste text from file",
+        RepAction::PasteFromFile,
+        Needs::Nothing,
+    ),
+    Sub("Change body encoding", ENCODING_MENU),
+    Sub("Convert body", CONVERT_BODY_MENU),
+    Separator,
+    Item(
+        "Save entire history",
+        RepAction::SaveHistory,
+        Needs::Nothing,
+    ),
+    Item("Copy URL", RepAction::CopyUrl, Needs::Nothing),
+    Item(
+        "Copy as curl command (bash)",
+        RepAction::CopyCurl,
+        Needs::Nothing,
+    ),
+    Item(
+        "Copy as Python requests",
+        RepAction::CopyPython,
+        Needs::Nothing,
+    ),
+    Item("Copy raw request", RepAction::CopyRaw, Needs::Nothing),
+    Item("Save item", RepAction::SaveItem, Needs::Nothing),
+    Separator,
+    Item("Add to site map", RepAction::AddToSiteMap, Needs::Nothing),
+    Separator,
+    UrlEncodeSwitch,
+    Sub("Convert selection", CONVERT_MENU),
+];
+
+const COMPARE_MENU: &[MenuEntry] = &[
+    Item(
+        "Send response to Comparer",
+        RepAction::ToComparerResponse,
+        Needs::Response,
+    ),
+    Item(
+        "Send request and response to Comparer",
+        RepAction::BothToComparer,
+        Needs::Response,
+    ),
+    Item(
+        "Compare response with previous response",
+        RepAction::CompareWithPrevious,
+        Needs::Response,
+    ),
+    Item(
+        "Compare request with previous request",
+        RepAction::CompareRequestWithPrevious,
+        Needs::Response,
+    ),
+];
+
+const BROWSER_MENU: &[MenuEntry] = &[Item(
+    "In current session",
+    RepAction::RequestInBrowser,
+    Needs::Nothing,
+)];
+
+const ENGAGEMENT_MENU: &[MenuEntry] = &[
+    Item("Find references", RepAction::FindReferences, Needs::Nothing),
+    Item(
+        "Discover content",
+        RepAction::DiscoverContent,
+        Needs::Nothing,
+    ),
+    Item("Schedule task", RepAction::ScheduleTask, Needs::Nothing),
+    Item("Generate CSRF PoC", RepAction::CsrfPoc, Needs::Nothing),
+    Item(
+        "Guess parameters",
+        RepAction::GuessParameters,
+        Needs::Nothing,
+    ),
+    Item(
+        "GraphQL operations",
+        RepAction::GraphqlOperations,
+        Needs::Nothing,
+    ),
+];
+
+const ENCODING_MENU: &[MenuEntry] = &[
+    Item(
+        "Form URL-encoded",
+        RepAction::BodyEncoding(BodyEncoding::Form),
+        Needs::Nothing,
+    ),
+    Item(
+        "Multipart",
+        RepAction::BodyEncoding(BodyEncoding::Multipart),
+        Needs::Nothing,
+    ),
+    Item(
+        "JSON",
+        RepAction::BodyEncoding(BodyEncoding::Json),
+        Needs::Nothing,
+    ),
+];
+
+const CONVERT_BODY_MENU: &[MenuEntry] = &[
+    Item(
+        "URL-encoded form",
+        RepAction::ConvertBody(BodyFormat::Form),
+        Needs::Nothing,
+    ),
+    Item(
+        "JSON",
+        RepAction::ConvertBody(BodyFormat::Json),
+        Needs::Nothing,
+    ),
+    Item(
+        "XML",
+        RepAction::ConvertBody(BodyFormat::Xml),
+        Needs::Nothing,
+    ),
+];
+
+const CONVERT_MENU: &[MenuEntry] = &[
+    Sub(
+        "URL",
+        &[
+            Item(
+                "URL-decode\tCtrl+Shift+U",
+                RepAction::ConvertSelection(Transform::UrlDecode),
+                Needs::Selection,
+            ),
+            Item(
+                "URL-encode key characters\tCtrl+U",
+                RepAction::ConvertSelection(Transform::UrlEncodeKey),
+                Needs::Selection,
+            ),
+        ],
+    ),
+    Sub(
+        "HTML",
+        &[
+            Item(
+                "HTML-decode\tCtrl+Shift+H",
+                RepAction::ConvertSelection(Transform::HtmlDecode),
+                Needs::Selection,
+            ),
+            Item(
+                "HTML-encode key characters\tCtrl+H",
+                RepAction::ConvertSelection(Transform::HtmlEncodeKey),
+                Needs::Selection,
+            ),
+        ],
+    ),
+    Sub(
+        "Base64",
+        &[
+            Item(
+                "Base64-decode\tCtrl+Shift+B",
+                RepAction::ConvertSelection(Transform::Base64Decode),
+                Needs::Selection,
+            ),
+            Item(
+                "Base64-encode\tCtrl+B",
+                RepAction::ConvertSelection(Transform::Base64Encode),
+                Needs::Selection,
+            ),
+        ],
+    ),
+];
+
+/// Draw the Repeater request menu. Returns the chosen action.
 pub fn request_menu(
     ui: &mut Ui,
     st: &mut State,
     has_selection: bool,
     sel_text: Option<&str>,
     has_response: bool,
+    collaborator: bool,
 ) -> Option<RepAction> {
-    fn item(ui: &mut Ui, label: &str) -> bool {
-        if ui
-            .add(
-                egui::Button::new(RichText::new(label).size(13.0))
-                    .wrap_mode(egui::TextWrapMode::Extend),
-            )
-            .clicked()
-        {
-            ui.close();
-            true
-        } else {
-            false
-        }
-    }
     ui.set_min_width(260.0);
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.spacing_mut().button_padding.y = 4.0;
-    let mut out = None;
-    if item(ui, "Do active scan") {
-        out = Some(RepAction::ActiveScan);
-    }
-    if item(ui, "Do passive scan") {
-        out = Some(RepAction::PassiveScan);
-    }
-    ui.separator();
-    for (label, a) in [
-        ("Send to Intruder\tCtrl+I", RepAction::ToIntruder),
-        ("Send to Repeater\tCtrl+R", RepAction::ToRepeater),
-        ("Send to Sequencer", RepAction::ToSequencer),
-        ("Send to Comparer", RepAction::ToComparerRequest),
-        ("Send to Decoder", RepAction::ToDecoder),
-        ("Send to Organizer\tCtrl+O", RepAction::ToOrganizer),
-    ] {
-        if item(ui, label) {
-            out = Some(a);
-        }
-    }
-    if has_response && item(ui, "Send response to Comparer") {
-        out = Some(RepAction::ToComparerResponse);
-    }
-    if has_response && item(ui, "Send request and response to Comparer") {
-        out = Some(RepAction::BothToComparer);
-    }
-    if has_response && item(ui, "Compare response with previous response") {
-        out = Some(RepAction::CompareWithPrevious);
-    }
-    if has_response && item(ui, "Compare request with previous request") {
-        out = Some(RepAction::CompareRequestWithPrevious);
-    }
-    // Burp: after "Open response in browser", before "Request in browser";
-    // the request editor offers it once the tab has a response.
-    match crate::manual_issue_ui::record_menu(ui, true, has_response) {
-        Some(crate::manual_issue_ui::Pick::Create) => out = Some(RepAction::CreateIssue),
-        Some(crate::manual_issue_ui::Pick::AddTo) => out = Some(RepAction::AddToIssue),
-        None => {}
-    }
+    let out = menu_rows(
+        ui,
+        st,
+        REQUEST_MENU,
+        has_selection,
+        has_response,
+        collaborator,
+    );
     if matches!(out, Some(RepAction::CreateIssue | RepAction::AddToIssue)) {
         st.issue_sel = sel_text.filter(|s| !s.is_empty()).map(str::to_owned);
     }
-    ui.separator();
-    if item(ui, "Change request method") {
-        out = Some(RepAction::ChangeMethod);
-    }
-    if item(ui, "Change body encoding") {
-        out = Some(RepAction::ChangeBodyEncoding);
-    }
-    ui.separator();
-    if item(ui, "Copy URL") {
-        out = Some(RepAction::CopyUrl);
-    }
-    if item(ui, "Copy as curl command (bash)") {
-        out = Some(RepAction::CopyCurl);
-    }
-    if item(ui, "Copy as Python requests") {
-        out = Some(RepAction::CopyPython);
-    }
-    if item(ui, "Copy raw request") {
-        out = Some(RepAction::CopyRaw);
-    }
-    if item(ui, "Save item") {
-        out = Some(RepAction::SaveItem);
-    }
-    if item(ui, "Paste URL as request") {
-        out = Some(RepAction::PasteUrl);
-    }
-    ui.separator();
-    if ui
-        .checkbox(
-            &mut st.url_encode_live,
-            RichText::new("URL-encode as you type").size(13.0),
-        )
-        .clicked()
-    {
-        ui.close();
-    }
-    ui.separator();
-    if ui
-        .add_enabled(
-            has_selection,
-            egui::Button::new(RichText::new("Copy\tCtrl+C").size(13.0))
-                .wrap_mode(egui::TextWrapMode::Extend),
-        )
-        .clicked()
-    {
-        if let Some(t) = sel_text {
-            ui.ctx().copy_text(t.to_string());
+    out
+}
+
+fn menu_rows(
+    ui: &mut Ui,
+    st: &mut State,
+    entries: &[MenuEntry],
+    has_selection: bool,
+    has_response: bool,
+    collaborator: bool,
+) -> Option<RepAction> {
+    let text = |label: &str| RichText::new(label).size(13.0);
+    let mut out = None;
+    for entry in entries {
+        match *entry {
+            Item(_, _, Needs::Response) if !has_response => {}
+            Item(label, action, needs) => {
+                let enabled = match needs {
+                    Needs::Selection => has_selection,
+                    Needs::Collaborator => collaborator,
+                    Needs::Nothing | Needs::Response => true,
+                };
+                let button = egui::Button::new(text(label)).wrap_mode(egui::TextWrapMode::Extend);
+                let mut response = ui.add_enabled(enabled, button);
+                if needs == Needs::Collaborator {
+                    response = response.on_disabled_hover_text(COLLABORATOR_OFF);
+                }
+                if response.clicked() {
+                    ui.close();
+                    out = Some(action);
+                }
+            }
+            Sub(label, rows) => {
+                let empty = !has_response
+                    && rows
+                        .iter()
+                        .all(|r| matches!(r, Item(_, _, Needs::Response)));
+                if !empty {
+                    ui.menu_button(text(label), |ui| {
+                        if let Some(a) =
+                            menu_rows(ui, st, rows, has_selection, has_response, collaborator)
+                        {
+                            out = Some(a);
+                        }
+                    });
+                }
+            }
+            Separator => {
+                ui.separator();
+            }
+            // Burp offers it once the tab has a response.
+            RecordIssue => match crate::manual_issue_ui::record_menu(ui, true, has_response) {
+                Some(crate::manual_issue_ui::Pick::Create) => out = Some(RepAction::CreateIssue),
+                Some(crate::manual_issue_ui::Pick::AddTo) => out = Some(RepAction::AddToIssue),
+                None => {}
+            },
+            UrlEncodeSwitch => {
+                if ui
+                    .checkbox(&mut st.url_encode_live, text("URL-encode as you type"))
+                    .clicked()
+                {
+                    ui.close();
+                }
+            }
         }
-        ui.close();
     }
     out
 }
@@ -2333,6 +2802,11 @@ pub fn current_tab(app: &crate::App) -> Option<(String, Service, Option<Vec<u8>>
     Some((r.request.clone(), service, r.response.clone()))
 }
 
+fn selected_tab_id(app: &crate::App) -> Option<u64> {
+    let reps = app.shared.repeaters.lock();
+    selected(app.repeater.sel, reps.len()).map(|i| reps[i].id)
+}
+
 /// The response belongs to the terminal wire hop, not necessarily the
 /// request still shown in the editor. History navigation uses the same index.
 fn redirect_source(app: &crate::App) -> Option<(String, Service, Option<Vec<u8>>)> {
@@ -2446,8 +2920,22 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
     use crate::feedback::{Level, toast};
     use crate::nav::Tab;
     let Some((req, svc, resp)) = current_tab(app).or_else(|| {
-        // An empty tab still takes "Paste URL as request".
-        (action == RepAction::PasteUrl).then(|| (String::new(), Service::new("", 80, false), None))
+        // Editing needs no target: a new, empty tab takes these too.
+        matches!(
+            action,
+            RepAction::PasteUrl
+                | RepAction::PasteFromFile
+                | RepAction::InsertCollaboratorPayload
+                | RepAction::SaveSelection
+                | RepAction::CopySelection
+                | RepAction::ConvertSelection(_)
+        )
+        .then(|| {
+            let reps = app.shared.repeaters.lock();
+            let tab = reps.get(app.repeater.sel.min(reps.len().saturating_sub(1)));
+            let request = tab.map(|t| t.request.clone()).unwrap_or_default();
+            (request, Service::new("", 80, false), None)
+        })
     }) else {
         toast(Level::Warn, "The Repeater tab has no request with a target");
         return true;
@@ -2529,7 +3017,7 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 reps[i].request = changed;
             }
         }
-        RepAction::ChangeBodyEncoding => {
+        RepAction::BodyEncoding(to) => {
             // Burp-style boundary: WebKit prefix and 16 random characters.
             let boundary = {
                 use rand::{Rng, distributions::Alphanumeric};
@@ -2544,14 +3032,107 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
             let Some(i) = selected(app.repeater.sel, reps.len()) else {
                 return true;
             };
-            let changed = toggle_body_encoding(&reps[i].request, &boundary);
-            if changed == reps[i].request {
-                toast(
+            let binary = util::binary_body_of(reps[i].request.as_bytes()).is_some();
+            match convert_body_encoding(&reps[i].request, to, &boundary).filter(|_| !binary) {
+                Some(changed) => reps[i].request = changed,
+                None => toast(
                     Level::Info,
-                    "The request has no urlencoded or multipart body to convert",
+                    "The request has no text body of parameters to convert",
+                ),
+            }
+        }
+        RepAction::ConvertBody(to) => {
+            let mut reps = app.shared.repeaters.lock();
+            if let Some(i) = selected(app.repeater.sel, reps.len()) {
+                crate::convert_body_ui::apply(&mut reps[i].request, to);
+            }
+        }
+        RepAction::GuessParameters => {
+            if let Some(e) = tab_entry(app) {
+                let raw = util::restore_binary_body(&e.req_raw);
+                app.eng.guess.open_for(e.https, &e.host, e.port, &raw);
+            }
+        }
+        RepAction::ConvertSelection(transform) => {
+            let sel = app.repeater.req_pane.sel;
+            let mut text = req;
+            let converted =
+                sel.and_then(|s| crate::msgpane::transform_selection(&mut text, s, transform));
+            match (converted, selected_tab_id(app)) {
+                (Some(new_sel), Some(tab)) => {
+                    if let Some(t) = app.shared.repeaters.lock().iter_mut().find(|t| t.id == tab) {
+                        t.request = text.clone();
+                    }
+                    app.repeater.capture_body(tab, &text);
+                    app.repeater.req_pane.sel = Some(new_sel);
+                }
+                _ => toast(Level::Warn, "Select text that can be converted first"),
+            }
+        }
+        RepAction::InsertCollaboratorPayload => {
+            if webprobe_core::tool_settings::get(&app.shared).collaborator_off {
+                toast(Level::Warn, COLLABORATOR_OFF);
+            } else if let Some(tab) = selected_tab_id(app) {
+                let payload = app.collab_state.lock().generate_payload();
+                let sel = app.repeater.req_pane.sel;
+                replace_in_request(app, tab, sel, &payload.dns_name);
+            }
+        }
+        RepAction::RequestInBrowser => {
+            if let Some(mut e) = tab_entry(app) {
+                e.req_raw = util::restore_binary_body(&e.req_raw).into();
+                let id = net::offer_browser_request(&app.shared, e);
+                app.hist.browser_url = Some((
+                    "Request in browser".into(),
+                    format!("http://webprobe/repeat/tool/{id}"),
+                ));
+            }
+        }
+        RepAction::AddToSiteMap => {
+            if let Some(mut e) = tab_entry(app) {
+                e.req_raw = util::restore_binary_body(&e.req_raw).into();
+                webprobe_core::ext_calls::site_map_add(&app.shared, e);
+                app.target.map_cache_len = usize::MAX;
+                toast(Level::Success, "Added to the site map");
+            }
+        }
+        RepAction::CopySelection => {
+            if let Some(s) = selected_text(&req, app.repeater.req_pane.sel) {
+                ctx.copy_text(s);
+            }
+        }
+        RepAction::CopyPrettified => {
+            ctx.copy_text(crate::msgpane::prettified(&req, app.repeater.req_pane.sel));
+        }
+        RepAction::SaveSelection => match selected_text(&req, app.repeater.req_pane.sel) {
+            Some(s) => crate::save_as::ask(vec![("selection.txt".into(), s.into_bytes())]),
+            None => toast(Level::Warn, "Select the text to save first"),
+        },
+        RepAction::PasteFromFile => {
+            if let Some(tab) = selected_tab_id(app) {
+                ctx.data_mut(|d| d.insert_temp(paste_tab_id(), tab));
+                crate::file_chooser::open_save(
+                    ctx,
+                    PASTE_CHOOSER,
+                    crate::save_dir::default_dir(),
+                    "",
                 );
             }
-            reps[i].request = changed;
+        }
+        RepAction::SaveHistory => {
+            let history = app
+                .shared
+                .repeaters
+                .lock()
+                .get(app.repeater.sel)
+                .map(|t| (t.id, t.history.clone()));
+            match history {
+                Some((id, history)) if !history.is_empty() => {
+                    let name = format!("repeater-{id}-history-{}.txt", util::now_secs());
+                    crate::save_as::ask(vec![(name, history_dump(&history))]);
+                }
+                _ => toast(Level::Info, "This tab has sent nothing yet"),
+            }
         }
         RepAction::PasteUrl => {
             app.rops.paste_url_pending = Some(std::time::Instant::now());
@@ -2630,7 +3211,14 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
             // #1702: ask where; nothing is written until a path is chosen.
             crate::save_as::ask(vec![(name, bytes)]);
         }
-        RepAction::ActiveScan | RepAction::ToIntruder | RepAction::ToRepeater => return false,
+        RepAction::ActiveScan
+        | RepAction::ToIntruder
+        | RepAction::ToRepeater
+        | RepAction::FindReferences
+        | RepAction::DiscoverContent
+        | RepAction::ScheduleTask
+        | RepAction::CsrfPoc
+        | RepAction::GraphqlOperations => return false,
     }
     true
 }
@@ -3049,10 +3637,11 @@ fn ws_table(
     let State {
         ws_cols: state,
         ws_sel: selected,
-        ws_rows: (_, _, rows),
+        ws_rows,
         ws_urls: urls,
         ..
     } = st;
+    let rows: &[(usize, usize)] = ws_rows;
     let id_at = |r: &(usize, usize)| history.with_rows(|all| all.get(r.1).map_or(0, |e| e.id));
     table::keyboard_select(ui.ctx(), rows, selected, state, 10, id_at);
     state.empty_message = Some(
@@ -3234,16 +3823,13 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
     // A new Bambda verdict is a filter change (R-16).
     let sort = (st.ws_cols.sort_col < WS_COLUMNS.len())
         .then_some((st.ws_cols.sort_col, st.ws_cols.sort_asc));
-    let filter_key = {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        st.ws_filter.hash(&mut h);
-        app.bambdas.tables.websocket.filter_version().hash(&mut h);
-        sort.hash(&mut h);
-        h.finish()
+    let key = WsKey {
+        stamp: history.stamp(),
+        filter: st.ws_filter.clone(),
+        bambda: app.bambdas.tables.websocket.filter_version(),
+        sort,
     };
-    let stamp = history.stamp();
-    if st.ws_rows.0 != stamp || st.ws_rows.1 != filter_key {
+    if !st.ws_rows.is_current(&key) {
         let f = st.ws_filter.clone();
         // The sort key of each kept row, taken in the same pass that
         // filters, so sorting never copies a payload.
@@ -3282,11 +3868,8 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
             }
             positions = order.into_iter().map(|i| positions[i]).collect();
         }
-        st.ws_rows = (
-            stamp,
-            filter_key,
-            positions.into_iter().enumerate().collect(),
-        );
+        st.ws_rows
+            .put(&key, positions.into_iter().enumerate().collect());
         st.ws_urls = urls;
     }
     let table_h = (ui.available_height() * 0.5).max(120.0);
@@ -4460,10 +5043,20 @@ mod tests {
         assert_eq!(j, "GET /j HTTP/1.1\r\nHost: h\r\n\r\n");
     }
 
+    const FORM: &str = "POST /f HTTP/1.1\r\nHost: h\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 15\r\n\r\na=1&b=x+y%26z";
+
+    fn body(message: &str) -> &str {
+        message.split_once("\r\n\r\n").map_or("", |x| x.1)
+    }
+
+    fn assert_length_matches(message: &str) {
+        let expected = format!("Content-Length: {}\r\n", body(message).len());
+        assert!(message.contains(&expected), "{message}");
+    }
+
     #[test]
     fn body_encoding_toggles_between_urlencoded_and_multipart() {
-        let req = "POST /f HTTP/1.1\r\nHost: h\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 15\r\n\r\na=1&b=x+y%26z";
-        let mp = toggle_body_encoding(req, "B0");
+        let mp = convert_body_encoding(FORM, BodyEncoding::Multipart, "B0").unwrap();
         assert!(
             mp.contains("Content-Type: multipart/form-data; boundary=B0\r\n"),
             "{mp}"
@@ -4474,20 +5067,146 @@ mod tests {
             ),
             "{mp}"
         );
-        let body = mp
-            .split("\r\n\r\n")
-            .skip(1)
-            .collect::<Vec<_>>()
-            .join("\r\n\r\n");
-        assert!(
-            mp.contains(&format!("Content-Length: {}\r\n", body.len())),
-            "{mp}"
-        );
-        let back = toggle_body_encoding(&mp, "unused");
+        assert_length_matches(&mp);
+        let back = convert_body_encoding(&mp, BodyEncoding::Form, "unused").unwrap();
         assert!(back.contains("Content-Type: application/x-www-form-urlencoded\r\n"));
-        assert!(back.ends_with("\r\n\r\na=1&b=x%20y%26z"), "{back}");
-        let get = "GET /?a=1 HTTP/1.1\r\nHost: h\r\n\r\n";
-        assert_eq!(toggle_body_encoding(get, "B"), get);
+        assert_eq!(body(&back), "a=1&b=x%20y%26z");
+        assert_length_matches(&back);
+    }
+
+    #[test]
+    fn a_body_becomes_json_in_the_order_written() {
+        let req = FORM.replace("a=1&b=x+y%26z", "z=%22q%22&a=1&a=2");
+        let json = convert_body_encoding(&req, BodyEncoding::Json, "B").unwrap();
+        assert!(
+            json.contains("Content-Type: application/json\r\n"),
+            "{json}"
+        );
+        assert_eq!(body(&json), r#"{"z":"\"q\"","a":["1","2"]}"#);
+        assert_length_matches(&json);
+    }
+
+    #[test]
+    fn a_json_object_becomes_form_parameters() {
+        let req = "POST /j HTTP/1.1\r\nHost: h\r\nContent-Type: application/json\r\nContent-Length: 0\r\n\r\n{\"b\":\"x y\",\"a\":{\"n\":1}}";
+        let form = convert_body_encoding(req, BodyEncoding::Form, "B").unwrap();
+        assert_eq!(body(&form), "b=x%20y&a=%7b%22n%22%3a1%7d");
+        assert_length_matches(&form);
+    }
+
+    #[test]
+    fn a_request_without_body_parameters_is_not_converted() {
+        for req in [
+            "GET /?a=1 HTTP/1.1\r\nHost: h\r\n\r\n",
+            "POST / HTTP/1.1\r\nHost: h\r\nContent-Type: text/plain\r\n\r\na=1",
+            "POST / HTTP/1.1\r\nHost: h\r\nContent-Type: application/json\r\n\r\n[1]",
+        ] {
+            assert_eq!(convert_body_encoding(req, BodyEncoding::Form, "B"), None);
+        }
+        assert_eq!(
+            convert_body_encoding(FORM, BodyEncoding::Form, "B").as_deref(),
+            Some(FORM)
+        );
+    }
+
+    #[test]
+    fn inserted_text_replaces_the_selection_counted_in_characters() {
+        assert_eq!(
+            insert_at("\u{e9}=old&b", Some((2, 5)), "new"),
+            ("\u{e9}=new&b".to_string(), (5, 5))
+        );
+        assert_eq!(insert_at("ab", None, "c"), ("abc".to_string(), (3, 3)));
+        assert_eq!(
+            insert_at("ab", Some((9, 9)), "c"),
+            ("abc".to_string(), (3, 3))
+        );
+        assert_eq!(
+            selected_text("\u{e9}=old", Some((2, 5))).as_deref(),
+            Some("old")
+        );
+        assert_eq!(selected_text("abc", Some((1, 1))), None);
+    }
+
+    #[test]
+    fn the_saved_history_numbers_each_exchange_and_keeps_binary_bodies() {
+        let entry = |request: &str, request_body: Option<Vec<u8>>| net::RepHistoryEntry {
+            request: request.to_string(),
+            response: Some(b"HTTP/1.1 200 OK\r\n\r\nok".to_vec()),
+            status: "200".into(),
+            request_body,
+        };
+        let dump = history_dump(&[
+            entry("GET /1 HTTP/1.1\r\n\r\n", None),
+            entry("POST /2 HTTP/1.1\r\n\r\n\u{fffd}", Some(vec![0xff])),
+        ]);
+        assert!(dump.starts_with(b"===== 1 of 2 =====\r\nGET /1 "));
+        assert!(dump.windows(10).any(|w| w == b"\r\n\r\n\xff\r\n\r\nH"));
+    }
+
+    fn labels(entries: &[MenuEntry], prefix: &str, out: &mut Vec<String>) {
+        for entry in entries {
+            match entry {
+                Item(label, ..) => {
+                    let name = label.split('\t').next().unwrap_or(label);
+                    out.push(format!("{prefix}{name}"));
+                }
+                Sub(label, rows) => {
+                    out.push(format!("{prefix}{label}"));
+                    labels(rows, &format!("{prefix}{label} > "), out);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn the_request_menu_holds_burps_entries_in_burps_order() {
+        // Burp 2026.11.3, Repeater > Action, less "Scan", "Send to Burp AT"
+        // and "Request in browser > In original session".
+        let burp = [
+            "Passive scan selected message",
+            "Active scan selected message",
+            "Send to Intruder",
+            "Send to Repeater",
+            "Send to Sequencer",
+            "Send to Comparer",
+            "Send to Decoder",
+            "Send to Organizer",
+            "Insert Collaborator payload",
+            "Request in browser",
+            "Request in browser > In current session",
+            "Engagement tools",
+            "Engagement tools > Find references",
+            "Engagement tools > Discover content",
+            "Engagement tools > Schedule task",
+            "Engagement tools > Generate CSRF PoC",
+            "Change request method",
+            "Paste host / URL as request",
+            "Copy",
+            "Copy prettified",
+            "Save selected text to file",
+            "Paste text from file",
+            "Change body encoding",
+            "Change body encoding > Form URL-encoded",
+            "Change body encoding > Multipart",
+            "Change body encoding > JSON",
+            "Save entire history",
+            "Copy URL",
+            "Copy as curl command (bash)",
+            "Save item",
+            "Add to site map",
+        ];
+        let mut ours = Vec::new();
+        labels(REQUEST_MENU, "", &mut ours);
+        for convert in [
+            "Convert selection > URL > URL-decode",
+            "Convert selection > HTML > HTML-encode key characters",
+            "Convert selection > Base64 > Base64-encode",
+        ] {
+            assert!(ours.iter().any(|l| l == convert), "{convert}");
+        }
+        ours.retain(|l| burp.contains(&l.as_str()));
+        assert_eq!(ours, burp);
     }
 
     #[test]
@@ -5048,8 +5767,10 @@ mod tests {
             .map(|(n, w)| crate::table::Column::new(*n, *w))
             .collect();
         cols.push(crate::table::Column::new("Mine", 160.0));
-        let mut st = State::default();
-        st.ws_rows.2 = (0..2000).map(|k| (k, k)).collect();
+        let mut st = State {
+            ws_rows: crate::row_cache::RowCache::holding((0..2000).map(|k| (k, k)).collect()),
+            ..Default::default()
+        };
         let ctx = egui::Context::default();
         let draw = |ui: &mut Ui, st: &mut State| {
             ws_table(ui, &shared, st, &cols, 200.0, &|id| {
@@ -5450,6 +6171,8 @@ mod protocol_tests {
             h2_strip_connection: false,
             normalize_line_endings: false,
             enforce_protocol_in_redirections: true,
+            reuse_h1: true,
+            reuse_h2: false,
             ..Default::default()
         };
         let snapshot = state.options_snapshot();
@@ -5457,6 +6180,8 @@ mod protocol_tests {
             snapshot,
             RepeaterOptions {
                 allow_http2_alpn_override: true,
+                enable_http1_keep_alive: true,
+                enable_http2_connection_reuse: false,
                 enforce_protocol_in_redirections: true,
                 follow_redirections: RepeaterFollow::InScope,
                 normalize_line_endings: false,
@@ -5471,6 +6196,7 @@ mod protocol_tests {
         assert!(fresh.process_cookies && fresh.h2_alpn_override);
         assert!(!fresh.h2_strip_connection && !fresh.normalize_line_endings);
         assert!(fresh.enforce_protocol_in_redirections);
+        assert!(fresh.reuse_h1 && !fresh.reuse_h2);
         // And the snapshot of the restored state is the same snapshot.
         assert_eq!(fresh.options_snapshot(), snapshot);
     }

@@ -235,7 +235,8 @@ pub struct AttackSettings {
     pub auto_pause: AutoPause,
     pub capture_filter: CaptureFilter,
     /// Intruder > "Configure predefined payload lists": a directory of the
-    /// user's own `*.pay` lists, offered in "Add from list" after Burp's.
+    /// user's own `*.pay` lists, offered in "Add from list" after the
+    /// built-in ones (one with a built-in list's name takes its place).
     /// Empty for none.
     pub custom_lists_dir: String,
 }

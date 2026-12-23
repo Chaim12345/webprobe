@@ -392,6 +392,16 @@ pub enum SaveChoice {
 
 /// Draw the chooser [`open_save`] opened, if it is open.
 pub fn show_save(ctx: &egui::Context, id: &str) -> SaveChoice {
+    show_alone(ctx, id, Mode::Save)
+}
+
+/// [`show_save`] for a chooser that asks for an existing file: open it with
+/// [`open_save`] (an empty `name`), draw it with this every frame.
+pub fn show_open(ctx: &egui::Context, id: &str) -> SaveChoice {
+    show_alone(ctx, id, Mode::Open)
+}
+
+fn show_alone(ctx: &egui::Context, id: &str, mode: Mode) -> SaveChoice {
     let state_id = state_id(id);
     let Some(mut st) = ctx.data_mut(|d| d.get_temp::<State>(state_id)) else {
         return SaveChoice::Pending;
@@ -399,7 +409,7 @@ pub fn show_save(ctx: &egui::Context, id: &str) -> SaveChoice {
     if !st.open {
         return SaveChoice::Pending;
     }
-    let (picked, closed) = window(ctx, state_id, &mut st, Mode::Save);
+    let (picked, closed) = window(ctx, state_id, &mut st, mode);
     let out = match picked {
         Some(p) => SaveChoice::Picked(p),
         None if closed => SaveChoice::Cancelled,
@@ -703,7 +713,15 @@ mod tests {
             ),
             (include_str!("report.rs"), &["report_save"]),
             (include_str!("ui/target.rs"), &["new_scan_api"]),
-            (include_str!("ui/menus.rs"), &["burp_items_import"]),
+            (
+                include_str!("ui/menus.rs"),
+                &[
+                    "burp_items_import",
+                    "burp_project_import",
+                    "burp_export_base",
+                    "burp_export_out",
+                ],
+            ),
             (include_str!("analysis_ui.rs"), &["analysis_export"]),
         ] {
             let src = squash(src);

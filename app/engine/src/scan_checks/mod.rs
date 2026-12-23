@@ -45,6 +45,7 @@ mod json_markup_xss;
 mod jwt_extra_checks;
 mod llm_checks;
 mod mass_assignment;
+mod named_vuln_checks;
 mod nosql_checks;
 mod oauth_checks;
 mod point_checks;
@@ -82,6 +83,7 @@ pub use json_markup_xss::*;
 pub use jwt_extra_checks::*;
 pub use llm_checks::*;
 pub use mass_assignment::*;
+pub use named_vuln_checks::*;
 pub use nosql_checks::*;
 pub use oauth_checks::*;
 pub use point_checks::*;
@@ -99,6 +101,8 @@ pub use upload_checks::*;
 
 #[cfg(test)]
 mod graphql_tests;
+#[cfg(test)]
+mod named_vuln_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

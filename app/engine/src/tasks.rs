@@ -133,9 +133,9 @@ impl TaskScanSettings {
     }
 
     /// Put these settings in force (they stay after the task, as the last
-    /// scan configuration applied). Only a scan's own settings: the project
-    /// HTTP options and the BChecks loaded in the Extensions tab, kept in the
-    /// same slot, are project-wide (as in Burp) and stay as they are now.
+    /// scan configuration applied). Only a scan's own settings: the BChecks
+    /// loaded in the Extensions tab, kept in the same slot, are project-wide
+    /// (as in Burp) and stay as they are now.
     pub fn install(&self, shared: &Shared) {
         let slot = crate::scan_config::shared_config(shared);
         let mut live = slot.lock();
@@ -234,7 +234,13 @@ pub fn enqueue_with(
     kind: TaskKind,
     settings: TaskScanSettings,
 ) -> u64 {
-    enqueue_as(shared, name, kind, settings, TaskState::Queued, None)
+    // New task auto-start: "Pause tasks" holds it until it is resumed.
+    let state = if crate::tool_settings::get(shared).pause_new_tasks {
+        TaskState::Paused
+    } else {
+        TaskState::Queued
+    };
+    enqueue_as(shared, name, kind, settings, state, None)
 }
 
 /// [`enqueue_with`] for a task that must not start yet: it enters the queue
@@ -330,6 +336,27 @@ pub fn insert_ended(shared: &Arc<Shared>, mut task: ScanTask, settings: TaskScan
     shared.tasks.lock().push(task);
     notify_change(shared);
     id
+}
+
+/// Give a task the name the user typed (Burp's "Rename task"); the project
+/// keeps it. False, and nothing changes, for a blank name or an unknown task.
+pub fn rename(shared: &Shared, id: u64, name: &str) -> bool {
+    let name = name.trim();
+    if name.is_empty() {
+        return false;
+    }
+    let renamed = shared
+        .tasks
+        .lock()
+        .iter_mut()
+        .find(|t| t.id == id)
+        .map(|t| t.name = name.to_string())
+        .is_some();
+    if renamed {
+        notify_change(shared);
+        shared.wake();
+    }
+    renamed
 }
 
 /// Record the scan configuration a task was started with (#830), so the
@@ -523,6 +550,9 @@ pub fn engine_paused(shared: &Shared) -> bool {
 /// aborted, and the scans are given `wait` to stop. False when one was
 /// still stopping at the end.
 pub fn fence_for_project_switch(shared: &Shared, wait: std::time::Duration) -> bool {
+    // UG-2: no live audit may queue a new scan task from the old project's
+    // items behind the fence.
+    crate::net::live_tasks(shared).clear_queues();
     // Under the tasks lock, so the runner cannot claim a task (and open
     // its run) between the fence and the list of tasks to cancel.
     let (fenced, open) = {
@@ -747,11 +777,16 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
     // #1428: with tasks starting side by side, installing a task's settings
     // and taking its own copy of them is one step, so another task's install
     // (or the clean-up below) cannot land between them.
+    // UG-2: a live audit's scan task runs with its own settings and leaves
+    // the ones in force as they were: it starts again with every new item.
+    let live_batch = crate::net::live_tasks(shared).is_batch(id);
+    let mut before = None;
     let hand_off: SettingsHandOff = shared.tool_state.get_or_insert();
     let held = hand_off.lock();
     if let Some(settings) = take_queued_settings(shared, id)
         && state_of(shared, id).is_some_and(TaskState::is_open)
     {
+        before = live_batch.then(|| TaskScanSettings::current(shared));
         settings.install(shared);
     }
     // #1428: the task works for its own run; the threads it starts carry it
@@ -768,6 +803,9 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
     }
     crate::scan_config::begin_run(shared);
     let _run = RunGuard(shared);
+    if let Some(before) = before {
+        before.install(shared);
+    }
     drop(held);
     // The failed sends counted on the task's own run are its own (#661).
     let errors = || errors_of_run(shared, id);
@@ -880,7 +918,7 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
     drop(stored);
     // #1027, #1154: excluded URL prefixes and login credentials belong to
     // this scan only.
-    {
+    if !live_batch {
         let _held = hand_off.lock();
         let slot = crate::scan_config::shared_config(shared);
         let mut live = slot.lock();
@@ -941,6 +979,33 @@ mod tests {
         );
         assert!(!shared.scan.run().paused.load(Ordering::SeqCst));
         assert_eq!(state_and_done(&shared), (TaskState::Paused, 0));
+    }
+
+    /// New task auto-start, "Pause tasks": a task enters the queue paused.
+    #[test]
+    fn a_new_task_waits_when_new_tasks_start_paused() {
+        let shared = Shared::in_memory();
+        crate::tool_settings::set(
+            &shared,
+            crate::tool_settings::ToolSettings {
+                pause_new_tasks: true,
+                ..Default::default()
+            },
+        );
+        let id = enqueue(
+            &shared,
+            "held",
+            TaskKind::Crawl {
+                urls: vec!["http://127.0.0.1:9/".into()],
+            },
+        );
+        let state = shared
+            .tasks
+            .lock()
+            .iter()
+            .find(|t| t.id == id)
+            .map(|t| t.state);
+        assert_eq!(state, Some(TaskState::Paused));
     }
 
     /// #1027: a queued task keeps its excluded prefixes through a project
@@ -1600,12 +1665,8 @@ mod tests {
             .lock()
             .disabled_checks
             .clear();
-        let h2 = !crate::scan_config::shared_config(&shared)
-            .lock()
-            .http2_enabled;
-        crate::scan_config::shared_config(&shared)
-            .lock()
-            .http2_enabled = h2;
+        let h2 = !shared.conn.http2.load(Ordering::SeqCst);
+        shared.conn.http2.store(h2, Ordering::SeqCst);
         assert_eq!(queued_settings(&shared, a).unwrap().speed, 0);
         assert_eq!(queued_settings(&shared, b), Some(later));
         drop(busy);
@@ -1616,9 +1677,7 @@ mod tests {
         assert!(!shared.scan_cfg.extra_checks.load(Ordering::SeqCst));
         assert_eq!(disabled(&shared), ["first-off".to_string()].into());
         assert_eq!(
-            crate::scan_config::shared_config(&shared)
-                .lock()
-                .http2_enabled,
+            shared.conn.http2.load(Ordering::SeqCst),
             h2,
             "not a scan setting"
         );
@@ -1657,6 +1716,32 @@ mod tests {
 
     /// As Burp, a finished or cancelled task stays on the Dashboard of the
     /// reopened project with its counts, and is not run again.
+    #[test]
+    fn a_renamed_task_keeps_its_name_when_the_project_is_reopened() {
+        let shared = Shared::in_memory();
+        let _busy = webprobe_scan_state::scan_run::try_claim(&shared.scan).unwrap();
+        let open = enqueue(&shared, "Audit of one", TaskKind::Audit(Vec::new()));
+        let ended = enqueue(&shared, "Audit of two", TaskKind::Audit(Vec::new()));
+        cancel(&shared, ended);
+        assert!(rename(&shared, open, "  Login pages  "));
+        assert!(rename(&shared, ended, "Old run"));
+        assert!(!rename(&shared, open, "   "), "a blank name is refused");
+        assert!(!rename(&shared, ended + 100, "nobody"));
+        let text =
+            serde_json::to_string(&crate::project::ProjectScanTask::save_all(&shared)).unwrap();
+        let back: Vec<crate::project::ProjectScanTask> = serde_json::from_str(&text).unwrap();
+        let reopened = Shared::in_memory();
+        let _busy2 = webprobe_scan_state::scan_run::try_claim(&reopened.scan).unwrap();
+        crate::project::ProjectScanTask::restore_all(&back, &reopened);
+        let names: Vec<String> = reopened
+            .tasks
+            .lock()
+            .iter()
+            .map(|t| t.name.clone())
+            .collect();
+        assert_eq!(names, ["Login pages", "Old run"]);
+    }
+
     #[test]
     fn rows_follow_their_task_to_its_new_id_on_reopen() {
         let shared = Shared::in_memory();

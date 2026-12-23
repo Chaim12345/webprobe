@@ -49,6 +49,9 @@ pub struct RepGroupState {
     pub groups: Vec<RepGroup>,
     pub dialog: Option<GroupDialog>,
     pub send: Option<GroupSend>,
+    /// The highest tab id already considered for the default group; None
+    /// until the tabs of the project in use have been seen.
+    pub seen_tab: Option<u64>,
 }
 
 /// The create/edit group dialog's state (`RepGroupState::dialog`).
@@ -92,6 +95,42 @@ fn apply_order(app: &crate::App, order: &[u64]) {
 pub fn prune(app: &mut crate::App) {
     let order = bar_order(app);
     send_group::prune(&mut app.repeater.groups.groups, &order);
+}
+
+/// Settings > Repeater > "Default tab group": tabs opened since the last
+/// look join the named group, which is made again when it has no tabs left.
+pub fn adopt_new_tabs(app: &mut crate::App) {
+    let mut order = bar_order(app);
+    let newest = order.iter().copied().max().unwrap_or(0);
+    let Some(seen) = app.repeater.groups.seen_tab.replace(newest) else {
+        return;
+    };
+    // Kept when a tab closes, so a reused look never goes backwards.
+    app.repeater.groups.seen_tab = Some(newest.max(seen));
+    if newest <= seen {
+        return;
+    }
+    let name = webprobe_core::tool_settings::get(&app.shared).default_tab_group;
+    if name.is_empty() {
+        return;
+    }
+    let fresh: Vec<u64> = order
+        .iter()
+        .copied()
+        .filter(|id| *id > seen && send_group::group_of(&app.repeater.groups.groups, *id).is_none())
+        .collect();
+    for tab in fresh {
+        let groups = &mut app.repeater.groups.groups;
+        match groups.iter().find(|g| g.name == name).map(|g| g.id) {
+            Some(group) => send_group::add_to_group(groups, &mut order, group, tab),
+            None => {
+                let colour = send_group::next_colour(groups);
+                let id = app.shared.rep.new_tab_id();
+                send_group::create_group(groups, &mut order, id, &name, colour, &[tab]);
+            }
+        }
+    }
+    apply_order(app, &order);
 }
 
 /// The group chip in the tab strip: a small square of the group's colour
@@ -883,5 +922,42 @@ mod tests {
         assert_eq!(len(0).as_deref(), Some("4"));
         assert_eq!(len(1).as_deref(), Some("1"), "not in the group");
         assert_eq!(len(2).as_deref(), Some("4"));
+    }
+}
+
+#[cfg(test)]
+mod default_group_tests {
+    use super::*;
+
+    /// New tabs join the default group; the tabs already there do not.
+    #[test]
+    fn a_new_tab_joins_the_default_group() {
+        let mut app = crate::App::new(webprobe_core::net::Shared::in_memory());
+        let add = |app: &mut crate::App| {
+            let id = app.shared.rep.new_tab_id();
+            app.shared
+                .repeaters
+                .lock()
+                .push(new_tab(id, "h.test", 80, false, String::new()));
+            id
+        };
+        webprobe_core::tool_settings::set(
+            &app.shared,
+            webprobe_core::tool_settings::ToolSettings {
+                default_tab_group: "Login".into(),
+                ..Default::default()
+            },
+        );
+        let old = add(&mut app);
+        adopt_new_tabs(&mut app);
+        let first = add(&mut app);
+        adopt_new_tabs(&mut app);
+        let second = add(&mut app);
+        adopt_new_tabs(&mut app);
+        let groups = &app.repeater.groups.groups;
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].name, "Login");
+        assert_eq!(groups[0].tabs, [first, second]);
+        assert!(send_group::group_of(groups, old).is_none());
     }
 }

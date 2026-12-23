@@ -284,59 +284,43 @@ fn issue_rows(
     std::sync::Arc<Vec<scan::ScanIssue>>,
     std::sync::Arc<Vec<scan::ScanIssue>>,
 ) {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
     // The list's revision stands for its contents: hashing every issue
     // here took the issues lock and walked the list on every frame.
-    app.shared.issues.rev().hash(&mut h);
-    match only {
-        Some(ids) => {
+    let key = crate::dash_view::IssueKey {
+        revision: app.shared.issues.rev(),
+        only: only.map(|ids| {
             let mut ids: Vec<u64> = ids.iter().copied().collect();
             ids.sort_unstable();
-            ids.hash(&mut h);
-        }
-        None => u64::MAX.hash(&mut h),
-    }
-    format!("{:?}", app.detail.issue_filter).hash(&mut h);
-    (
-        &app.dash.scan_table.filter,
-        app.dash.scan_table.sort_col,
-        app.dash.scan_table.sort_asc,
-    )
-        .hash(&mut h);
-    let key = h.finish();
-    if let Some((k, issues, rows)) = &app.dash.scan_rows_cache
-        && *k == key
-    {
-        return (std::sync::Arc::clone(issues), std::sync::Arc::clone(rows));
-    }
-    let issues: Vec<scan::ScanIssue> = app
-        .shared
-        .issues
-        .lock()
-        .iter()
-        .filter(|i| only.is_none_or(|ids| ids.contains(&i.id)))
-        .filter(|i| app.detail.issue_filter.matches(i))
-        .cloned()
-        .collect();
-    let mut rows = table::filter_rows(&issues, &app.dash.scan_table, |i| {
-        format!("{} {} {} {}", i.sev, i.name, i.host, i.path)
+            ids
+        }),
+        issue_filter: app.detail.issue_filter.clone(),
+        filter: app.dash.scan_table.filter.clone(),
+        sort: (app.dash.scan_table.sort_col, app.dash.scan_table.sort_asc),
+    };
+    let rows = app.dash.scan_rows.rows_for(key, || {
+        let issues: Vec<scan::ScanIssue> = app
+            .shared
+            .issues
+            .lock()
+            .iter()
+            .filter(|i| only.is_none_or(|ids| ids.contains(&i.id)))
+            .filter(|i| app.detail.issue_filter.matches(i))
+            .cloned()
+            .collect();
+        let mut rows = table::filter_rows(&issues, &app.dash.scan_table, |i| {
+            format!("{} {} {} {}", i.sev, i.name, i.host, i.path)
+        });
+        table::sort_rows(&mut rows, &app.dash.scan_table, |i, col| match col {
+            0 => i.sev.clone(),
+            1 => i.confidence.clone(),
+            2 => i.name.clone(),
+            3 => i.host.clone(),
+            _ => i.path.clone(),
+        });
+        app.dash.scan_issues = std::sync::Arc::new(issues);
+        rows
     });
-    table::sort_rows(&mut rows, &app.dash.scan_table, |i, col| match col {
-        0 => i.sev.clone(),
-        1 => i.confidence.clone(),
-        2 => i.name.clone(),
-        3 => i.host.clone(),
-        _ => i.path.clone(),
-    });
-    let issues = std::sync::Arc::new(issues);
-    let rows = std::sync::Arc::new(rows);
-    app.dash.scan_rows_cache = Some((
-        key,
-        std::sync::Arc::clone(&issues),
-        std::sync::Arc::clone(&rows),
-    ));
-    (issues, rows)
+    (std::sync::Arc::clone(&app.dash.scan_issues), rows)
 }
 
 pub(crate) fn scanner_of(

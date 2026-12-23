@@ -432,6 +432,7 @@ fn proxy_send_context(shared: &Shared) -> SendContext {
             }
             choice.reuse.h1.get_or_insert(keep);
             choice.reuse.h2.get_or_insert(keep);
+            choice.reuse.client_header = !misc.set_connection_header_on_requests;
         }
         None => {
             ctx.http2 = Some(super::Http2Choice {
@@ -443,6 +444,7 @@ fn proxy_send_context(shared: &Shared) -> SendContext {
                 reuse: super::ConnReuse {
                     h1: Some(keep),
                     h2: Some(keep),
+                    client_header: !misc.set_connection_header_on_requests,
                 },
             });
         }
@@ -794,6 +796,25 @@ pub fn handle_connect_pending(
     }
 }
 
+/// TLS pass through, "Automatically add entries on client TLS negotiation
+/// failure": the client refused the handshake (a certificate it does not
+/// trust or pin), so its next connection to `host` is tunnelled untouched.
+fn pass_through_after_failure(shared: &Shared, host: &str) {
+    if !super::incoming_request_edits(shared).tls_pass_through_auto_add {
+        return;
+    }
+    let mut hosts = shared.egress.tls_bypass.lock();
+    if hosts.iter().any(|pattern| host_matches(pattern, host)) {
+        return;
+    }
+    hosts.push(host.to_string());
+    drop(hosts);
+    shared.log(&format!(
+        "{host} added to TLS pass through after a client TLS negotiation failure"
+    ));
+    shared.wake();
+}
+
 /// HTTPS interception over the negotiated TLS connection: HTTP/2 when the
 /// client picked it by ALPN, otherwise one exchange per request, pipelined
 /// requests included.
@@ -806,7 +827,16 @@ fn serve_mitm_conn<S: ProxyIo>(
 ) {
     let mut tls = rustls::StreamOwned::new(conn, sock);
     // The client chose HTTP/2 by ALPN: serve the connection's streams.
-    let _ = tls.conn.complete_io(&mut tls.sock);
+    if let Err(e) = tls.conn.complete_io(&mut tls.sock)
+        && tls.conn.is_handshaking()
+        && e.kind() == std::io::ErrorKind::InvalidData
+    {
+        shared.log(&format!(
+            "HTTPS client handshake for {host}:{port} failed: {e}"
+        ));
+        pass_through_after_failure(&shared, host);
+        return;
+    }
     if tls.conn.alpn_protocol() == Some(b"h2".as_slice()) {
         serve_h2_client(shared, tls, host.to_string(), port);
         return;
@@ -1340,8 +1370,12 @@ pub fn upstream_and_deliver<S: ProxyIo>(
         ));
         return true;
     }
+    // "Request in browser > In original session": the browser's repeat of a
+    // stored item goes out with that item's cookies.
+    let repeated = apply_repeat_session(shared, &req, &host, port, use_tls);
+    let req_in: &[u8] = repeated.as_deref().unwrap_or(&req);
     // Session rules run before match-and-replace, matching Burp's handling chain.
-    let req_session = match apply_session_rules(shared, &req, default_port) {
+    let req_session = match apply_session_rules(shared, req_in, default_port) {
         Ok(request) => request,
         Err(error) => {
             shared.log(&error);

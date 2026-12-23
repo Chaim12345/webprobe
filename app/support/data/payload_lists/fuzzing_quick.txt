@@ -1,0 +1,38 @@
+'
+"
+'"
+\
+;
+)
+'--
+' OR '1'='1
+" OR "1"="1
+1 AND 1=2
+<x>
+<script>alert(1)</script>
+"><svg onload=alert(1)>
+javascript:alert(1)
+{{7*7}}
+${7*7}
+<%= 7*7 %>
+../../../../etc/passwd
+..\..\..\..\windows\win.ini
+%00
+%0d%0aX-Probe:%201
+;id
+|id
+$(id)
+%s%s%s%s
+*)(uid=*
+{"$ne":null}
+-1
+0
+2147483648
+NaN
+null
+undefined
+true
+[]
+{}
+http://127.0.0.1/
+//example.com/

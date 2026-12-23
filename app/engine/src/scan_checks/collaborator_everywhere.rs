@@ -302,6 +302,16 @@ pub fn zibp_zu_value_ok(v: &str) -> bool {
 /// (`scanner.error_handling`): enough insertion points in a row were cut
 /// short by requests that got no response that the rest were skipped.
 pub fn run_point_checks(cx: &ScanCtx, points: &[InsertionPoint]) -> bool {
+    run_point_checks_counted(cx, points, &|| {})
+}
+
+/// [`run_point_checks`], calling `on_scanned` after each insertion point
+/// whose audit ran to its end (the Dashboard's Scanned insertion points).
+pub fn run_point_checks_counted(
+    cx: &ScanCtx,
+    points: &[InsertionPoint],
+    on_scanned: &(dyn Fn() + Sync),
+) -> bool {
     let config = crate::scan_config::run_config(&cx.shared).lock().clone();
     let errors = config.audit_errors;
     // Failed insertion points in a row, and whether the item has failed.
@@ -410,12 +420,15 @@ pub fn run_point_checks(cx: &ScanCtx, points: &[InsertionPoint]) -> bool {
                 );
                 record_full_audit(cx, key, raised);
             }
+            if !point_failed && !cx.stopped() {
+                on_scanned();
+            }
             let mut all = state.lock();
             all.stored_markers.extend(st.stored_markers.drain(seen.0..));
             all.oob_used.extend(st.oob_used.drain(seen.1..));
         }
     };
-    let workers = cx.shared.scan_cfg.concurrency().min(points.len());
+    let workers = crate::resource_pool::run_concurrency(&cx.shared).min(points.len());
     // A scan under an installed execution context (the budgeted lifecycle
     // engine, test builds only) stays on its thread: the context is bound
     // to it.

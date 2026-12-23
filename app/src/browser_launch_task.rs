@@ -52,6 +52,11 @@ pub(crate) fn launch_preconfigured_browser(shared: &Arc<Shared>) {
         return;
     };
 
+    // The user's browser data and logging choices, read by the launcher.
+    webprobe_core::tool_settings::set_browser_user(
+        shared,
+        crate::tool_pages::browser_user_options(),
+    );
     let shared = Arc::clone(shared);
     crate::feedback::toast(
         crate::feedback::Level::Info,

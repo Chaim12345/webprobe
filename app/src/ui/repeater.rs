@@ -326,6 +326,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                             sel.is_some(),
                             sel.as_deref(),
                             has_resp,
+                            !webprobe_core::tool_settings::get(&ext_shared).collaborator_off,
                         ) {
                             rep_action = Some(a);
                         }
@@ -507,20 +508,8 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
         panes_w,
     );
     if let Some(action) = rep_action {
-        use crate::repeater_ops::RepAction;
-        match action {
-            RepAction::ActiveScan => {
-                if let Some(e) = crate::repeater_ops::tab_entry(app) {
-                    run_active_scan_on(app, &e);
-                }
-            }
-            RepAction::ToIntruder => repeater_tab_to_intruder(app),
-            RepAction::ToRepeater => repeater_tab_to_new_tab(app),
-            other => {
-                let ctx = ui.ctx().clone();
-                crate::repeater_ops::apply_action(app, &ctx, other);
-            }
-        }
+        let ctx = ui.ctx().clone();
+        run_repeater_action(app, &ctx, action);
     }
     let r = ui.cursor();
     ui.painter().hline(
@@ -702,6 +691,62 @@ pub(crate) fn confirm_target_dialog(app: &mut App) -> Result<bool, &'static str>
     Ok(send)
 }
 
+/// Run an entry of the request menu, whether it was chosen in the editor's
+/// context menu or in Repeater > Action.
+pub(crate) fn run_repeater_action(
+    app: &mut App,
+    ctx: &egui::Context,
+    action: crate::repeater_ops::RepAction,
+) {
+    use crate::repeater_ops::{RepAction, request_url, tab_entry};
+    match action {
+        RepAction::ActiveScan => {
+            if let Some(e) = tab_entry(app) {
+                run_active_scan_on(app, &e);
+            }
+        }
+        RepAction::ToIntruder => repeater_tab_to_intruder(app),
+        RepAction::ToRepeater => repeater_tab_to_new_tab(app),
+        RepAction::FindReferences
+        | RepAction::DiscoverContent
+        | RepAction::ScheduleTask
+        | RepAction::CsrfPoc
+        | RepAction::GraphqlOperations => {
+            let (Some(e), Some((req, service, _))) =
+                (tab_entry(app), crate::repeater_ops::current_tab(app))
+            else {
+                feedback::toast(
+                    feedback::Level::Warn,
+                    "The Repeater tab has no request with a target",
+                );
+                return;
+            };
+            let origin = crate::engagement::origin_of(&e);
+            let path = e.path.split('?').next().unwrap_or("/");
+            match action {
+                RepAction::FindReferences if app.eng.job.is_some() => feedback::toast(
+                    feedback::Level::Info,
+                    "Another site map tool is running: stop it or wait for it first",
+                ),
+                RepAction::FindReferences => {
+                    use crate::engagement::{Find, ToolJob};
+                    let job = ToolJob::find(&app.shared, Find::References, &origin, &e.path);
+                    app.eng.job = Some(job);
+                }
+                RepAction::DiscoverContent => app.eng.discovery.open_for(&origin, path),
+                RepAction::ScheduleTask => {
+                    app.eng.schedule.open_for(&request_url(&req, &service));
+                }
+                RepAction::GraphqlOperations => app.eng.graphql.open_for(Some(&e), ""),
+                _ => app.hist.csrf_poc = Some(crate::ui::csrf_poc_html(&e)),
+            }
+        }
+        other => {
+            crate::repeater_ops::apply_action(app, ctx, other);
+        }
+    }
+}
+
 /// Send the selected tab.
 pub(crate) fn repeater_send(app: &mut App) {
     let id = {
@@ -788,6 +833,7 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
     h2.reuse = net::ConnReuse {
         h1: Some(app.rops.reuse_h1),
         h2: Some(app.rops.reuse_h2),
+        client_header: false,
     };
     webprobe_core::util::spawn_contained("ui", move || {
         let _tool = net::tool_scope("Repeater");

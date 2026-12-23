@@ -21,6 +21,9 @@ pub enum PumpError {
     /// Registration with the server failed.
     #[error("{0}")]
     Register(crate::interactsh::RegisterError),
+    /// The project says "Don't use Burp Collaborator".
+    #[error("the project's Collaborator setting is \"Don't use Burp Collaborator\"")]
+    Disabled,
 }
 
 /// A running worker. Dropping it ends the worker at once; [`Pump::finish`]
@@ -69,9 +72,14 @@ pub fn start_configured(
     // #887: refuse a token with a control character before it is stored,
     // not only before it is sent.
     crate::interactsh::check_token(token.trim()).map_err(PumpError::Register)?;
+    let settings = crate::tool_settings::get(shared);
+    if settings.collaborator_off {
+        return Err(PumpError::Disabled);
+    }
     let route = shared.upstream_for(&host);
     let mut state = CollaboratorState::new();
     state.remote_token = token.to_string();
+    state.poll_http = settings.collaborator_poll_http;
     if let Some(secs) = timing.poll_secs {
         state.set_poll_secs(secs);
     }
@@ -136,6 +144,24 @@ mod tests {
 
     /// #887: a token with a control character is refused before it is
     /// stored or sent.
+    /// "Don't use Burp Collaborator" wins over a server named on the command
+    /// line: nothing is registered and no scan waits for payloads.
+    #[test]
+    fn a_project_that_does_not_use_the_collaborator_starts_no_pump() {
+        let shared = Shared::in_memory();
+        crate::tool_settings::set(
+            &shared,
+            crate::tool_settings::ToolSettings {
+                collaborator_off: true,
+                ..Default::default()
+            },
+        );
+        assert!(matches!(
+            start(&shared, "127.0.0.1:1"),
+            Err(PumpError::Disabled)
+        ));
+    }
+
     #[test]
     fn a_token_with_a_control_character_is_refused_before_it_is_stored() {
         let shared = Shared::new();

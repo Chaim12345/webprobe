@@ -5,11 +5,11 @@
     "app_fields": 24,
     "console_prints_core": 0,
     "path_mounts_core": 8,
-    "result_string_core": 88,
+    "result_string_core": 87,
     "shared_fields": 24,
-    "sidecar_java_lines": 11774,
+    "sidecar_java_lines": 11794,
     "test_ca_default_shared": 214,
-    "thread_locals": 8,
+    "thread_locals": 7,
     "thread_sleeps": 25,
     "thread_spawns": 3
   }

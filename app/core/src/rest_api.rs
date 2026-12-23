@@ -225,6 +225,8 @@ pub fn start(
         );
     }
     let state = Arc::new(Mutex::new(ApiState { tasks: Vec::new() }));
+    let stopping = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    *crate::burp_config::api_state(shared).stop.lock() = Some((stopping.clone(), bound));
     let shared = shared.clone();
     let api = api.clone();
     let defs = Arc::new(issue_definitions);
@@ -232,7 +234,12 @@ pub fn start(
     crate::util::spawn_named("rest-api-accept", move || {
         // Keep idle/slow clients from blocking the accept loop, but bound the
         // number of client threads so unauthenticated sockets cannot exhaust it.
+        let mut wake = None;
         for stream in listener.incoming().flatten() {
+            if stopping.load(std::sync::atomic::Ordering::SeqCst) {
+                wake = Some(stream);
+                break;
+            }
             if !acquire_client_slot(&active_clients) {
                 drop(stream);
                 continue;
@@ -249,8 +256,38 @@ pub fn start(
                 handle(stream, &shared, &state, &api, &defs, mutations_allowed);
             });
         }
+        // The port is free before `stop` hears from its connection.
+        drop(listener);
+        drop(wake);
     });
     Ok(bound)
+}
+
+/// Stop the server `start` last made for `shared`; false when none runs.
+/// Requests already accepted are still answered.
+pub fn stop(shared: &net::Shared) -> bool {
+    let state = crate::burp_config::api_state(shared);
+    let Some((stopping, mut address)) = state.stop.lock().take() else {
+        return false;
+    };
+    stopping.store(true, std::sync::atomic::Ordering::SeqCst);
+    if address.ip().is_unspecified() {
+        address.set_ip(match address.ip() {
+            std::net::IpAddr::V4(_) => std::net::Ipv4Addr::LOCALHOST.into(),
+            std::net::IpAddr::V6(_) => std::net::Ipv6Addr::LOCALHOST.into(),
+        });
+    }
+    // Wakes the accept loop, which closes this connection once the listener
+    // is gone.
+    let wait = std::time::Duration::from_secs(2);
+    if let Ok(mut s) = std::net::TcpStream::connect_timeout(&address, wait) {
+        let _ = s.set_read_timeout(Some(wait));
+        let _ = std::io::Read::read(&mut s, &mut [0u8; 1]);
+    }
+    state
+        .started
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    true
 }
 
 fn handle(
@@ -1177,6 +1214,22 @@ fn read_request(stream: &mut std::net::TcpStream) -> Option<IncomingRequest> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_stopped_api_frees_its_port_and_can_start_again() {
+        let shared = crate::net::Shared::in_memory();
+        let api = crate::burp_config::ApiConfig {
+            port: 0,
+            insecure_mode: true,
+            ..Default::default()
+        };
+        assert!(!super::stop(&shared), "nothing runs yet");
+        let bound = super::start(&shared, &api, Vec::new()).expect("starts");
+        assert!(std::net::TcpStream::connect(bound).is_ok());
+        assert!(super::stop(&shared));
+        std::net::TcpListener::bind(bound).expect("the port is free");
+        assert!(!super::stop(&shared));
+    }
+
     use super::*;
     use crate::burp_config::ApiConfig;
 

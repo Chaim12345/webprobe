@@ -3734,9 +3734,15 @@ fn pipelined_requests_are_separate_exchanges() {
     let seen = Arc::new(webprobe_support::sync::Mutex::new(Vec::<Vec<u8>>::new()));
     let seen_t = seen.clone();
     let t = std::thread::spawn(move || {
+        // Both exchanges come on one connection: the Proxy's keep-alive is
+        // on by default. Closing after each response instead raced with the
+        // pool's idle check: when the close was seen late, the second
+        // request went out on the dead connection and got no response
+        // (docs/specs/h1-replay-safety.md), and this thread then waited for
+        // a second connection for ever.
+        let (mut s, _) = upstream.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         for body in [b"one".as_slice(), b"two".as_slice()] {
-            let (mut s, _) = upstream.accept().unwrap();
-            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let req = read_request(&mut s).unwrap();
             seen_t.lock().push(req);
             s.write_all(
@@ -3819,9 +3825,11 @@ fn pipelined_post_body_does_not_swallow_next_request() {
     let seen = Arc::new(webprobe_support::sync::Mutex::new(Vec::<Vec<u8>>::new()));
     let seen_t = seen.clone();
     let t = std::thread::spawn(move || {
+        // One connection for both exchanges, as in
+        // pipelined_requests_are_separate_exchanges.
+        let (mut s, _) = upstream.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         for _ in 0..2 {
-            let (mut s, _) = upstream.accept().unwrap();
-            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
             let req = read_request(&mut s).unwrap();
             seen_t.lock().push(req);
             s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
@@ -5187,6 +5195,7 @@ fn a_senders_own_reuse_choice_overrides_the_project_keep_alive() {
         reuse: ConnReuse {
             h1: Some(h1),
             h2: None,
+            client_header: false,
         },
     };
     // The project says no reuse; the sender asks for it.
@@ -6869,4 +6878,97 @@ fn tls_negotiation_settings_shape_the_handshake() {
         &fallback_tls_config(&shared),
         &shared.egress.tls_upstream
     ));
+}
+
+/// TLS pass through, "Automatically add entries on client TLS negotiation
+/// failure": a client that refuses the proxy's certificate gets its host
+/// added, and only with the switch on.
+#[test]
+fn a_client_that_refuses_the_certificate_is_passed_through_next_time() {
+    let run = |auto_add: bool| -> Vec<String> {
+        let shared = Shared::in_memory();
+        set_incoming_request_edits(
+            &shared,
+            IncomingRequestEdits {
+                tls_pass_through_auto_add: auto_add,
+                ..Default::default()
+            },
+        );
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_port = proxy.local_addr().unwrap().port();
+        let proxy_shared = shared.clone();
+        let proxy_thread = std::thread::spawn(move || {
+            let (stream, _) = proxy.accept().unwrap();
+            handle_conn(proxy_shared, stream);
+        });
+        let mut client = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        client
+            .write_all(b"CONNECT pinned.test:443 HTTP/1.1\r\nHost: pinned.test:443\r\n\r\n")
+            .unwrap();
+        let mut answer = Vec::new();
+        while !answer.ends_with(b"\r\n\r\n") {
+            let mut byte = [0u8; 1];
+            client.read_exact(&mut byte).unwrap();
+            answer.push(byte[0]);
+        }
+        // Trusts nothing: the proxy's certificate is refused with an alert.
+        let config = Arc::new(
+            ClientConfig::builder()
+                .with_root_certificates(RootCertStore::empty())
+                .with_no_client_auth(),
+        );
+        let conn =
+            ClientConnection::new(config, ServerName::try_from("pinned.test").unwrap()).unwrap();
+        let mut tls = StreamOwned::new(conn, client);
+        assert!(tls.write_all(b"GET / HTTP/1.1\r\n\r\n").is_err());
+        drop(tls);
+        proxy_thread.join().unwrap();
+        shared.egress.tls_bypass.lock().clone()
+    };
+    assert_eq!(run(true), ["pinned.test"]);
+    assert!(run(false).is_empty());
+}
+
+/// "Set Connection header on incoming requests": on, the server sees the
+/// proxy's header; off, the client's request goes as sent.
+#[test]
+fn the_connection_header_switch_decides_what_the_server_sees() {
+    let run = |set: bool| -> String {
+        let shared = Shared::in_memory();
+        set_incoming_request_edits(
+            &shared,
+            IncomingRequestEdits {
+                set_connection_header_on_requests: set,
+                ..Default::default()
+            },
+        );
+        let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin_port = origin.local_addr().unwrap().port();
+        let (seen_tx, seen_rx) = std::sync::mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            let (mut s, _) = origin.accept().unwrap();
+            let head = read_request_head(&mut s);
+            let _ = seen_tx.send(String::from_utf8_lossy(&head).to_ascii_lowercase());
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        });
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_port = proxy.local_addr().unwrap().port();
+        let proxy_shared = shared.clone();
+        std::thread::spawn(move || {
+            let (stream, _) = proxy.accept().unwrap();
+            handle_conn(proxy_shared, stream);
+        });
+        let mut client = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
+        write!(
+            client,
+            "GET http://127.0.0.1:{origin_port}/ HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\n\r\n"
+        )
+        .unwrap();
+        seen_rx.recv_timeout(Duration::from_secs(5)).unwrap()
+    };
+    assert!(run(true).contains("connection: keep-alive"));
+    assert!(!run(false).contains("connection:"));
 }

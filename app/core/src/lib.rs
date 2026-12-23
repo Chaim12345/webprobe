@@ -16,18 +16,22 @@ pub mod bcheck_library;
 pub use webprobe_engine::agent;
 #[cfg(feature = "agent")]
 pub mod agent_tools;
+pub use webprobe_engine::api_client;
 pub use webprobe_engine::api_defs;
 pub use webprobe_engine::api_workbench;
 pub use webprobe_engine::audit_plan;
+pub use webprobe_engine::authz;
 #[cfg(feature = "agent")]
 pub mod mcp_server;
 #[cfg(feature = "agent")]
 pub mod openapi;
 pub use webprobe_engine::burp_config;
 pub use webprobe_engine::burp_items;
+pub use webprobe_engine::burp_project;
 pub use webprobe_engine::ca_export;
 pub mod collab_pump;
 pub use webprobe_collab::collaborator;
+pub use webprobe_engine::body_convert;
 pub use webprobe_engine::crawl;
 pub use webprobe_engine::crawl_live;
 pub use webprobe_engine::crawl_login;
@@ -37,13 +41,20 @@ pub use webprobe_engine::ext_calls;
 pub use webprobe_engine::ext_host;
 pub use webprobe_engine::forbidden_bypass;
 pub use webprobe_engine::fuzz;
+pub use webprobe_engine::graphql;
 pub use webprobe_engine::js_recon;
+pub use webprobe_engine::jwt_editor;
+pub use webprobe_engine::jwt_keys;
+pub use webprobe_engine::log_expr;
+pub use webprobe_engine::logger_export;
 pub use webprobe_engine::mr_script;
 pub use webprobe_engine::param_discovery;
+pub use webprobe_engine::param_issues;
 pub use webprobe_engine::port_scan;
 pub use webprobe_engine::recon;
 pub use webprobe_engine::subdomains;
 pub use webprobe_engine::tech_detect;
+pub use webprobe_engine::tool_settings;
 pub use webprobe_engine::vhost_discovery;
 pub use webprobe_ext_process::ext_process;
 pub use webprobe_session::cookie_jar;
@@ -65,6 +76,7 @@ pub use webprobe_session::history;
 mod intercept_release_tests;
 pub use webprobe_engine::intruder_run;
 pub use webprobe_engine::keystore;
+pub use webprobe_engine::live_active;
 pub use webprobe_intruder::intruder;
 pub use webprobe_js_static::js_static;
 #[cfg(test)]
@@ -78,8 +90,9 @@ pub use webprobe_analysis::analysis;
 pub use webprobe_codec::codec;
 pub use webprobe_codec::decoder_ops;
 pub use webprobe_support::{
-    body, charset, compare, diagnostics, dns, graphql_ws, grpc, hash_list, intercept_rules, jwt,
-    logger, maven, mime, notice, organizer, paths, sandbox, seq_bits, streaming, sync, tls, util,
+    body, browser_sandbox, charset, compare, diagnostics, dns, graphql_ws, grpc, hash_list,
+    intercept_rules, jdk, jwt, logger, maven, mime, notice, organizer, paths, payload_lists,
+    sandbox, seq_bits, streaming, sync, tls, util,
 };
 // Phase 1 crate split: analysis logic (analysis, rules) and the Burp audit
 // checks live in the webprobe-analysis crate downstream of support.
@@ -122,6 +135,7 @@ pub mod sitemap_compare;
 pub use webprobe_stored::stored;
 #[cfg(test)]
 mod streaming_tests;
+pub use webprobe_engine::target_analysis;
 pub use webprobe_engine::tasks;
 pub use webprobe_engine::traffic_log;
 pub use webprobe_tls_cert::tls_cert;

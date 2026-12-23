@@ -10,6 +10,16 @@ pub(crate) fn settings_window(app: &mut App, ctx: &egui::Context) {
     // Report, Find results, Discover content and crash-recovery windows
     // (engagement.rs); drawn here because this runs every frame on any tab.
     crate::engagement::windows(app, ctx);
+    // NX-16: the GraphQL window hands back what needs a tab.
+    match crate::graphql_ui::window(app, ctx) {
+        Some(crate::graphql_ui::TabRequest::Repeater(entries)) => {
+            entries.iter().for_each(|e| send_entry_to_repeater(app, e));
+        }
+        Some(crate::graphql_ui::TabRequest::Intruder(entries)) => {
+            entries.iter().for_each(|e| send_entry_to_intruder(app, e));
+        }
+        None => {}
+    }
     crate::settings_dialog::window(app, ctx);
 }
 

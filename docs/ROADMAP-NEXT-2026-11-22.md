@@ -1,3 +1,4 @@
+> Current roadmap: [ROADMAP-2026-12-22.md](ROADMAP-2026-12-22.md). This document is kept as history.
 # WebProbe future roadmap, 2026-11-22
 
 > Planning document, docs only. Prepared by the roadmap-planner lane from the repo state on

@@ -2300,9 +2300,19 @@ fn organizer_scan_and_browser_entries() {
     );
     assert_eq!(
         labels(super::views::ORGANIZER_BROWSER),
-        ["Open response in browser", "Request in browser"]
+        ["Open response in browser"]
+    );
+    assert_eq!(
+        labels(super::views::ORGANIZER_REQUEST_IN_BROWSER),
+        ["In original session", "In current session"]
     );
     let ctx = egui::Context::default();
+    super::views::organizer_item_action(&mut app, &ctx, id, "req_browser_original");
+    let (_, url) = app.hist.browser_url.clone().expect("a browser URL");
+    assert_eq!(
+        url,
+        format!("http://webprobe/repeat/organizer/{id}?session=original")
+    );
     super::views::organizer_item_action(&mut app, &ctx, id, "req_browser");
     let (_, url) = app.hist.browser_url.clone().expect("a browser URL");
     assert_eq!(url, format!("http://webprobe/repeat/organizer/{id}"));
@@ -3003,7 +3013,7 @@ mod site_map_bambda_and_misc_ui_tests {
         for label in [
             "Use HTTP/1.0 in requests to server",
             "Use HTTP/1.0 in responses to client",
-            "Set \"Connection: close\" on responses",
+            "Set response header \"Connection: close\"",
             "Use HTTP/1 keep-alive",
         ] {
             assert!(texts.iter().any(|t| t == label), "{label}: {texts:?}");
@@ -3814,6 +3824,22 @@ mod dialog_key_tests {
                 |_, c| flag(c, super::menus::burp_items_window_id()),
             ),
             case(
+                "Import Burp project",
+                Tab::Dashboard,
+                |_, c| {
+                    c.data_mut(|d| d.insert_temp(super::menus::burp_project_window_id(), true));
+                },
+                |_, c| flag(c, super::menus::burp_project_window_id()),
+            ),
+            case(
+                "Export Burp project",
+                Tab::Dashboard,
+                |_, c| {
+                    c.data_mut(|d| d.insert_temp(super::menus::burp_export_window_id(), true));
+                },
+                |_, c| flag(c, super::menus::burp_export_window_id()),
+            ),
+            case(
                 "Save attack config",
                 Tab::Dashboard,
                 |_, c| crate::intruder_ui::attack_config::open(c, true, false),
@@ -3859,6 +3885,29 @@ mod dialog_key_tests {
                 Tab::Dashboard,
                 |a, _| a.hist.window_open = true,
                 |a, _| a.hist.window_open,
+            ),
+            case(
+                "Site map window",
+                Tab::Dashboard,
+                |a, _| a.target.open_window(),
+                |a, _| a.target.window.is_some(),
+            ),
+            case(
+                "Add notes",
+                Tab::Dashboard,
+                |a, _| {
+                    a.target.note_edit = Some(crate::target_view::NoteEdit {
+                        keys: vec![1],
+                        text: String::new(),
+                    })
+                },
+                |a, _| a.target.note_edit.is_some(),
+            ),
+            case(
+                "Analyze target",
+                Tab::Dashboard,
+                |a, _| a.eng.analyze.open_for("http://h.test", "/", Vec::new()),
+                |a, _| a.eng.analyze.open.is_some(),
             ),
             case(
                 "Report issues",
@@ -4386,12 +4435,12 @@ fn dashboard_audit_items_follow_every_change() {
         };
         ctx.run_ui(raw, |ui| show(app, ui))
             .drop_without_applying_deltas();
-        app.dash.items_rows.1.iter().map(|e| e.id).collect()
+        app.dash.items_rows.iter().map(|e| e.id).collect()
     };
     assert_eq!(ids(&mut app), [2, 1]);
-    let kept = app.dash.items_rows.1.clone();
+    let kept = app.dash.items_rows.rows().clone();
     ids(&mut app);
-    assert!(std::sync::Arc::ptr_eq(&kept, &app.dash.items_rows.1));
+    assert!(std::sync::Arc::ptr_eq(&kept, app.dash.items_rows.rows()));
     shared.history.push(row(3));
     assert_eq!(ids(&mut app), [3, 2, 1]);
     shared.history.update(2, |e| e.audited = false);
@@ -4456,4 +4505,1041 @@ fn comparer_lists_large_items_by_their_start() {
     let first = |needle: &str| texts.iter().position(|t| t.starts_with(needle)).unwrap();
     assert!(first("aaa") < first("bbb "), "{texts:?}");
     assert!(texts.iter().any(|t| t == "10004"), "{texts:?}");
+}
+
+/// One frame of the whole Dashboard or Target tab, with every painted text
+/// and where its middle is. The screen is wide enough for every Audit items
+/// column.
+#[cfg(test)]
+fn painted_frame(
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+    app: &mut App,
+    draw: fn(&mut App, &mut egui::Ui),
+) -> Vec<(String, egui::Pos2)> {
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(2600.0, 900.0),
+        )),
+        events,
+        ..Default::default()
+    };
+    let out = ctx.run_ui(raw, |ui| draw(app, ui));
+    let texts = out
+        .shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Text(t) => Some((
+                t.galley.text().to_string(),
+                t.visual_bounding_rect().center(),
+            )),
+            _ => None,
+        })
+        .collect();
+    out.drop_without_applying_deltas();
+    texts
+}
+
+/// A click of `button` on the middle of the painted text `label`, then a few
+/// frames for what it opened to settle. The texts of the last frame.
+#[cfg(test)]
+fn click_text(
+    ctx: &egui::Context,
+    app: &mut App,
+    draw: fn(&mut App, &mut egui::Ui),
+    label: &str,
+    button: egui::PointerButton,
+) -> Vec<(String, egui::Pos2)> {
+    let texts = painted_frame(ctx, Vec::new(), app, draw);
+    let at = texts
+        .iter()
+        .find(|(t, _)| t == label)
+        .unwrap_or_else(|| panic!("{label:?} is not painted: {texts:?}"))
+        .1;
+    painted_frame(ctx, vec![egui::Event::PointerMoved(at)], app, draw);
+    for pressed in [true, false] {
+        let press = egui::Event::PointerButton {
+            pos: at,
+            button,
+            pressed,
+            modifiers: Default::default(),
+        };
+        painted_frame(ctx, vec![press], app, draw);
+    }
+    // Menus and collapsing folders animate open.
+    for _ in 0..30 {
+        painted_frame(ctx, Vec::new(), app, draw);
+    }
+    painted_frame(ctx, Vec::new(), app, draw)
+}
+
+#[cfg(test)]
+fn has_text(texts: &[(String, egui::Pos2)], want: &str) -> bool {
+    texts.iter().any(|(t, _)| t == want)
+}
+
+/// The Audit items table has Burp's phase, insertion point and time columns,
+/// filled from the item's audit record.
+#[test]
+fn dashboard_audit_items_show_phases_insertion_points_and_times() {
+    use webprobe_core::scan::audit_record::{AuditRecords, Phase};
+    let mut app = App::new(net::Shared::in_memory());
+    app.shared.history.push(net::HistEntry {
+        id: 1,
+        host: "a.test".into(),
+        path: "/p".into(),
+        audited: true,
+        ..Default::default()
+    });
+    app.dash.task = crate::dash_view::DashCard::Audit;
+    app.dash.sub = 1;
+    AuditRecords::of(&app.shared).update(1, |r| {
+        r.passive = Some(Phase::Done);
+        r.active = Some(Phase::Done);
+        r.javascript = Some(Phase::Stopped);
+        r.points = (0..17).map(|n| format!("point {n}")).collect();
+        r.scanned = 13;
+        r.started = Some(1_000_000);
+        r.ended = Some(1_000_060);
+    });
+    let ctx = egui::Context::default();
+    painted_frame(&ctx, Vec::new(), &mut app, target::dashboard);
+    let texts = painted_frame(&ctx, Vec::new(), &mut app, target::dashboard);
+    let start = crate::timefmt::display_time(1_000_000);
+    let end = crate::timefmt::display_time(1_000_060);
+    for want in [
+        "Passive phases",
+        "Active phases",
+        "JavaScript phases",
+        "Insertion points",
+        "Scanned insertion points",
+        "Start time",
+        "End time",
+        "Stopped",
+        "17",
+        "13",
+        start.as_str(),
+        end.as_str(),
+    ] {
+        assert!(has_text(&texts, want), "{want:?} painted: {texts:?}");
+    }
+}
+
+/// "Rename task" on a task's card opens the dialog with the task's name, and
+/// Enter keeps what it holds.
+#[test]
+fn rename_task_on_a_card_renames_the_task() {
+    let mut app = App::new(net::Shared::in_memory());
+    // Held, so the runner leaves the task alone.
+    webprobe_core::tasks::set_task_execution_paused(&app.shared, true);
+    let id = crate::tasks::enqueue(
+        &app.shared,
+        "Audit one",
+        crate::tasks::TaskKind::Audit(Vec::new()),
+    );
+    let ctx = egui::Context::default();
+    painted_frame(&ctx, Vec::new(), &mut app, target::dashboard);
+    click_text(
+        &ctx,
+        &mut app,
+        target::dashboard,
+        crate::theme::icon::PENCIL_SIMPLE,
+        egui::PointerButton::Primary,
+    );
+    assert_eq!(app.dash.rename, Some((id, "Audit one".to_string())));
+
+    app.dash.rename = Some((id, "Login pages".into()));
+    for _ in 0..3 {
+        painted_frame(&ctx, Vec::new(), &mut app, target::dashboard);
+    }
+    painted_frame(
+        &ctx,
+        crate::dialog::testing::key(egui::Key::Enter),
+        &mut app,
+        target::dashboard,
+    );
+    assert!(app.dash.rename.is_none(), "Enter closes the dialog");
+    assert_eq!(app.shared.tasks.lock()[0].name, "Login pages");
+    let texts = painted_frame(&ctx, Vec::new(), &mut app, target::dashboard);
+    assert!(
+        texts.iter().any(|(t, _)| t.contains("Login pages")),
+        "the card shows the new name: {texts:?}"
+    );
+}
+
+/// The site map's "Expand branch" opens every folder below a node, and
+/// "Expand requested items" only those that lead to a requested item.
+#[test]
+fn site_map_expand_commands_open_the_tree() {
+    let host = format!("{} http://h.test", crate::theme::icon::FOLDER);
+    let folder = |name: &str| format!("{} {name}", crate::theme::icon::FOLDER);
+    let file = |name: &str| format!("{} {name}", crate::theme::icon::FILE);
+    for (command, unrequested_opened) in
+        [("Expand branch", true), ("Expand requested items", false)]
+    {
+        let mut app = App::new(net::Shared::in_memory());
+        app.shared.history.push(net::HistEntry {
+            id: 1,
+            method: "GET".into(),
+            host: "h.test".into(),
+            port: 80,
+            path: "/a/b/page".into(),
+            status: "200".into(),
+            req_raw: b"GET /a/b/page HTTP/1.1\r\nHost: h.test\r\n\r\n"
+                .to_vec()
+                .into(),
+            resp_raw: Some(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\nok"
+                    .to_vec()
+                    .into(),
+            ),
+            ..Default::default()
+        });
+        // A link the crawl found and nothing has requested.
+        app.shared
+            .crawl
+            .links
+            .lock()
+            .insert(("http://h.test".into(), "/x/linked".into()));
+        let ctx = egui::Context::default();
+        painted_frame(&ctx, Vec::new(), &mut app, target::target);
+        let texts = painted_frame(&ctx, Vec::new(), &mut app, target::target);
+        assert!(has_text(&texts, &host), "{texts:?}");
+        assert!(!has_text(&texts, &folder("a/")), "the host starts closed");
+
+        let menu = click_text(
+            &ctx,
+            &mut app,
+            target::target,
+            &host,
+            egui::PointerButton::Secondary,
+        );
+        assert!(has_text(&menu, "Expand branch"), "{menu:?}");
+        assert!(has_text(&menu, "Expand requested items"), "{menu:?}");
+        click_text(
+            &ctx,
+            &mut app,
+            target::target,
+            command,
+            egui::PointerButton::Primary,
+        );
+        // The command opens the folders; the frame after it draws them.
+        painted_frame(&ctx, Vec::new(), &mut app, target::target);
+        let texts = painted_frame(&ctx, Vec::new(), &mut app, target::target);
+        for want in [folder("a/"), folder("b/"), file("page"), folder("x/")] {
+            assert!(has_text(&texts, &want), "{command}: {want:?}: {texts:?}");
+        }
+        assert_eq!(
+            has_text(&texts, &file("linked")),
+            unrequested_opened,
+            "{command}: {texts:?}"
+        );
+    }
+}
+
+/// The API tab (docs/specs/API-CLIENT-plan.md, phase 2).
+mod api_tab_tests {
+    use super::*;
+    use crate::api_client::tree::{NodeKey, delete_node, import_text};
+    use webprobe_core::api_client::{self as engine, EnvVariable, Environment, Item};
+
+    /// A collection "Shop API": a folder "Auth" with a request "Login".
+    fn postman(url: &str) -> String {
+        serde_json::json!({
+            "info": {"name": "Shop API", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+            "item": [{"name": "Auth", "item": [{"name": "Login", "request": {
+                "method": "GET",
+                "url": url,
+                "header": [{"key": "X-Client", "value": "desk"}],
+            }}]}],
+        })
+        .to_string()
+    }
+
+    /// An app on the API tab with that collection, and the collection's and
+    /// request's ids.
+    fn shop(url: &str) -> (App, String, String) {
+        let shared = net::Shared::in_memory();
+        import_text(&shared, &postman(url)).unwrap();
+        let section = engine::current(&shared);
+        let c = &section.collections[0];
+        let Item::Folder(folder) = &c.items[0] else {
+            panic!("a folder")
+        };
+        let Item::Request(request) = &folder.items[0] else {
+            panic!("a request")
+        };
+        let ids = (c.id.clone(), request.id.clone());
+        let mut app = App::new(shared);
+        app.tab = Tab::Api;
+        (app, ids.0, ids.1)
+    }
+
+    fn draw(app: &mut App, ctx: &egui::Context) -> Vec<(String, egui::Pos2)> {
+        painted_frame(ctx, Vec::new(), app, show);
+        painted_frame(ctx, Vec::new(), app, show)
+    }
+
+    fn click(app: &mut App, ctx: &egui::Context, label: &str) -> Vec<(String, egui::Pos2)> {
+        click_text(ctx, app, show, label, egui::PointerButton::Primary)
+    }
+
+    #[test]
+    fn the_tree_lists_an_imported_collection() {
+        let (mut app, ..) = shop("https://api.test/login");
+        let ctx = egui::Context::default();
+        let texts = draw(&mut app, &ctx);
+        for want in ["Shop API", "Auth", "Login", "Import", "New collection"] {
+            assert!(has_text(&texts, want), "{want:?} painted: {texts:?}");
+        }
+        // A closed folder hides what it holds.
+        let texts = click(&mut app, &ctx, "Auth");
+        assert!(!has_text(&texts, "Login"), "{texts:?}");
+    }
+
+    #[test]
+    fn opening_a_request_shows_its_fields() {
+        let (mut app, ..) = shop("https://api.test/login?q=oldvalue");
+        let ctx = egui::Context::default();
+        let texts = click(&mut app, &ctx, "Login");
+        for want in [
+            "https://api.test/login?q=oldvalue",
+            "Send",
+            "Params",
+            "oldvalue",
+        ] {
+            assert!(has_text(&texts, want), "{want:?} painted: {texts:?}");
+        }
+    }
+
+    #[test]
+    fn editing_a_param_changes_the_built_request() {
+        let (mut app, ..) = shop("https://api.test/login?q=oldvalue");
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, "Login");
+        click(&mut app, &ctx, "oldvalue");
+        painted_frame(&ctx, vec![egui::Event::Text("Z".into())], &mut app, show);
+        draw(&mut app, &ctx);
+        let tab = &app.rops.api.tabs[0];
+        assert!(tab.dirty);
+        let value = tab.draft.params[0].value.clone();
+        assert!(value.contains('Z'), "{value}");
+        let sent = tab.prepare(&Default::default()).unwrap().raw;
+        let line = format!("GET /login?q={value} HTTP/1.1\r\n");
+        assert!(sent.starts_with(line.as_bytes()), "{line}");
+    }
+
+    #[test]
+    fn raw_edits_round_trip() {
+        let (mut app, collection, request) = shop("{{base}}/login?q=1");
+        engine::update(&app.shared, |section| {
+            section.collections[0]
+                .variables
+                .push(engine::Param::new("base", "https://api.test"));
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .unwrap();
+        let ctx = egui::Context::default();
+        draw(&mut app, &ctx);
+        app.rops.api.open(&app.shared, &collection, &request);
+        app.rops.api.tabs[0].sub = 4;
+        draw(&mut app, &ctx);
+        let tab = &mut app.rops.api.tabs[0];
+        let before = tab.draft.clone();
+        let shown = tab.raw.as_ref().expect("the Raw view").text.clone();
+        assert!(shown.starts_with("GET /login?q=1 HTTP/1.1\r\n"), "{shown}");
+        tab.raw_typed(&Default::default());
+        assert_eq!(tab.draft.url, before.url);
+        assert_eq!(tab.draft.params, before.params);
+        assert_eq!(tab.draft.headers, before.headers);
+        tab.raw.as_mut().unwrap().text = shown.replacen("/login", "/logout", 1);
+        tab.raw_typed(&Default::default());
+        assert_eq!(tab.draft.url, "{{base}}/logout");
+        assert_eq!(tab.url, "{{base}}/logout?q=1");
+        assert!(tab.dirty);
+    }
+
+    #[test]
+    fn variables_resolve_from_the_selected_environment() {
+        let (mut app, collection, request) = shop("{{base}}/login");
+        engine::update(&app.shared, |section| {
+            for (name, base) in [
+                ("staging", "http://staging.test"),
+                ("prod", "http://api.test"),
+            ] {
+                section.environments.push(Environment {
+                    id: name.into(),
+                    name: name.into(),
+                    variables: vec![EnvVariable {
+                        name: "base".into(),
+                        value: base.into(),
+                        secret: false,
+                    }],
+                    save_secrets: false,
+                });
+            }
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .unwrap();
+        let ctx = egui::Context::default();
+        draw(&mut app, &ctx);
+        app.rops.api.open(&app.shared, &collection, &request);
+        draw(&mut app, &ctx);
+        click(&mut app, &ctx, "No environment");
+        click(&mut app, &ctx, "staging");
+        let tab = &app.rops.api.tabs[0];
+        assert_eq!(
+            tab.prepare(&Default::default()).unwrap().host,
+            "staging.test"
+        );
+        assert_eq!(tab.context.sources["base"].1, "environment staging");
+    }
+
+    #[test]
+    fn send_shows_the_response_and_writes_a_logger_row() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut got = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = s.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                got.extend_from_slice(&buf[..n]);
+            }
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello")
+                .unwrap();
+            got
+        });
+        let (mut app, ..) = shop(&format!("http://127.0.0.1:{port}/me"));
+        // The collection's auth, which the request inherits: no header typed.
+        engine::update(&app.shared, |section| {
+            section.collections[0].auth = engine::Auth::Bearer {
+                token: "fixture-token".into(),
+            };
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .unwrap();
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, "Login");
+        click(&mut app, &ctx, "Send");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.rops.api.tabs[0].send.busy() {
+            assert!(std::time::Instant::now() < deadline, "no answer");
+            std::thread::yield_now();
+            painted_frame(&ctx, Vec::new(), &mut app, show);
+        }
+        let texts = draw(&mut app, &ctx);
+        assert!(has_text(&texts, "200 OK"), "{texts:?}");
+        // The body is checked in the tab's state: at this window size the
+        // response pane is too short to paint its third line (AC-2: the
+        // split between builder and response still needs a visual pass).
+        let response = app.rops.api.tabs[0].send.response.as_ref().unwrap();
+        assert!(response.body_bytes().ends_with(b"hello"));
+        let got = String::from_utf8(server.join().unwrap()).unwrap();
+        assert!(got.starts_with("GET /me HTTP/1.1\r\n"), "{got}");
+        assert!(
+            got.contains("Authorization: Bearer fixture-token\r\n"),
+            "{got}"
+        );
+        assert!(
+            app.log
+                .store
+                .lock()
+                .logger
+                .entries
+                .iter()
+                .any(|e| e.tool == "API")
+        );
+    }
+
+    #[test]
+    fn the_row_menu_sends_a_request_to_repeater() {
+        let (mut app, ..) = shop("https://api.test/login");
+        let ctx = egui::Context::default();
+        click_text(
+            &ctx,
+            &mut app,
+            show,
+            "Login",
+            egui::PointerButton::Secondary,
+        );
+        click(&mut app, &ctx, "Send to Repeater");
+        assert!(app.tab == Tab::Repeater);
+        let tabs = app.shared.repeaters.lock();
+        let last = tabs.last().unwrap();
+        assert!(
+            last.request.starts_with("GET /login HTTP/1.1"),
+            "{}",
+            last.request
+        );
+        assert_eq!(last.host, "api.test");
+    }
+
+    #[test]
+    fn a_deleted_request_comes_back_with_undo() {
+        let (mut app, collection, _) = shop("https://api.test/login");
+        let key = NodeKey {
+            collection,
+            path: vec![0, 0],
+        };
+        let count =
+            |app: &App| engine::counts(&engine::current(&app.shared).collections[0].items).1;
+        delete_node(&app.shared, &mut app.shell.toasts, &key);
+        assert_eq!(count(&app), 0);
+        assert!(app.shell.toasts.press_action("api_tree_delete"));
+        crate::api_client::poll_undo(&app.shared, &mut app.shell.toasts);
+        assert_eq!(count(&app), 1);
+    }
+
+    #[test]
+    fn a_history_item_is_saved_into_a_collection() {
+        let shared = net::Shared::in_memory();
+        let e = net::HistEntry {
+            host: "api.test".into(),
+            port: 443,
+            https: true,
+            req_raw: b"GET /items?page=2 HTTP/1.1\r\nHost: api.test\r\n\r\n"
+                .to_vec()
+                .into(),
+            ..Default::default()
+        };
+        crate::api_client::save_history(&shared, None, &e);
+        let section = engine::current(&shared);
+        let Item::Request(r) = &section.collections[0].items[0] else {
+            panic!("a request")
+        };
+        assert_eq!(r.url, "https://api.test/items");
+        assert_eq!(r.params[0].name, "page");
+    }
+
+    #[test]
+    fn a_large_collection_draws_only_the_rows_in_view() {
+        let shared = net::Shared::in_memory();
+        super::super::frame_cost::add_requests(&shared, 2_000);
+        let mut app = App::new(shared);
+        app.tab = Tab::Api;
+        let ctx = egui::Context::default();
+        let texts = draw(&mut app, &ctx);
+        let rows = texts
+            .iter()
+            .filter(|(t, _)| t.starts_with("request "))
+            .count();
+        assert!(rows > 0 && rows < 100, "{rows} rows painted");
+    }
+
+    #[test]
+    fn the_api_tab_can_be_hidden() {
+        let mut app = App::new(net::Shared::in_memory());
+        let ctx = egui::Context::default();
+        assert!(has_text(&draw(&mut app, &ctx), "API"));
+        let before = crate::ui_prefs::get();
+        let mut hidden = before.clone();
+        hidden.hidden_tabs.push("API".into());
+        crate::ui_prefs::set(hidden);
+        let texts = draw(&mut app, &ctx);
+        crate::ui_prefs::set(before);
+        assert!(!has_text(&texts, "API"), "{texts:?}");
+    }
+}
+
+/// Repeater's "Paste text from file", "Save selected text to file" and
+/// "Insert Collaborator payload".
+mod repeater_editor_file_tests {
+    use super::*;
+    use crate::repeater_ops::{RepAction, apply_action, paste_file};
+    use webprobe_core::tool_settings::{self, ToolSettings};
+
+    const TAB: u64 = 1;
+
+    /// An app with one Repeater tab holding `request`.
+    fn repeater(request: &str) -> App {
+        let mut app = App::new(net::Shared::in_memory());
+        let tab = crate::repeater_ops::new_tab(TAB, "h.test", 80, false, request.into());
+        // In place of the empty tab a new app opens with, which has id 1 too.
+        *app.shared.repeaters.lock() = vec![tab];
+        app.repeater.sel = 0;
+        app
+    }
+
+    fn request(app: &App) -> String {
+        app.shared.repeaters.lock()[0].request.clone()
+    }
+
+    /// A new folder for one test's files.
+    fn fresh_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("wp-editor-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_pasted_file_replaces_the_selection_or_goes_in_at_the_cursor() {
+        let dir = fresh_dir("paste");
+        let file = dir.join("value.txt");
+        std::fs::write(&file, "new").unwrap();
+
+        let mut app = repeater("GET /old HTTP/1.1");
+        app.repeater.req_pane.sel = Some((5, 8));
+        assert_eq!(paste_file(&mut app, TAB, &file), None);
+        assert_eq!(request(&app), "GET /new HTTP/1.1");
+
+        app.repeater.req_pane.sel = Some((4, 4));
+        assert_eq!(paste_file(&mut app, TAB, &file), None);
+        assert_eq!(request(&app), "GET new/new HTTP/1.1");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_that_is_too_large_or_not_text_is_refused_and_says_why() {
+        let dir = fresh_dir("refused");
+        let large = dir.join("large.txt");
+        // Two-byte characters after one byte: the limit cuts through one.
+        let text = format!(
+            "a{}",
+            "é".repeat(crate::repeater_ops::PASTE_LIMIT as usize / 2)
+        );
+        std::fs::write(&large, text).unwrap();
+        let binary = dir.join("binary.bin");
+        std::fs::write(&binary, [0xff, 0xfe, 0x00]).unwrap();
+
+        let mut app = repeater("GET / HTTP/1.1");
+        for (file, why) in [
+            (&large, "the file is larger than 2 MB"),
+            (&binary, "the file is not UTF-8 text"),
+        ] {
+            let said = paste_file(&mut app, TAB, file);
+            let want = format!("Could not paste {}: {why}", file.display());
+            assert_eq!(said, Some(want));
+            assert_eq!(request(&app), "GET / HTTP/1.1");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The tab a new app opens with has no host yet; its editor takes text.
+    #[test]
+    fn a_tab_without_a_target_takes_the_editor_commands() {
+        let mut app = App::new(net::Shared::in_memory());
+        let ctx = egui::Context::default();
+        apply_action(&mut app, &ctx, RepAction::InsertCollaboratorPayload);
+        assert!(app.collab_state.lock().latest_payload().is_some());
+        assert!(!request(&app).is_empty());
+        apply_action(&mut app, &ctx, RepAction::PasteFromFile);
+        assert!(crate::file_chooser::is_open(
+            &ctx,
+            &[crate::repeater_ops::PASTE_CHOOSER]
+        ));
+    }
+
+    #[test]
+    fn paste_text_from_file_opens_the_file_chooser() {
+        let mut app = repeater("GET / HTTP/1.1");
+        let ctx = egui::Context::default();
+        apply_action(&mut app, &ctx, RepAction::PasteFromFile);
+        assert!(crate::file_chooser::is_open(
+            &ctx,
+            &[crate::repeater_ops::PASTE_CHOOSER]
+        ));
+    }
+
+    #[test]
+    fn save_selected_text_writes_the_selected_bytes() {
+        let _queue = crate::save_as::TEST_ASKED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut app = repeater("GET /é?q=1 HTTP/1.1");
+        // Characters, not bytes: the é before the end counts once.
+        app.repeater.req_pane.sel = Some((4, 10));
+        apply_action(
+            &mut app,
+            &egui::Context::default(),
+            RepAction::SaveSelection,
+        );
+        let files = crate::save_as::take_asked();
+        assert_eq!(
+            files,
+            [("selection.txt".to_string(), "/é?q=1".as_bytes().to_vec())]
+        );
+
+        let dir = fresh_dir("save");
+        let chosen = dir.join("chosen.txt");
+        crate::save_as::write_all(&chosen, &files);
+        assert_eq!(std::fs::read(&chosen).unwrap(), "/é?q=1".as_bytes());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The request menu as Repeater draws it, running what is picked.
+    fn menu(app: &mut App, ui: &mut egui::Ui) {
+        let collaborator = !tool_settings::get(&app.shared).collaborator_off;
+        if let Some(action) =
+            crate::repeater_ops::request_menu(ui, &mut app.rops, false, None, false, collaborator)
+        {
+            let ctx = ui.ctx().clone();
+            crate::ui::run_repeater_action(app, &ctx, action);
+        }
+    }
+
+    const INSERT: &str = "Insert Collaborator payload";
+
+    #[test]
+    fn the_collaborator_payload_host_goes_in_at_the_cursor() {
+        let mut app = repeater("GET /?u= HTTP/1.1");
+        app.repeater.req_pane.sel = Some((8, 8));
+        let ctx = egui::Context::default();
+        painted_frame(&ctx, Vec::new(), &mut app, menu);
+        click_text(&ctx, &mut app, menu, INSERT, egui::PointerButton::Primary);
+        let host = app
+            .collab_state
+            .lock()
+            .latest_payload()
+            .expect("a payload was made")
+            .dns_name
+            .clone();
+        assert_eq!(request(&app), format!("GET /?u={host} HTTP/1.1"));
+    }
+
+    #[test]
+    fn with_collaborator_switched_off_the_entry_is_disabled_and_says_why() {
+        let mut app = repeater("GET / HTTP/1.1");
+        tool_settings::set(
+            &app.shared,
+            ToolSettings {
+                collaborator_off: true,
+                ..Default::default()
+            },
+        );
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|s| {
+            s.interaction.tooltip_delay = 0.0;
+            s.interaction.show_tooltips_only_when_still = false;
+        });
+        painted_frame(&ctx, Vec::new(), &mut app, menu);
+        // Hovered, not clicked: egui keeps a tooltip back after a click.
+        let mut texts = painted_frame(&ctx, Vec::new(), &mut app, menu);
+        let at = texts.iter().find(|(t, _)| t == INSERT).expect("listed").1;
+        painted_frame(&ctx, vec![egui::Event::PointerMoved(at)], &mut app, menu);
+        for _ in 0..30 {
+            texts = painted_frame(&ctx, Vec::new(), &mut app, menu);
+        }
+        assert!(
+            has_text(&texts, crate::repeater_ops::COLLABORATOR_OFF),
+            "{texts:?}"
+        );
+        click_text(&ctx, &mut app, menu, INSERT, egui::PointerButton::Primary);
+        assert_eq!(request(&app), "GET / HTTP/1.1");
+        assert!(app.collab_state.lock().latest_payload().is_none());
+    }
+}
+
+/// The site map's node menu and the second site map window.
+mod site_map_window_tests {
+    use super::*;
+    use crate::theme::icon;
+
+    fn item(app: &App, id: u64, host: &str, path: &str) {
+        app.shared.history.push(net::HistEntry {
+            id,
+            method: "GET".into(),
+            host: host.into(),
+            port: 80,
+            path: path.into(),
+            status: "200".into(),
+            req_raw: format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n")
+                .into_bytes()
+                .into(),
+            ..Default::default()
+        });
+    }
+
+    /// Only the second window (and the notes window, which is closed).
+    fn window(app: &mut App, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        target::site_map_windows(app, &ctx);
+    }
+
+    fn draw(
+        app: &mut App,
+        ctx: &egui::Context,
+        what: fn(&mut App, &mut egui::Ui),
+    ) -> Vec<(String, egui::Pos2)> {
+        for _ in 0..3 {
+            painted_frame(ctx, Vec::new(), app, what);
+        }
+        painted_frame(ctx, Vec::new(), app, what)
+    }
+
+    /// "Expand branch" on the node `label` of the tree `what` draws.
+    fn expand(
+        app: &mut App,
+        ctx: &egui::Context,
+        what: fn(&mut App, &mut egui::Ui),
+        label: &str,
+    ) -> Vec<(String, egui::Pos2)> {
+        draw(app, ctx, what);
+        click_text(ctx, app, what, label, egui::PointerButton::Secondary);
+        click_text(
+            ctx,
+            app,
+            what,
+            "Expand branch",
+            egui::PointerButton::Primary,
+        );
+        draw(app, ctx, what)
+    }
+
+    #[test]
+    fn expand_branch_opens_folders_only_in_the_tree_it_was_picked_in() {
+        let host = format!("{} http://h.test", icon::FOLDER);
+        let folder = format!("{} a/", icon::FOLDER);
+        for (from, other) in [
+            (window as fn(&mut App, &mut egui::Ui), target::target as _),
+            (target::target as _, window as fn(&mut App, &mut egui::Ui)),
+        ] {
+            let mut app = App::new(net::Shared::in_memory());
+            item(&app, 1, "h.test", "/a/b/page");
+            app.target.open_window();
+            let ctx = egui::Context::default();
+            let texts = expand(&mut app, &ctx, from, &host);
+            assert!(has_text(&texts, &folder), "{texts:?}");
+            let texts = draw(&mut app, &ctx, other);
+            assert!(has_text(&texts, &host), "{texts:?}");
+            assert!(!has_text(&texts, &folder), "{texts:?}");
+        }
+    }
+
+    #[test]
+    fn the_second_windows_search_filters_its_tree() {
+        let host = |name: &str| format!("{} http://{name}", icon::FOLDER);
+        let mut app = App::new(net::Shared::in_memory());
+        item(&app, 1, "h.test", "/keep/alpha");
+        item(&app, 2, "h.test", "/drop/beta");
+        item(&app, 3, "api.test", "/other");
+        app.target.open_window();
+        app.target.window.as_mut().unwrap().filter = " ALPHA ".into();
+        let ctx = egui::Context::default();
+        let texts = expand(&mut app, &ctx, window, &host("h.test"));
+        assert!(
+            has_text(&texts, &format!("{} alpha", icon::FILE)),
+            "{texts:?}"
+        );
+        assert!(!has_text(&texts, &host("api.test")), "{texts:?}");
+        assert!(
+            !has_text(&texts, &format!("{} drop/", icon::FOLDER)),
+            "{texts:?}"
+        );
+
+        app.target.window.as_mut().unwrap().filter.clear();
+        let texts = draw(&mut app, &ctx, window);
+        assert!(has_text(&texts, &host("api.test")), "{texts:?}");
+        assert!(
+            has_text(&texts, &format!("{} drop/", icon::FOLDER)),
+            "{texts:?}"
+        );
+    }
+
+    /// The menu of a host node with something under it.
+    fn host_menu(app: &mut App, ui: &mut egui::Ui) {
+        let node = crate::site_map::MapNode {
+            children: [("page".to_string(), Default::default())].into(),
+            requested: true,
+            ..Default::default()
+        };
+        crate::engagement::site_map_menu(
+            ui,
+            app,
+            "http://h.test",
+            "",
+            Some(&node),
+            crate::engagement::folder_id,
+        );
+    }
+
+    /// Burp 2026.11.3, Target > Site map, "context menu on tree", with
+    /// WebProbe's "Issues" and "Copy URL(s) in this branch" beside their kin.
+    #[test]
+    fn the_tree_menu_holds_burps_entries_in_burps_order() {
+        let mut app = App::new(net::Shared::in_memory());
+        let mut texts = draw(&mut app, &egui::Context::default(), host_menu);
+        texts.sort_by(|a, b| a.1.y.total_cmp(&b.1.y));
+        // Without the location header and the submenu arrows.
+        let entries: Vec<&str> = texts
+            .iter()
+            .map(|(t, _)| t.as_str())
+            .filter(|t| !t.starts_with("http://") && t.chars().any(char::is_alphabetic))
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                "Add to scope",
+                "Remove from scope",
+                "Expand branch",
+                "Expand requested items",
+                "Scan",
+                "Passively scan this host",
+                "Actively scan this host",
+                "Engagement tools",
+                "Issues",
+                "Delete item",
+                "Copy URL",
+                "Copy URLs in this host",
+                "Copy URLs in this branch",
+                "Copy links in this host",
+                "Save items",
+                "Compare site maps",
+                "View",
+                "Show new site map window",
+                "Site map documentation",
+            ]
+        );
+    }
+
+    #[test]
+    fn save_items_saves_each_item_of_the_node_under_its_own_name() {
+        let _queue = crate::save_as::TEST_ASKED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut app = App::new(net::Shared::in_memory());
+        item(&app, 1, "h.test", "/one");
+        item(&app, 2, "h.test", "/two");
+        item(&app, 3, "api.test", "/elsewhere");
+        let ctx = egui::Context::default();
+        draw(&mut app, &ctx, host_menu);
+        click_text(
+            &ctx,
+            &mut app,
+            host_menu,
+            "Save items",
+            egui::PointerButton::Primary,
+        );
+        let files = crate::save_as::take_asked();
+        let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["item-1.http", "item-2.http"]);
+        assert!(files[0].1.starts_with(b"GET /one HTTP/1.1"));
+    }
+}
+
+#[cfg(test)]
+mod jwt_tab_tests {
+    use crate::msgpane::{PaneState, editable_pane, message_pane};
+    use eframe::egui;
+
+    const ALICE: &str = concat!(
+        "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
+        ".",
+        "eyJzdWIiOiJhbGljZSIsImFkbWluIjpmYWxzZX0",
+        ".",
+        "p5Mus55cZcSzfRV3lM0GbOiQTAx1egOxVPXF1CIlARY"
+    );
+
+    fn frame(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        draw: &mut dyn FnMut(&mut egui::Ui),
+    ) -> Vec<(String, egui::Pos2)> {
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 1600.0));
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| draw(ui));
+        });
+        let texts = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) => Some((
+                    t.galley.text().to_string(),
+                    egui::Rect::from_min_size(t.pos, t.galley.size()).center(),
+                )),
+                _ => None,
+            })
+            .collect();
+        out.drop_without_applying_deltas();
+        texts
+    }
+
+    fn click(
+        ctx: &egui::Context,
+        label: &str,
+        draw: &mut dyn FnMut(&mut egui::Ui),
+    ) -> Vec<(String, egui::Pos2)> {
+        let texts = frame(ctx, Vec::new(), draw);
+        let at = texts
+            .iter()
+            .find(|(t, _)| t == label)
+            .unwrap_or_else(|| panic!("{label:?} is not painted: {texts:?}"))
+            .1;
+        frame(ctx, vec![egui::Event::PointerMoved(at)], draw);
+        for pressed in [true, false] {
+            let press = egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame(ctx, vec![press], draw);
+        }
+        frame(ctx, Vec::new(), draw)
+    }
+
+    fn painted(texts: &[(String, egui::Pos2)], part: &str) -> bool {
+        texts.iter().any(|(t, _)| t.contains(part))
+    }
+
+    fn request() -> String {
+        format!("GET / HTTP/1.1\r\nHost: h.test\r\nAuthorization: Bearer {ALICE}\r\n\r\n")
+    }
+
+    #[test]
+    fn the_tab_is_offered_only_for_a_message_that_holds_a_token() {
+        let ctx = egui::Context::default();
+        let mut st = PaneState {
+            view: 1,
+            ..Default::default()
+        };
+        let plain = b"GET / HTTP/1.1\r\nHost: h.test\r\n\r\n".to_vec();
+        let with = request().into_bytes();
+        let texts = frame(&ctx, Vec::new(), &mut |ui| {
+            message_pane(ui, "jwt", "Request", Some(&plain), &mut st, false, 1500.0);
+        });
+        assert!(!painted(&texts, "JSON Web Token"), "{texts:?}");
+        let mut draw = |ui: &mut egui::Ui| {
+            message_pane(ui, "jwt", "Request", Some(&with), &mut st, false, 1500.0);
+        };
+        let texts = click(&ctx, "JSON Web Token", &mut draw);
+        assert!(painted(&texts, "alice"), "{texts:?}");
+        assert!(painted(&texts, "Authorization bearer"), "{texts:?}");
+        assert!(painted(&texts, "read-only"), "{texts:?}");
+    }
+
+    #[test]
+    fn applying_from_the_tab_writes_the_token_back_and_leaves_an_unchanged_one() {
+        let ctx = egui::Context::default();
+        crate::jwt_tab::publish(&ctx, &webprobe_core::net::Shared::in_memory());
+        let mut st = PaneState {
+            view: 1,
+            ..Default::default()
+        };
+        let mut text = request();
+        let mut draw = |ui: &mut egui::Ui| {
+            editable_pane(ui, "jwt", "Request", &mut text, &mut st, 1500.0);
+        };
+        click(&ctx, "JSON Web Token", &mut draw);
+        let texts = click(&ctx, "Apply to message", &mut draw);
+        assert!(painted(&texts, "unchanged"), "{texts:?}");
+        click(&ctx, "None algorithm", &mut draw);
+        click(&ctx, "Apply to message", &mut draw);
+        assert!(text.starts_with("GET / HTTP/1.1\r\nHost: h.test\r\nAuthorization: Bearer "));
+        let found = webprobe_core::jwt_editor::find(text.as_bytes());
+        assert_eq!(found.len(), 1, "{text}");
+        assert_eq!(found[0].jwt.alg(), "none");
+        assert_eq!(found[0].jwt.signature_b64, "");
+    }
 }

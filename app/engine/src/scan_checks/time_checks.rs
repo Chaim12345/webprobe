@@ -384,6 +384,7 @@ impl RawSend for FreshH1<'_> {
                 reuse: crate::net::ConnReuse {
                     h1: Some(false),
                     h2: None,
+                    client_header: false,
                 },
             }),
             response_timeout_ms: timeout.map(|t| t.as_millis() as u64),
@@ -433,7 +434,7 @@ impl H2Send for FreshH2<'_> {
             return H2Sent::NotH2;
         }
         let resp = got.response.unwrap_or_default();
-        crate::resource_pool::pool_state(&self.cx.shared).observe(&resp);
+        crate::resource_pool::run_pool_state(&self.cx.shared).observe(&resp);
         let text = h2_text(req);
         let ev = ScanEvidence::new(text.as_bytes(), (!resp.is_empty()).then_some(&resp[..]));
         H2Sent::Answered(resp, ev)
@@ -564,7 +565,7 @@ impl crate::scan::timing::client_desync::PairSend for DesyncSender<'_> {
         );
         // Both answers count towards automatic throttling, as any other
         // scan answer does.
-        let pool = crate::resource_pool::pool_state(&self.cx.shared);
+        let pool = crate::resource_pool::run_pool_state(&self.cx.shared);
         for resp in [&up.first, &up.second].into_iter().flatten() {
             pool.observe(resp);
         }

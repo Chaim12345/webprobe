@@ -646,6 +646,8 @@ pub fn settings_ui(ui: &mut egui::Ui, tab_names: &[&str]) {
     // The folder used last is not a customization: a reset keeps it.
     let defaults = UiPrefs {
         last_save_dir: p.last_save_dir.clone(),
+        // The tools' user settings have their own pages.
+        tools: p.tools.clone(),
         ..UiPrefs::default()
     };
     if ui
