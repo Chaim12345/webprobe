@@ -4,7 +4,7 @@ use crate::net::Shared;
 use crate::resource_pool::{
     NewPool, PoolOptions, assign_task, create_pool, named_pool, scan_permits,
 };
-use std::sync::Condvar;
+use std::sync::{Condvar, mpsc};
 use std::time::Instant;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -58,7 +58,7 @@ impl Rig {
             seen: Mutex::default(),
             changed: Condvar::new(),
         });
-        let (tx, lines) = mpsc::channel();
+        let (tx, lines) = BridgeLink::to_channel();
         let sends = SendPool::new(Limits::default(), |_: &str| {});
         Rig {
             engines: Engines::new(Some(host.clone()), sends, tx),

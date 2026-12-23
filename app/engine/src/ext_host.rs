@@ -210,11 +210,13 @@ impl ProxyHooks for ExampleHeaderExtension {
 
 // ---------- Path B: sidecar JVM for real Montoya .jar extensions ----------
 
-use std::io::{BufReader, Write};
+use std::io::BufReader;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use webprobe_support::sync::Mutex;
+
+use crate::ext_pipe::BridgeLink;
 
 /// How long a Montoya handler may take on one message; past it the message
 /// passes through unchanged.
@@ -488,9 +490,9 @@ impl crate::ext_ws::Host for HostLink {
 pub struct JavaSidecar {
     name: String,
     child: Mutex<Option<Child>>,
-    /// Lines to the bridge, written by a writer thread: a bridge that stops
-    /// reading must not block a proxy thread on a full pipe.
-    to_bridge: Mutex<Option<std::sync::mpsc::Sender<String>>>,
+    /// Lines to the bridge. A bridge that stops reading does not block a
+    /// proxy thread on a full pipe.
+    to_bridge: Mutex<Option<BridgeLink>>,
     /// Callers waiting for replies, filled by the reader thread (which
     /// itself serves sendRequest, engine calls and events).
     router: Arc<Mutex<Router>>,
@@ -661,14 +663,6 @@ fn push_line(errors: &Mutex<std::collections::VecDeque<String>>, line: String) {
         e.pop_front();
     }
     e.push_back(line);
-}
-
-/// Write a line and its newline in one piece. In two, the bridge could wake
-/// for the first and find no whole line.
-fn write_frame(to: &mut impl Write, mut line: String) -> std::io::Result<()> {
-    line.push('\n');
-    to.write_all(line.as_bytes())?;
-    to.flush()
 }
 
 /// Longest stderr line kept from an extension's JVM.
@@ -867,16 +861,9 @@ impl JavaSidecar {
                 }
             });
         }
-        let mut stdin = child.stdin.take().ok_or(SidecarError::StdinUnavailable)?;
+        let stdin = child.stdin.take().ok_or(SidecarError::StdinUnavailable)?;
         let stdout = BufReader::new(child.stdout.take().ok_or(SidecarError::StdoutUnavailable)?);
-        let (to_bridge, writer_rx) = std::sync::mpsc::channel::<String>();
-        webprobe_support::util::spawn_contained("ext_host", move || {
-            for line in writer_rx {
-                if write_frame(&mut stdin, line).is_err() {
-                    break;
-                }
-            }
-        });
+        let to_bridge = BridgeLink::new(stdin);
         let router = Arc::new(Mutex::new(Router::default()));
         let ui = Arc::new(Mutex::new(ExtUi {
             headless: opts.headless,
@@ -1556,7 +1543,7 @@ fn route_reply(
 fn route_scan_call(
     router: &Mutex<Router>,
     msg: serde_json::Value,
-    back: &std::sync::mpsc::Sender<String>,
+    back: &BridgeLink,
 ) {
     let sid = msg.get("sid").and_then(|v| v.as_u64()).unwrap_or(0);
     let waiter = msg
@@ -1575,7 +1562,7 @@ fn route_scan_call(
 fn serve_call(
     msg: &serde_json::Value,
     link: Option<Arc<HostLink>>,
-    back: std::sync::mpsc::Sender<String>,
+    back: BridgeLink,
     ext: String,
 ) {
     let sid = msg.get("sid").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -1605,7 +1592,7 @@ fn serve_send(
     sends: &crate::ext_send_pool::SendPool,
     msg: &serde_json::Value,
     link: Option<Arc<HostLink>>,
-    back: std::sync::mpsc::Sender<String>,
+    back: BridgeLink,
 ) {
     let sid = msg.get("sid").and_then(|v| v.as_u64()).unwrap_or(0);
     let svc = HttpService::new(
@@ -2115,26 +2102,7 @@ fn locale_is_unset() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_line_to_the_bridge_is_one_write() {
-        struct Writes(Vec<Vec<u8>>);
-        impl Write for Writes {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0.push(buf.to_vec());
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-        let mut pipe = Writes(Vec::new());
-        write_frame(&mut pipe, "{}".into()).unwrap();
-        write_frame(&mut pipe, "x".repeat(100_000)).unwrap();
-        assert_eq!(pipe.0.len(), 2);
-        assert_eq!(pipe.0[0], b"{}\n");
-        assert_eq!(pipe.0[1].len(), 100_001);
-    }
+    use std::io::Write as _;
 
     /// What a proxied exchange costs with an extension loaded (MX-5).
     mod latency_tests;
@@ -8580,7 +8548,7 @@ mod tests {
     fn sidecar_replies_and_scan_calls_are_routed_by_id() {
         let router = Mutex::new(Router::default());
         let errors = Mutex::new(std::collections::VecDeque::new());
-        let (back, from_host) = std::sync::mpsc::channel::<String>();
+        let (back, from_host) = BridgeLink::to_channel();
         let (seven, seven_rx) = std::sync::mpsc::channel();
         let (ping, ping_rx) = std::sync::mpsc::channel();
         router.lock().pending.insert(7, seven);
@@ -9076,7 +9044,7 @@ mod send_panic_reply_tests {
             ws: Box::new(|_, _| crate::net::ExtWsOpen::Failed("unused".into())),
             pool: Box::new(|_| None),
         });
-        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        let (tx, rx) = BridgeLink::to_channel();
         let msg =
             serde_json::json!({"sid": 7, "host": "h", "port": 80, "secure": false, "raw": ""});
         serve_send(&pool, &msg, Some(link), tx);

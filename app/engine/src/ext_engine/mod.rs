@@ -17,7 +17,7 @@
 //! `engine.done` for each run.
 
 use std::collections::HashMap;
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -25,6 +25,7 @@ use webprobe_support::ext::HttpService;
 use webprobe_support::sync::Mutex;
 use webprobe_support::util::b64_decode;
 
+use crate::ext_pipe::BridgeLink;
 use crate::ext_send_pool::SendPool;
 use crate::resource_pool::NamedPool;
 
@@ -80,7 +81,7 @@ pub struct Engines {
 }
 
 impl Engines {
-    pub fn new(host: Option<Arc<dyn Host>>, sends: SendPool, back: mpsc::Sender<String>) -> Self {
+    pub fn new(host: Option<Arc<dyn Host>>, sends: SendPool, back: BridgeLink) -> Self {
         Engines {
             tools: Tools { host, sends, back },
             state: Arc::default(),
