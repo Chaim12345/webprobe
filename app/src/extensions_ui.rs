@@ -403,7 +403,7 @@ fn store_date(ms: u64) -> String {
 /// installation follow, folded.
 fn bapp_store(app: &mut App, ui: &mut Ui) {
     use crate::table;
-    use webprobe_core::bapp_store::{self, Bapp};
+    use webprobe_core::bapp_store::{self, Bapp, Standing};
     let (open_first, fetching, error, fetched, from_cache, version) = {
         let mut s = app.ext.store.lock().unwrap_or_else(|p| p.into_inner());
         let first = !s.opened;
@@ -472,18 +472,10 @@ fn bapp_store(app: &mut App, ui: &mut Ui) {
     });
     ui.add_space(4.0);
 
-    let installed: Vec<String> = webprobe_core::ext_host::with_host(&app.shared, |h| {
-        h.extensions
-            .iter()
-            .filter_map(|e| e.source.as_ref().map(|s| s.source.clone()))
-            .collect()
-    });
-    // The installed BApps' uuids, once per frame (not per row and extension).
-    let installed: std::collections::HashSet<&str> = installed
-        .iter()
-        .filter_map(|s| bapp_store::uuid_of(s))
-        .collect();
-    let is_installed = |b: &Bapp| installed.contains(b.uuid.as_str());
+    // The installed BApps and their serials, once per frame (not per row and
+    // extension).
+    let installed = bapp_store::installed_serials(&bapp_store::sources(&app.shared));
+    let standing = |b: &Bapp| Standing::of(b, installed.get(&b.uuid).copied());
 
     // Rows: filtered and sorted once per change of the list, the filter or
     // the sort.
@@ -491,7 +483,7 @@ fn bapp_store(app: &mut App, ui: &mut Ui) {
         version,
         filter: app.ext.store_table.filter.clone(),
         sort: (app.ext.store_table.sort_col, app.ext.store_table.sort_asc),
-        installed: installed.len(),
+        installed: installed.clone(),
     };
     let rows = app.ext.store_rows.rows_for(key, || {
         let s = app.ext.store.lock().unwrap_or_else(|p| p.into_inner());
@@ -502,11 +494,14 @@ fn bapp_store(app: &mut App, ui: &mut Ui) {
         table::sort_rows(&mut rows, &app.ext.store_table, |b, col| match col {
             0 => b.name.to_lowercase(),
             1 => {
-                if is_installed(b) {
-                    "1".into()
-                } else {
-                    "0".into()
+                // What needs a look first, then what is installed.
+                match standing(b) {
+                    Standing::Withdrawn => "3",
+                    Standing::Update { .. } => "2",
+                    Standing::Installed => "1",
+                    Standing::NotInstalled => "0",
                 }
+                .into()
             }
             2 => format!("{:05}", b.rating),
             3 => format!("{:020}", b.popularity),
@@ -518,7 +513,7 @@ fn bapp_store(app: &mut App, ui: &mut Ui) {
     let max_pop = rows.iter().map(|b| b.popularity).max().unwrap_or(1).max(1);
     let columns = [
         table::Column::new("Name", 260.0),
-        table::Column::new("Installed", 70.0),
+        table::Column::new("Installed", 80.0),
         table::Column::new("Rating", 80.0),
         table::Column::new("Popularity", 90.0),
         table::Column::new("Last updated", 100.0),
@@ -572,12 +567,12 @@ fn bapp_store(app: &mut App, ui: &mut Ui) {
                 } else {
                     theme::ink()
                 };
-                let state = if installing.contains(&b.uuid) {
-                    "Installing"
-                } else if is_installed(b) {
-                    "Yes"
-                } else {
-                    ""
+                let state = match standing(b) {
+                    _ if installing.contains(&b.uuid) => "Installing",
+                    Standing::Withdrawn => "Withdrawn",
+                    Standing::Update { .. } => "Update",
+                    Standing::Installed => "Yes",
+                    Standing::NotInstalled => "",
                 };
                 let stars = ((b.stars() + 0.5) as usize).min(5);
                 let filled =
@@ -642,7 +637,7 @@ fn bapp_store(app: &mut App, ui: &mut Ui) {
                     .color(theme::ink_faint()),
             );
         }
-        Some(b) => bapp_detail(app, ui, &b, is_installed(&b), installing.contains(&b.uuid)),
+        Some(b) => bapp_detail(app, ui, &b, standing(&b), installing.contains(&b.uuid)),
     }
 
     ui.add_space(8.0);
@@ -651,14 +646,16 @@ fn bapp_store(app: &mut App, ui: &mut Ui) {
         .show(ui, |ui| local_catalogue(app, ui));
 }
 
-/// The selected BApp: what it is, and Install.
+/// The selected BApp: what it is, and Install or Update.
 fn bapp_detail(
     app: &mut App,
     ui: &mut Ui,
     b: &webprobe_core::bapp_store::Bapp,
-    installed: bool,
+    standing: webprobe_core::bapp_store::Standing,
     installing: bool,
 ) {
+    use webprobe_core::bapp_store::Standing;
+    let installed = standing != Standing::NotInstalled;
     ui.horizontal(|ui| {
         ui.label(
             RichText::new(&b.name)
@@ -700,15 +697,36 @@ fn bapp_detail(
         && !installed
         && !webprobe_core::bapp_store::jython_ready_recent();
     ui.horizontal(|ui| {
-        if installed {
-            ui.label(RichText::new("Installed").size(12.5).color(theme::ink_dim()));
-        } else if installing {
+        if installing {
             ui.spinner();
             ui.label(
                 RichText::new(if needs_jython { "Setting up Jython, then downloading and loading..." } else { "Downloading and loading..." })
                     .size(12.5)
                     .color(theme::ink_dim()),
             );
+        } else if standing == Standing::Withdrawn {
+            ui.label(
+                RichText::new("Installed, but PortSwigger has withdrawn this BApp from the store since. It keeps running until you remove it under Extensions > Installed.")
+                    .size(12.5)
+                    .color(egui::Color32::from_rgb(0xD6, 0x21, 0x3F)),
+            );
+        } else if standing == Standing::Installed {
+            ui.label(RichText::new("Installed").size(12.5).color(theme::ink_dim()));
+        } else if let Standing::Update { installed } = standing {
+            let resp = ui
+                .add_enabled(loadable.is_ok(), egui::Button::new("Update"))
+                .on_hover_text("Download the store's version, load it in place of the installed one, and delete the old files. If it does not load, the installed one stays.");
+            ui.label(
+                RichText::new(format!(
+                    "Installed from store build {installed}; the store now has build {}.",
+                    b.serial
+                ))
+                .size(12.5)
+                .color(theme::ink_dim()),
+            );
+            if resp.clicked() {
+                install_bapp(app, b.clone());
+            }
         } else {
             let resp = ui.add_enabled(loadable.is_ok(), egui::Button::new("Install"));
             let resp = match &loadable {
@@ -1114,6 +1132,7 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
         let mut pick = None;
         let mut toggle = None;
         let mut auto_toggle = None;
+        crate::table::keyboard_select(ui.ctx(), &rows, &mut app.ext.sel, &mut st, 6, |r| r.0);
         let sel = app.ext.sel;
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width() - 16.0, 160.0),
@@ -1221,7 +1240,13 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                 if let Some(e) = removed {
                     app.shared
                         .log(&format!("Removed extension {}", e.hooks.extension_name()));
+                    let source = e.source.as_ref().map(|s| s.source.clone());
+                    // Unloaded before its files are deleted.
+                    drop(e);
                     save(app);
+                    if let Some(source) = source {
+                        webprobe_core::bapp_store::removed_in_background(&app.shared, &source);
+                    }
                 }
             }
         }
@@ -1919,8 +1944,8 @@ pub struct StoreKey {
     pub version: u64,
     pub filter: String,
     pub sort: (usize, bool),
-    /// How many BApps are installed, for the "Installed" column.
-    pub installed: usize,
+    /// The installed BApps and their serials, for the "Installed" column.
+    pub installed: std::collections::BTreeMap<String, Option<u32>>,
 }
 
 /// The largest BCheck file the UI loads: definitions are kilobytes of
