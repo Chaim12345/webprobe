@@ -1411,7 +1411,7 @@ pub(crate) fn install_config_client_certs(app: &App) {
 }
 
 pub fn restore_project(app: &mut App, quiet: bool) {
-    let loaded = project::load(std::path::Path::new(&app.proj.path)).map_err(|e| e.to_string());
+    let loaded = project::open(std::path::Path::new(&app.proj.path)).map_err(|e| e.to_string());
     finish_restore(app, loaded.as_ref().map_err(String::as_str), None, quiet);
 }
 

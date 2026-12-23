@@ -3,12 +3,12 @@
   "generated": "2026-11-18",
   "source": "TASKS.md",
   "summary": {
-    "total": 274,
+    "total": 278,
     "p0": 71,
     "p1": 90,
-    "p2": 113,
+    "p2": 117,
     "by_status": {
-      "done": 247,
+      "done": 251,
       "rejected": 5,
       "todo": 22
     }
@@ -2517,7 +2517,7 @@
       "acceptance": "A million-row .wpdb project saved by this version holds under 250 MB of heap with HTTP history open, after opening and after a save, not counting the site map tree (DL-10), message bytes in mapped files, or the project's other lists. On a quiet machine its history table is usable within a second of opening. JSON projects get the same memory layout and no open-time target; a large one is offered conversion to a database project.",
       "effort": "L",
       "status": "todo",
-      "notes": "After DL-4 and DL-5. #1696. 2026-12-23, design agreed (acceptance reworded by the main session; it was: a million-row project holds under 250 MB of heap and opens in under a second). A 64-byte index row in chunks of 1,024; the full row in the session store or the project file; a save writes the index for the next open. Decided: bodies are checked in the background after an open, and when an item is read, not during the open; the diff count remembers the latest 100,000 locations; the UI thread never reads the project file (frame guard); if the index loads in more than about 0.7 s on a quiet machine, the newest rows are shown first. Measured with proj_bench N DIR build / open. 2026-12-23: commits 1 to 4 merged and verified (the save keeps 16 bytes a row instead of 152 and no longer rewrites every row after an open; the diff tracker is bounded; each save writes an index in blocks of 1,024 rows). Measured, release, real disk: at a million rows today the file is 3,548 MB, open takes 62 s (load 28, to_entry 28, replace_all 6), about 1,250 MB resident afterwards and 4,795 MB at peak; the first save after an open fell from 3.7 s to 0.08 s at 100,000 rows and from 12 s to 0.2 s at 250,000; the saved index reads in 8 ms at 100,000 and 23 to 38 ms at 250,000 and adds 2.9% to the file. Open: commits 5 to 10 (rows as an index in memory, saves that stream, opening from the index). A save writes the index since commit 4 (a million rows read in about 0.1 to 0.15 s by extrapolation). Commits 5 to 8: the history keeps an index row of 72 bytes, a 32-byte handle to a record in the store and the path; the views keep ids. Open: opening a .wpdb from its index (commit 10), saves that do not build the whole project in memory (commit 9)."
+      "notes": "After DL-4 and DL-5. #1696. 2026-12-23, design agreed (acceptance reworded by the main session; it was: a million-row project holds under 250 MB of heap and opens in under a second). A 64-byte index row in chunks of 1,024; the full row in the session store or the project file; a save writes the index for the next open. Decided: bodies are checked in the background after an open, and when an item is read, not during the open; the diff count remembers the latest 100,000 locations; the UI thread never reads the project file (frame guard); if the index loads in more than about 0.7 s on a quiet machine, the newest rows are shown first. Measured with proj_bench N DIR build / open. 2026-12-23: commits 1 to 4 merged and verified (the save keeps 16 bytes a row instead of 152 and no longer rewrites every row after an open; the diff tracker is bounded; each save writes an index in blocks of 1,024 rows). Measured, release, real disk: at a million rows today the file is 3,548 MB, open takes 62 s (load 28, to_entry 28, replace_all 6), about 1,250 MB resident afterwards and 4,795 MB at peak; the first save after an open fell from 3.7 s to 0.08 s at 100,000 rows and from 12 s to 0.2 s at 250,000; the saved index reads in 8 ms at 100,000 and 23 to 38 ms at 250,000 and adds 2.9% to the file. Open: commits 5 to 10 (rows as an index in memory, saves that stream, opening from the index). A save writes the index since commit 4 (a million rows read in about 0.1 to 0.15 s by extrapolation). Commits 5 to 8: the history keeps an index row of 72 bytes, a 32-byte handle to a record in the store and the path; the views keep ids. Open: opening a .wpdb from its index (commit 10), saves that do not build the whole project in memory (commit 9). Commit 9: saves, backups and the Burp export go through the rows without a list of them. Commit 10: a project opens from its index and its messages stay in the file; they are checked in the background and when read. Left to other tasks: saves after deletes (DL-11), backups that copy the saved file (DL-12), projects without an index (DL-13), menu commands (DL-14). Open: the offer to convert a large JSON project."
     },
     {
       "id": "DL-7",
@@ -2527,7 +2527,7 @@
       "acceptance": "A search over 100,000 messages answers in under 300 ms without the history lock.",
       "effort": "M",
       "status": "todo",
-      "notes": "After DL-4."
+      "notes": "After DL-4. The figure to beat, measured 2026-12-23 over a million rows (3.6 GB file): a search of every response body takes 27 to 37 s when the file is not in memory (3.6 to 3.9 GB read) and 1.2 to 3 s when it is."
     },
     {
       "id": "DL-8",
@@ -2558,6 +2558,46 @@
       "effort": "M",
       "status": "todo",
       "notes": "Left out of DL-6's 250 MB. The tree (MapNode in app/src/site_map.rs) takes about 120 bytes for each distinct URL, by calculation from the struct sizes and not measured: a million distinct URLs would be about 120 MB on top of the history."
+    },
+    {
+      "id": "DL-11",
+      "epic": "DL — Data layer (ADR 0005)",
+      "priority": "P2",
+      "title": "A save after deleting items costs in proportion to what was deleted",
+      "acceptance": "At a million rows a save after deleting 100 items takes under half a second and reads no more than those items' records.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "Today such a save goes through every history row to learn which messages are still used: 5 to 8 s at a million rows, 3.6 to 4.1 s of it that pass. Design: a small table that lists only the messages used by more than one item, with a count. A deleted item's message goes when it is not in the table; otherwise its count drops by one. The table belongs to one save's generation, like the index, and is made again when that does not match, since an older build would not update it. Risk: a wrong count deletes a message that is still in use, so it needs its own tests."
+    },
+    {
+      "id": "DL-12",
+      "epic": "DL — Data layer (ADR 0005)",
+      "priority": "P2",
+      "title": "A backup of a database project copies the saved file",
+      "acceptance": "A backup of a million-row database project with every item in it does not pack its messages again: it takes the time of copying the file, and opens as the project it was made from.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "Measured 2026-12-23 at a million rows: writing everything to a new file took 70 to 74 s and wrote 3.5 GB, at every backup. Since commit 10 of DL-6 the messages of an opened project are copied as they are stored, without unpacking (not measured yet); those recorded in the session are packed again. Save first, then copy the file with SQLite's backup API, which sees one state of it. A backup that leaves out-of-scope items out still has to write a file of its own."
+    },
+    {
+      "id": "DL-13",
+      "epic": "DL — Data layer (ADR 0005)",
+      "priority": "P2",
+      "title": "A project without an index is opened with one copy of its messages, not two",
+      "acceptance": "Opening a JSON project, or a database an older build saved, writes each message to the temporary files at most once.",
+      "effort": "S",
+      "status": "todo",
+      "notes": "Left by DL-6. Such a project is read whole: its messages go into the store as they are read, and again into the records of the session's rows. A database does this once, since its first save writes the index; a JSON project does it at every open."
+    },
+    {
+      "id": "DL-14",
+      "epic": "DL — Data layer (ADR 0005)",
+      "priority": "P2",
+      "title": "Commands on history items read the messages off the UI thread",
+      "acceptance": "No menu command on history or site map items reads the project file on the UI thread, whatever the number of items selected.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "Left by DL-6, whose frame guard covers drawing. Send to, Copy, Save items, Record an issue and the GraphQL branch window read the messages of the items they act on where the click is handled: one item should not be noticed, a selection of thousands will be (not measured). An item that is shown is at hand already."
     },
     {
       "id": "AC-1",

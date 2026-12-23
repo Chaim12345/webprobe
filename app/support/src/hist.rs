@@ -2,6 +2,8 @@
 //! webprobe-support since L8 (#38) so history-adjacent modules do not
 //! depend on net; `webprobe_core::net::HistEntry` re-exports it.
 
+use crate::body::Body;
+
 /// When a request went out and how long its response took, as Burp keeps
 /// them for an exchange (Montoya `TimingData`, burp.Zgcw over the record
 /// burp.Zs_j): the send time in epoch milliseconds, and the nanoseconds
@@ -122,9 +124,18 @@ impl Clone for MimeMemo {
 
 impl MimeMemo {
     /// The memo of `resp` whose code is known already.
-    pub fn known(resp: &[u8], code: u16) -> Self {
-        let kept = (Self::signature(resp) << 16) | u64::from(code);
+    pub fn known(resp: &Body, code: u16) -> Self {
+        let kept = (Self::signature_of(resp) << 16) | u64::from(code);
         MimeMemo(std::sync::atomic::AtomicU64::new(kept))
+    }
+
+    /// The signature of `resp`; of one in a project file its hash, so that
+    /// it is not read.
+    fn signature_of(resp: &Body) -> u64 {
+        match resp.filed_as().and_then(|(named, _)| named.hash.first_chunk()) {
+            Some(start) => (u64::from_le_bytes(*start) & 0xFFFF_FFFF_FFFE) | 1,
+            None => Self::signature(resp),
+        }
     }
 
     /// The 48-bit signature of `resp`, never zero.
@@ -149,9 +160,9 @@ impl MimeMemo {
 
     /// The code kept for `resp`, or what `work_out` gives, which is then
     /// kept.
-    pub fn code_for(&self, resp: &[u8], work_out: impl FnOnce() -> u16) -> u16 {
+    pub fn code_for(&self, resp: &Body, work_out: impl FnOnce() -> u16) -> u16 {
         use std::sync::atomic::Ordering::Relaxed;
-        let signature = Self::signature(resp);
+        let signature = Self::signature_of(resp);
         let kept = self.0.load(Relaxed);
         if kept >> 16 == signature {
             return kept as u16;

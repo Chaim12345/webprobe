@@ -68,6 +68,8 @@ pub enum ProjectError {
         part: &'static str,
         reason: &'static str,
     },
+    #[error("a message could not be read from the project file: {reason}")]
+    Unreadable { reason: String },
     #[error("cannot read project {}: file exceeds {max} bytes", .path.display())]
     TooLarge { path: PathBuf, max: u64 },
     #[error("project path has no file name: {}", .path.display())]
@@ -448,6 +450,17 @@ fn optional_out(
 
 impl Serialize for ProjectHistory {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        // One that cannot be read is an error here, not an empty message in
+        // the file that is written.
+        let all = [
+            Some(&self.request),
+            self.response.as_ref(),
+            self.original_request.as_ref(),
+            self.original_response.as_ref(),
+        ];
+        for body in all.into_iter().flatten() {
+            body.checked().map_err(serde::ser::Error::custom)?;
+        }
         let (request, request_b64) = message_out(&self.request);
         let (response, response_b64) = match &self.response {
             Some(r) => {
@@ -3140,6 +3153,10 @@ impl<'de> Deserialize<'de> for HistoryItems {
 /// session. A save to the file it came from then knows which rows the file
 /// has.
 pub fn prepare_history(data: &ProjectData) -> webprobe_session::history::Prepared {
+    // Opened from its index: these are rows already.
+    if let (Some(rows), Some(_)) = (&data.history.session, &data.history.file) {
+        return webprobe_session::history::Prepared::of_shot(rows.clone());
+    }
     let entries = data.history.iter().map(|item| item.to_entry());
     let ready = webprobe_session::history::Prepared::of(entries);
     db::adopt(&data.history, &ready.shot());
@@ -4180,8 +4197,29 @@ pub fn wait_for_saves() {
 
 /// Read and validate a project file, with what a session that was killed
 /// had recorded since its last save ([`recovery_log`]).
+///
+/// Every message is read and checked. A session opens its project with
+/// [`open`].
 pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
-    match load_file(path) {
+    with_recovery(path, load_file(path))
+}
+
+/// [`load`] for a session: of a database that a build with an index saved,
+/// the messages stay in the file and are read when they are asked for
+/// (DL-6). Not while another WebProbe has the project: it may take them out.
+pub fn open(path: &Path) -> Result<ProjectData, ProjectError> {
+    if !db::is_db_file(path) || recovery_log::is_open_elsewhere(path) {
+        return load(path);
+    }
+    with_recovery(path, db::open(path))
+}
+
+/// `read` from the file at `path`, with what its recovery log adds.
+fn with_recovery(
+    path: &Path,
+    read: Result<ProjectData, ProjectError>,
+) -> Result<ProjectData, ProjectError> {
+    match read {
         Ok(data) => Ok(recovery_log::recover(path, data).0),
         // Killed before the first save.
         Err(e) if recovery_log::exists(path) && !path.exists() => {

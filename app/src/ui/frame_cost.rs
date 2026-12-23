@@ -458,12 +458,50 @@ fn a_screen_left_alone_does_no_work_that_grows_with_its_data() {
     );
 }
 
+/// The messages of an opened project are in its file (DL-6). The panes show
+/// them, and the thread that draws does not read the file for it.
+#[cfg(debug_assertions)]
+#[test]
+fn the_messages_of_an_opened_project_are_read_by_a_worker() {
+    use webprobe_core::project;
+    let dir = std::env::temp_dir().join(format!("wp-frame-filed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("p.wpdb");
+    let mut app = full_app(50);
+    project::save(&path, &project::capture_engine(&app.shared)).unwrap();
+    let recorded = app.shared.history.get(7).unwrap();
+    let data = project::open(&path).unwrap();
+    app.shared
+        .history
+        .replace_with(project::prepare_history(&data));
+    let in_file = app.shared.history.get(7).unwrap();
+    assert!(in_file.req_raw.filed_as().is_some(), "it is in the file");
+
+    let ctx = egui::Context::default();
+    let reads = project::db::reads_here();
+    app.tab = Tab::Proxy;
+    app.hist.proxy_sub = 1;
+    app.hist.start_over();
+    settle(&mut app, &ctx);
+    app.hist.sel = Some(7);
+    let start = std::time::Instant::now();
+    while app.detail.shown.is_none() && start.elapsed().as_secs() < 20 {
+        frame(&mut app, &ctx);
+    }
+    let shown = app.detail.shown.as_ref().expect("the item is shown");
+    assert_eq!(shown.entry.resp_raw, recorded.resp_raw);
+    assert_eq!(shown.entry.req_raw, recorded.req_raw);
+    for _ in 0..20 {
+        frame(&mut app, &ctx);
+    }
+    assert_eq!(project::db::reads_here(), reads, "read while drawing");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[cfg(debug_assertions)]
 fn guard_screens() {
-    let file_reads = || {
-        let reads = &webprobe_core::project::db::READS;
-        reads.load(std::sync::atomic::Ordering::Relaxed)
-    };
+    let file_reads = webprobe_core::project::db::reads_here;
     let parses = || crate::util::PARSE_HTTP_CALLS.load(std::sync::atomic::Ordering::SeqCst);
     let mut app = full_app(GUARD_ROWS);
     app.shared

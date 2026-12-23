@@ -42,16 +42,85 @@ pub struct ShownEntry {
     pub orig_req: Option<std::sync::Arc<[u8]>>,
 }
 
+/// How long a frame waits for a message that is being read from the project
+/// file. Most are there sooner, and the panes are then not empty for a frame.
+const WAIT_FOR_MESSAGE: std::time::Duration = std::time::Duration::from_millis(8);
+
+/// Whether the messages of `e` can be shown in this frame. The UI thread never
+/// reads the project file (DL-6): messages that are still there are read by
+/// a worker, and a frame that comes when they are in is told so here.
+pub(crate) fn at_hand(shared: &std::sync::Arc<net::Shared>, e: &net::HistEntry) -> bool {
+    use std::collections::HashSet;
+    use webprobe_core::body::{Body, BodyHash};
+    use webprobe_core::sync::Mutex;
+    static READING: Mutex<Option<HashSet<BodyHash>>> = Mutex::new(None);
+
+    let bodies = [
+        Some(&e.req_raw),
+        e.resp_raw.as_ref(),
+        e.orig_req.as_ref(),
+        e.orig_resp.as_ref(),
+    ];
+    let missing: Vec<Body> = (bodies.into_iter().flatten())
+        .filter(|body| !body.is_at_hand())
+        .cloned()
+        .collect();
+    let hashes: Vec<BodyHash> = (missing.iter())
+        .filter_map(|body| Some(body.filed_as()?.0.hash))
+        .collect();
+    if hashes.is_empty() {
+        return true;
+    }
+    // Asked for by an earlier frame, and still on its way.
+    let mut reading = READING.lock();
+    let reading_now = reading.get_or_insert_default();
+    if hashes.iter().all(|hash| reading_now.contains(hash)) {
+        return false;
+    }
+    reading_now.extend(&hashes);
+    drop(reading);
+    let (done, wait) = std::sync::mpsc::channel();
+    let (shared, bodies) = (shared.clone(), missing.clone());
+    let asked = hashes.clone();
+    let end = move || {
+        if let Some(reading) = &mut *READING.lock() {
+            reading.retain(|hash| !asked.contains(hash));
+        }
+    };
+    let read = move || {
+        bodies.iter().for_each(Body::read_ahead);
+        end();
+        let _ = done.send(());
+        shared.wake();
+    };
+    if webprobe_core::util::try_spawn_named("history-message", read).is_err() {
+        // No thread now: the next frame asks again.
+        if let Some(reading) = &mut *READING.lock() {
+            reading.retain(|hash| !hashes.contains(hash));
+        }
+        return false;
+    }
+    let _ = wait.recv_timeout(WAIT_FOR_MESSAGE);
+    missing.iter().all(Body::is_at_hand)
+}
+
 impl DetailView {
-    /// The history item `sel`, from the kept copy when it is current.
-    pub fn shown_entry(&mut self, shared: &net::Shared, sel: Option<u64>) -> Option<&ShownEntry> {
+    /// The history item `sel`, from the kept copy when it is current; `None`
+    /// while its messages are being read.
+    pub fn shown_entry(
+        &mut self,
+        shared: &std::sync::Arc<net::Shared>,
+        sel: Option<u64>,
+    ) -> Option<&ShownEntry> {
         let Some(id) = sel else {
             self.shown = None;
             return None;
         };
         let key = (id, shared.history.edits());
         if self.shown.as_ref().is_none_or(|s| s.key != key) {
-            self.shown = shared.history.get(id).map(|entry| ShownEntry {
+            let entry = shared.history.get(id);
+            let entry = entry.filter(|entry| at_hand(shared, entry));
+            self.shown = entry.map(|entry| ShownEntry {
                 key,
                 req: util::origin_form(&entry.req_raw).into_owned().into(),
                 orig_req: entry

@@ -105,20 +105,23 @@ fn a_killed_session_comes_back_as_it_was() {
         // No longer followed.
         shared.history.push(row(7));
 
-        let back = project::load(&path).unwrap();
-        assert_eq!(ids(&back), [1, 3, 4, 6]);
-        assert_eq!(back.recovered, 4, "4 and 6, the crawl item, the message");
-        assert!(notice(&back).unwrap().contains("4 items"));
-        let rows: Vec<HistEntry> = back.history.iter().map(|h| h.to_entry()).collect();
-        assert_eq!(rows[0].note.as_deref(), Some("seen"));
-        assert_eq!(rows[2].req_raw[..], row(4).req_raw[..]);
-        assert_eq!(rows[2].resp_raw.as_deref(), row(4).resp_raw.as_deref());
-        assert_eq!(
-            rows[3].orig_req.as_deref(),
-            Some(&b"GET /old HTTP/1.1\r\n\r\n"[..])
-        );
-        assert_eq!(back.crawl_items[0].id, 9);
-        assert_eq!(back.websockets[0].to_entry(), message(1, 0));
+        // A session takes a database from its index; the log goes over that.
+        for read in [project::load, project::open] {
+            let back = read(&path).unwrap();
+            assert_eq!(ids(&back), [1, 3, 4, 6]);
+            assert_eq!(back.recovered, 4, "4 and 6, the crawl item, the message");
+            assert!(notice(&back).unwrap().contains("4 items"));
+            let rows: Vec<HistEntry> = back.history.iter().map(|h| h.to_entry()).collect();
+            assert_eq!(rows[0].note.as_deref(), Some("seen"));
+            assert_eq!(rows[2].req_raw[..], row(4).req_raw[..]);
+            assert_eq!(rows[2].resp_raw.as_deref(), row(4).resp_raw.as_deref());
+            assert_eq!(
+                rows[3].orig_req.as_deref(),
+                Some(&b"GET /old HTTP/1.1\r\n\r\n"[..])
+            );
+            assert_eq!(back.crawl_items[0].id, 9);
+            assert_eq!(back.websockets[0].to_entry(), message(1, 0));
+        }
         // Loading changes nothing: a second crash loses nothing either.
         assert_eq!(ids(&project::load(&path).unwrap()), [1, 3, 4, 6]);
     }

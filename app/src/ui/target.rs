@@ -2600,7 +2600,9 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                 return;
                             }
                             let e = app.target.entry;
-                            let e = e.and_then(|key| contents.find(&app.shared, key));
+                            let e = e
+                                .and_then(|key| contents.find(&app.shared, key))
+                                .filter(|e| crate::detail_view::at_hand(&app.shared, e));
                             let (req, resp) = site_messages(e.as_deref());
                             // #1693: stored bodies are known by their place in
                             // the store; the panes need not fingerprint them.
@@ -3592,7 +3594,9 @@ fn site_window_contents(
                 if !show_messages {
                     return;
                 }
-                let e = w.entry.and_then(|key| contents.find(&app.shared, key));
+                let e = (w.entry)
+                    .and_then(|key| contents.find(&app.shared, key))
+                    .filter(|e| crate::detail_view::at_hand(&app.shared, e));
                 let (req, resp) = site_messages(e.as_deref());
                 w.req_pane.stable = e.as_ref().and_then(|e| e.req_raw.stored_identity());
                 w.resp_pane.stable = resp.as_ref().and_then(|b| b.stored_identity());

@@ -18,6 +18,17 @@
 //!   and saves it again, with the time and the resident memory of each step.
 //!   Run it in a process of its own. The file is as it was at the end.
 //! - `-- N DIR open settle` lets the disk catch up (`sync`) before the saves.
+//! - `-- N DIR open now` saves right after opening, without the reads and the
+//!   searches between them, in which the disk catches up too.
+//! - `-- N DIR open whole` opens the way a file without an index is opened,
+//!   which copies every message. With `now` it shows what a save waits for
+//!   when those copies are not on the disk yet.
+//!
+//! `written` is what the kernel counts for the process, and that can be a
+//! hundred times too much: when a file was read from end to end, its pages are
+//! in memory in large pieces, and changing 4 KB of one counts all of it.
+//! `to_disk` is what the disk was given meanwhile, by every program.
+//!
 //! - `-- N DIR open heap` counts the heap too: what is held after a step and
 //!   the most that was held during it. Counting costs time, so take the
 //!   times from a run without it.
@@ -35,7 +46,7 @@ use std::time::Instant;
 use webprobe_engine::net::Shared;
 use webprobe_engine::project::{self, HistoryItems, ProjectData, ProjectHistory};
 use webprobe_engine::search::{SearchOptions, SearchSource, SearchTools, search_all};
-use webprobe_session::history::{Prepared, ProxyHistory, Row, Which};
+use webprobe_session::history::{ProxyHistory, Row, Which};
 use webprobe_support::body::{Body, spill};
 use webprobe_support::hist::HistEntry;
 
@@ -348,6 +359,31 @@ fn disk() -> Option<[u64; 3]> {
     ])
 }
 
+/// The bytes the disk that holds `dir` was given so far, by the whole machine.
+/// `None` where that is not known.
+#[cfg(target_os = "linux")]
+fn given_to_disk(dir: &Path) -> Option<u64> {
+    use std::os::linux::fs::MetadataExt as _;
+    let dev = std::fs::metadata(dir).ok()?.st_dev();
+    // As glibc's major() and minor() take it apart.
+    let major = ((dev >> 8) & 0xfff) | ((dev >> 32) & !0xfff);
+    let minor = (dev & 0xff) | ((dev >> 12) & !0xff);
+    let stats = std::fs::read_to_string("/proc/diskstats").ok()?;
+    stats.lines().find_map(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let here = [major.to_string(), minor.to_string()];
+        let same = fields.get(..2)? == [here[0].as_str(), here[1].as_str()];
+        same.then(|| fields.get(9)?.parse::<u64>().ok())
+            .flatten()
+            .map(|sectors| sectors * 512)
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn given_to_disk(_dir: &Path) -> Option<u64> {
+    None
+}
+
 /// What the whole machine has yet to write to its disks. A save that waits for
 /// the disk may have to wait for this too, whoever wrote it.
 fn waiting() -> String {
@@ -411,34 +447,41 @@ fn build_bench(n: u64, path: &Path) {
 }
 
 /// The `open` mode: see the top of the file.
-fn open_bench(n: u64, path: &Path, settle: bool) {
-    println!("n={n} open");
+fn open_bench(n: u64, path: &Path, words: &[String]) {
+    let asked = |word: &str| words.iter().any(|w| w == word);
+    let (settle, now, whole) = (asked("settle"), asked("now"), asked("whole"));
+    println!("n={n} {}", words.join(" "));
     let index = step("read the index alone", || {
         project::db::read_index(path).unwrap()
     });
     let listed: usize = index.iter().flatten().map(|chunk| chunk.len()).sum();
     println!("  the index lists {listed} items");
     drop(index);
-    let data = step("load", || project::load(path).unwrap());
+    let data = step("open", || {
+        let read = if whole { project::load } else { project::open };
+        read(path).unwrap()
+    });
     assert_eq!(
         data.history.len() as u64,
         n,
         "the project was built with another N"
     );
-    let entries: Vec<HistEntry> = step("to_entry", || {
-        data.history.iter().map(|h| h.to_entry()).collect()
-    });
-    // Until a project opens from its index, its messages are copied once more
-    // here, into the records of the session's rows.
-    step("copy the items into a session's store", || {
-        drop(Prepared::of(entries));
-    });
     let shared = Shared::in_memory();
-    let ready = step("the two together, as the app does", || {
-        project::prepare_history(&data)
-    });
+    // Quick when the project opened from its index, and a copy of every
+    // message when it did not.
+    let ready = step("make the rows ready", || project::prepare_history(&data));
     step("replace_with", || shared.history.replace_with(ready));
     step("drop what was read", || drop(data));
+    let from_index = (shared.history.row(n / 2)).is_some_and(|row| row.request().filed_as().is_some());
+    println!("  opened from its index: {from_index}");
+    let read_some = || {
+        for id in (0..1000).map(|i| i * n / 1000) {
+            let entry = shared.history.entry(id);
+            std::hint::black_box(entry.map(|e| e.req_raw.len() + e.resp_len));
+            let response = shared.history.row(id).and_then(|row| row.response());
+            std::hint::black_box(response.map(|r| r.len()));
+        }
+    };
 
     // A term that is nowhere, so every response body is searched to its end.
     let absent = SearchOptions {
@@ -448,13 +491,23 @@ fn open_bench(n: u64, path: &Path, settle: bool) {
         tools: SearchTools::only(SearchSource::Proxy),
         ..SearchOptions::text("not-in-any-body")
     };
-    for what in ["body search", "body search again"] {
+    if !now {
+        step("read the messages of 1,000 items", read_some);
+    }
+    let searches: &[&str] = if now {
+        &[]
+    } else {
+        &["body search", "body search again"]
+    };
+    for what in searches {
         let (hits, summary) = step(what, || search_all(&shared, &absent).unwrap());
         assert_eq!((hits.len(), summary.searched as u64), (0, n));
     }
 
     // As the app does it: from the session's rows, not from what was read.
+    let dir = path.parent().unwrap();
     let save = |what: &str| {
+        let before = given_to_disk(dir);
         step(what, || {
             let data = ProjectData {
                 history: HistoryItems::of_session(shared.history.shot()),
@@ -462,6 +515,9 @@ fn open_bench(n: u64, path: &Path, settle: bool) {
             };
             project::save(path, &data).unwrap();
         });
+        if let Some((now, before)) = given_to_disk(dir).zip(before) {
+            println!("    to_disk={:.1}MB", now.saturating_sub(before) as f64 / 1e6);
+        }
         let index = rusqlite::Connection::open(path).unwrap().query_row(
             "SELECT count(*), max(key) FROM history_index",
             [],
@@ -485,8 +541,8 @@ fn open_bench(n: u64, path: &Path, settle: bool) {
     };
     if settle {
         // The disk is given what is waiting for it first. When the saves are
-        // quick after this and slow without it, they waited behind the copies
-        // of the messages that opening the project wrote.
+        // quick after this and slow without it, they waited behind what
+        // opening the project wrote.
         step("sync", || {
             std::process::Command::new("sync").status().unwrap();
         });
@@ -526,7 +582,7 @@ fn main() {
         let path = Path::new(&dir).join("bench-large.wpdb");
         return match mode.as_str() {
             "build" => build_bench(n, &path),
-            "open" => open_bench(n, &path, words.iter().any(|w| w == "settle")),
+            "open" => open_bench(n, &path, &words),
             _ => panic!("the modes are build and open, not {mode}"),
         };
     }

@@ -5,11 +5,12 @@
 
 use super::Entry;
 use super::index::{Chunk, IndexRow, Line, ROWS, Strings, Types};
-use super::record::Record;
+use super::record::{FiledRecords, Record};
 use crate::rows::{self, List, Numbered};
+use std::collections::HashSet;
 use std::ops::{Deref, Range};
 use std::sync::Arc;
-use webprobe_support::body::Body;
+use webprobe_support::body::{Bodies, Body};
 use webprobe_support::hist::{HistEntry, HistSource, Listed};
 
 #[derive(Clone)]
@@ -51,6 +52,11 @@ impl Row {
 
     fn record(&self) -> &Record {
         &self.block.records[self.at as usize]
+    }
+
+    /// The types of the response, which is not read for them.
+    pub(super) fn types(&self) -> Types {
+        Types::known(self.mime, self.line().content_type().into())
     }
 
     /// The whole item, its messages as handles into the store.
@@ -215,6 +221,15 @@ impl Ready {
         }
     }
 
+    /// [`Self::of`] an entry whose response has these types.
+    pub(super) fn with(entry: HistEntry, types: Types) -> Self {
+        Ready {
+            types,
+            record: Record::of(&entry),
+            entry,
+        }
+    }
+
     pub(super) fn entry(&self) -> &HistEntry {
         &self.entry
     }
@@ -310,6 +325,34 @@ impl Blocks {
         self.starts.push(self.len);
         self.len += block.records.len();
         self.blocks.push(block);
+    }
+
+    /// The rows of a project's index: its chunks, whose strings are among the
+    /// same ones, each with what [`super::encode_records`] wrote of it.
+    /// `None` when the two do not go together.
+    pub(super) fn of_index(
+        chunks: Vec<(Chunk, Body)>,
+        bodies: &Arc<dyn Bodies>,
+    ) -> Option<Self> {
+        let mut out = Blocks::default();
+        if let Some((first, _)) = chunks.first() {
+            out.strings = first.strings().clone();
+        }
+        for (lines, bytes) in chunks {
+            if !Arc::ptr_eq(lines.strings(), &out.strings) {
+                return None;
+            }
+            let ids = (0..lines.len()).map(|at| lines.row(at).id);
+            let block = Arc::new(FiledRecords::new(bytes, bodies.clone(), ids)?);
+            let records = (0..lines.len() as u32)
+                .map(|at| Record::Filed {
+                    block: block.clone(),
+                    at,
+                })
+                .collect();
+            out.push_block(Arc::new(Block { lines, records }));
+        }
+        Some(out)
     }
 
     /// Empty, for the rows of these to go into.
@@ -437,6 +480,32 @@ impl Shot {
     /// The row at a place.
     pub fn at(&self, at: usize) -> Option<Row> {
         (at < self.len()).then(|| self.0.row(at))
+    }
+
+    /// Bring the rows up to date with what a recovery log says: the rows
+    /// `removed` (or all, when `cleared`) went, and then each of `put` came or
+    /// was changed. Returns how many came.
+    pub fn catch_up(
+        &mut self,
+        cleared: bool,
+        removed: &HashSet<u64>,
+        put: impl IntoIterator<Item = HistEntry>,
+    ) -> usize {
+        if cleared {
+            self.0 = self.0.emptied();
+        } else if !removed.is_empty() {
+            self.0.remove(|row| removed.contains(&row.id));
+        }
+        let before = self.len();
+        let old = self.0.clone();
+        for entry in put {
+            let entry = Ready::of(entry);
+            match old.index_of(entry.entry().id) {
+                Some(at) => self.0.set(at, entry),
+                None => self.0.push(&entry),
+            }
+        }
+        self.len() - before
     }
 
     /// Keep the rows `keep` accepts, here and not in the history.

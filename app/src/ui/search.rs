@@ -345,6 +345,10 @@ pub(crate) fn search_view(app: &mut App, ui: &mut Ui) {
                     );
                     return;
                 };
+                if !crate::detail_view::at_hand(&app.shared, &e) {
+                    ui.spinner();
+                    return;
+                }
                 let h = ui.available_height().max(full * 0.4);
                 let req = (!e.req_raw.is_empty()).then_some(&e.req_raw[..]);
                 // #1693: stored bodies are known by their place in the store.
