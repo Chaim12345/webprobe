@@ -15,11 +15,10 @@ fn frames(bytes: &[u8]) -> Vec<(u8, Vec<u8>, bool)> {
 }
 
 fn texts(shared: &Shared) -> Vec<(String, String, Vec<u8>)> {
-    shared.ws.history.with_rows(|r| {
-        r.iter()
-            .map(|e| (e.direction.clone(), e.opcode.clone(), e.payload.to_vec()))
-            .collect()
-    })
+    let rows = shared.ws.history.every_row();
+    rows.iter()
+        .map(|e| (e.direction.clone(), e.opcode.clone(), e.payload.to_vec()))
+        .collect()
 }
 
 #[test]

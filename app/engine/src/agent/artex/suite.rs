@@ -1046,25 +1046,24 @@ fn issue_set_false_positive(shared: &Arc<Shared>, args: &Value) -> ToolReply {
 
 fn websocket_list(shared: &Arc<Shared>, args: &Value) -> ToolReply {
     let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize;
-    let (total, rows) = shared.ws.history.with_rows(|rows| {
-        let listed: Vec<Value> = rows
-            .iter()
-            .rev()
-            .take(limit)
-            .map(|m| {
-                json!({
-                    "id": m.id,
-                    "socket": m.socket,
-                    "time": m.ts,
-                    "host": m.host,
-                    "direction": m.direction,
-                    "opcode": m.opcode,
-                    "bytes": m.payload.len(),
-                })
+    let total = shared.ws.history.len();
+    let rows: Vec<Value> = shared
+        .ws
+        .history
+        .newest(limit, |_| true)
+        .iter()
+        .map(|m| {
+            json!({
+                "id": m.id,
+                "socket": m.socket,
+                "time": m.ts,
+                "host": m.host,
+                "direction": m.direction,
+                "opcode": m.opcode,
+                "bytes": m.payload.len(),
             })
-            .collect();
-        (rows.len(), listed)
-    });
+        })
+        .collect();
     Ok(json!({"total": total, "messages": rows}).to_string())
 }
 
@@ -1074,7 +1073,7 @@ fn websocket_read(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolReply {
         .shared
         .ws
         .history
-        .get(id)
+        .row(id)
         .ok_or_else(|| format!("websocket message id {id} does not exist"))?;
     Ok(json!({
         "id": message.id,

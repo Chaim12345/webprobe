@@ -418,7 +418,7 @@ fn status_of(response: &[u8]) -> String {
         .to_string()
 }
 
-/// Rows copied out of the Proxy history per lock: bodies are shared
+/// Rows taken from a history per lock: bodies are shared
 /// handles, so a batch is small, and proxy threads never wait behind a
 /// match.
 const BATCH: usize = 64;
@@ -646,64 +646,57 @@ impl Run<'_> {
     }
 
     fn websockets(&mut self, shared: &Shared) {
-        let mut pos = 0usize;
-        loop {
-            let at: Vec<usize> = (pos..pos + BATCH).collect();
-            let batch = shared.ws.history.rows_at(&at);
-            if batch.is_empty() {
-                return;
-            }
-            pos += batch.len();
-            for w in &batch {
-                let in_scope = !self.opts.in_scope_only
-                    || self.scope.in_scope(&format!("http://{}/", w.host))
-                    || self.scope.in_scope(&format!("https://{}/", w.host));
-                if in_scope {
-                    // A message has no head: what the client sent is
-                    // searched as a request body, what the server sent as a
-                    // response body, and the handshake by its opcode.
-                    let from_server = w.direction == "server -> client" || w.opcode == "response";
-                    let handshake = w.direction == "handshake";
-                    let found = if handshake && from_server {
-                        find_in_exchange(self.matcher, self.opts, &[], Some(&w.payload))
-                    } else if handshake {
-                        find_in_exchange(self.matcher, self.opts, &w.payload, None)
+        shared.ws.history.walk_by(BATCH, |w| {
+            let in_scope = !self.opts.in_scope_only
+                || self.scope.in_scope(&format!("http://{}/", w.host))
+                || self.scope.in_scope(&format!("https://{}/", w.host));
+            if in_scope {
+                // A message has no head: what the client sent is
+                // searched as a request body, what the server sent as a
+                // response body, and the handshake by its opcode.
+                let from_server = w.direction == "server -> client" || w.opcode == "response";
+                let handshake = w.direction == "handshake";
+                let found = if handshake && from_server {
+                    find_in_exchange(self.matcher, self.opts, &[], Some(&w.payload))
+                } else if handshake {
+                    find_in_exchange(self.matcher, self.opts, &w.payload, None)
+                } else {
+                    let (on, loc) = if from_server {
+                        (self.opts.in_response_body, MatchLocation::ResponseBody)
                     } else {
-                        let (on, loc) = if from_server {
-                            (self.opts.in_response_body, MatchLocation::ResponseBody)
-                        } else {
-                            (self.opts.in_request_body, MatchLocation::RequestBody)
-                        };
-                        (on && !w.payload.is_empty())
-                            .then(|| self.matcher.find(&w.payload))
-                            .flatten()
-                            .map(|(s, e)| (loc, excerpt(&w.payload, s, e)))
+                        (self.opts.in_request_body, MatchLocation::RequestBody)
                     };
-                    if let Some((location, excerpt)) = verdict(self.opts, found) {
-                        self.emit(SearchHit {
-                            source: SearchSource::WebSockets,
-                            id: w.id,
-                            evidence: 0,
-                            label: format!("{} ({})", w.direction, w.opcode),
-                            host: w.host.clone(),
-                            port: 0,
-                            https: false,
-                            method: String::new(),
-                            path: String::new(),
-                            url: w.host.clone(),
-                            status: String::new(),
-                            length: w.payload.len(),
-                            location,
-                            excerpt,
-                            history_source: None,
-                        });
-                    }
-                }
-                if !self.step() {
-                    return;
+                    (on && !w.payload.is_empty())
+                        .then(|| self.matcher.find(&w.payload))
+                        .flatten()
+                        .map(|(s, e)| (loc, excerpt(&w.payload, s, e)))
+                };
+                if let Some((location, excerpt)) = verdict(self.opts, found) {
+                    self.emit(SearchHit {
+                        source: SearchSource::WebSockets,
+                        id: w.id,
+                        evidence: 0,
+                        label: format!("{} ({})", w.direction, w.opcode),
+                        host: w.host.clone(),
+                        port: 0,
+                        https: false,
+                        method: String::new(),
+                        path: String::new(),
+                        url: w.host.clone(),
+                        status: String::new(),
+                        length: w.payload.len(),
+                        location,
+                        excerpt,
+                        history_source: None,
+                    });
                 }
             }
-        }
+            if self.step() {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            }
+        });
     }
 }
 
@@ -828,7 +821,7 @@ pub fn hit_entry(shared: &Shared, hit: &SearchHit) -> Option<HistEntry> {
             })
         }
         SearchSource::WebSockets => {
-            let w = shared.ws.history.get(hit.id)?;
+            let w = shared.ws.history.row(hit.id)?;
             let from_server = w.direction == "server -> client" || w.opcode == "response";
             Some(HistEntry {
                 id: w.id,

@@ -4046,7 +4046,7 @@ mod tests {
             log.iter().any(|line| line.contains(passed)),
             "createWebSocket checks did not finish: {log:#?}"
         );
-        let rows = shared.ws.history.with_rows(|rows| rows.len());
+        let rows = shared.ws.history.len();
         assert_eq!(rows, 0, "an extension's WebSocket is not proxied");
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -3132,7 +3132,7 @@ fn ws_intercept_off_relays_raw_bytes_and_control_frames_pass() {
     assert_eq!(out, ping, "control frames are never queued");
     assert!(st.buf.is_empty());
     assert!(shared.intercept.queue.lock().is_empty());
-    let h = shared.ws.history.with_rows(|r| r.to_vec());
+    let h = shared.ws.history.every_row();
     let rows: Vec<(String, String, usize)> = h
         .iter()
         .map(|e| (e.direction.clone(), e.opcode.clone(), e.payload.len()))
@@ -3204,7 +3204,7 @@ fn ws_intercept_queues_edits_and_drops() {
     assert_eq!(out[0], 0x81, "the edited frame is still final");
     assert!(st.buf.is_empty());
     answerer.join().unwrap();
-    let h = shared.ws.history.with_rows(|r| r.to_vec());
+    let h = shared.ws.history.every_row();
     assert_eq!(h.len(), 1, "the dropped frame is not recorded");
     assert_eq!(h[0].payload, "HELLO");
     assert!(shared.ws.edited.lock().contains(&h[0].id));
@@ -3318,7 +3318,7 @@ fn ws_messages_are_held_edited_and_forwarded_end_to_end() {
             InterceptKind::WebSocket { to_server: false },
         ]
     );
-    let h = shared.ws.history.with_rows(|r| r.to_vec());
+    let h = shared.ws.history.every_row();
     let frames: Vec<(String, String)> = h
         .iter()
         .filter(|e| e.direction != "handshake")
@@ -3467,7 +3467,7 @@ fn tls_ws_messages_are_held_edited_and_forwarded_end_to_end() {
             InterceptKind::WebSocket { to_server: false },
         ]
     );
-    let h = shared.ws.history.with_rows(|r| r.to_vec());
+    let h = shared.ws.history.every_row();
     let frames: Vec<String> = h
         .iter()
         .filter(|e| e.direction != "handshake")
@@ -5992,12 +5992,8 @@ fn a_graphql_subscription_passes_through_the_proxy_and_decodes_from_history() {
     // History is written as frames pass; give the last one a moment.
     let deadline = Instant::now() + Duration::from_secs(5);
     let frames = loop {
-        let f: Vec<String> = shared.ws.history.with_rows(|r| {
-            r.iter()
-                .filter(|e| e.direction != "handshake")
-                .map(|e| e.text().into_owned())
-                .collect()
-        });
+        let messages = shared.ws.history.select(|e| e.direction != "handshake");
+        let f: Vec<String> = messages.iter().map(|e| e.text().into_owned()).collect();
         if f.len() >= 5 || Instant::now() > deadline {
             break f;
         }

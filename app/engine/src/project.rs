@@ -4114,7 +4114,7 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
     let websockets: Vec<ProjectWebsocket> = shared
         .ws
         .history
-        .rows()
+        .every_row()
         .iter()
         .map(|e| ProjectWebsocket::from_entry(e))
         .collect();
@@ -4461,11 +4461,11 @@ pub fn recount_ids(shared: &crate::net::Shared) {
         .ids
         .next_issue
         .fetch_max(issue_max + 1, Ordering::SeqCst);
-    let (ws_max, socket_max) = shared.ws.history.with_rows(|rows| {
-        (
-            rows.iter().map(|w| w.id).max().unwrap_or(0),
-            rows.iter().map(|w| w.socket).max().unwrap_or(0),
-        )
+    let (mut ws_max, mut socket_max) = (0, 0);
+    shared.ws.history.walk(|w| {
+        ws_max = ws_max.max(w.id);
+        socket_max = socket_max.max(w.socket);
+        std::ops::ControlFlow::Continue(())
     });
     shared.ws.next_id.fetch_max(ws_max + 1, Ordering::SeqCst);
     // A restored handshake row still names its connection. A new connection
@@ -6871,12 +6871,11 @@ mod tests {
         reopened.ws.next_socket.store(40, Ordering::SeqCst);
         apply_engine_content(&reopened, &back);
         let socket_of = |payload: &str| {
-            reopened.ws.history.with_rows(|rows| {
-                rows.iter()
-                    .find(|r| &r.payload[..] == payload.as_bytes())
-                    .map(|r| r.socket)
-                    .unwrap()
-            })
+            let rows = reopened.ws.history.every_row();
+            rows.iter()
+                .find(|r| &r.payload[..] == payload.as_bytes())
+                .map(|r| r.socket)
+                .unwrap()
         };
         assert_ne!(socket_of("hi"), 1, "renumbered");
         assert_eq!(reopened.ws.service_of(socket_of("hi")), Some((true, 8443)));

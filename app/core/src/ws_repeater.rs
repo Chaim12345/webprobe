@@ -149,16 +149,8 @@ pub fn from_history(shared: &Shared, socket: u64, host: &str, tls_hint: bool) ->
             Some(socket),
         );
     }
-    let handshake = shared.ws.history.with_rows(|rows| {
-        rows.iter()
-            .find(|e| {
-                e.socket == socket
-                    && socket != 0
-                    && e.direction == "handshake"
-                    && e.opcode == "request"
-            })
-            .map(|e| e.text().into_owned())
-    });
+    let handshake = shared.ws.history.upgrade_request(socket);
+    let handshake = handshake.map(|e| e.text().into_owned());
     let (h, port) = net::split_h_p(host, if tls_hint { 443 } else { 80 });
     let handshake = handshake.unwrap_or_else(|| format!("GET / HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"));
     new_session(shared, &h, port, tls_hint || port == 443, &handshake, None)

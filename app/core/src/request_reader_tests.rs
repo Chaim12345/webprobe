@@ -892,12 +892,13 @@ fn an_extension_frame_goes_through_the_relay_and_is_recorded() {
         frame.len(),
         "the frame reached the server"
     );
-    let rows = shared.ws.history.with_rows(|rows| {
-        rows.iter()
-            .filter(|r| r.socket == 3 && r.opcode == "text")
-            .map(|r| (r.direction.clone(), r.payload.to_vec()))
-            .collect::<Vec<_>>()
-    });
+    let rows = shared
+        .ws
+        .history
+        .select(|r| r.socket == 3 && r.opcode == "text")
+        .iter()
+        .map(|r| (r.direction.clone(), r.payload.to_vec()))
+        .collect::<Vec<_>>();
     assert_eq!(
         rows,
         [("client -> server".to_string(), b"from ext".to_vec())]
