@@ -1706,7 +1706,7 @@
       "effort": "M",
       "status": "todo",
       "evidence": "Half done: the API table. The corpus half (golden captures from Burp 2026.11.3) is not started. API table: the 2026.11.3 jar (build 55239, SHA-256 matches the release page) has the same 282 Montoya classes and identical javap signatures as montoya-api 2026.7; docs/decisions/OWNER-DECISIONS-2026-12-11.md, \"Burp 2026.11.3 jar\". Its built-in configurations exposed two fixes (individual-selection overrides, all array elements).",
-      "notes": "GitHub issue #1456 (tracking #1462). Corpus half open: running Burp 2026.11.3 here needs the owner to accept its licence agreement."
+      "notes": "GitHub issue #1456 (tracking #1462). Corpus half open: running Burp 2026.11.3 here needs the owner to accept its licence agreement. 2026-12-23: the API table is in docs/parity/MONTOYA-API-2026.11-DIFF.md (no difference between montoya-api 2026.7 and the 2026.11.3 jar)."
     },
     {
       "id": "RV-11",
