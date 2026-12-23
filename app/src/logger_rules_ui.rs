@@ -13,12 +13,18 @@ use webprobe_core::log_expr::{Compiled, HighlightRule, LoggerRules, RegexColumn,
 use webprobe_core::logger_export;
 
 use crate::dialog::WindowExt as _;
+use crate::logger::LogEntry;
+use crate::sync::Mutex;
 use crate::team_ui::HIGHLIGHT_NAMES;
 use crate::{App, feedback, net, theme};
 
 /// What tells a row from another that was given the same id by a project
 /// loaded later.
 type Stamp = (u64, usize, usize, Option<u64>);
+
+/// What a worker says of the rows it was given; it is left there when it has
+/// gone through all of them.
+type Verdicts = Arc<Mutex<Option<Vec<(u64, Stamp, RowVerdict)>>>>;
 
 #[derive(Default)]
 pub(crate) struct RulesUi {
@@ -29,6 +35,12 @@ pub(crate) struct RulesUi {
     /// What the rules said about each row, so that new traffic evaluates
     /// only its own rows.
     verdicts: HashMap<u64, (Stamp, RowVerdict)>,
+    /// Rows whose messages are in the project file, which the UI thread does
+    /// not read (DL-6): not shown until a worker has evaluated them.
+    waiting: Vec<LogEntry>,
+    working: Option<Verdicts>,
+    /// Counts the answers of the workers; the rows are built again for each.
+    pub(crate) answers: u64,
     window: Option<Window>,
     export_path: String,
     export_bodies: bool,
@@ -47,20 +59,29 @@ impl RulesUi {
             self.compiled_from = rules.clone();
             self.compiled = Arc::new(Compiled::new(rules));
             self.verdicts.clear();
+            self.waiting.clear();
+            // The worker sees that nobody waits for it, and stops.
+            self.working = None;
         }
         self.compiled.clone()
     }
 
-    /// Evaluate `row` unless it already was; true when the filter keeps it.
-    pub(crate) fn keeps(&mut self, shared: &net::Shared, row: &crate::logger::LogEntry) -> bool {
+    /// Evaluate `row` unless it already was; true when the filter keeps it. One
+    /// whose messages are in the project file is left to
+    /// [`Self::read_waiting`], and not kept yet.
+    pub(crate) fn keeps(&mut self, shared: &net::Shared, row: &LogEntry) -> bool {
         if self.compiled_from.is_empty() {
             return true;
         }
-        let stamp = (row.ts, row.req_len, row.resp_len, row.hist_id);
+        let stamp = stamp_of(row);
         if let Some((seen, verdict)) = self.verdicts.get(&row.id)
             && *seen == stamp
         {
             return verdict.keep;
+        }
+        if self.compiled.needs_history() && in_file(shared, row) {
+            self.waiting.push(row.clone());
+            return false;
         }
         let verdict = net::evaluate_logger_row(shared, &self.compiled, row);
         let keep = verdict.keep;
@@ -68,12 +89,63 @@ impl RulesUi {
         keep
     }
 
+    /// Whether some rows are not evaluated yet.
+    pub(crate) fn is_waiting(&self) -> bool {
+        self.working.is_some() || !self.waiting.is_empty()
+    }
+
+    /// Take the answers of a worker that is done, and have one evaluate the
+    /// rows that wait. Called every frame.
+    pub(crate) fn read_waiting(&mut self, shared: &Arc<net::Shared>) {
+        if let Some(working) = &self.working {
+            // Asked first: a worker that ends in between has answered.
+            let ended = Arc::weak_count(working) == 0;
+            let done = working.lock().take();
+            if done.is_none() && !ended {
+                return;
+            }
+            self.working = None;
+            // One that ended without an answer failed, which was reported.
+            let Some(done) = done else { return };
+            self.answers += 1;
+            for (id, stamp, verdict) in done {
+                self.verdicts.insert(id, (stamp, verdict));
+            }
+        }
+        let known = &self.verdicts;
+        (self.waiting).retain(|row| known.get(&row.id).is_none_or(|(s, _)| *s != stamp_of(row)));
+        if self.waiting.is_empty() {
+            return;
+        }
+        let rows = std::mem::take(&mut self.waiting);
+        let slot = Verdicts::default();
+        self.working = Some(slot.clone());
+        let slot = Arc::downgrade(&slot);
+        let (shared, compiled) = (shared.clone(), self.compiled.clone());
+        webprobe_core::util::spawn_contained("logger-rules", move || {
+            let mut out = Vec::with_capacity(rows.len());
+            for row in &rows {
+                if slot.strong_count() == 0 {
+                    return;
+                }
+                let verdict = net::evaluate_logger_row(&shared, &compiled, row);
+                out.push((row.id, stamp_of(row), verdict));
+            }
+            if let Some(slot) = slot.upgrade() {
+                *slot.lock() = Some(out);
+            }
+            shared.wake();
+        });
+    }
+
     pub(crate) fn verdict(&self, id: u64) -> Option<&RowVerdict> {
         self.verdicts.get(&id).map(|(_, v)| v)
     }
 
-    /// Forget rows older than the oldest the Logger still holds.
+    /// Forget rows older than the oldest the Logger still holds. The rows are
+    /// about to be gone through again, so nothing waits for now.
     pub(crate) fn forget_before(&mut self, oldest: u64) {
+        self.waiting.clear();
         self.verdicts.retain(|id, _| *id >= oldest);
     }
 
@@ -91,6 +163,19 @@ impl RulesUi {
             })
             .collect()
     }
+}
+
+fn stamp_of(row: &LogEntry) -> Stamp {
+    (row.ts, row.req_len, row.resp_len, row.hist_id)
+}
+
+/// Whether reading the row's messages means reading the project file.
+fn in_file(shared: &net::Shared, row: &LogEntry) -> bool {
+    let Some(item) = row.hist_id.and_then(|id| shared.history.row(id)) else {
+        return false;
+    };
+    let messages = [Some(item.request()), item.response()];
+    messages.iter().flatten().any(|body| !body.is_at_hand())
 }
 
 fn set_rules(store: &net::LogStore, rules: LoggerRules) {
@@ -133,6 +218,9 @@ pub(crate) fn bar(app: &mut App, ui: &mut Ui) {
             let mut new = (*rules).clone();
             new.expression = expression;
             set_rules(&store, new);
+        }
+        if state.is_waiting() {
+            ui.spinner().on_hover_text("Reading the messages of the project's items");
         }
         if ui.button("Highlights, columns and export").clicked() {
             state.window = Some(Window {

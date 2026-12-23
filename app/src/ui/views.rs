@@ -1102,7 +1102,12 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                     350.0,
                     crate::file_chooser::Mode::Save,
                 );
-                if ui.button("Export as CSV").clicked()
+                // Rows still being evaluated would be missing from the file.
+                let ready = !app.log.rules_ui.is_waiting();
+                if ui
+                    .add_enabled(ready, egui::Button::new("Export as CSV"))
+                    .on_disabled_hover_text("Reading the messages of the project's items")
+                    .clicked()
                     && crate::export_guard::may_write(ui.ctx(), "logger", &app.eng.log_export_path)
                 {
                     // L-04/R-16: the export writes the rows the table shows, so a
@@ -1178,10 +1183,12 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
     // log cost several milliseconds a frame.
     let rules = store.lock().rules.clone();
     app.log.rules_ui.compiled(&rules);
+    app.log.rules_ui.read_waiting(&app.shared);
     let rows_key = {
         let logger = &store.lock().logger;
         crate::log_view::RowsKey {
             rules: rules.clone(),
+            answers: app.log.rules_ui.answers,
             revision: logger.revision,
             len: logger.len(),
             next_id: logger.next_id,
@@ -1230,8 +1237,13 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
         if !store.lock().logger.is_empty() {
             // Filtered out, not empty: the log still holds rows.
             ui.add_space(6.0);
+            let text = if app.log.rules_ui.is_waiting() {
+                "Reading the messages of the project's items..."
+            } else {
+                "No Logger rows match the filter."
+            };
             ui.label(
-                RichText::new("No Logger rows match the filter.")
+                RichText::new(text)
                     .size(12.5)
                     .color(theme::ink_hint()),
             );

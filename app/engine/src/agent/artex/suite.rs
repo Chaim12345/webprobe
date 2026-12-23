@@ -514,6 +514,10 @@ fn logger_rows(shared: &Arc<Shared>, args: &Value) -> ToolReply {
         .map(|x| {
             // A proxied row's messages and scheme are its history item's.
             let item = x.hist_id.and_then(|id| shared.history.get(id));
+            let request_bytes = match &item {
+                Some(i) if x.req_len == 0 => i.req_raw.len(),
+                _ => x.req_len,
+            };
             let mut row = json!({
                 "id": x.id,
                 "time": x.ts,
@@ -524,7 +528,7 @@ fn logger_rows(shared: &Arc<Shared>, args: &Value) -> ToolReply {
                 "https": item.as_ref().map_or(x.https, |i| i.https),
                 "path": x.path,
                 "status": x.status,
-                "request_bytes": x.req_len,
+                "request_bytes": request_bytes,
                 "response_bytes": x.resp_len,
                 "mime": x.mime,
                 "task": x.task,
