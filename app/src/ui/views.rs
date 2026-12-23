@@ -1506,6 +1506,14 @@ crate::table::copy_menu(ui);
                 let resp = logger_response(&hist_resp, &tool_resp);
                 // #1693: a stored history body is known without reading it.
                 app.log.resp_pane.stable = hist_resp.as_ref().and_then(|b| b.stored_identity());
+                app.log.resp_pane.for_page(|| match (&item, &row) {
+                    (Some(e), _) => Some(history_url(e)),
+                    (None, Some(r)) => {
+                        let request = r.request.as_deref()?;
+                        Some(crate::render_tab::url_of(r.https, &r.host, r.port, request))
+                    }
+                    (None, None) => None,
+                });
                 if row.as_ref().is_some_and(|r| r.truncated) {
                     // #1206: the stored message was cut at the capture cap.
                     let (requests, responses) = {

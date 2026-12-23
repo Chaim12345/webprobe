@@ -76,6 +76,11 @@ pub struct PaneState {
     /// equal identity, equal bytes). Set before each call; the call takes
     /// it. Without it the pane fingerprints the bytes on every frame.
     pub stable: Option<(usize, usize)>,
+    /// The address of the page the next `message_pane` call shows, for the
+    /// Render tab ([`Self::for_page`]). The call takes it.
+    pub(crate) page_url: Option<String>,
+    /// The Render tab shows a page's text, not its picture.
+    pub(crate) render_as_text: bool,
     /// What the last frame of a read-only pane cost (#1693).
     pub(crate) work: FrameWork,
 }
@@ -101,8 +106,18 @@ impl Default for PaneState {
             jwt: Default::default(),
             gql: None,
             stable: None,
+            page_url: None,
+            render_as_text: false,
             work: FrameWork::default(),
         }
+    }
+}
+
+impl PaneState {
+    /// Say where the response shown next came from. The address is only made
+    /// when the Render tab, which needs it, is the one on screen.
+    pub(crate) fn for_page(&mut self, url: impl FnOnce() -> Option<String>) {
+        self.page_url = if self.view == 3 { url() } else { None };
     }
 }
 
@@ -782,6 +797,8 @@ pub(crate) struct ViewCache {
     render_galley: Option<(RenderParams, std::sync::Arc<egui::Galley>)>,
     /// The Render view's picture; `Some(None)` when it does not decode.
     render_image: Option<Option<egui::TextureHandle>>,
+    /// The Render view's drawing of a page (#1707).
+    page: crate::render_tab::Slot,
     /// The message's JSON Web Tokens, looked for once.
     jwt: Option<std::sync::Arc<Vec<webprobe_core::jwt_editor::Found>>>,
     /// The selection in the Pretty (true) or Raw view: where the drag
@@ -909,6 +926,7 @@ impl ViewCache {
             render_hits: None,
             render_galley: None,
             render_image: None,
+            page: Default::default(),
             jwt: None,
             graphql: None,
         }
@@ -2119,9 +2137,6 @@ pub fn decode_image(body: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
     ))
 }
 
-/// The line over the Render tab's text (#1707).
-pub const RENDER_NOTE: &str = "Text view of the page: the visible text only. The page is not drawn, and no script or style runs.";
-
 pub fn render_text(body: &str) -> String {
     html2text::from_read(body.as_bytes(), 100)
 }
@@ -2160,6 +2175,7 @@ pub fn message_pane_ex(
 ) {
     let width = ui.available_width();
     st.work = FrameWork::default();
+    let page_url = st.page_url.take();
     ui.allocate_ui_with_layout(
         egui::vec2(width, height),
         egui::Layout::top_down(egui::Align::Min),
@@ -2245,6 +2261,25 @@ pub fn message_pane_ex(
                 .min_scrolled_height(body_h)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    // The page's note comes first: a picture is drawn from
+                    // the whole response, not from the preview.
+                    let picture = image_kind(body_of(bytes)).is_some();
+                    let page_note = if st.view == 3 && response && !picture {
+                        let note = crate::render_tab::show(
+                            ui,
+                            id,
+                            full_bytes,
+                            page_url,
+                            &mut st.render_as_text,
+                            &mut cache.page,
+                        );
+                        if note.is_none() {
+                            return;
+                        }
+                        note
+                    } else {
+                        None
+                    };
                     if clipped {
                         ui.label(
                             RichText::new(format!(
@@ -2268,14 +2303,14 @@ pub fn message_pane_ex(
                             gql.show_read_only(ui, id);
                         }
                     }
-                    3 if clipped => {
+                    3 if clipped && picture => {
                         ui.label(
                             RichText::new("Render is not available for a truncated preview; use Raw or Hex.")
                                 .size(12.5)
                                 .color(theme::ink_dim()),
                         );
                     }
-                    3 if image_kind(body_of(bytes)).is_some() => {
+                    3 if picture => {
                         // Burp's Render tab shows an image response as the picture.
                         let body = body_of(bytes);
                         let kind = image_kind(body).unwrap_or("image");
@@ -2329,10 +2364,10 @@ pub fn message_pane_ex(
                         }
                     }
                     3 => {
-                        // #1707: say what this is, since Burp's tab of the
-                        // same name draws the page.
+                        // #1707: say what this is, and why it is not the
+                        // picture this tab is for.
                         ui.label(
-                            RichText::new(RENDER_NOTE)
+                            RichText::new(page_note.unwrap_or_default())
                                 .size(11.5)
                                 .color(theme::ink_faint()),
                         );
