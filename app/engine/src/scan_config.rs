@@ -679,7 +679,7 @@ pub fn run_extra_checks(shared: &crate::net::Shared) -> bool {
 
 /// Version of [`SettingsSnapshot`]'s shape. Bump when a field is added or
 /// repurposed; project files keep their own format version.
-pub const SETTINGS_SNAPSHOT_VERSION: u32 = 4;
+pub const SETTINGS_SNAPSHOT_VERSION: u32 = 5;
 
 /// AR-03 (F5), first slice: the settings a project save persists, captured
 /// as one value. `scan` is cloned under the `shared_config` lock and the
@@ -708,6 +708,10 @@ pub struct SettingsSnapshot {
     /// The HTTP/2 switch (`http.http2.enable_http2`), read from the same
     /// owner (v4).
     pub http2: bool,
+    /// The interim response switches (`http.status_100_responses`), from the
+    /// same owner (v5).
+    pub understand_100_continue: bool,
+    pub remove_100_continue: bool,
 }
 
 impl SettingsSnapshot {
@@ -716,6 +720,8 @@ impl SettingsSnapshot {
         crate::burp_config::HttpOptions {
             http2_enabled: self.http2,
             keep_alive: self.keep_alive,
+            understand_100_continue: self.understand_100_continue,
+            remove_100_continue: self.remove_100_continue,
         }
     }
 }
@@ -726,6 +732,8 @@ pub fn settings_snapshot(shared: &crate::net::Shared) -> SettingsSnapshot {
     SettingsSnapshot {
         version: SETTINGS_SNAPSHOT_VERSION,
         http2: shared.conn.http2.load(Ordering::SeqCst),
+        understand_100_continue: shared.conn.understand_100_continue.load(Ordering::SeqCst),
+        remove_100_continue: shared.conn.remove_100_continue.load(Ordering::SeqCst),
         scan: shared_config(shared).lock().clone(),
         speed: shared.scan_cfg.speed.load(Ordering::SeqCst),
         accuracy: shared.scan_cfg.accuracy.load(Ordering::SeqCst),
@@ -1729,6 +1737,8 @@ mod concurrency_setting_tests {
         let http = crate::burp_config::HttpOptions {
             http2_enabled: false,
             keep_alive: true,
+            remove_100_continue: true,
+            ..Default::default()
         };
         crate::scan_config::apply_http_options(&shared, &http);
         shared
@@ -1805,18 +1815,27 @@ mod concurrency_setting_tests {
 /// `net::ConnState`, which the connections read without depending on this
 /// module (AR-03).
 pub fn http_options(shared: &crate::net::Shared) -> crate::burp_config::HttpOptions {
+    use std::sync::atomic::Ordering::SeqCst;
     crate::burp_config::HttpOptions {
-        http2_enabled: shared.conn.http2.load(std::sync::atomic::Ordering::SeqCst),
+        http2_enabled: shared.conn.http2.load(SeqCst),
         keep_alive: keep_alive(shared),
+        understand_100_continue: shared.conn.understand_100_continue.load(SeqCst),
+        remove_100_continue: shared.conn.remove_100_continue.load(SeqCst),
     }
 }
 
-/// Put `http` in force on `shared`.
+/// Put `http` in force on `shared`. "Understand 100 Continue responses" is
+/// also handed to the message parser, which has no `Shared` to ask and holds
+/// it for the process.
 pub fn apply_http_options(shared: &crate::net::Shared, http: &crate::burp_config::HttpOptions) {
-    shared
-        .conn
-        .http2
-        .store(http.http2_enabled, std::sync::atomic::Ordering::SeqCst);
+    use std::sync::atomic::Ordering::SeqCst;
+    let conn = &shared.conn;
+    conn.http2.store(http.http2_enabled, SeqCst);
+    conn.understand_100_continue
+        .store(http.understand_100_continue, SeqCst);
+    conn.remove_100_continue
+        .store(http.remove_100_continue, SeqCst);
+    webprobe_support::util::set_understand_interim(http.understand_100_continue);
     set_keep_alive(shared, http.keep_alive);
 }
 

@@ -141,7 +141,8 @@ UI base themes: mono[1] used for window/group backgrounds; primary palette = ora
 | HTTP/1 keep-alive for outgoing suite requests | disabled (`enable_keep_alive=false`) | http.http1.enable_keep_alive |
 | HTTP/2 supported | enabled | http.http2.enable_http2 |
 | Understand 3xx redirects | true | http.redirections.understand_3xx_status_code |
-| Strip 100-continue | false (keep) | http.status_100_responses |
+| Understand 100 Continue responses | true (the final response's status, type and timing are shown) | http.status_100_responses.understand_100_continue_responses |
+| Remove 100 Continue headers | false (interim heads stay in front of the stored response) | http.status_100_responses.remove_100_continue_responses |
 | Concurrent request limit | 10 | resource_pools.default_resource_pool.concurrent_request_limit |
 | Throttle interval | 500 ms (off by default) | resource_pools.default_resource_pool.throttle_interval_millis |
 | Back off on 429 | true | resource_pools.default_resource_pool.auto_backoff_after_429_status_returned |

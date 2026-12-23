@@ -838,6 +838,35 @@ pub fn http2_setting(app: &mut App, ui: &mut Ui) {
     ui.add_space(10.0);
 }
 
+/// Settings > Network > HTTP: interim responses
+/// (`http.status_100_responses`).
+pub fn interim_responses_setting(app: &mut App, ui: &mut Ui) {
+    heading(ui, "100 Continue responses");
+    let before = webprobe_core::scan_config::http_options(&app.shared);
+    let mut http = before.clone();
+    ui.checkbox(
+        &mut http.understand_100_continue,
+        "Understand 100 Continue responses",
+    )
+    .on_hover_text(
+        "Read past an interim response (100 Continue, 103 Early Hints) to the final one: \
+         its status, type and length are shown and its first byte is timed. With it off, \
+         the first response head counts.",
+    );
+    ui.checkbox(
+        &mut http.remove_100_continue,
+        "Remove 100 Continue headers",
+    )
+    .on_hover_text(
+        "Cut interim response heads from what is stored and from what the Proxy passes to \
+         the browser. A client that waits for a 100 before it sends its body still gets one, \
+         from the Proxy.",
+    );
+    if http != before {
+        webprobe_core::scan_config::apply_http_options(&app.shared, &http);
+    }
+}
+
 /// Settings > Network > HTTP > Allowed redirect types (`http.redirections`).
 pub fn redirections_setting(app: &mut App, ui: &mut Ui) {
     heading(ui, "Redirections");

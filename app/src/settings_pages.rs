@@ -223,6 +223,8 @@ pub fn http_page(app: &mut App, ui: &mut Ui) {
     ui.add_space(10.0);
     crate::proxy_settings::streaming_responses(app, ui);
     ui.add_space(10.0);
+    crate::proxy_settings::interim_responses_setting(app, ui);
+    ui.add_space(10.0);
     crate::proxy_settings::http2_setting(app, ui);
 }
 

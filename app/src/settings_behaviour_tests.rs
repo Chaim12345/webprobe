@@ -280,6 +280,23 @@ fn the_pause_switch_decides_whether_an_opened_project_is_paused() {
     }
 }
 
+/// UG-13: the check box on Network > HTTP is the engine's switch.
+#[test]
+fn remove_100_continue_headers_is_set_on_the_http_page() {
+    let mut app = App::new(net::Shared::in_memory());
+    let ctx = egui::Context::default();
+    let painted = draw(&ctx, &mut |ui| {
+        crate::proxy_settings::interim_responses_setting(&mut app, ui);
+    });
+    assert!(shows(&painted, "Understand 100 Continue responses"));
+    for removed in [true, false] {
+        click(&ctx, "Remove 100 Continue headers", &mut |ui| {
+            crate::proxy_settings::interim_responses_setting(&mut app, ui);
+        });
+        assert_eq!(net::keeps_interim(&app.shared), !removed);
+    }
+}
+
 /// UG-13: "Clear DNS cache" forgets what was looked up.
 #[test]
 fn clear_dns_cache_on_the_dns_page_empties_the_cache() {

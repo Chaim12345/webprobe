@@ -522,6 +522,8 @@ pub(crate) fn project_parts(app: &mut App) -> (project::ProjectData, Recorded) {
         listener_http2: app.shared.listen.http2.load(Ordering::SeqCst),
         http2_enabled: settings.http2,
         http1_keep_alive: settings.keep_alive,
+        understand_100_continue: settings.understand_100_continue,
+        remove_100_continue: settings.remove_100_continue,
         http3: app.shared.conn.http3.load(Ordering::SeqCst),
         ws_match_replace_rules: app.shared.ws.rules.lock().rules().to_vec(),
         ws_match_replace_disable_out_of_scope: app

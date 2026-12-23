@@ -348,6 +348,13 @@ pub struct HttpOptions {
     /// `http.http1.enable_keep_alive` (Burp's default: off). With it on,
     /// tools reuse an HTTP/1 connection for the next request to the host.
     pub keep_alive: bool,
+    /// `http.status_100_responses.understand_100_continue_responses`
+    /// (Burp's default: on). The final response behind an interim one gives
+    /// the status, type, length and timing shown.
+    pub understand_100_continue: bool,
+    /// `http.status_100_responses.remove_100_continue_responses` (Burp's
+    /// default: off). Interim heads are cut from responses.
+    pub remove_100_continue: bool,
 }
 
 impl Default for HttpOptions {
@@ -355,6 +362,8 @@ impl Default for HttpOptions {
         Self {
             http2_enabled: true,
             keep_alive: false,
+            understand_100_continue: true,
+            remove_100_continue: false,
         }
     }
 }
@@ -488,6 +497,11 @@ pub fn sequencer_state(shared: &Shared) -> SequencerSlot {
     shared.tool_state.get_or_insert()
 }
 
+/// Burp's names for the interim response settings, under `http`.
+const STATUS_100: &str = "status_100_responses";
+const UNDERSTAND_100: &str = "understand_100_continue_responses";
+const REMOVE_100: &str = "remove_100_continue_responses";
+
 /// Project options JSON, Burp's `proxy.request_listeners` and
 /// `http.http2.enable_http2` shapes: the primary listener first.
 pub fn export_project_options(listener: &ProxyListener, http: &HttpOptions) -> Value {
@@ -531,6 +545,13 @@ pub fn export_project_options(listener: &ProxyListener, http: &HttpOptions) -> V
                 (
                     "http2",
                     obj(vec![("enable_http2", Value::Bool(http.http2_enabled))]),
+                ),
+                (
+                    STATUS_100,
+                    obj(vec![
+                        (REMOVE_100, Value::Bool(http.remove_100_continue)),
+                        (UNDERSTAND_100, Value::Bool(http.understand_100_continue)),
+                    ]),
                 ),
             ]),
         ),
@@ -3105,6 +3126,17 @@ pub fn apply_project_options(
     {
         http.keep_alive = enable;
     }
+    if let Some(section) = http_section
+        .and_then(|h| h.get(STATUS_100))
+        .and_then(Value::as_object)
+    {
+        if let Some(on) = get_bool(section, UNDERSTAND_100) {
+            http.understand_100_continue = on;
+        }
+        if let Some(on) = get_bool(section, REMOVE_100) {
+            http.remove_100_continue = on;
+        }
+    }
     let Some(proxy) = root.get("proxy").and_then(Value::as_object) else {
         return;
     };
@@ -4404,8 +4436,17 @@ mod tests {
         let http = HttpOptions {
             http2_enabled: false,
             keep_alive: true,
+            understand_100_continue: false,
+            remove_100_continue: true,
         };
         let json = export_project_options(&listener, &http);
+        assert_eq!(
+            json["http"]["status_100_responses"],
+            json!({
+                "remove_100_continue_responses": true,
+                "understand_100_continue_responses": false
+            })
+        );
         assert_eq!(
             json["proxy"]["request_listeners"][0]["listener_port"],
             json!(8081)
@@ -4449,6 +4490,33 @@ mod tests {
             &mut notes,
         );
         assert!(http.http2_enabled);
+    }
+
+    /// UG-13: the two switches are read under Burp's names, one at a time,
+    /// and a file without them changes neither.
+    #[test]
+    fn interim_response_switches_are_read_from_project_options() {
+        let read = |section: Value| {
+            let mut http = HttpOptions::default();
+            let mut notes = Vec::new();
+            apply_project_options(
+                &json!({"project_options": {"http": section}}),
+                &mut ProxyListener::default(),
+                &mut http,
+                &mut notes,
+            );
+            assert!(notes.is_empty(), "{notes:?}");
+            (http.understand_100_continue, http.remove_100_continue)
+        };
+        assert_eq!(read(json!({})), (true, false), "Burp's defaults");
+        assert_eq!(
+            read(json!({"status_100_responses": {"remove_100_continue_responses": true}})),
+            (true, true)
+        );
+        assert_eq!(
+            read(json!({"status_100_responses": {"understand_100_continue_responses": false}})),
+            (false, false)
+        );
     }
 
     /// Unknown sections are noted; scan-configuration sections are skipped

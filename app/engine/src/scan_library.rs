@@ -1027,7 +1027,10 @@ fn not_applied_impl(
                 || applied.iter().any(|a| stripped.starts_with(a.as_str()))
                 || matches!(
                     stripped,
-                    "http.http2.enable_http2" | "http.http1.enable_keep_alive"
+                    "http.http2.enable_http2"
+                        | "http.http1.enable_keep_alive"
+                        | "http.status_100_responses.understand_100_continue_responses"
+                        | "http.status_100_responses.remove_100_continue_responses"
                 )
                 // The default resource pool is applied by `resource_pool`
                 // (it names an unknown key itself), and so is every custom

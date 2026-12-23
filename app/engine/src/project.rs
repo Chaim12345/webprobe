@@ -2074,6 +2074,12 @@ pub struct ProjectProxy {
     /// project_options.http.http1.enable_keep_alive, default off).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub http1_keep_alive: bool,
+    /// Burp's project_options.http.status_100_responses: read past interim
+    /// responses (default on), and cut them from what is kept (default off).
+    #[serde(default = "yes")]
+    pub understand_100_continue: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remove_100_continue: bool,
     /// WebProbe's "Use HTTP/3 for servers that advertise it (Alt-Svc)"
     /// (F-27 slice 3; Burp has no HTTP/3). Off by default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -2126,6 +2132,8 @@ impl Default for ProjectProxy {
             listener_http2: true,
             http2_enabled: true,
             http1_keep_alive: false,
+            understand_100_continue: true,
+            remove_100_continue: false,
             http3: false,
             ws_match_replace_rules: Vec::new(),
             ws_match_replace_disable_out_of_scope: false,
@@ -3707,6 +3715,8 @@ pub fn with_project_reset(current: &ProjectData, reset: ProjectReset) -> Project
         out.proxy.streaming_responses = kept.streaming_responses;
         out.proxy.http2_enabled = kept.http2_enabled;
         out.proxy.http1_keep_alive = kept.http1_keep_alive;
+        out.proxy.understand_100_continue = kept.understand_100_continue;
+        out.proxy.remove_100_continue = kept.remove_100_continue;
         out.proxy.http3 = kept.http3;
         out.proxy.redirections = kept.redirections;
     }
@@ -3735,6 +3745,8 @@ pub fn with_project_reset(current: &ProjectData, reset: ProjectReset) -> Project
         out.proxy.streaming_responses = d.proxy.streaming_responses;
         out.proxy.http2_enabled = d.proxy.http2_enabled;
         out.proxy.http1_keep_alive = d.proxy.http1_keep_alive;
+        out.proxy.understand_100_continue = d.proxy.understand_100_continue;
+        out.proxy.remove_100_continue = d.proxy.remove_100_continue;
         out.proxy.http3 = d.proxy.http3;
         out.proxy.redirections = d.proxy.redirections;
         out.out_of_scope_requests = d.out_of_scope_requests;
@@ -4302,6 +4314,8 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
         &crate::burp_config::HttpOptions {
             http2_enabled: data.proxy.http2_enabled,
             keep_alive: data.proxy.http1_keep_alive,
+            understand_100_continue: data.proxy.understand_100_continue,
+            remove_100_continue: data.proxy.remove_100_continue,
         },
     );
     *shared.ws.rules.lock() =
@@ -5596,6 +5610,8 @@ mod tests {
                     ..Default::default()
                 },
                 http1_keep_alive: true,
+                understand_100_continue: false,
+                remove_100_continue: true,
                 http3: true,
                 listener_http2: false,
                 http2_enabled: false,
