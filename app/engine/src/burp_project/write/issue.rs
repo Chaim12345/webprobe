@@ -8,8 +8,8 @@ use webprobe_support::issues::{KB_ISSUE_TYPES, ScanIssue, issue_type_id};
 
 use super::site::{Site, bare_path, spread};
 use super::{
-    BurpExportError, Context, ExportReport, MAX_MESSAGE, Target, Traffic, digest, exchange, int, long,
-    protocol, ptr, sent_time,
+    BurpExportError, Context, ExportReport, MAX_MESSAGE, Target, Traffic, digest, exchange, int,
+    long, protocol, ptr, sent_time,
 };
 
 /// The type of an issue an extension raised, which has its own name. Burp's
