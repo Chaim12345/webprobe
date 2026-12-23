@@ -4210,12 +4210,20 @@ mod dashboard_missing_task_tests {
         }
     }
 
+    /// `e` as the history lists it, which is what the cards are asked about.
+    fn listed(e: net::HistEntry) -> webprobe_core::history::Row {
+        let history = ProxyHistory::default();
+        let id = e.id;
+        history.push(e);
+        history.row(id).expect("the row just recorded")
+    }
+
     /// #591: select a task, delete it: the card has no rows, not the
     /// live-audit set.
     #[test]
     fn a_removed_task_shows_no_rows() {
         let card = crate::dash_view::DashCard::Task(7);
-        let row = audited_row(1);
+        let row = listed(audited_row(1));
         let with_task = vec![task(7, crate::tasks::TaskKind::Audit(vec![audited_row(1)]))];
         let rows = task_rows(&with_task, card);
         assert!(card_row_matches(card, &rows, &row), "its own item shows");
@@ -4231,11 +4239,11 @@ mod dashboard_missing_task_tests {
     /// The live cards keep their meaning.
     #[test]
     fn live_cards_are_unchanged() {
-        let audited = audited_row(1);
-        let plain = net::HistEntry {
+        let audited = listed(audited_row(1));
+        let plain = listed(net::HistEntry {
             audited: false,
             ..audited_row(2)
-        };
+        });
         assert_eq!(
             task_rows(&[], crate::dash_view::DashCard::Audit),
             TaskRows::NotATask
