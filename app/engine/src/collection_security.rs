@@ -173,6 +173,7 @@ fn fetch(
         rules: ScriptRules::default(),
         hosts: hosts.clone(),
         send: &send,
+        refuse: &|p| gate.refusal(p),
     };
     let mut row = run_request(
         c,

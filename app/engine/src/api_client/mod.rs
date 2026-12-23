@@ -20,6 +20,9 @@ mod auth_tests;
 mod codegen;
 mod diff;
 mod edit;
+mod hand;
+#[cfg(test)]
+mod hand_tests;
 mod import;
 mod live;
 mod oauth;
@@ -43,8 +46,12 @@ pub use auth::{
 pub use codegen::{Language, generate, python_requests};
 pub use diff::{Change, DiffEntry, diff_collections};
 pub use edit::{apply_raw_edit, full_url, raw_template, set_url, variable_names};
+pub use hand::{HandReport, HandSend, Kept, VarChange, send_by_hand};
 pub use import::{ImportFormat, detect_format, from_raw_http, import_collection};
-pub use live::{add_collection, current, mark, new_id, replace, revision, update};
+pub use live::{
+    SessionVar, SessionVars, add_collection, current, mark, new_id, overlay_session, replace,
+    revision, session_revision, session_variables, update,
+};
 pub use oauth::{OAuthError, SignIn, access_token, cached_token, forget_tokens, start_sign_in};
 pub use openapi::import_openapi;
 pub use postman::{export_postman, import_postman};
