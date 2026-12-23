@@ -194,6 +194,7 @@ pub fn drain_save_results(app: &mut App) {
 /// into project rows takes longer than a frame.
 pub(crate) struct Recorded {
     history: Vec<net::HistRow>,
+    interim: Vec<(u64, webprobe_core::body::Body)>,
     crawl_items: Vec<net::HistRow>,
     websockets: Vec<net::WsRow>,
     ws_services: std::collections::HashMap<u64, (bool, u16)>,
@@ -216,6 +217,7 @@ impl Recorded {
     fn of(app: &App) -> Self {
         Recorded {
             history: app.shared.history.rows(),
+            interim: net::interim::all(&app.shared),
             crawl_items: app.shared.crawl.items.rows(),
             websockets: app.shared.ws.history.rows(),
             ws_services: app.shared.ws.known_services(),
@@ -241,7 +243,9 @@ impl Recorded {
                 .map(|e| project::ProjectHistory::from_entry(e))
                 .collect()
         };
-        data.history = rows(self.history).into();
+        let history = rows(self.history);
+        data.interim_responses = project::ProjectInterim::of_items(&self.interim, &history);
+        data.history = history.into();
         data.crawl_items = rows(self.crawl_items);
         data.websockets = (self.websockets.iter())
             .map(|e| project::ProjectWebsocket::from_entry(e))
@@ -1027,6 +1031,7 @@ pub(crate) fn apply_project_with(
         app.shared
             .history
             .replace_all(history.unwrap_or_else(|| history_entries(data)));
+        project::ProjectInterim::restore(&app.shared, &data.interim_responses);
         // #1329 r3, #1479: the crawl's record, queue, counters and log are
         // the replaced project's; the opened project starts its own.
         app.shared.crawl.reset_for_project();

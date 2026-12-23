@@ -3240,6 +3240,52 @@ pub struct ProjectData {
     /// Set by a Burp project import; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub burp_origin: Option<ProjectBurpOrigin>,
+    /// The interim responses (100 Continue, 103 Early Hints) that came before
+    /// those of history items, for the few that had any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interim_responses: Vec<ProjectInterim>,
+}
+
+/// The interim heads of one history item.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectInterim {
+    /// The history item's id.
+    pub id: u64,
+    pub heads_b64: String,
+}
+
+impl ProjectInterim {
+    pub fn new(id: u64, heads: &[u8]) -> Self {
+        Self {
+            id,
+            heads_b64: webprobe_support::util::b64_encode(heads),
+        }
+    }
+
+    /// The kept heads of the items in `history`: a deleted item's are not
+    /// saved, since its id can be given out again once the project is opened.
+    pub fn of_items(
+        kept: &[(u64, webprobe_support::body::Body)],
+        history: &[ProjectHistory],
+    ) -> Vec<Self> {
+        if kept.is_empty() {
+            return Vec::new();
+        }
+        let ids: std::collections::HashSet<u64> = history.iter().map(|h| h.id).collect();
+        kept.iter()
+            .filter(|(id, _)| ids.contains(id))
+            .map(|(id, heads)| Self::new(*id, heads))
+            .collect()
+    }
+
+    /// Put a project's into the session. Its history is in already.
+    pub fn restore(shared: &crate::net::Shared, saved: &[Self]) {
+        let heads = saved.iter().filter_map(|one| {
+            let heads = webprobe_support::util::b64_decode(&one.heads_b64).ok()?;
+            Some((one.id, heads))
+        });
+        crate::net::interim::replace(shared, heads);
+    }
 }
 
 fn default_listener_port() -> u16 {
@@ -3326,6 +3372,7 @@ impl Default for ProjectData {
             authz: ProjectAuthz::default(),
             tool_settings: Default::default(),
             burp_origin: None,
+            interim_responses: Vec::new(),
         }
     }
 }
@@ -4073,13 +4120,15 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
         .collect();
     let websocket_services = ws_services_of(&shared.ws.known_services(), &websockets);
     let logger_rules = (*crate::net::log_store(shared).lock().rules).clone();
+    let history: Vec<ProjectHistory> = shared
+        .history
+        .rows()
+        .iter()
+        .map(|e| ProjectHistory::from_entry(e))
+        .collect();
     ProjectData {
-        history: shared
-            .history
-            .rows()
-            .iter()
-            .map(|e| ProjectHistory::from_entry(e))
-            .collect(),
+        interim_responses: ProjectInterim::of_items(&crate::net::interim::all(shared), &history),
+        history: history.into(),
         issues: shared
             .issues
             .snapshot()
@@ -4130,6 +4179,7 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
         organizer: now.organizer,
         organizer_collections: now.organizer_collections,
         history: now.history,
+        interim_responses: now.interim_responses,
         issues: now.issues,
         audit_log: now.audit_log,
         crawl_items: now.crawl_items,
@@ -4368,6 +4418,7 @@ pub(crate) fn apply_engine_traffic(shared: &crate::net::Shared, data: &ProjectDa
     shared
         .history
         .replace_all(data.history.iter().map(|h| h.to_entry()));
+    ProjectInterim::restore(shared, &data.interim_responses);
     // #1479: the live crawl's record, queue, counters and log were the
     // replaced history's.
     shared.crawl.reset_for_project();
@@ -5235,6 +5286,7 @@ mod tests {
 
     fn sample() -> ProjectData {
         ProjectData {
+            interim_responses: vec![ProjectInterim::new(1, b"HTTP/1.1 100 Continue\r\n\r\n")],
             out_of_scope_requests: None,
             connection_timeouts: None,
             hostname_resolution: Vec::new(),
@@ -7611,6 +7663,41 @@ mod engine_restore_tests {
         assert_eq!(shared.history.snapshot().len(), 1);
         // The next exchange does not reuse a restored id.
         assert_eq!(shared.ids.next_id.load(Ordering::SeqCst), 8);
+    }
+
+    /// UG-13: interim heads come back with their items from both file forms;
+    /// those of a deleted item, and of the history before, do not.
+    #[test]
+    fn interim_responses_are_saved_with_their_history_items() {
+        use crate::net::interim;
+        let heads = b"HTTP/1.1 103 Early Hints\r\nX: \xff\r\n\r\n";
+        let shared = crate::net::Shared::in_memory();
+        apply_engine_content(&shared, &opened());
+        interim::keep(&shared, 7, heads);
+        interim::keep(&shared, 99, heads);
+        let saved = capture_engine_over(&shared, opened());
+        assert_eq!(saved.interim_responses, [ProjectInterim::new(7, heads)]);
+
+        let dir = std::env::temp_dir().join(format!("wp-interim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["p.json", "p.wpdb"] {
+            let path = dir.join(name);
+            save(&path, &saved).unwrap();
+            let fresh = crate::net::Shared::in_memory();
+            interim::keep(&fresh, 5, heads);
+            apply_engine_content(&fresh, &load(&path).unwrap());
+            assert_eq!(
+                interim::of_history(&fresh, 7).as_deref(),
+                Some(&heads[..]),
+                "{name}"
+            );
+            assert_eq!(interim::all(&fresh).len(), 1, "{name}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+        // A project without any has no field for them.
+        let plain = serde_json::to_string(&opened()).unwrap();
+        assert!(!plain.contains("interim_responses"));
     }
 
     #[test]
