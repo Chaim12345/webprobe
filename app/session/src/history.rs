@@ -81,23 +81,11 @@ fn tool_rows_in(rows: &[Row]) -> usize {
 
 /// Where the entry with `id` is. Proxy threads wait for the lock this runs
 /// under, and the detail panes ask on every frame, so it must not walk the
-/// table: the newest row first (live tasks and the crawl queue ask for the
-/// row just recorded), then a binary search, since ids rise with position
-/// but for a few neighbours (a row is numbered when its exchange starts and
-/// appended when it ends) and restored rows. Only when that misses is the
-/// table walked, newest first.
+/// table: live tasks and the crawl queue ask for the row just recorded, and
+/// ids rise with position but for a few neighbours (a row is numbered when its
+/// exchange starts and appended when it ends) and restored rows.
 pub fn index_of(rows: &[Row], id: u64) -> Option<usize> {
-    let last = rows.len().checked_sub(1)?;
-    if rows[last].id == id {
-        return Some(last);
-    }
-    let at = rows.partition_point(|e| e.id < id);
-    // Around the place the search lands: rows that finished out of order.
-    let near = at.saturating_sub(16)..(at + 16).min(rows.len());
-    if let Some(i) = near.clone().find(|&i| rows[i].id == id) {
-        return Some(i);
-    }
-    rows.iter().rposition(|e| e.id == id)
+    crate::rows::index_of(rows, id)
 }
 
 impl ProxyHistory {
@@ -239,7 +227,7 @@ impl ProxyHistory {
                 let from = at.rows;
                 // Rows after `at` may have been removed since.
                 let end = end.min(rows.len());
-                *at = Cursor::after(&rows, end.min(from + walk::BATCH));
+                *at = Cursor::after(&rows, end.min(from + crate::rows::BATCH));
                 (rows[from..at.rows].to_vec(), end)
             };
             new.extend(batch.iter().filter_map(&mut pick));

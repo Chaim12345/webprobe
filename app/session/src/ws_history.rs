@@ -5,10 +5,12 @@
 //! one message (`get`), and the view checks a cheap `stamp` instead of
 //! cloning the history each frame.
 
+use std::ops::{ControlFlow, Deref};
 use std::sync::atomic::{AtomicU64, Ordering};
 use webprobe_support::sync::RwLock;
 
 use crate::follow::{Change, Followed, Follower};
+use crate::rows::{self, BATCH};
 
 use webprobe_support::body::Body;
 
@@ -53,6 +55,9 @@ const EVICT_BATCH: usize = 1024;
 pub struct WsHistory {
     rows: RwLock<Vec<WsRow>>,
     stamp: AtomicU64,
+    /// Bumped when the rows were replaced as a whole or cleared: what comes
+    /// next is another history, and a walk of the one before ends.
+    loads: AtomicU64,
     /// Payload bytes kept in memory (not in the body store), for the bound.
     inline_bytes: AtomicU64,
     follower: Followed<WsEntry>,
@@ -76,6 +81,110 @@ fn bound_rows(rows: &mut Vec<WsRow>) -> u64 {
         .sum();
     rows.drain(..excess);
     released
+}
+
+impl rows::Numbered for WsEntry {
+    fn number(&self) -> u64 {
+        self.id
+    }
+}
+
+impl rows::Batched for WsHistory {
+    type Item = WsEntry;
+
+    fn held(&self) -> impl Deref<Target = Vec<WsRow>> {
+        self.rows.read()
+    }
+
+    fn generation(&self) -> u64 {
+        self.loads.load(Ordering::SeqCst)
+    }
+}
+
+/// How each question about the history is asked. In all of them `keep` and
+/// `f` run with no lock held, so they may take their time, take other locks
+/// and record messages.
+impl WsHistory {
+    /// Give `f` each message, oldest first, until it breaks or the messages
+    /// there were at the start are done. Another history loaded meanwhile ends
+    /// it.
+    pub fn walk(&self, f: impl FnMut(&WsRow) -> ControlFlow<()>) {
+        self.walk_by(BATCH, f);
+    }
+
+    /// [`Self::walk`] with `batch_size` handles taken at a time: a small number
+    /// for a reader that spends long on each message, so that it soon sees
+    /// that the history was cleared.
+    pub fn walk_by(&self, batch_size: usize, f: impl FnMut(&WsRow) -> ControlFlow<()>) {
+        rows::walk_up(self, batch_size, f);
+    }
+
+    /// Give `f` each message, newest first, until it breaks. Messages recorded
+    /// meanwhile are not given; another history loaded meanwhile ends it.
+    pub fn walk_newest(&self, f: impl FnMut(&WsRow) -> ControlFlow<()>) {
+        rows::walk_down(self, f);
+    }
+
+    /// The newest `limit` messages that `keep` accepts, newest first.
+    pub fn newest(&self, limit: usize, mut keep: impl FnMut(&WsEntry) -> bool) -> Vec<WsRow> {
+        let mut out = Vec::new();
+        if limit > 0 {
+            self.walk_newest(|e| {
+                if keep(e) {
+                    out.push(e.clone());
+                }
+                if out.len() < limit {
+                    ControlFlow::Continue(())
+                } else {
+                    ControlFlow::Break(())
+                }
+            });
+        }
+        out
+    }
+
+    /// The messages `keep` accepts, oldest first.
+    pub fn select(&self, mut keep: impl FnMut(&WsEntry) -> bool) -> Vec<WsRow> {
+        let mut out = Vec::new();
+        self.walk(|e| {
+            if keep(e) {
+                out.push(e.clone());
+            }
+            ControlFlow::Continue(())
+        });
+        out
+    }
+
+    /// The upgrade request recorded for connection `socket`, when it is still
+    /// in the history. A socket of 0 is no connection.
+    pub fn upgrade_request(&self, socket: u64) -> Option<WsRow> {
+        let mut found = None;
+        self.walk(|e| {
+            if socket != 0
+                && e.socket == socket
+                && e.direction == "handshake"
+                && e.opcode == "request"
+            {
+                found = Some(e.clone());
+                return ControlFlow::Break(());
+            }
+            ControlFlow::Continue(())
+        });
+        found
+    }
+
+    /// The message with `id` (payload handles are cheap to copy).
+    pub fn row(&self, id: u64) -> Option<WsRow> {
+        let rows = self.rows.read();
+        rows::index_of(&rows, id).map(|i| rows[i].clone())
+    }
+
+    /// Every message as the history was at one moment, oldest first: for a
+    /// save, which must be of one state. It holds the lock for the whole list,
+    /// so every other reader uses one of the above.
+    pub fn every_row(&self) -> Vec<WsRow> {
+        self.rows.read().clone()
+    }
 }
 
 impl WsHistory {
@@ -125,6 +234,7 @@ impl WsHistory {
         let mut held = self.rows.write();
         self.follower.tell(|| Change::Replaced(rows.clone()));
         *held = rows;
+        self.loads.fetch_add(1, Ordering::SeqCst);
         drop(held);
         self.stamp.fetch_add(1, Ordering::SeqCst);
     }
@@ -236,6 +346,94 @@ mod tests {
         assert_eq!(h.len(), MAX_WS_HISTORY_ROWS);
         assert_eq!(h.inline_bytes(), (MAX_WS_HISTORY_ROWS * 40) as u64);
         assert_eq!(h.with_rows(|rows| rows[0].id), (EVICT_BATCH + 1) as u64);
+    }
+
+    /// A history at the size where the next message evicts the oldest batch,
+    /// with ids from 1.
+    fn full() -> (WsHistory, u64) {
+        let h = WsHistory::new();
+        let n = (MAX_WS_HISTORY_ROWS + EVICT_BATCH) as u64;
+        for id in 1..=n {
+            h.push(entry(id, vec![b'x']));
+        }
+        (h, n)
+    }
+
+    #[test]
+    fn rows_evicted_during_a_walk_make_it_neither_skip_nor_repeat() {
+        let (h, n) = full();
+        let mut ids = Vec::new();
+        h.walk(|e| {
+            // The end of the second batch: the rows that go were all given.
+            if e.id == 2 * BATCH as u64 {
+                h.push(entry(n + 1, vec![b'x']));
+            }
+            ids.push(e.id);
+            ControlFlow::Continue(())
+        });
+        assert!(h.row(1).is_none(), "the oldest rows were evicted");
+        assert_eq!(ids, (1..=n).collect::<Vec<_>>());
+
+        let (h, n) = full();
+        let mut ids = Vec::new();
+        h.walk_newest(|e| {
+            if e.id == n {
+                h.push(entry(n + 1, vec![b'x']));
+            }
+            ids.push(e.id);
+            ControlFlow::Continue(())
+        });
+        let oldest_left = (EVICT_BATCH + 2) as u64;
+        assert_eq!(ids, (oldest_left..=n).rev().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn another_history_ends_a_walk_of_the_one_before() {
+        let h = WsHistory::new();
+        for id in 1..=2 * BATCH as u64 {
+            h.push(entry(id, vec![b'x']));
+        }
+        let mut given = 0;
+        h.walk(|e| {
+            if e.id == 2 {
+                h.set_all((1..=5000).map(|id| entry(id, vec![b'y'])).collect());
+            }
+            given += 1;
+            ControlFlow::Continue(())
+        });
+        assert_eq!(given, BATCH);
+        let mut given = 0;
+        h.walk_newest(|_| {
+            if given == 0 {
+                h.clear();
+            }
+            given += 1;
+            ControlFlow::Continue(())
+        });
+        assert_eq!(given, BATCH);
+    }
+
+    #[test]
+    fn questions_are_answered_in_the_order_they_say() {
+        let h = WsHistory::new();
+        for id in 1..=6 {
+            let mut e = entry(id, vec![b'x']);
+            e.socket = id % 2;
+            if id >= 5 {
+                e.direction = "handshake".into();
+                e.opcode = "request".into();
+            }
+            h.push(e);
+        }
+        let ids = |rows: Vec<WsRow>| rows.iter().map(|e| e.id).collect::<Vec<_>>();
+        assert_eq!(ids(h.newest(2, |_| true)), [6, 5]);
+        assert_eq!(ids(h.newest(1, |e| e.id < 4)), [3]);
+        assert!(h.newest(0, |_| true).is_empty());
+        assert_eq!(ids(h.select(|e| e.id > 4)), [5, 6]);
+        assert_eq!(h.upgrade_request(1).map(|e| e.id), Some(5));
+        assert_eq!(h.upgrade_request(0), None, "no connection");
+        assert_eq!(h.row(4).map(|e| e.id), Some(4));
+        assert_eq!(ids(h.every_row()), [1, 2, 3, 4, 5, 6]);
     }
 
     #[test]

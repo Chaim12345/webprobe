@@ -1,18 +1,29 @@
-//! Reading a long history without holding its lock while the reader works.
-//!
-//! A walk takes handles to a few rows under the lock, lets go of it, and only
-//! then gives the rows to the reader. So the proxy threads that record
-//! traffic never wait for a filter, a parser or a slow disk, and a reader may
-//! take any other lock. Rows may come and go between two batches: a walk goes
-//! on after the last row it gave that is still there.
+//! Reading a long history without holding its lock while the reader works:
+//! the questions the proxy history answers. How a walk goes over rows that
+//! come and go is in [`crate::rows`].
 
 use super::{Cursor, ProxyHistory, Row};
-use std::collections::HashMap;
-use std::ops::ControlFlow;
+use crate::rows::{self, BATCH};
+use std::ops::{ControlFlow, Deref};
 use webprobe_support::hist::HistEntry;
 
-/// How many handles are taken each time the lock is held.
-pub(super) const BATCH: usize = 1024;
+impl rows::Numbered for HistEntry {
+    fn number(&self) -> u64 {
+        self.id
+    }
+}
+
+impl rows::Batched for ProxyHistory {
+    type Item = HistEntry;
+
+    fn held(&self) -> impl Deref<Target = Vec<Row>> {
+        self.locked()
+    }
+
+    fn generation(&self) -> u64 {
+        self.loads()
+    }
+}
 
 /// Which rows a reader means.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,48 +37,6 @@ pub enum Which {
 impl Which {
     fn has(self, e: &HistEntry) -> bool {
         self == Which::All || e.source.is_proxy()
-    }
-}
-
-/// Where the first of `batch` that is still in `rows` is now.
-fn survivor<'a>(rows: &[Row], batch: impl Iterator<Item = &'a Row>) -> Option<usize> {
-    let rank: HashMap<u64, usize> = batch.enumerate().map(|(n, e)| (e.id, n)).collect();
-    rows.iter()
-        .enumerate()
-        .filter_map(|(at, e)| rank.get(&e.id).map(|n| (*n, at)))
-        .min()
-        .map(|(_, at)| at)
-}
-
-/// Where a walk to the newest row goes on: `next`, unless the rows before it
-/// changed since `batch`, which ended there, was taken.
-fn resume_up(rows: &[Row], next: usize, batch: &[Row]) -> usize {
-    let Some(last) = batch.last() else {
-        return next.min(rows.len());
-    };
-    if next > 0 && rows.get(next - 1).is_some_and(|e| e.id == last.id) {
-        return next;
-    }
-    match survivor(rows, batch.iter().rev()) {
-        Some(at) => at + 1,
-        // The whole batch is gone. Ids grow as rows are recorded, so go on
-        // at the first newer one.
-        None => (rows.iter().position(|e| e.id > last.id)).unwrap_or(rows.len()),
-    }
-}
-
-/// The same for a walk to the oldest row, which goes on below `next`, where
-/// `batch` began.
-fn resume_down(rows: &[Row], next: usize, batch: &[Row]) -> usize {
-    let Some(first) = batch.first() else {
-        return next.min(rows.len());
-    };
-    if rows.get(next).is_some_and(|e| e.id == first.id) {
-        return next;
-    }
-    match survivor(rows, batch.iter()) {
-        Some(at) => at,
-        None => (rows.iter().rposition(|e| e.id < first.id)).map_or(0, |at| at + 1),
     }
 }
 
@@ -93,65 +62,26 @@ impl ProxyHistory {
         which: Which,
         mut f: impl FnMut(&Row) -> ControlFlow<()>,
     ) -> Cursor {
-        let batch_size = batch_size.max(1);
-        let mut batch: Vec<Row> = Vec::new();
-        let mut next = 0;
-        // Where the walk ends, and which history it is of.
-        let mut started = None;
-        loop {
-            let (fresh, at, end) = {
-                let rows = self.locked();
-                let (end, loads) = started.unwrap_or((rows.len(), self.loads()));
-                if loads != self.loads() {
-                    return Cursor::default();
-                }
-                let from = resume_up(&rows, next, &batch);
-                // Rows removed before this place move the end down too.
-                let end = (end + from).saturating_sub(next).clamp(from, rows.len());
-                started = Some((end, loads));
-                next = from;
-                let at = Cursor::after(&rows, end.min(from + batch_size));
-                (rows[from..at.rows].to_vec(), at, end)
-            };
-            batch = fresh;
-            for (n, e) in batch.iter().enumerate() {
-                if which.has(e) && f(e).is_break() {
-                    return Cursor {
-                        rows: next + n + 1,
-                        last_id: e.id,
-                    };
-                }
+        let end = rows::walk_up(self, batch_size, |e| {
+            if which.has(e) {
+                f(e)
+            } else {
+                ControlFlow::Continue(())
             }
-            if at.rows >= end {
-                return at;
-            }
-            next = at.rows;
-        }
+        });
+        end.map_or_else(Cursor::default, |(rows, last_id)| Cursor { rows, last_id })
     }
 
     /// Give `f` each row, newest first, until it breaks. Rows recorded
     /// meanwhile are not given; another history loaded meanwhile ends it.
     pub fn walk_newest(&self, which: Which, mut f: impl FnMut(&Row) -> ControlFlow<()>) {
-        let mut batch: Vec<Row> = Vec::new();
-        let mut next = usize::MAX;
-        let mut started = None;
-        while next > 0 {
-            let fresh = {
-                let rows = self.locked();
-                if *started.get_or_insert(self.loads()) != self.loads() {
-                    return;
-                }
-                let end = resume_down(&rows, next, &batch);
-                next = end.saturating_sub(BATCH);
-                rows[next..end].to_vec()
-            };
-            batch = fresh;
-            for e in batch.iter().rev() {
-                if which.has(e) && f(e).is_break() {
-                    return;
-                }
+        rows::walk_down(self, |e| {
+            if which.has(e) {
+                f(e)
+            } else {
+                ControlFlow::Continue(())
             }
-        }
+        });
     }
 
     /// The newest `limit` rows that `keep` accepts, newest first.
