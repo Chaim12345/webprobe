@@ -301,7 +301,7 @@ fn an_endless_script_fails_its_request_and_the_run_goes_on() {
         &Job {
             collection: c,
             options: RunOptions {
-                script_time: Some(Duration::from_millis(200)),
+                script_time: Some(std::time::Duration::from_millis(200)),
                 ..RunOptions::default()
             },
             ..Job::default()
@@ -313,7 +313,7 @@ fn an_endless_script_fails_its_request_and_the_run_goes_on() {
     assert_eq!(looped.tests.len(), 1);
     assert_eq!(looped.tests[0].name, "post-response script");
     assert!(
-        matches!(&looped.tests[0].outcome, TestOutcome::Failed(why) if why.starts_with("stopped")),
+        matches!(&looped.tests[0].outcome, crate::api_workbench::TestOutcome::Failed(why) if why.starts_with("stopped")),
         "{:?}",
         looped.tests
     );
@@ -334,7 +334,12 @@ fn a_script_sends_to_the_collections_hosts_and_to_others_only_when_allowed() {
     };
     let run_with = |target: &str, script_hosts: Vec<String>, scope: Option<&str>| {
         seen.lock().unwrap().clear();
-        let mut c = collection(vec![item("a", "GET", &format!("{origin}/a?t={{{{t}}}}"), &[])]);
+        let mut c = collection(vec![item(
+            "a",
+            "GET",
+            &format!("{origin}/a?t={{{{t}}}}"),
+            &[],
+        )]);
         c.pre_request_script = script(target);
         let shared = Shared::in_memory();
         if let Some(url) = scope {
@@ -356,7 +361,10 @@ fn a_script_sends_to_the_collections_hosts_and_to_others_only_when_allowed() {
     };
 
     let (sent, notes) = run_with(&origin, vec![], None);
-    assert_eq!(sent, ["GET /token HTTP/1.1", "GET /a?t=fixture-token HTTP/1.1"]);
+    assert_eq!(
+        sent,
+        ["GET /token HTTP/1.1", "GET /a?t=fixture-token HTTP/1.1"]
+    );
     assert!(notes.is_empty(), "{notes:?}");
 
     let (sent, notes) = run_with(&elsewhere, vec![], None);
@@ -391,7 +399,12 @@ fn a_script_can_choose_the_next_request_or_skip_its_own() {
         ),
         item("second", "GET", &url("second"), &[]),
         item("third", "GET", &url("third"), &[]),
-        item("fourth", "GET", &url("fourth"), &["postman.setNextRequest(null);"]),
+        item(
+            "fourth",
+            "GET",
+            &url("fourth"),
+            &["postman.setNextRequest(null);"],
+        ),
         item("fifth", "GET", &url("fifth"), &[]),
     ]);
     if let Item::Request(third) = &mut c.items[2] {
@@ -417,7 +430,10 @@ fn a_script_can_choose_the_next_request_or_skip_its_own() {
     let names: Vec<&str> = report.rows.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(names, ["first", "first", "first", "third", "fourth"]);
     assert_eq!(report.rows[0].tests[0].name, "first test");
-    assert_eq!(report.rows[3].skipped.as_deref(), Some("skipped by its script"));
+    assert_eq!(
+        report.rows[3].skipped.as_deref(),
+        Some("skipped by its script")
+    );
     assert!(report.rows.iter().all(|r| r.notes.len() <= 1), "{names:?}");
 }
 

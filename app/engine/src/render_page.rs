@@ -242,6 +242,9 @@ fn decoded(parts: &util::HttpParts, raw: &[u8]) -> Result<Vec<u8>, RenderError> 
     Ok(body)
 }
 
+/// A recorded answer as the browser is given it: its headers and its body.
+type HeadersAndBody = (Vec<(String, String)>, Vec<u8>);
+
 /// A recorded response as the page is given it for a request of the
 /// DevTools resource type `kind`: its body, and the headers that decide how
 /// it is used. None when it was not stored whole.
@@ -250,7 +253,7 @@ fn decoded(parts: &util::HttpParts, raw: &[u8]) -> Result<Vec<u8>, RenderError> 
 /// with the server's leave, so a font gets that here. Nothing else does
 /// unless it was recorded as open to all: a script could otherwise read
 /// what the project holds of another site.
-fn subresource(response: &[u8], kind: &str) -> Option<(Vec<(String, String)>, Vec<u8>)> {
+fn subresource(response: &[u8], kind: &str) -> Option<HeadersAndBody> {
     const OPEN: &str = "Access-Control-Allow-Origin";
     let parts = util::parse_http(response);
     let body = decoded(&parts, &response[parts.head_len.min(response.len())..]).ok()?;
@@ -402,11 +405,7 @@ impl Renderer {
 
     /// Draw `page` with what `recorded` has of the files it loads. Blocks
     /// until it is drawn or has failed, within seconds.
-    fn draw(
-        &mut self,
-        page: &Page,
-        recorded: &mut dyn Recorded,
-    ) -> Result<Picture, RenderError> {
+    fn draw(&mut self, page: &Page, recorded: &mut dyn Recorded) -> Result<Picture, RenderError> {
         self.draw_with(page, recorded, Setup::default())
     }
 

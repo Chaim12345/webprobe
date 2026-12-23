@@ -30,8 +30,8 @@ pub mod scripts;
 mod sending;
 pub mod session;
 
-pub use scripts::{ScriptErr, TestOutcome, TestResult};
 use scripts::{Answer, NoSending, ScriptPort, ScriptRules};
+pub use scripts::{ScriptErr, TestOutcome, TestResult};
 
 /// One user variable. A disabled one is kept but not used.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

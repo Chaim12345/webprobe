@@ -80,7 +80,8 @@ impl Rig {
 
     /// Make a call and take its answer; lines before it are kept in `before`.
     fn call(&self, op: &str, args: Value, before: &mut Vec<Value>) -> Value {
-        self.engines.call(&json!({"sid": 9, "op": op, "args": args}));
+        self.engines
+            .call(&json!({"sid": 9, "op": op, "args": args}));
         loop {
             let line = self.line();
             if line["type"] == "sent" {
@@ -376,7 +377,10 @@ fn a_run_that_starts_while_unloading_sends_nothing() {
     rig.start(2, &["b"], json!({}));
     assert_eq!(rig.expect("engine.unsent")["run"], 2);
     let done = rig.expect("engine.done");
-    assert_eq!((&done["run"], &done["cancelled"]), (&json!(2), &json!(true)));
+    assert_eq!(
+        (&done["run"], &done["cancelled"]),
+        (&json!(2), &json!(true))
+    );
     rig.release(&["a"]);
     assert_eq!(rig.expect("engine.result")["run"], 1);
     assert_eq!(rig.expect("engine.done")["cancelled"], true);
@@ -455,9 +459,7 @@ fn at_once(rig: &Rig, pools: &[u64]) {
 #[test]
 fn pools_made_from_one_limit_share_its_places() {
     let rig = Rig::new();
-    let pool = |pool: u64, throttle: u64| {
-        json!({"pool": pool, "places": 7, "limit": 2, "throttleNanos": throttle})
-    };
+    let pool = |pool: u64, throttle: u64| json!({"pool": pool, "places": 7, "limit": 2, "throttleNanos": throttle});
     rig.engines.frame("engine.pool", &pool(1, 0));
     rig.engines.frame("engine.pool", &pool(2, 1));
     at_once(&rig, &[1, 2]);

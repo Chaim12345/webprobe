@@ -179,7 +179,10 @@ fn a_recorded_file_is_given_whole_decoded_and_open_only_where_it_was() {
     let css = "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nSet-Cookie: a=1\r\n\
                Content-Length: 3\r\n\r\na{}";
     let (headers, body) = of(css, "Stylesheet").unwrap();
-    assert_eq!(headers, [("Content-Type".to_string(), "text/css".to_string())]);
+    assert_eq!(
+        headers,
+        [("Content-Type".to_string(), "text/css".to_string())]
+    );
     assert_eq!(body, b"a{}");
     let open = |headers: Vec<(String, String)>| {
         headers
@@ -206,7 +209,15 @@ fn only_a_get_for_a_file_of_the_page_is_looked_up() {
         }))
     };
     let url = "http://shop.test/a.css";
-    for kind in ["Stylesheet", "Image", "Font", "Script", "Media", "XHR", "Fetch"] {
+    for kind in [
+        "Stylesheet",
+        "Image",
+        "Font",
+        "Script",
+        "Media",
+        "XHR",
+        "Fetch",
+    ] {
         assert_eq!(verdict(kind, "GET", url), Verdict::Recorded, "{kind}");
         assert_eq!(
             verdict(kind, "POST", url),
@@ -252,7 +263,10 @@ fn the_renderer_itself_refuses_scripts_without_a_sandbox() {
     let mut renderer = Renderer::new(no_stop());
     let mut p = page(html("", "<p>x"));
     p.scripts = true;
-    assert_eq!(renderer.draw(&p, &mut Nothing), Err(RenderError::ScriptsNeedSandbox));
+    assert_eq!(
+        renderer.draw(&p, &mut Nothing),
+        Err(RenderError::ScriptsNeedSandbox)
+    );
     assert!(renderer.browser.is_none());
 }
 

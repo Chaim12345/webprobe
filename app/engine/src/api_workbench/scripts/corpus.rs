@@ -399,9 +399,7 @@ pm.variables.set("after", 1);"#,
             r#"note: skipped `pm.request.headers.add({key: "X-A", value: "1"})`: the request can only be changed before it is sent"#,
         ],
         now: Some((
-            &[
-                "ended: line 1: Error: the request can only be changed before it is sent",
-            ],
+            &["ended: line 1: Error: the request can only be changed before it is sent"],
             "an error nothing catches ends a script",
         )),
     },

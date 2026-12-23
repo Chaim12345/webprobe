@@ -80,11 +80,7 @@ pub struct Engines {
 }
 
 impl Engines {
-    pub fn new(
-        host: Option<Arc<dyn Host>>,
-        sends: SendPool,
-        back: mpsc::Sender<String>,
-    ) -> Self {
+    pub fn new(host: Option<Arc<dyn Host>>, sends: SendPool, back: mpsc::Sender<String>) -> Self {
         Engines {
             tools: Tools { host, sends, back },
             state: Arc::default(),
@@ -208,7 +204,10 @@ impl Engines {
 /// The requests of a frame: {items: [{i, raw, host, port, secure}]}. One
 /// without a host has no service to go to.
 fn jobs(msg: &Value) -> Vec<Job> {
-    let items = msg["items"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let items = msg["items"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     items
         .iter()
         .map(|item| Job {

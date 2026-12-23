@@ -21,7 +21,10 @@ fn a_request_goes_out_as_the_script_wrote_it() {
         body: b"hi".to_vec(),
     })
     .unwrap();
-    assert_eq!((out.https, out.host.as_str(), out.port), (true, "api.test", 8443));
+    assert_eq!(
+        (out.https, out.host.as_str(), out.port),
+        (true, "api.test", 8443)
+    );
     assert_eq!(
         String::from_utf8(out.raw).unwrap(),
         "POST /a%20b?x=1 HTTP/1.1\r\nHost: api.test:8443\r\nX-A: 1\r\nContent-Length: 2\r\n\r\nhi"
@@ -105,7 +108,11 @@ pm.variables.set("first", "yes");"#,
     );
     assert_eq!(set.len(), 3, "{set:?}");
     let passed = |t: &(String, TestOutcome)| t.1 == TestOutcome::Passed;
-    assert!(out.tests.len() == 2 && out.tests.iter().all(passed), "{:?}", out.tests);
+    assert!(
+        out.tests.len() == 2 && out.tests.iter().all(passed),
+        "{:?}",
+        out.tests
+    );
     assert_eq!(sent.len(), 3, "{sent:?}");
     assert!(sent[0].ends_with("/login"), "{sent:?}");
 }

@@ -1554,7 +1554,10 @@ fn serve_send(
         let (result, panicked) = match outcome {
             Ok(result) => (result, None),
             Err(payload) => (
-                Err("the send failed unexpectedly inside WebProbe and was not completed".to_string()),
+                Err(
+                    "the send failed unexpectedly inside WebProbe and was not completed"
+                        .to_string(),
+                ),
                 Some(payload),
             ),
         };

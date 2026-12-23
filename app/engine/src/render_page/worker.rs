@@ -38,19 +38,11 @@ type Make = Arc<dyn Fn(Arc<AtomicBool>) -> Box<dyn Draw> + Send + Sync>;
 
 /// What draws a page: the browser, or a stand-in under test.
 trait Draw {
-    fn draw(
-        &mut self,
-        page: &Page,
-        recorded: &mut dyn Recorded,
-    ) -> Result<Picture, RenderError>;
+    fn draw(&mut self, page: &Page, recorded: &mut dyn Recorded) -> Result<Picture, RenderError>;
 }
 
 impl Draw for Renderer {
-    fn draw(
-        &mut self,
-        page: &Page,
-        recorded: &mut dyn Recorded,
-    ) -> Result<Picture, RenderError> {
+    fn draw(&mut self, page: &Page, recorded: &mut dyn Recorded) -> Result<Picture, RenderError> {
         Renderer::draw(self, page, recorded)
     }
 }
@@ -218,7 +210,10 @@ impl Pages {
                 self.0.draw_with(page, recorded, super::tests::patient())
             }
         }
-        Self::with(Arc::new(|stop| Box::new(Patient(Renderer::new(stop)))), IDLE)
+        Self::with(
+            Arc::new(|stop| Box::new(Patient(Renderer::new(stop)))),
+            IDLE,
+        )
     }
 
     /// Give the viewer's decoder and its wake-up call.

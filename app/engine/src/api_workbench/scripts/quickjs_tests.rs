@@ -35,7 +35,11 @@ fn a_script_that_does_not_end_is_stopped_and_what_it_did_before_stands() {
         "for (;;) { try { pm.variables.set('b', 'x'.repeat(100000)); } catch {} }",
     ] {
         let from = Instant::now();
-        let out = outcome(&format!("pm.variables.set('a', 1);\n{endless}"), false, time);
+        let out = outcome(
+            &format!("pm.variables.set('a', 1);\n{endless}"),
+            false,
+            time,
+        );
         let took = from.elapsed();
         assert!(took < Duration::from_secs(10), "{endless}: {took:?}");
         let why = out.ended.clone().unwrap_or_default();
@@ -65,7 +69,8 @@ fn stopping_the_run_stops_the_script() {
 
 #[test]
 fn a_response_time_is_only_there_when_it_was_measured() {
-    let script = "pm.test('fast', () => { pm.expect(pm.response.responseTime).to.be.below(200); });";
+    let script =
+        "pm.test('fast', () => { pm.expect(pm.response.responseTime).to.be.below(200); });";
     let mut input = ScriptInput {
         response: Some(Answer {
             raw: RESPONSE.into(),
@@ -93,7 +98,11 @@ fn a_script_cannot_take_more_than_its_memory_or_stack() {
         let why = out.ended.unwrap_or_default();
         assert!(why.contains("64 MiB of memory"), "{greedy}: {why}");
     }
-    let out = outcome("function f() { f(); }\nf();", false, Duration::from_secs(60));
+    let out = outcome(
+        "function f() { f(); }\nf();",
+        false,
+        Duration::from_secs(60),
+    );
     let why = out.ended.unwrap_or_default();
     assert!(why.contains("call stack"), "{why}");
 }
@@ -125,7 +134,10 @@ fn a_script_finds_nothing_but_the_language_and_pm() {
 
 #[test]
 fn a_script_leaves_nothing_for_the_next_one() {
-    assert_eq!(after("globalThis.left = 1; Array.prototype.odd = 1;"), [""; 0]);
+    assert_eq!(
+        after("globalThis.left = 1; Array.prototype.odd = 1;"),
+        [""; 0]
+    );
     assert_eq!(
         after("pm.variables.set('t', typeof left + ' ' + [].odd);"),
         ["t = undefined undefined"]
@@ -266,5 +278,8 @@ fn what_a_script_prints_is_kept_a_line_each() {
         false,
         Duration::from_secs(30),
     );
-    assert_eq!(out.console, ["a 1 {\"b\":2} undefined", "warn: w", "error: Error: e"]);
+    assert_eq!(
+        out.console,
+        ["a 1 {\"b\":2} undefined", "warn: w", "error: Error: e"]
+    );
 }

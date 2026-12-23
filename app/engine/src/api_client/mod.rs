@@ -51,9 +51,9 @@ pub use postman::{export_postman, import_postman};
 pub use raw::ReadFile;
 pub use runner::{
     DataRow, Job, MAX_ITERATIONS, Reply, RunError, RunOptions, RunReport, RunRow, Scripting,
-    Selected, TestLine, Totals, all_requests, find_collection, job_for, last_run, network_reply, parse_data,
-    pick_environment, run_collection, run_is_going, run_request, run_revision, scope_refusal,
-    script_hosts, scripts, select, stop_run,
+    Selected, TestLine, Totals, all_requests, find_collection, job_for, last_run, network_reply,
+    parse_data, pick_environment, run_collection, run_is_going, run_request, run_revision,
+    scope_refusal, script_hosts, scripts, select, stop_run,
 };
 pub use send::{
     Prepared, SendAuth, TOOL, active_environment, authorize, counts, decoded_body,

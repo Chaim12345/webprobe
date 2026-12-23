@@ -87,7 +87,10 @@ impl Outgoing {
         let mut head = format!("{method} {target} HTTP/1.1\r\nHost: {authority}\r\n");
         for (name, value) in &r.headers {
             let split = |c: char| matches!(c, '\r' | '\n' | '\0');
-            if name.is_empty() || name.contains(|c: char| odd(c) || c == ':') || value.contains(split) {
+            if name.is_empty()
+                || name.contains(|c: char| odd(c) || c == ':')
+                || value.contains(split)
+            {
                 return Err(format!("the header {name:?} cannot be sent").into());
             }
             if name.eq_ignore_ascii_case("host") {
@@ -153,7 +156,11 @@ impl<'a> GuardedPort<'a> {
 
     fn checked(&self, request: &ScriptRequest) -> Result<Outgoing, ScriptErr> {
         let out = Outgoing::of(request)?;
-        match self.hosts.refusal(&out.host).or_else(|| (self.refuse)(&out)) {
+        match self
+            .hosts
+            .refusal(&out.host)
+            .or_else(|| (self.refuse)(&out))
+        {
             Some(why) => Err(why.into()),
             None => Ok(out),
         }

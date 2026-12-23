@@ -116,10 +116,7 @@ impl Default for PaneState {
 impl PaneState {
     /// Say where the response shown next came from. It is only worked out
     /// when the Render tab, which needs it, is the one on screen.
-    pub(crate) fn for_page(
-        &mut self,
-        from: impl FnOnce() -> Option<crate::render_tab::Source>,
-    ) {
+    pub(crate) fn for_page(&mut self, from: impl FnOnce() -> Option<crate::render_tab::Source>) {
         self.page_from = if self.view == 3 { from() } else { None };
     }
 }
