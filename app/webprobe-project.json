@@ -2,8 +2,8 @@ WEBPROBE PROJECT 2
 {
   "version": 2,
   "version_floor": 18,
-  "saved_at": 1798056448,
-  "project_id": "c7323b4b-0e3e-4728-833c-35133299d7b2",
+  "saved_at": 1798057567,
+  "project_id": "3eefa1e4-f5a1-4097-88ef-49002802c5d8",
   "appearance": {
     "palette": "light",
     "density": "compact",
@@ -307,7 +307,7 @@ WEBPROBE PROJECT 2
   "sequencer": {
     "location": 0
   },
-  "ca_fingerprint": "5C:1A:B9:00:9F:A7:48:56:63:C7:F8:DB:5D:25:55:B2:53:C5:F5:29:AB:57:66:6D:E6:4D:13:B2:71:3F:2B:B7",
+  "ca_fingerprint": "31:57:B1:E5:6B:9D:3D:3F:89:35:F0:EE:4C:CB:45:28:52:26:B5:48:4C:A8:A1:64:DE:CD:3C:06:60:36:F3:0E",
   "repeater_options": {
     "update_cl": true,
     "follow": 0,

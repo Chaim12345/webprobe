@@ -947,8 +947,7 @@ fn collection_cmd(mut args: Vec<String>) {
     }
     let shared = net::Shared::new();
     let mut loaded_certs = None;
-    let opened =
-        open_project_with(&shared, project_file.as_deref(), true, &mut loaded_certs);
+    let opened = open_project_with(&shared, project_file.as_deref(), true, &mut loaded_certs);
     apply_config_message_options(&shared, &flags);
     add_client_certs(&shared, certs);
     apply_scope_lists(&shared, &scope_lists);

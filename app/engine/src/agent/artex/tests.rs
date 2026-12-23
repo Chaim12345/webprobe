@@ -812,7 +812,7 @@ fn an_old_recovery_log_does_not_change_a_project_the_tools_saved() {
     let shared = Shared::in_memory();
     call(&shared, "project_open");
     assert_eq!(shared.history.len(), 2, "recovered");
-    shared.history.remove_where(|e| e.path == "/1");
+    shared.history.remove_where(|e| e.path() == "/1");
     call(&shared, "project_save");
     assert_eq!(paths(), ["/2"]);
     assert!(!recovery_log::exists(&path), "the save holds it");

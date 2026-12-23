@@ -43,7 +43,7 @@ pub struct Limits {
     pub running: usize,
     pub queued: usize,
     pub wait: Duration,
-    idle: Duration,
+    pub(crate) idle: Duration,
 }
 
 impl Default for Limits {

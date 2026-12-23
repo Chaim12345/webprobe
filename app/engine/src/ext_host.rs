@@ -1580,11 +1580,7 @@ fn route_reply(
 /// A "scan-" call to the scan-active message it belongs to (`scan`, that
 /// message's id), answered on that scan's thread; refused at once when that
 /// scan no longer waits, so the check does not wait for nothing.
-fn route_scan_call(
-    router: &Mutex<Router>,
-    msg: serde_json::Value,
-    back: &BridgeLink,
-) {
+fn route_scan_call(router: &Mutex<Router>, msg: serde_json::Value, back: &BridgeLink) {
     let sid = msg.get("sid").and_then(|v| v.as_u64()).unwrap_or(0);
     let waiter = msg
         .get("scan")
@@ -2155,10 +2151,10 @@ mod tests {
     use super::*;
     use std::io::Write as _;
 
-    /// What a proxied exchange costs with an extension loaded (MX-5).
-    mod latency_tests;
     /// The order of messages, and the shutdown (MX-5).
     mod bridge_tests;
+    /// What a proxied exchange costs with an extension loaded (MX-5).
+    mod latency_tests;
     /// Stages without a handler are not sent (MX-5).
     mod stages_tests;
     use latency_tests::mono_ns;

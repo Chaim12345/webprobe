@@ -37,9 +37,8 @@ pub(super) fn bodies_of_any_size_go_both_ways_unchanged() {
     let around = (48_600..49_200).step_by(37);
     let sizes = [0, 1, 1_000_000, 2, 100_000].into_iter().chain(around);
     for size in sizes {
-        let head = format!(
-            "POST /a HTTP/1.1\r\nHost: qa.test\r\nContent-Length: {size}\r\nX-Echo: 1\r\n"
-        );
+        let head =
+            format!("POST /a HTTP/1.1\r\nHost: qa.test\r\nContent-Length: {size}\r\nX-Echo: 1\r\n");
         let body: Vec<u8> = (0..size).map(|i| (i * 7 % 256) as u8).collect();
         let mut req = [head.as_bytes(), b"\r\n", &body].concat();
         let notes = "a \"quoted\" \\ path\n\ttab \u{e9}\u{4e2d}\u{1f600} \u{1}";
@@ -62,11 +61,17 @@ pub(super) fn bodies_of_any_size_go_both_ways_unchanged() {
 fn bodies_written_onto_a_line_read_as_fields_of_it() {
     let msg = serde_json::json!({"type": "response", "notes": "a \"b\""});
     let (raw, request) = ([0u8, 255, 34, 92, 10], b"GET / HTTP/1.1\r\n\r\n");
-    let line = line_with(&msg, &[("raw", raw.as_slice()), ("request", request.as_slice())]);
+    let line = line_with(
+        &msg,
+        &[("raw", raw.as_slice()), ("request", request.as_slice())],
+    );
     let mut want = msg.clone();
     want["raw"] = webprobe_support::util::b64_encode(&raw).into();
     want["request"] = webprobe_support::util::b64_encode(request).into();
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&line).unwrap(), want);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&line).unwrap(),
+        want
+    );
     assert_eq!(line_with(&msg, &[]), msg.to_string());
 }
 
@@ -111,7 +116,9 @@ fn engine_calls_never_wait_for_each_other_and_reuse_their_threads() {
         serve_call(&calls, msg, Some(link.clone()), back.clone(), "ext".into());
     };
     let answer = || {
-        let line = lines.recv_timeout(Duration::from_secs(20)).expect("a reply");
+        let line = lines
+            .recv_timeout(Duration::from_secs(20))
+            .expect("a reply");
         serde_json::from_str::<serde_json::Value>(&line).unwrap()
     };
     call(1, "outer");

@@ -6,7 +6,7 @@
 //! goes to a writer thread, and so does every line after that until it has
 //! caught up, so lines keep their order.
 
-use std::io::{Error, ErrorKind, Write};
+use std::io::{ErrorKind, Write};
 use std::process::ChildStdin;
 use std::sync::{Arc, mpsc};
 
@@ -114,7 +114,7 @@ impl BridgeLink {
             fn write_some(&self, bytes: &[u8]) -> std::io::Result<usize> {
                 let line = String::from_utf8(bytes[..bytes.len() - 1].to_vec()).unwrap();
                 let sent = self.0.lock().send(line);
-                sent.map_err(|_| Error::from(ErrorKind::BrokenPipe))?;
+                sent.map_err(|_| std::io::Error::from(ErrorKind::BrokenPipe))?;
                 Ok(bytes.len())
             }
             fn set_nonblocking(&self, _: bool) -> std::io::Result<()> {

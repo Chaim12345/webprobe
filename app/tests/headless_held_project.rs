@@ -85,7 +85,10 @@ fn a_run_that_would_save_to_a_held_project_stops_before_it_sends() {
     for args in runs {
         let (out, said) = run(&dir.0, args);
         assert_eq!(out.status.code(), Some(1), "{args:?}: {said}");
-        assert!(said.contains("is open in another WebProbe"), "{args:?}: {said}");
+        assert!(
+            said.contains("is open in another WebProbe"),
+            "{args:?}: {said}"
+        );
     }
     let sent = target.accept().map(|_| ());
     assert_eq!(

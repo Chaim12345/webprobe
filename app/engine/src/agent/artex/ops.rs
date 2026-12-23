@@ -1453,6 +1453,11 @@ fn project_save(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let shared: &crate::net::Shared = ctx.shared;
     let file = std::path::Path::new(path);
     let id = crate::ext_calls::project_id(shared);
+    // A project another WebProbe has open is not saved over: say so before
+    // the recovery log is told that a save begins.
+    if let Err(e) = crate::project::hold::check_save(file) {
+        return ToolOutcome::err(format!("project_save: {e}"));
+    }
     let mark = recovery_log::mark(shared, file);
     // The id tells a load which recovery log is this project's.
     let data = crate::project::ProjectData {
