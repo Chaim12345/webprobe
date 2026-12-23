@@ -147,9 +147,13 @@ The rollback journal is used, not WAL, so a closed project is a single
 file that can be copied. A save is one transaction: a failed save leaves
 the previous project intact.
 
-The first save of a process to an existing database rewrites its history
-rows, as does a save after another process wrote the file. Bodies the file
-already holds are not written again.
+A save writes only what changed since this process last saved or opened the
+file. A save after another process wrote the file, or over a database this
+process did not open, rewrites its history rows; bodies the file already
+holds are not written again. For this WebProbe remembers 16 bytes for each
+history item. Which bodies a deleted item leaves behind is read from the
+file, so a save after a delete, or after a message was replaced, goes through
+all history rows once (without their messages).
 
 ## The recovery log
 

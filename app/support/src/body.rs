@@ -42,15 +42,29 @@ impl Body {
     }
 
     /// The address and length of bytes in the on-disk store, `None` for
-    /// inline bytes. Segments are append-only and stay mapped for the
-    /// life of the process, so two stored bodies with the same range hold
-    /// the same bytes.
+    /// inline bytes. Segments are append-only and stay mapped while a body
+    /// in them is held, so two bodies held at the same time with the same
+    /// range hold the same bytes. To remember a body that may be dropped
+    /// meanwhile, use [`Self::stored_key`].
     pub fn stored_identity(&self) -> Option<(usize, usize)> {
         match &self.0 {
             Repr::Inline(_) => None,
             Repr::Stored { seg, off, len } => {
                 Some((seg.map.as_ptr() as usize + *off as usize, *len))
             }
+        }
+    }
+}
+
+impl Body {
+    /// Names bytes in the on-disk store for the life of the process: the
+    /// number of their segment, their place in it and their length. A
+    /// segment that is gone can leave its address to another one, but its
+    /// number is not given out again.
+    pub fn stored_key(&self) -> Option<(u64, u32, usize)> {
+        match &self.0 {
+            Repr::Inline(_) => None,
+            Repr::Stored { seg, off, len } => Some((seg.number, *off, *len)),
         }
     }
 }
@@ -167,6 +181,16 @@ impl From<&Body> for Body {
 struct Segment {
     map: memmap2::MmapRaw,
     file: std::fs::File,
+    /// Its own among all segments of this process ([`Body::stored_key`]).
+    number: u64,
+}
+
+impl Segment {
+    fn new(map: memmap2::MmapRaw, file: std::fs::File) -> Arc<Self> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Arc::new(Segment { map, file, number })
+    }
 }
 
 /// Bodies smaller than this stay inline: a handle costs about as much.
@@ -258,7 +282,7 @@ impl Store {
         // Unlinked at once: the mapping and the handle keep the data for this
         // process and nothing outlives it.
         let _ = std::fs::remove_file(&path);
-        let seg = Arc::new(Segment { map: mapped?, file });
+        let seg = Segment::new(mapped?, file);
         self.current = Some((seg.clone(), 0, cap));
         Ok((seg, 0))
     }
@@ -312,7 +336,7 @@ impl Body {
         let map = memmap2::MmapOptions::new()
             .len(len)
             .map_raw_read_only(&file)?;
-        let seg = Arc::new(Segment { map, file });
+        let seg = Segment::new(map, file);
         Ok(Body(Repr::Stored { seg, off: 0, len }))
     }
 }
@@ -483,6 +507,25 @@ mod tests {
             &big[..],
             "earlier bodies are unaffected by new segments"
         );
+    }
+
+    /// A segment made after another one went may be mapped at its address;
+    /// the key still tells their bodies apart.
+    #[test]
+    fn the_key_of_a_dropped_body_is_not_used_again() {
+        let dir = store_dir().unwrap_or_else(std::env::temp_dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut seen = std::collections::HashSet::new();
+        for n in 0..8u8 {
+            let path = dir.join(format!("key-test-{}-{n}", std::process::id()));
+            std::fs::write(&path, [n; 4096]).unwrap();
+            let body = Body::from_file(std::fs::File::open(&path).unwrap(), 4096).unwrap();
+            assert_eq!(body.stored_key(), body.clone().stored_key());
+            assert!(seen.insert(body.stored_key().unwrap()), "body {n}");
+            drop(body);
+            std::fs::remove_file(&path).unwrap();
+        }
+        assert_eq!(Body::from("inline").stored_key(), None);
     }
 
     /// Marks the body whose write [`while_writing`] interrupts.
