@@ -451,7 +451,7 @@ fn scanner_and_crawler_sends_are_listed_in_history_with_their_source() {
         ("Page", "a=b")
     );
     // The row is only stored: not audited, no diff count.
-    assert!(!scan.audited && scan.diffs == 0 && scan.listener_port == 0);
+    assert!(!scan.audited && scan.diffs.is_none() && scan.listener_port == 0);
     let crawled = &rows[1];
     assert_eq!(crawled.source, HistSource::Crawler);
     assert_eq!((crawled.path.as_str(), crawled.status.as_str()), ("/b", ""));

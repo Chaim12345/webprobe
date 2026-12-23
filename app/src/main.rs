@@ -1299,7 +1299,7 @@ fn main() {
                 cookies: String::new(),
                 listener_port: 6566,
                 ip: String::new(),
-                diffs: 0,
+                diffs: None,
                 source: Default::default(),
             });
         }

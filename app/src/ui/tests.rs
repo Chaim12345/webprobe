@@ -408,7 +408,7 @@ mod suite {
             cookies: String::new(),
             listener_port: 0,
             ip: String::new(),
-            diffs: 0,
+            diffs: None,
             source: Default::default(),
             timing: None,
         }

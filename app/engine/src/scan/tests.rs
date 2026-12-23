@@ -265,7 +265,7 @@ fn live_lab_scan() {
             cookies: String::new(),
             listener_port: 0,
             ip: String::new(),
-            diffs: 0,
+            diffs: None,
             source: Default::default(),
             timing: None,
         };
@@ -408,7 +408,7 @@ fn live_juice_scan() {
             cookies: String::new(),
             listener_port: 0,
             ip: String::new(),
-            diffs: 0,
+            diffs: None,
             source: Default::default(),
             timing: None,
         };
@@ -598,7 +598,7 @@ fn active_scan_reports_traversal_against_a_vulnerable_server() {
         cookies: String::new(),
         listener_port: 0,
         ip: String::new(),
-        diffs: 0,
+        diffs: None,
         source: Default::default(),
         timing: None,
     };
@@ -1435,7 +1435,7 @@ fn live_smtp_injection_end_to_end() {
         cookies: String::new(),
         listener_port: 0,
         ip: String::new(),
-        diffs: 0,
+        diffs: None,
         source: Default::default(),
         timing: None,
     };
@@ -1787,7 +1787,7 @@ fn entry_origin(path: &str, https: bool, origin: Option<&str>, resp: &str) -> Hi
         cookies: String::new(),
         listener_port: 0,
         ip: String::new(),
-        diffs: 0,
+        diffs: None,
         source: Default::default(),
         timing: None,
     }
@@ -5767,7 +5767,7 @@ fn an_audit_records_its_phases_and_insertion_points() {
         cookies: String::new(),
         listener_port: 0,
         ip: String::new(),
-        diffs: 0,
+        diffs: None,
         source: Default::default(),
         timing: None,
     };
@@ -6209,7 +6209,7 @@ fn a_scan_started_in_a_task_run_counts_on_that_run() {
         cookies: String::new(),
         listener_port: 0,
         ip: String::new(),
-        diffs: 0,
+        diffs: None,
         source: Default::default(),
         timing: None,
     };
@@ -6724,7 +6724,7 @@ fn a_target_that_stops_answering_fails_the_audit_item() {
             cookies: String::new(),
             listener_port: 0,
             ip: String::new(),
-            diffs: 0,
+            diffs: None,
             source: Default::default(),
             timing: None,
         };
