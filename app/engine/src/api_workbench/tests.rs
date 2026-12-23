@@ -215,8 +215,8 @@ fn response_headers_code_and_legacy_calls() {
         "pm.globals.set('csrf', pm.response.headers.get('x-csrf')); postman.setEnvironmentVariable('code', pm.response.code); pm.variables.set('body', responseBody); pm.variables.set('ok', pm.response.code === 201 && 'y')",
         &mut v,
         &mut req,
-        Some(resp[..].into()),
-        scripts::DEFAULT_TIME,
+        Some(&Answer::from(&resp[..])),
+        &ScriptRules::default(),
     );
     assert!(out.notes.is_empty(), "{:?}", out.notes);
     assert_eq!(v.get("csrf"), Some("c1"));

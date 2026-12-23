@@ -281,3 +281,42 @@ fn a_folder_is_chosen_by_path_or_name() {
     assert_eq!(names("admin"), ["x"]);
     assert!(select(&c, Some("none")).is_err());
 }
+
+/// One bad script must not cost the rest of the run.
+#[test]
+fn an_endless_script_fails_its_request_and_the_run_goes_on() {
+    let (origin, seen) = serve(|_| ("200 OK", "{}".into()));
+    let c = collection(vec![
+        item(
+            "loops",
+            "GET",
+            &format!("{origin}/loops"),
+            &["console.log('before');", "for (;;) {}"],
+        ),
+        item("after", "GET", &format!("{origin}/after"), &[IS_OK]),
+    ]);
+    let shared = Shared::in_memory();
+    let report = run(
+        &shared,
+        &Job {
+            collection: c,
+            options: RunOptions {
+                script_time: Some(Duration::from_millis(200)),
+                ..RunOptions::default()
+            },
+            ..Job::default()
+        },
+    );
+    assert_eq!(lines(&seen), ["GET /loops HTTP/1.1", "GET /after HTTP/1.1"]);
+    let looped = &report.rows[0];
+    assert_eq!(looped.console, ["before"]);
+    assert_eq!(looped.tests.len(), 1);
+    assert_eq!(looped.tests[0].name, "post-response script");
+    assert!(
+        matches!(&looped.tests[0].outcome, TestOutcome::Failed(why) if why.starts_with("stopped")),
+        "{:?}",
+        looped.tests
+    );
+    assert_eq!(report.rows[1].passed(), 1);
+    assert_eq!(report.to_json()["results"][0]["console"][0], "before");
+}

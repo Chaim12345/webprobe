@@ -2,8 +2,8 @@
 //! holds up its run for a few seconds and nothing else.
 
 use super::{
-    Effect, NoSending, ScriptEngine, ScriptErr, ScriptInput, ScriptOutcome, ScriptPort,
-    ScriptReply, ScriptRequest, quickjs::QuickJs,
+    Answer, Effect, NoSending, ScriptEngine, ScriptErr, ScriptInput, ScriptOutcome, ScriptPort,
+    ScriptReply, ScriptRequest, ScriptRules, quickjs::QuickJs,
 };
 use crate::api_workbench::Vars;
 use std::sync::Arc;
@@ -12,11 +12,6 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, s
 use std::time::{Duration, Instant};
 use webprobe_support::util;
 
-/// How long a script may run.
-pub const DEFAULT_TIME: Duration = Duration::from_secs(5);
-/// The same while an expired credential is refreshed: the scanner's other
-/// requests wait for that.
-pub const REFRESH_TIME: Duration = Duration::from_secs(2);
 /// How much longer an engine gets to end a script before it is given up on.
 const GRACE: Duration = Duration::from_secs(1);
 /// Threads given up on before no further script is started.
@@ -88,14 +83,14 @@ pub fn run_script(
     script: &str,
     vars: &mut Vars,
     request: &mut Vec<u8>,
-    response: Option<Arc<[u8]>>,
-    time: Duration,
+    response: Option<&Answer>,
+    rules: &ScriptRules,
 ) -> ScriptOutcome {
     let input = ScriptInput {
         vars: vars.clone(),
         request: request.clone(),
-        response,
-        time,
+        response: response.cloned(),
+        rules: rules.clone(),
     };
     let out = run_on(Arc::new(QuickJs), &WATCH, script, input, &mut NoSending);
     for effect in &out.effects {
@@ -119,7 +114,7 @@ pub(super) fn run_on(
              or restart WebProbe"
         ));
     }
-    let time = input.time;
+    let time = input.rules.time;
     let state = Arc::new(AtomicU8::new(RUNNING));
     let (tell, told) = channel();
     let on_thread = OnThread {

@@ -44,7 +44,7 @@ fn the_response_is_only_there_after_the_request_and_the_request_only_changes_bef
     let got = call(&mut after, "response", &[]).unwrap();
     assert_eq!(
         got,
-        json!({"code": 404, "status": "Not Found", "headers": [["X", "1"]], "size": 2})
+        json!({"code": 404, "status": "Not Found", "headers": [["X", "1"]], "size": 2, "time": null})
     );
     assert_eq!(call(&mut after, "response.body", &[]).unwrap(), "no");
     assert!(call(&mut after, "header.set", &["X-A", "2"]).is_err());

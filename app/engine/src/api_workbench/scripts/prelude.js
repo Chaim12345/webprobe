@@ -95,6 +95,7 @@ const response = offer("pm.response", {
   get code() { return answer().code; },
   get status() { return answer().status; },
   get responseSize() { return answer().size; },
+  get responseTime() { return answer().time ?? notOffered("pm.response.responseTime without a measured time"); },
   reason: () => answer().status,
   text: bodyText,
   json: bodyJson,
@@ -365,6 +366,7 @@ Object.assign(globalThis, {
 });
 for (const [name, get] of Object.entries({
   responseBody: bodyText,
+  responseTime: () => response.responseTime,
   responseCode: () => ({ code: answer().code, name: answer().status }),
   responseHeaders: () => Object.fromEntries(answer().headers),
 })) Object.defineProperty(globalThis, name, { get, configurable: true });

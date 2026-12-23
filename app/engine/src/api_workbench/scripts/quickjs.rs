@@ -7,7 +7,7 @@
 //! to itself: see [`Host`].
 
 use super::host::Host;
-use super::{ScriptEngine, ScriptInput, ScriptOutcome, ScriptPort};
+use super::{ScriptEngine, ScriptInput, ScriptOutcome, ScriptPort, ScriptRules};
 use rquickjs::context::EvalOptions;
 use rquickjs::convert::Coerced;
 use rquickjs::promise::{MaybePromise, PromiseState};
@@ -15,7 +15,8 @@ use rquickjs::{CatchResultExt, CaughtError, Context, Ctx, Function, Runtime, Val
 use serde_json::Value as Json;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 const PRELUDE: &str = include_str!("prelude.js");
 /// Memory of one script. Not kept by rquickjs with its `rust-alloc` or
@@ -29,8 +30,8 @@ pub(super) struct QuickJs;
 impl ScriptEngine for QuickJs {
     fn run(&self, script: &str, input: ScriptInput, _: &mut dyn ScriptPort) -> ScriptOutcome {
         let clock = Rc::new(Clock {
-            time: input.time,
-            until: Cell::new(Instant::now() + input.time),
+            rules: input.rules.clone(),
+            until: Cell::new(Instant::now() + input.rules.time),
             over: Cell::new(false),
         });
         let host = Rc::new(RefCell::new(Host::new(input)));
@@ -40,16 +41,22 @@ impl ScriptEngine for QuickJs {
     }
 }
 
-/// The script's time limit, which the engine asks about while it works.
+/// When the script must stop, which the engine asks about while it works.
 struct Clock {
-    time: Duration,
+    rules: ScriptRules,
     until: Cell<Instant>,
     over: Cell<bool>,
 }
 
 impl Clock {
+    /// The user stopped the run.
+    fn is_stopped(&self) -> bool {
+        let stop = self.rules.stop.as_ref();
+        stop.is_some_and(|stop| stop.load(Ordering::SeqCst))
+    }
+
     fn is_over(&self) -> bool {
-        if Instant::now() >= self.until.get() {
+        if self.is_stopped() || Instant::now() >= self.until.get() {
             self.over.set(true);
         }
         self.over.get()
@@ -158,10 +165,13 @@ impl Failure {
     /// Why the script ended, for the user. A failed assertion is written
     /// down as a failed test, named after its line, and is no other reason.
     fn report(self, script: &str, host: &RefCell<Host>, clock: &Clock) -> Option<String> {
+        if clock.over.get() && clock.is_stopped() {
+            return Some("stopped with the run".into());
+        }
         if clock.over.get() {
             return Some(format!(
                 "stopped: it ran longer than {} s. Look for a loop that does not end",
-                clock.time.as_secs_f32()
+                clock.rules.time.as_secs_f32()
             ));
         }
         if self.message == "out of memory" {

@@ -28,7 +28,7 @@ fn stuck(held: Receiver<()>) -> Arc<dyn ScriptEngine> {
 
 fn quick() -> ScriptInput {
     ScriptInput {
-        time: Duration::from_millis(1),
+        rules: ScriptRules::within(Duration::from_millis(1)),
         ..ScriptInput::default()
     }
 }
@@ -90,7 +90,7 @@ fn a_script_runs_off_the_callers_thread_and_its_requests_go_out_on_it() {
     });
     let mut port = Port(Vec::new());
     let input = ScriptInput {
-        time: Duration::from_secs(30),
+        rules: ScriptRules::within(Duration::from_secs(30)),
         ..ScriptInput::default()
     };
     let out = run_on(
@@ -117,7 +117,7 @@ fn an_engine_that_panics_ends_the_script_and_not_the_run() {
         },
     );
     let input = ScriptInput {
-        time: Duration::from_secs(30),
+        rules: ScriptRules::within(Duration::from_secs(30)),
         ..ScriptInput::default()
     };
     let out = run_on(Arc::new(engine), &WATCH, "", input, &mut NoSending);

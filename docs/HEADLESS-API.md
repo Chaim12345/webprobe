@@ -732,7 +732,7 @@ Postman:
   - the old `postman.setEnvironmentVariable` family, `responseBody`,
     `responseCode`, `responseHeaders` and `tests["name"] = passed`;
   - `pm.response`: `.json()`, `.text()`, `.code`, `.status`,
-    `.responseSize` and `.headers` (`.get`, `.has`, `.all`);
+    `.responseSize`, `.responseTime` (in milliseconds) and `.headers` (`.get`, `.has`, `.all`);
   - `pm.request`: `.method`, `.url` (the path and query, with
     `.getHost()`, `.getPath()` and `.getQueryString()`), `.body` (text,
     also as `.body.raw`) and `.headers` (`.add`, `.upsert`, `.remove`,
@@ -745,10 +745,13 @@ Postman:
     `pm.jwt.sign(claims, secret[, algorithm])` and `.decode(token)`;
     `pm.uuid()`;
   - the hashes, HMACs and encodings of `CryptoJS` (not its ciphers), also as
-    `require("crypto-js")`; `btoa`, `atob`, `crypto.randomUUID()`.
+    `require("crypto-js")`; `btoa`, `atob`, `crypto.randomUUID()`;
+  - `console.log` and its kin: the lines go to the log, and into the results
+    of a collection run.
 
   A script cannot reach a file, the network, a timer or a module. It is
-  stopped after 5 seconds, or when it needs more than 64 MiB of memory; it
+  stopped after 5 seconds (`collection run --script-timeout SECONDS` sets
+  another limit), or when it needs more than 64 MiB of memory; it
   can read a response body of up to 10 MiB. An error nothing in the script
   catches ends it there. The log says why and at which line, and what the
   script had done by then stands.

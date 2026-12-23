@@ -7,7 +7,7 @@ fn outcome(script: &str, before: bool, time: Duration) -> ScriptOutcome {
     let input = ScriptInput {
         request: REQUEST.to_vec(),
         response: (!before).then(|| RESPONSE.into()),
-        time,
+        rules: ScriptRules::within(time),
         ..ScriptInput::default()
     };
     QuickJs.run(script, input, &mut NoSending)
@@ -47,6 +47,39 @@ fn a_script_that_does_not_end_is_stopped_and_what_it_did_before_stands() {
         assert_eq!(did[0], "a = 1", "{endless}");
         assert!(!did.iter().any(|l| l.starts_with("caught")), "{endless}");
     }
+}
+
+#[test]
+fn stopping_the_run_stops_the_script() {
+    let input = ScriptInput {
+        rules: ScriptRules {
+            time: Duration::from_secs(600),
+            stop: Some(Arc::new(AtomicBool::new(true))),
+        },
+        ..ScriptInput::default()
+    };
+    let out = QuickJs.run("for (;;) {}", input, &mut NoSending);
+    assert_eq!(out.ended.as_deref(), Some("stopped with the run"));
+}
+
+#[test]
+fn a_response_time_is_only_there_when_it_was_measured() {
+    let script = "pm.test('fast', () => { pm.expect(pm.response.responseTime).to.be.below(200); });";
+    let mut input = ScriptInput {
+        response: Some(Answer {
+            raw: RESPONSE.into(),
+            time_ms: Some(12),
+        }),
+        ..ScriptInput::default()
+    };
+    let did = lines(QuickJs.run(script, input.clone(), &mut NoSending));
+    assert_eq!(did, ["PASS fast"]);
+    input.response = Some(RESPONSE.into());
+    let did = lines(QuickJs.run(script, input, &mut NoSending));
+    assert_eq!(
+        did,
+        ["NOT RUN fast: pm.response.responseTime without a measured time is not supported"]
+    );
 }
 
 #[test]

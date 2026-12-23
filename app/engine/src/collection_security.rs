@@ -20,6 +20,7 @@ use crate::api_client::{
     RunRow, Selected, all_requests, find_collection, pick_environment, run_request, scripts,
     select,
 };
+use crate::api_workbench::scripts::ScriptRules;
 use crate::api_workbench::{
     ApiAuth, ApiRun, ApiVar, ApiWorkspace, Operation, Vars, apply_auth, resolve, session,
 };
@@ -124,7 +125,7 @@ fn fetch(
     gate: &Gate<'_>,
 ) -> (RunRow, Option<HistEntry>) {
     let mut entry = None;
-    let row = run_request(c, s, vars, &no_files, &|p| gate.refusal(p), &mut |p| {
+    let mut sender = |p: &Prepared| {
         let started = Instant::now();
         // An OAuth 2.0 token is written in, so that the recorded exchange
         // (which the scanner and the matrix work from) carries it.
@@ -159,7 +160,16 @@ fn fetch(
                 ..Reply::default()
             },
         }
-    });
+    };
+    let row = run_request(
+        c,
+        s,
+        vars,
+        &no_files,
+        &|p| gate.refusal(p),
+        &mut sender,
+        &ScriptRules::default(),
+    );
     (row, entry)
 }
 

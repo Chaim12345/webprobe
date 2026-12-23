@@ -23,10 +23,11 @@ mod run;
 #[cfg(test)]
 mod run_tests;
 
-pub use run::{DEFAULT_TIME, REFRESH_TIME, run_script};
+pub use run::run_script;
 
 use super::Vars;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use webprobe_support::util;
 
@@ -47,6 +48,50 @@ impl From<&str> for ScriptErr {
     }
 }
 
+/// How long a script may run.
+pub const DEFAULT_TIME: Duration = Duration::from_secs(5);
+/// The same while an expired credential is refreshed: the scanner's other
+/// requests wait for that.
+pub const REFRESH_TIME: Duration = Duration::from_secs(2);
+
+/// What the scripts of one run are held to.
+#[derive(Clone, Debug)]
+pub struct ScriptRules {
+    /// How long each may run, not counting the requests it asks for.
+    pub time: Duration,
+    /// Set when the user stops the run: the script going on then stops too.
+    pub stop: Option<Arc<AtomicBool>>,
+}
+
+impl ScriptRules {
+    pub fn within(time: Duration) -> ScriptRules {
+        ScriptRules { time, stop: None }
+    }
+}
+
+impl Default for ScriptRules {
+    fn default() -> ScriptRules {
+        ScriptRules::within(DEFAULT_TIME)
+    }
+}
+
+/// The response a post-response script is about.
+#[derive(Clone, Debug)]
+pub struct Answer {
+    pub raw: Arc<[u8]>,
+    /// How long it took, where that is known.
+    pub time_ms: Option<u64>,
+}
+
+impl From<&[u8]> for Answer {
+    fn from(raw: &[u8]) -> Answer {
+        Answer {
+            raw: raw.into(),
+            time_ms: None,
+        }
+    }
+}
+
 /// What a script starts from: copies, so it can touch nothing else.
 #[derive(Clone, Debug, Default)]
 pub struct ScriptInput {
@@ -54,9 +99,8 @@ pub struct ScriptInput {
     /// The request: editable before it is sent, read-only after.
     pub request: Vec<u8>,
     /// The response, for a post-response script.
-    pub response: Option<Arc<[u8]>>,
-    /// How long it may run, not counting the requests it asks for.
-    pub time: Duration,
+    pub response: Option<Answer>,
+    pub rules: ScriptRules,
 }
 
 /// One thing a script did, in the order it did them.
@@ -117,6 +161,15 @@ impl ScriptOutcome {
         }
     }
 
+    /// What to tell the user beside the tests: what was skipped and what the
+    /// script printed.
+    pub fn take_remarks(&mut self) -> Vec<String> {
+        let mut out = std::mem::take(&mut self.notes);
+        let console = std::mem::take(&mut self.console);
+        out.extend(console.into_iter().map(|line| format!("console: {line}")));
+        out
+    }
+
     /// The tests of a post-response script. One that ended early counts as
     /// a failed test: tests it did not get to must not pass by silence.
     pub fn take_results(&mut self) -> Vec<(String, TestOutcome)> {
@@ -156,7 +209,7 @@ impl ScriptPort for NoSending {
 }
 
 /// Something that runs scripts. It must end a script that runs longer than
-/// `input.time`; [`run_script`] gives up on one that does not.
+/// `input.rules.time`; [`run_script`] gives up on one that does not.
 pub trait ScriptEngine: Send + Sync {
     fn run(&self, script: &str, input: ScriptInput, port: &mut dyn ScriptPort) -> ScriptOutcome;
 }

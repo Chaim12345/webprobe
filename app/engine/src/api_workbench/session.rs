@@ -23,7 +23,7 @@
 //! key header) or the cookies of a cookie auth. An API key in the query
 //! string is not refreshed.
 
-use super::scripts::{REFRESH_TIME, TestOutcome};
+use super::scripts::{Answer, REFRESH_TIME, ScriptRules, TestOutcome};
 use super::{
     ApiAuth, ApiWorkspace, Operation, Vars, after_within, apply_auth, enabled, prepare_within,
     resolve,
@@ -279,9 +279,10 @@ impl ApiSession {
         let mut vars = self.state.lock().vars.clone();
         // Logged as session handling, and not refreshed itself.
         let _session = crate::net::tool_scope("Session");
+        let rules = ScriptRules::within(REFRESH_TIME);
         for op in &self.login {
             let mut notes = Vec::new();
-            let raw = prepare_within(op, &self.ws, &mut vars, REFRESH_TIME, &mut notes);
+            let raw = prepare_within(op, &self.ws, &mut vars, &rules, &mut notes);
             if let Ok(entry) = crate::crawl::fetch_request(&shared, op.https, &raw)
                 && let Some(resp) = entry.resp_raw.as_deref()
             {
@@ -290,8 +291,8 @@ impl ApiSession {
                     op,
                     &self.ws,
                     &mut vars,
-                    (&sent, resp),
-                    REFRESH_TIME,
+                    (&sent, &Answer::from(resp)),
+                    &rules,
                     &mut notes,
                 );
                 notes.extend(

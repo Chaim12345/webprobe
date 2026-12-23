@@ -1062,7 +1062,7 @@ fn run_script(src: &str, input: ScriptInput) -> ScriptOutcome {
         run: ScriptRun {
             vars: input.vars,
             request: input.request,
-            response: input.response,
+            response: input.response.map(|answer| answer.raw),
             effects: Vec::new(),
             tests: Vec::new(),
         },

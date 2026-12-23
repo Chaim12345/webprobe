@@ -5,9 +5,8 @@
 //! Bytes cross as hexadecimal text.
 
 use super::super::{Vars, guid, resolve, sign_jwt};
-use super::{Effect, ScriptErr, ScriptInput, ScriptOutcome, TestOutcome};
+use super::{Answer, Effect, ScriptErr, ScriptInput, ScriptOutcome, TestOutcome};
 use serde_json::{Map, Value, json};
-use std::sync::Arc;
 use webprobe_codec::decoder_ops::{Op, hash_bytes_hex};
 use webprobe_support::{jwt, util};
 
@@ -24,7 +23,7 @@ const MAX_CONSOLE_BYTES: usize = 256 << 10;
 pub struct Host {
     vars: Vars,
     request: Vec<u8>,
-    response: Option<Arc<[u8]>>,
+    response: Option<Answer>,
     out: ScriptOutcome,
     held: usize,
     console_bytes: usize,
@@ -165,14 +164,14 @@ impl Host {
         })
     }
 
-    fn answer(&self) -> Result<&[u8], ScriptErr> {
+    fn answer(&self) -> Result<&Answer, ScriptErr> {
         self.response
-            .as_deref()
+            .as_ref()
             .ok_or_else(|| "pm.response is only there after the request".into())
     }
 
     fn response_parts(&self) -> Result<Value, ScriptErr> {
-        let raw = self.answer()?;
+        let Answer { raw, time_ms } = self.answer()?;
         let parts = util::parse_http(raw);
         let mut first = parts.first.splitn(3, ' ').skip(1);
         let code = first.next().and_then(|s| s.trim().parse::<u16>().ok());
@@ -181,11 +180,12 @@ impl Host {
             "status": first.next().unwrap_or(""),
             "headers": parts.headers,
             "size": crate::subdomains::body_of(raw).len(),
+            "time": time_ms,
         }))
     }
 
     fn response_body(&self) -> Result<String, ScriptErr> {
-        let body = crate::subdomains::body_of(self.answer()?);
+        let body = crate::subdomains::body_of(&self.answer()?.raw);
         if body.len() > MAX_BODY {
             return Err(format!(
                 "the response body is larger than the {} MiB a script can read",

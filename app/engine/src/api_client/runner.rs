@@ -24,7 +24,7 @@ use super::{
     SavedRequest, apply_raw_edit, decoded_body, find_environment, inherited_auth, prepare,
     raw_template, send_with, variables,
 };
-use crate::api_workbench::scripts::{DEFAULT_TIME, run_script};
+use crate::api_workbench::scripts::{Answer, DEFAULT_TIME, ScriptRules, run_script};
 use crate::api_workbench::{TestOutcome, Vars};
 use crate::net::{Shared, tool_slot};
 
@@ -328,6 +328,8 @@ pub struct RunRow {
     pub skipped: Option<String>,
     /// What the scripts skipped, variables without a value.
     pub notes: Vec<String>,
+    /// What the scripts printed, a line each.
+    pub console: Vec<String>,
     /// The bytes sent; empty when nothing was.
     pub request: Vec<u8>,
     pub response: Vec<u8>,
@@ -407,11 +409,12 @@ fn run_scripts(
     list: &[&str],
     vars: &mut Vars,
     request: &mut Vec<u8>,
-    response: Option<&Arc<[u8]>>,
+    response: Option<&Answer>,
+    rules: &ScriptRules,
     row: &mut RunRow,
 ) {
     for script in list {
-        let mut out = run_script(script, vars, request, response.cloned(), DEFAULT_TIME);
+        let mut out = run_script(script, vars, request, response, rules);
         if response.is_none() {
             let why = out.ended.take();
             row.notes
@@ -423,11 +426,12 @@ fn run_scripts(
                 .map(|(name, outcome)| TestLine { name, outcome }),
         );
         row.notes.extend(out.notes);
+        row.console.extend(out.console);
     }
 }
 
 /// One request: pre-request scripts, the bytes, `gate`, `sender`, then the
-/// post-response scripts. `vars` keeps what the scripts set.
+/// post-response scripts, held to `rules`. `vars` keeps what the scripts set.
 pub fn run_request(
     c: &Collection,
     s: &Selected<'_>,
@@ -435,6 +439,7 @@ pub fn run_request(
     read_file: ReadFile<'_>,
     gate: &dyn Fn(&Prepared) -> Option<String>,
     sender: &mut dyn FnMut(&Prepared) -> Reply,
+    rules: &ScriptRules,
 ) -> RunRow {
     let mut row = RunRow {
         iteration: 1,
@@ -453,7 +458,7 @@ pub fn run_request(
         let before = vars.clone();
         let template = raw_template(&draft, &before, read_file).unwrap_or_default();
         let mut edited = template.clone();
-        run_scripts(&pre, vars, &mut edited, None, &mut row);
+        run_scripts(&pre, vars, &mut edited, None, rules, &mut row);
         if edited != template && !template.is_empty() {
             draft = apply_raw_edit(
                 &draft,
@@ -489,10 +494,13 @@ pub fn run_request(
     match reply.response {
         Some(mut response) => {
             row.status = status_of(&response);
-            let seen: Arc<[u8]> = for_scripts(&response).into();
+            let seen = Answer {
+                raw: for_scripts(&response).into(),
+                time_ms: Some(reply.time_ms),
+            };
             let mut request = p.raw.clone();
             let post = scripts(c, s, false);
-            run_scripts(&post, vars, &mut request, Some(&seen), &mut row);
+            run_scripts(&post, vars, &mut request, Some(&seen), rules, &mut row);
             response.truncate(MAX_KEPT_RESPONSE);
             row.response = response;
         }
@@ -511,6 +519,8 @@ pub struct RunOptions {
     /// Stop at the first failed test or request without a response.
     pub bail: bool,
     pub data: Vec<DataRow>,
+    /// How long each script may run; None: [`DEFAULT_TIME`].
+    pub script_time: Option<Duration>,
 }
 
 impl RunOptions {
@@ -639,6 +649,7 @@ impl RunReport {
             "skipped": r.skipped,
             "tests": tests,
             "notes": r.notes.iter().map(|n| self.masked(n)).collect::<Vec<_>>(),
+            "console": r.console.iter().map(|n| self.masked(n)).collect::<Vec<_>>(),
         })
     }
 
@@ -827,6 +838,10 @@ pub fn run_collection(
             Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
         }
     };
+    let rules = ScriptRules {
+        time: job.options.script_time.unwrap_or(DEFAULT_TIME),
+        stop: Some(state.stop.flag()),
+    };
     let mut vars = variables(c, job.environment.as_ref());
     let mut sent: BTreeSet<String> = BTreeSet::new();
     let mut stopped = None;
@@ -859,11 +874,12 @@ pub fn run_collection(
             }
             count += 1;
             let mut hidden = Vec::new();
-            let mut row = run_request(c, s, &mut vars, &read, gate, &mut |p| {
+            let mut sender = |p: &Prepared| {
                 hidden.extend(p.hidden.iter().cloned());
                 let p = p.clone().in_environment(job.environment.as_ref());
                 network_reply(shared, &p, gate)
-            });
+            };
+            let mut row = run_request(c, s, &mut vars, &read, gate, &mut sender, &rules);
             row.iteration = iteration + 1;
             if !row.request.is_empty() {
                 sent.insert(row.request_id.clone());

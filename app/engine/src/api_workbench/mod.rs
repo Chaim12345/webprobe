@@ -24,14 +24,13 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
-use std::time::Duration;
 use webprobe_support::util;
 
 pub mod scripts;
 pub mod session;
 
 pub use scripts::{ScriptErr, TestOutcome, TestResult};
+use scripts::{Answer, ScriptRules};
 
 /// One user variable. A disabled one is kept but not used.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -802,15 +801,15 @@ pub fn prepare(
     vars: &mut Vars,
     notes: &mut Vec<String>,
 ) -> Vec<u8> {
-    prepare_within(op, ws, vars, scripts::DEFAULT_TIME, notes)
+    prepare_within(op, ws, vars, &ScriptRules::default(), notes)
 }
 
-/// [`prepare`] with another time limit for each script.
+/// [`prepare`], its scripts held to `rules`.
 fn prepare_within(
     op: &Operation,
     ws: &ApiWorkspace,
     vars: &mut Vars,
-    time: Duration,
+    rules: &ScriptRules,
     notes: &mut Vec<String>,
 ) -> Vec<u8> {
     let mut raw = op.raw.clone();
@@ -821,9 +820,9 @@ fn prepare_within(
         &op.pre_request_scripts,
     );
     for script in list {
-        let out = scripts::run_script(script, vars, &mut raw, None, time);
+        let mut out = scripts::run_script(script, vars, &mut raw, None, rules);
         notes.extend(
-            out.notes
+            out.take_remarks()
                 .into_iter()
                 .chain(out.ended.map(|why| format!("pre-request script: {why}")))
                 .map(|n| format!("{}: {n}", op.name)),
@@ -864,35 +863,35 @@ pub fn after(
     response: &[u8],
     notes: &mut Vec<String>,
 ) -> Vec<TestResult> {
+    let answer = Answer::from(response);
     after_within(
         op,
         ws,
         vars,
-        (request, response),
-        scripts::DEFAULT_TIME,
+        (request, &answer),
+        &ScriptRules::default(),
         notes,
     )
 }
 
-/// [`after`] with another time limit for each script.
+/// [`after`], its scripts held to `rules`.
 fn after_within(
     op: &Operation,
     ws: &ApiWorkspace,
     vars: &mut Vars,
-    (request, response): (&[u8], &[u8]),
-    time: Duration,
+    (request, answer): (&[u8], &Answer),
+    rules: &ScriptRules,
     notes: &mut Vec<String>,
 ) -> Vec<TestResult> {
     let mut results = Vec::new();
     let mut request = request.to_vec();
-    let response: Arc<[u8]> = response.into();
     let list = in_order(
         &ws.collection_scripts.post_response,
         &ws.post_response_script,
         &op.post_response_scripts,
     );
     for script in list {
-        let mut out = scripts::run_script(script, vars, &mut request, Some(response.clone()), time);
+        let mut out = scripts::run_script(script, vars, &mut request, Some(answer), rules);
         results.extend(
             out.take_results()
                 .into_iter()
@@ -902,7 +901,8 @@ fn after_within(
                     outcome,
                 }),
         );
-        notes.extend(out.notes.into_iter().map(|n| format!("{}: {n}", op.name)));
+        let remarks = out.take_remarks();
+        notes.extend(remarks.into_iter().map(|n| format!("{}: {n}", op.name)));
     }
     results
 }
@@ -972,7 +972,21 @@ pub fn run_operations(
             Ok(entry) => {
                 if let Some(resp) = entry.resp_raw.as_deref() {
                     let sent = entry.req_raw.to_vec();
-                    let results = after(op, ws, &mut vars, &sent, resp, &mut notes);
+                    let answer = Answer {
+                        raw: resp.into(),
+                        time_ms: entry
+                            .timing
+                            .and_then(|t| t.end_nanos)
+                            .map(|n| n / 1_000_000),
+                    };
+                    let results = after_within(
+                        op,
+                        ws,
+                        &mut vars,
+                        (&sent, &answer),
+                        &ScriptRules::default(),
+                        &mut notes,
+                    );
                     notes.extend(results.iter().map(TestResult::line));
                     out.tests.extend(results);
                 }

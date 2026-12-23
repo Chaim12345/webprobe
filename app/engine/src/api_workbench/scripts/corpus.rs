@@ -48,7 +48,7 @@ fn run(engine: &dyn ScriptEngine, case: &Case) -> Vec<String> {
         vars,
         request: REQUEST.to_vec(),
         response: (!case.before).then(|| RESPONSE.into()),
-        time: Duration::from_secs(30),
+        rules: ScriptRules::within(Duration::from_secs(30)),
     };
     lines(engine.run(case.script, input, &mut NoSending))
 }
