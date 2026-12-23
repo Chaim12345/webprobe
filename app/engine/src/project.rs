@@ -13,6 +13,7 @@
 //! never truncates an existing project file.
 
 pub mod db;
+pub mod hold;
 pub mod recovery_log;
 pub(crate) mod session_tools;
 
@@ -68,6 +69,11 @@ pub enum ProjectError {
         part: &'static str,
         reason: &'static str,
     },
+    #[error(
+        "another WebProbe has {} open, so this one does not save over it. Use Save as, or close the other one and open the project again",
+        .path.display()
+    )]
+    InUse { path: PathBuf },
     #[error("a message could not be read from the project file: {reason}")]
     Unreadable { reason: String },
     #[error("cannot read project {}: file exceeds {max} bytes", .path.display())]
@@ -3966,6 +3972,7 @@ fn written_too_large(len: u64) -> bool {
 }
 
 fn save_impl(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), ProjectError> {
+    hold::check_save(path)?;
     if db::is_db_path(path) {
         return db::save(path, data, new_only);
     }
@@ -4206,9 +4213,11 @@ pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
 
 /// [`load`] for a session: of a database that a build with an index saved,
 /// the messages stay in the file and are read when they are asked for
-/// (DL-6). Not while another WebProbe has the project: it may take them out.
+/// (DL-6). A project another WebProbe has open is read whole, and saves of this
+/// one to it are refused ([`hold`]).
 pub fn open(path: &Path) -> Result<ProjectData, ProjectError> {
-    if !db::is_db_file(path) || recovery_log::is_open_elsewhere(path) {
+    if !hold::may_open(path)
+        || !db::is_db_file(path) || recovery_log::is_open_elsewhere(path) {
         return load(path);
     }
     with_recovery(path, db::open(path))

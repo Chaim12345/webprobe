@@ -164,6 +164,16 @@ that Undo works. After Save as, both files are looked in. If another program
 removes messages from the file meanwhile, and no other copy was saved, they are
 lost to the session too.
 
+Another WebProbe does not do that. While a session has a project open, of
+either form, it holds a lock on `.<file name>.open` beside it. A second
+WebProbe that opens the project reads it whole, says that the other one has it,
+and may not save over it: its autosave skips the file, and Save is refused with
+the reason. That lasts until it opens the project again, also when the other
+one was closed meanwhile, because what it read is then an old state. Save as
+under another name works. The lock ends with the process; after a crash the
+empty file may stay, and is used again. On a file system without locks nothing
+is refused.
+
 Only proxy history uses the body table. Crawl items are the same kind of
 item but are kept in `section_rows` with their messages inside, as before,
 and so are the messages in the other lists.

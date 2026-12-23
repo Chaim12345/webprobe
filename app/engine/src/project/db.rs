@@ -1706,8 +1706,12 @@ fn open_listed(
     let Some((parts, blocks)) = listed_in(conn).map_err(db_error(path))? else {
         return Ok(None);
     };
+    // Another WebProbe that opened the file just now may take messages out.
+    let Ok(hold) = super::hold::take(path) else {
+        return Ok(None);
+    };
     let records = parts.iter().map(|(_, records)| records.clone()).collect();
-    let (file, closed) = filed::ProjectFile::open(path, records)?;
+    let (file, closed) = filed::ProjectFile::open(path, records, hold)?;
     let Some(rows) = Prepared::of_index(parts, file.clone()) else {
         return Ok(None);
     };

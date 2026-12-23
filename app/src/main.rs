@@ -343,6 +343,7 @@ impl eframe::App for App {
         recovery::shutdown(self);
         // Menu > Restart: after the save above, so the next instance reads
         // the project as this one left it.
+        webprobe_core::project::hold::release_all();
         if let Some(args) = self.shell.restart.take()
             && let Err(e) = ui::settings_menu::start_again(&args)
         {

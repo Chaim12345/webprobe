@@ -94,6 +94,9 @@ pub fn keep_recovery_log(app: &mut App) {
         // Said once, not every frame.
         app.proj.log_refused = Some(file.to_path_buf());
         app.shared.log(&e.to_string());
+        if project::hold::is_refused(std::path::Path::new(&app.proj.path)) {
+            crate::feedback::toast(crate::feedback::Level::Warn, e.to_string());
+        }
     }
 }
 
@@ -836,6 +839,11 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
     // project switch) are foreground writes and still land, as does the
     // user choosing Save after a failed load.
     if background && app.proj.load_failed {
+        return Ok(());
+    }
+    // Another WebProbe has the project open: said when it was opened, not at
+    // every autosave.
+    if background && project::hold::is_refused(std::path::Path::new(&app.proj.path)) {
         return Ok(());
     }
     // The restore at start is still reading the file at the project path:

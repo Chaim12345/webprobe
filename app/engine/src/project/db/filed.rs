@@ -13,6 +13,7 @@
 use super::{
     BodyHash, PARTS, ProjectError, db_error, decode_body, open_to_read, par_map, unpack_body,
 };
+use crate::project::hold::Hold;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -63,6 +64,8 @@ pub(super) struct ProjectFile {
     records: Vec<Body>,
     /// Goes with this, which ends the check at once.
     _open: Sender<()>,
+    /// Keeps another WebProbe from saving over the file meanwhile.
+    _hold: Hold,
 }
 
 #[derive(Default)]
@@ -208,6 +211,7 @@ impl ProjectFile {
     pub(super) fn open(
         path: &Path,
         records: Vec<Body>,
+        hold: Hold,
     ) -> Result<(Arc<Self>, Receiver<()>), ProjectError> {
         let (open, closed) = std::sync::mpsc::channel();
         let file = Arc::new(ProjectFile {
@@ -220,6 +224,7 @@ impl ProjectFile {
             reported: Default::default(),
             records,
             _open: open,
+            _hold: hold,
         });
         open_files().lock().push(Arc::downgrade(&file));
         Ok((file, closed))

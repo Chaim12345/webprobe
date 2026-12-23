@@ -62,7 +62,10 @@ const WRITE_BYTES: usize = 4 << 20;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RecoveryError {
-    #[error("another WebProbe is recording to {}", .0.display())]
+    #[error(
+        "Another WebProbe has {} open. What you do here is not saved to it: use Save as to keep it",
+        .0.display()
+    )]
     InUse(PathBuf),
     #[error("cannot keep a recovery log for {}: {source}", .path.display())]
     Io {
@@ -134,6 +137,8 @@ impl Queue {
 
 struct Running {
     project: PathBuf,
+    /// The session's project is not another WebProbe's to save over.
+    _hold: super::hold::Hold,
     queue: Arc<Queue>,
     /// The number of the file records go to now.
     number: AtomicU64,
@@ -199,6 +204,8 @@ pub(super) fn is_open_elsewhere(project: &Path) -> bool {
 /// them are logged at once.
 pub fn start(shared: &Arc<Shared>, project: &Path, known: Known) -> Result<(), RecoveryError> {
     stop(shared);
+    let held = super::hold::take(project);
+    let hold = held.map_err(|_| RecoveryError::InUse(project.to_path_buf()))?;
     let found = files(project);
     if in_use(&found) {
         return Err(RecoveryError::InUse(project.to_path_buf()));
@@ -228,6 +235,7 @@ pub fn start(shared: &Arc<Shared>, project: &Path, known: Known) -> Result<(), R
     })?;
     *log(shared).lock() = Some(Running {
         project: project.to_path_buf(),
+        _hold: hold,
         queue: queue.clone(),
         number: AtomicU64::new(number),
         writer,
