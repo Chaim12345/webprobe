@@ -665,6 +665,32 @@ fn push_line(errors: &Mutex<std::collections::VecDeque<String>>, line: String) {
     e.push_back(line);
 }
 
+/// The line for `msg`, an object with a field at least, with these bodies as
+/// base64 fields at its end. Straight into the line: as values of the object
+/// they would be copied twice and searched for characters to escape, which
+/// base64 does not have.
+fn line_with(msg: &serde_json::Value, bodies: &[(&str, &[u8])]) -> String {
+    let mut line = msg.to_string();
+    if bodies.is_empty() {
+        return line;
+    }
+    let size: usize = bodies
+        .iter()
+        .map(|(key, body)| key.len() + body.len().div_ceil(3) * 4 + 8)
+        .sum();
+    line.pop();
+    line.reserve_exact(size + 2);
+    for (key, body) in bodies {
+        line.push_str(",\"");
+        line.push_str(key);
+        line.push_str("\":\"");
+        webprobe_support::util::b64_encode_onto(&mut line, body);
+        line.push('"');
+    }
+    line.push('}');
+    line
+}
+
 /// Longest stderr line kept from an extension's JVM.
 const MAX_STDERR_LINE: usize = 64 * 1024;
 /// Longest protocol line from the bridge: a message carries base64 bodies
@@ -1122,7 +1148,7 @@ impl JavaSidecar {
         msg: serde_json::Value,
         wait: std::time::Duration,
     ) -> Result<serde_json::Value, SidecarError> {
-        self.exchange_with(msg, wait, &mut |_, _| Err("no scan is running".into()))
+        self.exchange_with(msg, &[], wait, &mut |_, _| Err("no scan is running".into()))
     }
 
     /// [`JavaSidecar::exchange`] that also answers the bridge's "scan-"
@@ -1130,9 +1156,11 @@ impl JavaSidecar {
     /// call restarting the deadline (a check that keeps working is not cut
     /// off; one that hangs is, after `wait` of silence). No lock is held
     /// while waiting: the reader thread routes the replies (AR-08).
+    /// `bodies` are more fields of the message, as in [`line_with`].
     fn exchange_with(
         &self,
         msg: serde_json::Value,
+        bodies: &[(&str, &[u8])],
         wait: std::time::Duration,
         on_call: &mut dyn FnMut(&str, &serde_json::Value) -> Result<serde_json::Value, String>,
     ) -> Result<serde_json::Value, SidecarError> {
@@ -1142,6 +1170,7 @@ impl JavaSidecar {
         let kind = msg["type"].as_str().unwrap_or("").to_string();
         let lane = Lane::of(&kind);
         let id = msg.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
+        let line = line_with(&msg, bodies);
         // Registered before the line goes out, so a quick reply finds it.
         let (tx, rx) = std::sync::mpsc::channel();
         let closed = {
@@ -1159,7 +1188,7 @@ impl JavaSidecar {
             .to_bridge
             .lock()
             .as_ref()
-            .is_some_and(|tx| tx.send(msg.to_string()).is_ok());
+            .is_some_and(|tx| tx.send(line).is_ok());
         if !sent {
             self.router.lock().pending.remove(&id);
             self.mark_dead("stdin closed");
@@ -1273,7 +1302,6 @@ impl JavaSidecar {
         let mut line = serde_json::json!({
             "type": kind,
             "id": id,
-            "raw": webprobe_support::util::b64_encode(msg),
             "host": svc.host,
             "port": svc.port,
             "secure": svc.secure,
@@ -1288,10 +1316,10 @@ impl JavaSidecar {
         if let Some(stage) = stage {
             line["stage"] = serde_json::Value::String(stage.to_string());
         }
-        if let Some(r) = req {
-            line["request"] = serde_json::Value::String(webprobe_support::util::b64_encode(r));
-        }
-        match self.exchange(line, HOOK_TIMEOUT) {
+        let mut bodies = vec![("raw", msg.as_slice())];
+        bodies.extend(req.map(|r| ("request", r)));
+        let mut no_scan = |_: &str, _: &serde_json::Value| Err("no scan is running".into());
+        match self.exchange_with(line, &bodies, HOOK_TIMEOUT, &mut no_scan) {
             Ok(reply) => {
                 if let Some(n) = reply.get("notes").and_then(|n| n.as_str()) {
                     ann.notes = n.to_string();
@@ -1863,7 +1891,7 @@ impl ProxyHooks for JavaSidecar {
                     _ => Err(format!("{op} is not supported by WebProbe")),
                 }
             };
-        let reply = self.exchange_with(line, HOOK_TIMEOUT, &mut on_call);
+        let reply = self.exchange_with(line, &[], HOOK_TIMEOUT, &mut on_call);
         // #962 review: the bridge remembers a legacy check's issues only
         // once WebProbe says it has the reply; a reply that came too late is
         // dropped here, so its issues must not hold back later findings.
@@ -7723,6 +7751,11 @@ mod tests {
     #[test]
     fn montoya_messages_of_a_lane_keep_their_order() {
         bridge_tests::messages_of_a_lane_keep_their_order();
+    }
+
+    #[test]
+    fn montoya_bodies_of_any_size_go_both_ways_unchanged() {
+        bridge_tests::bodies_of_any_size_go_both_ways_unchanged();
     }
 
     #[test]

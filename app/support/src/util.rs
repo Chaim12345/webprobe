@@ -21,6 +21,11 @@ pub fn b64_encode(data: &[u8]) -> String {
     base64::Engine::encode(&base64::engine::general_purpose::STANDARD, data)
 }
 
+/// [`b64_encode`] onto the end of `out`.
+pub fn b64_encode_onto(out: &mut String, data: &[u8]) {
+    base64::Engine::encode_string(&base64::engine::general_purpose::STANDARD, data, out);
+}
+
 /// Lenient standard base64, for text a user pastes or a server sends:
 /// whitespace and `=` are ignored wherever they are, padding is optional
 /// and a dangling final character is dropped. Any other character outside

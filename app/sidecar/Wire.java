@@ -4,8 +4,6 @@
 // replies and the frames of the extension's own WebSockets over directly and
 // queues everything else for the main loop.
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -50,9 +48,9 @@ final class Wire {
         Logs.captureSink();
         System.setOut(Logs.OUT);
         Thread t = new Thread(() -> {
-            try (BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
+            try (Lines in = new Lines(new java.io.FileInputStream(java.io.FileDescriptor.in))) {
                 String line;
-                while ((line = in.readLine()) != null) {
+                while ((line = in.next()) != null) {
                     if (line.isBlank()) continue;
                     long read = TRACE ? System.nanoTime() : 0;
                     @SuppressWarnings("unchecked")
@@ -86,6 +84,44 @@ final class Wire {
         }, "bridge-stdin");
         t.setDaemon(true);
         t.start();
+    }
+
+    /** The lines of a stream. A line is decoded once and whole, however
+     *  long: a BufferedReader builds a long one up from pieces of 8 KB. */
+    static final class Lines implements java.io.Closeable {
+        private static final int USUAL = 1 << 16;
+        private final java.io.InputStream in;
+        private byte[] buf = new byte[USUAL];
+        /** Bytes from..to are read and not given out; to scanned there is no newline. */
+        private int from, scanned, to;
+        Lines(java.io.InputStream in) { this.in = in; }
+
+        /** The next line without its newline; null at the end. */
+        String next() throws java.io.IOException {
+            while (true) {
+                while (scanned < to && buf[scanned] != '\n') scanned++;
+                if (scanned < to) {
+                    String line = new String(buf, from, scanned - from, StandardCharsets.UTF_8);
+                    from = ++scanned;
+                    return line;
+                }
+                int held = to - from;
+                if (from > 0 || held == buf.length) {
+                    // Make room; a buffer that one long line needed goes again.
+                    byte[] next = held == buf.length ? new byte[2 * held] : buf.length > USUAL && held < USUAL ? new byte[USUAL] : buf;
+                    System.arraycopy(buf, from, next, 0, held);
+                    buf = next;
+                    scanned -= from;
+                    from = 0;
+                    to = held;
+                }
+                int n = in.read(buf, to, buf.length - to);
+                if (n < 0) return null;
+                to += n;
+            }
+        }
+
+        @Override public void close() throws java.io.IOException { in.close(); }
     }
 
     static void send(String line) {
@@ -192,6 +228,8 @@ final class Wire {
     static final class Json {
         final String s;
         int i;
+        /** The first backslash at or after i once looked for; past the end for none. */
+        private int escape = -1;
         Json(String s) { this.s = s; }
         static Object parse(String text) { Json j = new Json(text); j.ws(); return j.value(); }
         void ws() { while (i < s.length() && Character.isWhitespace(s.charAt(i))) i++; }
@@ -237,6 +275,10 @@ final class Wire {
         }
         String str() {
             expect('"');
+            // A string without an escape, as every body is, is one piece.
+            int end = s.indexOf('"', i);
+            if (escape < i) { int e = s.indexOf('\\', i); escape = e < 0 ? Integer.MAX_VALUE : e; }
+            if (end >= 0 && end < escape) { String v = s.substring(i, end); i = end + 1; return v; }
             StringBuilder b = new StringBuilder();
             while (true) {
                 char c = s.charAt(i++);
