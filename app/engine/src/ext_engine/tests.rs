@@ -419,6 +419,30 @@ fn a_dead_sidecar_gives_the_scanner_its_places_back() {
     rig.sent_exactly(1);
 }
 
+#[test]
+fn a_limit_above_four_is_kept_to_up_to_the_extensions_own() {
+    let names: Vec<String> = (0..40).map(|i| format!("r{i}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    // A pool of the extension's, then one of the project's.
+    let rig = Rig::with(project_with("Six", 6));
+    rig.engines
+        .frame("engine.pool", &json!({"pool": 1, "limit": 10}));
+    rig.start(1, &names, json!({"pool": 1}));
+    rig.sent_exactly(10);
+    assert_eq!(rig.stats(1), [40, 0, 0, 10, 30]);
+    let rig = Rig::with(project_with("Six", 6));
+    rig.engines
+        .frame("engine.pool", &json!({"pool": 1, "name": "Six"}));
+    rig.start(1, &names, json!({"pool": 1}));
+    rig.sent_exactly(6);
+    // More than one extension may send at once is cut to that.
+    let rig = Rig::new();
+    rig.engines
+        .frame("engine.pool", &json!({"pool": 1, "limit": 999}));
+    rig.start(1, &names, json!({"pool": 1}));
+    rig.sent_exactly(crate::ext_send_pool::EXT_SEND_LIMIT);
+}
+
 /// Requests at once in `runs` of three on these pools.
 fn at_once(rig: &Rig, pools: &[u64]) {
     for (run, pool) in pools.iter().enumerate() {

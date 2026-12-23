@@ -17,9 +17,9 @@ use webprobe_support::util::spawn_contained;
 
 use super::pool::{GaveUp, Pool};
 use super::{Answer, Host};
-use crate::ext_send_pool::SendPool;
+use crate::ext_send_pool::{EXT_SEND_LIMIT, SendPool};
 
-/// Workers of a run whose pool sets no lower limit.
+/// Workers of a run whose pool sets no limit.
 const WORKERS: usize = 4;
 /// The longest a request waits for its answer, a free slot included (#868).
 const ANSWER_WAIT: Duration = Duration::from_secs(120);
@@ -274,13 +274,20 @@ impl Run {
         let _ = self.tools.back.send(line.to_string());
     }
 
+    /// Requests this run may have on the wire: what its pool allows, up to
+    /// the sends one extension may have at once.
+    fn workers(&self) -> usize {
+        let limit = self.plan.pool.limit(self.tools.host.as_deref());
+        limit.unwrap_or(WORKERS).clamp(1, EXT_SEND_LIMIT)
+    }
+
     /// Start workers until there is one for each request waiting, up to the
     /// run's number.
     fn staff(self: &Arc<Self>, s: &mut State) {
         if !s.started || s.paused || s.ended.is_some() {
             return;
         }
-        let most = self.plan.pool.limit().unwrap_or(WORKERS).min(WORKERS);
+        let most = self.workers();
         let want = if s.source_done {
             most.min(s.pending.len())
         } else {
@@ -356,7 +363,8 @@ impl Run {
                 return false;
             }
             let full = !self.plan.handler
-                && (s.untaken.len() >= 2 * WORKERS || s.untaken.values().sum::<usize>() >= UNTAKEN);
+                && (s.untaken.len() >= 2 * self.workers()
+                    || s.untaken.values().sum::<usize>() >= UNTAKEN);
             if !full {
                 if !s.pending.is_empty() {
                     return true;

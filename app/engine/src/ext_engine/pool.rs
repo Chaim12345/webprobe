@@ -76,12 +76,16 @@ impl Pool {
         }
     }
 
-    /// Requests at once under the pool's own limit; None for a pool that has
-    /// none, or whose limit is the project's to change.
-    pub fn limit(&self) -> Option<usize> {
+    /// Requests at once under the pool's limit, None when it sets none.
+    pub fn limit(&self, host: Option<&dyn Host>) -> Option<usize> {
         match &self.places {
             Places::Own(_, limit) => Some(*limit),
-            Places::Free | Places::Named(_) => None,
+            Places::Free => None,
+            Places::Named(name) => {
+                let pool = host.and_then(|h| h.pool(name))?;
+                let limited = pool.state.options().concurrent_request_limit_enabled;
+                limited.then_some(pool.limit)
+            }
         }
     }
 
