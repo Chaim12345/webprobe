@@ -2603,7 +2603,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                 resp.as_ref().and_then(|b| b.stored_identity());
                             app.target
                                 .site_resp_pane
-                                .for_page(|| e.as_ref().map(history_url));
+                                .for_page(|| e.as_ref().map(page_source));
                             let h = ui.available_height().max(full_h * 0.5);
                             // #956: Burp's Inspector sits beside Request and
                             // Response; the dock on the right collapses it,
@@ -3565,7 +3565,7 @@ fn site_window_contents(
                 let (req, resp) = site_messages(e.as_ref());
                 w.req_pane.stable = e.as_ref().and_then(|e| e.req_raw.stored_identity());
                 w.resp_pane.stable = resp.as_ref().and_then(|b| b.stored_identity());
-                w.resp_pane.for_page(|| e.as_ref().map(history_url));
+                w.resp_pane.for_page(|| e.as_ref().map(page_source));
                 let h = ui.available_height();
                 ui.columns(2, |c| {
                     crate::msgpane::message_pane(

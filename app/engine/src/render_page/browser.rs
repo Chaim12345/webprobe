@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 use webprobe_support::browser_sandbox::{self, Off};
 use webprobe_support::util;
 
-use super::{Document, MAX_PIXELS, MAX_SIDE, Page, Picture, RenderError, Setup};
+use super::recorded::Recorded;
+use super::{Document, MAX_PIXELS, MAX_SIDE, Page, Picture, RenderError, Setup, subresource};
 use crate::cdp;
 
 /// How long a write to the browser may take.
@@ -125,10 +126,11 @@ impl Browser {
         &mut self,
         page: &Page,
         document: &Document,
+        recorded: &mut dyn Recorded,
         setup: Setup,
         stop: &AtomicBool,
     ) -> Result<Finished, RenderError> {
-        self.link.draw(page, document, setup, stop)
+        self.link.draw(page, document, recorded, setup, stop)
     }
 
     #[cfg(test)]
@@ -152,6 +154,8 @@ impl Browser {
             deadline: Instant::now() + limit,
             stop: &AtomicBool::new(false),
             guard: Guard::new(&document),
+            recorded: &mut super::recorded::Nothing,
+            used: 0,
             loaded: false,
         };
         let target = page
@@ -256,6 +260,7 @@ impl Link {
         &mut self,
         page: &Page,
         document: &Document,
+        recorded: &mut dyn Recorded,
         setup: Setup,
         stop: &AtomicBool,
     ) -> Result<Finished, RenderError> {
@@ -265,6 +270,8 @@ impl Link {
             deadline: Instant::now() + setup.limits.page,
             stop,
             guard: Guard::new(document),
+            recorded,
+            used: 0,
             loaded: false,
         };
         let context = drawing.arm(page, setup)?;
@@ -288,14 +295,27 @@ impl Link {
 pub(super) enum Verdict {
     /// The stored response: the page itself, once.
     Serve,
+    /// Something the page loads: the recorded response, or refused.
+    Recorded,
     /// Let through: the bytes are in the URL, there is nothing to send.
     Inline,
     /// Refused, with the DevTools reason.
     Refuse(&'static str),
 }
 
-/// Decides on every request of the page. Recorded responses for the page's
-/// own subresources would be answered here.
+/// What a page loads that a recorded response can answer. Frames and
+/// workers are not among them: they would be pages of their own.
+const LOADED: &[&str] = &[
+    "Stylesheet",
+    "Image",
+    "Font",
+    "Script",
+    "Media",
+    "XHR",
+    "Fetch",
+];
+
+/// Decides on every request of the page.
 pub(super) struct Guard<'a> {
     document: &'a Document,
     pub(super) main_frame: String,
@@ -328,6 +348,11 @@ impl<'a> Guard<'a> {
             Verdict::Refuse("Aborted")
         } else if url.starts_with("data:") || url.starts_with("blob:") {
             Verdict::Inline
+        } else if held["request"]["method"] == "GET"
+            && LOADED.iter().any(|kind| held["resourceType"] == *kind)
+            && (url.starts_with("http://") || url.starts_with("https://"))
+        {
+            Verdict::Recorded
         } else {
             Verdict::Refuse("BlockedByClient")
         }
@@ -341,6 +366,9 @@ struct Drawing<'a> {
     deadline: Instant,
     stop: &'a AtomicBool,
     guard: Guard<'a>,
+    recorded: &'a mut dyn Recorded,
+    /// How many recorded responses the page was given.
+    used: u32,
     loaded: bool,
 }
 
@@ -442,21 +470,20 @@ impl Drawing<'_> {
         match self.guard.verdict(held) {
             Verdict::Serve => {
                 let document = self.guard.document;
-                let headers: Vec<Value> = document
-                    .headers
-                    .iter()
-                    .map(|(name, value)| json!({"name": name, "value": value}))
-                    .collect();
-                let params = json!({
-                    "requestId": request,
-                    // Always 200: a stored redirect or error page is drawn
-                    // as the page it carries.
-                    "responseCode": 200,
-                    "responseHeaders": headers,
-                    "body": util::b64_encode(&document.body),
-                });
-                let id = self.send(session, "Fetch.fulfillRequest", params)?;
+                let id = self.fulfil(session, request, &document.headers, &document.body)?;
                 self.guard.served = Some(id);
+            }
+            Verdict::Recorded => {
+                let url = held["request"]["url"].as_str().unwrap_or("");
+                let kind = held["resourceType"].as_str().unwrap_or("");
+                let answer = self.recorded.answer(url);
+                match answer.and_then(|response| subresource(&response, kind)) {
+                    Some((headers, body)) => {
+                        self.fulfil(session, request, &headers, &body)?;
+                        self.used += 1;
+                    }
+                    None => self.refuse(session, request, "BlockedByClient")?,
+                }
             }
             Verdict::Inline => {
                 self.send(
@@ -465,14 +492,45 @@ impl Drawing<'_> {
                     json!({"requestId": request}),
                 )?;
             }
-            Verdict::Refuse(reason) => {
-                self.send(
-                    session,
-                    "Fetch.failRequest",
-                    json!({"requestId": request, "errorReason": reason}),
-                )?;
-            }
+            Verdict::Refuse(reason) => self.refuse(session, request, reason)?,
         }
+        Ok(())
+    }
+
+    /// Answer a held request with stored bytes; the command's id.
+    fn fulfil(
+        &mut self,
+        session: Option<&str>,
+        request: &Value,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<u64, RenderError> {
+        let headers: Vec<Value> = headers
+            .iter()
+            .map(|(name, value)| json!({"name": name, "value": value}))
+            .collect();
+        let params = json!({
+            "requestId": request,
+            // Always 200: a stored redirect or error page is drawn as the
+            // page it carries.
+            "responseCode": 200,
+            "responseHeaders": headers,
+            "body": util::b64_encode(body),
+        });
+        self.send(session, "Fetch.fulfillRequest", params)
+    }
+
+    fn refuse(
+        &mut self,
+        session: Option<&str>,
+        request: &Value,
+        reason: &str,
+    ) -> Result<(), RenderError> {
+        self.send(
+            session,
+            "Fetch.failRequest",
+            json!({"requestId": request, "errorReason": reason}),
+        )?;
         Ok(())
     }
 
@@ -606,6 +664,7 @@ impl Drawing<'_> {
             height,
             cut,
             url_known: document.url_known,
+            recorded: self.used,
         })
     }
 

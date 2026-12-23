@@ -8,6 +8,7 @@
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText, Ui};
+use webprobe_core::render_page::recorded::History;
 use webprobe_core::render_page::worker::{Decode, Drawn, Pages, Progress};
 use webprobe_core::render_page::{self, Page, RenderError};
 
@@ -32,15 +33,38 @@ fn store() -> egui::Id {
     egui::Id::unique("webprobe-render-pages")
 }
 
+/// What the panes need of the session to have a page drawn.
+#[derive(Clone)]
+struct Session {
+    pages: Pages,
+    history: History,
+}
+
+/// Where a page came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
+    pub url: String,
+    /// When it was recorded (seconds), if it is a recorded one.
+    pub at: Option<u64>,
+}
+
 /// Let the message panes have pages drawn: they are given a `Ui`, not the
 /// session. `decode` reads the pictures.
-pub fn publish(ctx: &egui::Context, shared: &webprobe_core::net::Shared, decode: Decode) {
+pub fn publish(
+    ctx: &egui::Context,
+    shared: &std::sync::Arc<webprobe_core::net::Shared>,
+    decode: Decode,
+) {
     let pages = Pages::of(shared);
     if !pages.has_viewer() {
         let ctx = ctx.clone();
         pages.set_viewer(decode, std::sync::Arc::new(move || ctx.request_repaint()));
     }
-    ctx.data_mut(|d| d.insert_temp(store(), pages));
+    let session = Session {
+        pages,
+        history: History::of(shared),
+    };
+    ctx.data_mut(|d| d.insert_temp(store(), session));
 }
 
 /// The address a request was sent to, for the page that came back.
@@ -73,9 +97,12 @@ struct Shown {
 impl Shown {
     fn new(ctx: &egui::Context, drawn: &Drawn, scripts: bool) -> Option<Self> {
         let (width, height, rgba) = drawn.pixels.as_ref()?;
-        let mut caption = String::from(
-            "Drawn by a browser from the stored response alone. Nothing was fetched, so what the page loads from elsewhere is missing.",
-        );
+        let mut caption = match drawn.picture.recorded {
+            0 => String::from("Drawn by a browser from the stored response alone."),
+            1 => String::from("Drawn by a browser from the stored response and 1 recorded file."),
+            n => format!("Drawn by a browser from the stored response and {n} recorded files."),
+        };
+        caption.push_str(" Nothing was fetched: what the project has not recorded is missing.");
         if scripts {
             caption.push_str(
                 " Its scripts ran without a network or storage: this does not match the live page.",
@@ -104,7 +131,7 @@ impl Shown {
 /// another message is shown, and the "Run scripts" switch with it.
 #[derive(Clone, Default)]
 pub(crate) struct Slot {
-    url: Option<String>,
+    from: Option<Source>,
     /// Why the message is no page to draw, once looked at.
     unfit: Option<Option<RenderError>>,
     scripts: bool,
@@ -189,20 +216,20 @@ pub(crate) fn show(
     ui: &mut Ui,
     pane: &str,
     response: &[u8],
-    url: Option<String>,
+    from: Option<Source>,
     as_text: &mut bool,
     slot: &mut Slot,
 ) -> Option<String> {
-    if slot.url != url {
+    if slot.from != from {
         *slot = Slot {
-            url,
+            from,
             ..Slot::default()
         };
     }
     if let Some(reason) = slot.unfit.get_or_insert_with(|| unfit(response)) {
         return Some(text_note(reason));
     }
-    let Some(pages) = ui.ctx().data(|d| d.get_temp::<Pages>(store())) else {
+    let Some(Session { pages, history }) = ui.ctx().data(|d| d.get_temp(store())) else {
         return Some(TEXT_NOTE.to_string());
     };
     toolbar(ui, &pages, as_text, slot);
@@ -225,7 +252,9 @@ pub(crate) fn show(
                     pane,
                     Page {
                         response: response.to_vec(),
-                        url: slot.url.clone(),
+                        url: slot.from.as_ref().map(|from| from.url.clone()),
+                        at: slot.from.as_ref().and_then(|from| from.at),
+                        history: Some(history),
                         scripts: slot.scripts,
                         width: page_width(width),
                         max_side: u32::try_from(ui.input(|i| i.max_texture_side))
@@ -265,7 +294,8 @@ pub(crate) fn show(
     None
 }
 
-/// Picture or text, the scripts switch, and another try after a failure.
+/// Picture or text, the scripts switch, and another try: after a failure,
+/// or once more of what the page loads has been recorded.
 fn toolbar(ui: &mut Ui, pages: &Pages, as_text: &mut bool, slot: &mut Slot) {
     ui.horizontal_wrapped(|ui| {
         ui.selectable_value(as_text, false, RichText::new("Picture").size(12.0));
@@ -293,7 +323,7 @@ fn toolbar(ui: &mut Ui, pages: &Pages, as_text: &mut bool, slot: &mut Slot) {
                 "Run this page's scripts for this picture, still without a network or storage",
             );
         }
-        if slot.failed.is_some()
+        if (slot.failed.is_some() || slot.shown.is_some())
             && ui
                 .button(
                     RichText::new("Draw again")
@@ -424,7 +454,10 @@ mod tests {
         assert_eq!(frame(&ctx, PAGE, &mut slot), None);
         assert!(slot.ticket.is_none() && slot.since.is_some());
         // Another address is another page.
-        slot.url = Some("http://a.test/".into());
+        slot.from = Some(Source {
+            url: "http://a.test/".into(),
+            at: None,
+        });
         slot.scripts = true;
         assert_eq!(frame(&ctx, PAGE, &mut slot), None);
         assert!(!slot.scripts, "the switch is for one page");

@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 use webprobe_support::sync::Mutex;
 use webprobe_support::util;
 
+use super::recorded::{Asked, Index, Lookup, Recorded};
 use super::{Page, Picture, RenderError, Renderer};
 use crate::net::Shared;
 
@@ -37,12 +38,20 @@ type Make = Arc<dyn Fn(Arc<AtomicBool>) -> Box<dyn Draw> + Send + Sync>;
 
 /// What draws a page: the browser, or a stand-in under test.
 trait Draw {
-    fn draw(&mut self, page: &Page) -> Result<Picture, RenderError>;
+    fn draw(
+        &mut self,
+        page: &Page,
+        recorded: &mut dyn Recorded,
+    ) -> Result<Picture, RenderError>;
 }
 
 impl Draw for Renderer {
-    fn draw(&mut self, page: &Page) -> Result<Picture, RenderError> {
-        Renderer::draw(self, page)
+    fn draw(
+        &mut self,
+        page: &Page,
+        recorded: &mut dyn Recorded,
+    ) -> Result<Picture, RenderError> {
+        Renderer::draw(self, page, recorded)
     }
 }
 
@@ -72,10 +81,17 @@ struct Job {
 
 type Key = [u8; 32];
 
-/// Everything a picture depends on.
+/// Everything a picture depends on but the recorded files it was drawn
+/// with, which are kept with it ([`Held::asked`]).
 fn key(page: &Page) -> Key {
     let mut hash = Sha256::new();
-    hash.update([u8::from(page.scripts), u8::from(page.url.is_some())]);
+    hash.update([
+        u8::from(page.scripts),
+        u8::from(page.url.is_some()),
+        u8::from(page.history.is_some()),
+        u8::from(page.at.is_some()),
+    ]);
+    hash.update(page.at.unwrap_or(0).to_le_bytes());
     hash.update(page.width.to_le_bytes());
     hash.update(page.max_side.to_le_bytes());
     let url = page.url.as_deref().unwrap_or("");
@@ -85,30 +101,43 @@ fn key(page: &Page) -> Key {
     hash.finalize().into()
 }
 
+/// A picture and what its page asked the history for. The picture is good
+/// for as long as the history would answer the same.
+#[derive(Clone)]
+struct Held {
+    picture: Arc<Picture>,
+    asked: Arc<Asked>,
+}
+
 /// The pictures drawn last, the oldest first.
 #[derive(Default)]
 struct Cache {
-    held: VecDeque<(Key, Arc<Picture>)>,
+    held: VecDeque<(Key, Held)>,
     bytes: usize,
 }
 
 impl Cache {
-    fn get(&mut self, key: &Key) -> Option<Arc<Picture>> {
+    fn get(&mut self, key: &Key) -> Option<Held> {
         let at = self.held.iter().position(|(k, _)| k == key)?;
         let entry = self.held.remove(at)?;
-        let picture = entry.1.clone();
+        let held = entry.1.clone();
         self.held.push_back(entry);
-        Some(picture)
+        Some(held)
     }
 
-    fn put(&mut self, key: Key, picture: Arc<Picture>) {
-        self.bytes += picture.png.len();
-        self.held.push_back((key, picture));
+    fn put(&mut self, key: Key, new: Held) {
+        if let Some(at) = self.held.iter().position(|(k, _)| *k == key)
+            && let Some((_, old)) = self.held.remove(at)
+        {
+            self.bytes -= old.picture.png.len();
+        }
+        self.bytes += new.picture.png.len();
+        self.held.push_back((key, new));
         while self.bytes > CACHE_BYTES || self.held.len() > CACHE_PICTURES {
             let Some((_, oldest)) = self.held.pop_front() else {
                 break;
             };
-            self.bytes -= oldest.png.len();
+            self.bytes -= oldest.picture.png.len();
         }
     }
 }
@@ -274,13 +303,20 @@ fn next_job(inner: &Inner) -> Option<Job> {
     }
 }
 
+/// What the worker keeps between pages, and drops when it goes idle.
+#[derive(Default)]
+struct Desk {
+    drawer: Option<Box<dyn Draw>>,
+    index: Index,
+}
+
 fn work(inner: &Inner) {
-    let mut drawer: Option<Box<dyn Draw>> = None;
+    let mut desk = Desk::default();
     while let Some(job) = next_job(inner) {
-        let outcome = catch_unwind(AssertUnwindSafe(|| draw(inner, &mut drawer, &job.page)))
+        let outcome = catch_unwind(AssertUnwindSafe(|| draw(inner, &mut desk, &job.page)))
             .unwrap_or_else(|_| {
                 // Its browser is ended with it.
-                drawer = None;
+                desk = Desk::default();
                 Err(RenderError::browser("drawing", "it stopped unexpectedly"))
             });
         let wake = {
@@ -304,22 +340,33 @@ fn work(inner: &Inner) {
 }
 
 /// One page, from the cache or the browser, with its pixels.
-fn draw(
-    inner: &Inner,
-    drawer: &mut Option<Box<dyn Draw>>,
-    page: &Page,
-) -> Result<Drawn, RenderError> {
+fn draw(inner: &Inner, desk: &mut Desk, page: &Page) -> Result<Drawn, RenderError> {
     let key = key(page);
+    let Desk { drawer, index } = desk;
+    if let Some(history) = &page.history {
+        index.follow(history);
+    }
     let (cached, decode, make) = {
         let mut state = inner.state.lock();
         (state.cache.get(&key), state.decode, state.make.clone())
     };
-    let picture = match cached {
-        Some(picture) => picture,
+    let current = |held: &Held| {
+        let mut asked = held.asked.iter();
+        asked.all(|(url, found)| index.find(url, page.at) == *found)
+    };
+    let picture = match cached.filter(current) {
+        Some(held) => held.picture,
         None => {
             let drawer = drawer.get_or_insert_with(|| make(inner.stop.clone()));
-            let picture = Arc::new(drawer.draw(page)?);
-            inner.state.lock().cache.put(key, picture.clone());
+            let mut lookup = Lookup::new(index, page.history.as_ref(), page.at);
+            let picture = Arc::new(drawer.draw(page, &mut lookup)?);
+            if let Some(asked) = lookup.into_asked() {
+                let held = Held {
+                    picture: picture.clone(),
+                    asked: Arc::new(asked),
+                };
+                inner.state.lock().cache.put(key, held);
+            }
             picture
         }
     };
@@ -334,9 +381,13 @@ fn draw(
 
 #[cfg(test)]
 mod tests {
+    use super::super::recorded::{History, testing::row};
     use super::*;
     use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc::{Receiver, Sender, channel};
+
+    /// What every page of these tests loads.
+    const CSS: &str = "http://a.test/x.css";
 
     /// Draws a one-byte picture per page. With a gate, each page waits for
     /// a word from the test; `boom` in a page makes it panic.
@@ -347,7 +398,12 @@ mod tests {
     }
 
     impl Draw for Stub {
-        fn draw(&mut self, page: &Page) -> Result<Picture, RenderError> {
+        fn draw(
+            &mut self,
+            page: &Page,
+            recorded: &mut dyn Recorded,
+        ) -> Result<Picture, RenderError> {
+            recorded.answer(CSS);
             let name = String::from_utf8_lossy(&page.response).into_owned();
             self.drawn.lock().push(name.clone());
             if let Some(gate) = &self.gate {
@@ -371,6 +427,14 @@ mod tests {
             height: 1,
             cut: false,
             url_known: true,
+            recorded: 0,
+        }
+    }
+
+    fn held(size: usize) -> Held {
+        Held {
+            picture: Arc::new(picture(size)),
+            asked: Arc::default(),
         }
     }
 
@@ -425,6 +489,8 @@ mod tests {
         Page {
             response: name.as_bytes().to_vec(),
             url: None,
+            at: None,
+            history: None,
             scripts: false,
             width: 640,
             max_side: 100,
@@ -478,6 +544,28 @@ mod tests {
         assert_eq!(b.drawn.lock().len(), 1);
     }
 
+    /// A picture drawn before its style sheet was recorded is drawn again
+    /// once there is one, and other traffic leaves it alone.
+    #[test]
+    fn a_cached_picture_is_used_until_the_history_has_other_files_for_it() {
+        let shared = Shared::in_memory();
+        let b = bench(None, LONG);
+        let mut p = page("p");
+        p.history = Some(History::of(&shared));
+        let draws = || {
+            let ticket = b.pages.ask("a", p.clone());
+            b.wait();
+            assert!(done(b.pages.take("a", ticket)).is_ok());
+            b.drawn.lock().len()
+        };
+        assert_eq!((draws(), draws()), (1, 1));
+        let other = "http://a.test/other";
+        shared.history.push(row(1, 1, other, "text/css", ""));
+        assert_eq!(draws(), 1);
+        shared.history.push(row(2, 1, CSS, "text/css", ""));
+        assert_eq!((draws(), draws()), (2, 2));
+    }
+
     #[test]
     fn a_picture_depends_on_the_page_the_address_the_scripts_and_the_width() {
         let base = page("x");
@@ -487,6 +575,7 @@ mod tests {
             |p| p.width = 800,
             |p| p.url = Some(String::new()),
             |p| p.url = Some("http://a.test/".into()),
+            |p| p.at = Some(0),
         ] {
             let mut p = base.clone();
             change(&mut p);
@@ -496,7 +585,7 @@ mod tests {
         keys.push(key(&base));
         keys.sort_unstable();
         keys.dedup();
-        assert_eq!(keys.len(), 6);
+        assert_eq!(keys.len(), 7);
         assert_eq!(key(&base), key(&base.clone()));
     }
 
@@ -505,14 +594,14 @@ mod tests {
         let mut cache = Cache::default();
         let name = |i: usize| -> Key { Sha256::digest(i.to_le_bytes()).into() };
         for i in 0..CACHE_PICTURES + 5 {
-            cache.put(name(i), Arc::new(picture(1)));
+            cache.put(name(i), held(1));
             assert!(cache.get(&name(0)).is_some(), "the one in use stays");
         }
         assert_eq!(cache.held.len(), CACHE_PICTURES);
         assert!(cache.get(&name(1)).is_none(), "the least used one went");
-        cache.put(name(1000), Arc::new(picture(CACHE_BYTES)));
+        cache.put(name(1000), held(CACHE_BYTES));
         assert_eq!(cache.held.len(), 1, "a large picture takes the room");
-        cache.put(name(1001), Arc::new(picture(CACHE_BYTES + 1)));
+        cache.put(name(1001), held(CACHE_BYTES + 1));
         assert_eq!((cache.held.len(), cache.bytes), (0, 0));
     }
 

@@ -273,6 +273,14 @@ pub(crate) fn history_url(e: &net::HistEntry) -> String {
     )
 }
 
+/// Where a history item's response came from, for the Render tab.
+pub(crate) fn page_source(e: &net::HistEntry) -> crate::render_tab::Source {
+    crate::render_tab::Source {
+        url: history_url(e),
+        at: Some(e.ts),
+    }
+}
+
 /// "Copy as curl command (bash)": Burp's curl line (Zc2z) for the request.
 pub(crate) fn curl_command_of(e: &net::HistEntry) -> String {
     crate::repeater_ops::curl_command(&e.req_raw, &history_url(e))

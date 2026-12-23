@@ -1507,10 +1507,13 @@ crate::table::copy_menu(ui);
                 // #1693: a stored history body is known without reading it.
                 app.log.resp_pane.stable = hist_resp.as_ref().and_then(|b| b.stored_identity());
                 app.log.resp_pane.for_page(|| match (&item, &row) {
-                    (Some(e), _) => Some(history_url(e)),
+                    (Some(e), _) => Some(page_source(e)),
                     (None, Some(r)) => {
                         let request = r.request.as_deref()?;
-                        Some(crate::render_tab::url_of(r.https, &r.host, r.port, request))
+                        Some(crate::render_tab::Source {
+                            url: crate::render_tab::url_of(r.https, &r.host, r.port, request),
+                            at: Some(r.ts),
+                        })
                     }
                     (None, None) => None,
                 });
