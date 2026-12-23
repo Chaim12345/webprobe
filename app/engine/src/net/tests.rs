@@ -7051,9 +7051,11 @@ fn scripted_h2_origin(
         }
         held.push(tls);
     }
-    // Hold the silent connection until the client gives it up.
+    // Hold the silent connection until the client gives it up. What still
+    // arrives on it, such as the answer to the settings, does not end it.
     if let Some(mut tls) = held.pop() {
-        let _ = tls.read(&mut [0u8; 64]);
+        let mut rest = [0u8; 64];
+        while tls.read(&mut rest).is_ok_and(|n| n > 0) {}
     }
 }
 

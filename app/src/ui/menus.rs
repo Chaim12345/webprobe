@@ -39,11 +39,12 @@ pub fn copy_path(project_path: &str) -> String {
 /// Project > Save copy: write the current state next to the project file
 /// without changing which file the project is saved to.
 pub fn save_project_copy(app: &mut App) {
-    let original = app.proj.path.clone();
+    let (original, edited) = (app.proj.path.clone(), app.proj.path_edited);
     app.proj.path = copy_path(&original);
     let target = app.proj.path.clone();
     let _ = crate::project_io::save_project(app, true);
     app.proj.path = original;
+    app.proj.path_edited = edited;
     if std::path::Path::new(&target).exists() {
         feedback::toast(Level::Success, format!("Project copy saved to {target}"));
     } else {

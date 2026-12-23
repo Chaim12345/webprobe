@@ -271,3 +271,37 @@ fn traffic_since_the_last_save_survives_a_crash() {
     let _ = std::fs::remove_dir_all(&dir);
     clear_notices();
 }
+
+/// Typing another path in the "Project file" field leaves the recovery log
+/// where it is; it moves once the project is saved there.
+#[test]
+fn a_path_being_typed_does_not_move_the_recovery_log() {
+    use webprobe_core::project::recovery_log;
+    let dir = std::env::temp_dir().join(format!("wp-ag-typed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (first, second) = (dir.join("a.json"), dir.join("b.json"));
+    let mut app = App::new(net::Shared::in_memory());
+    app.proj.path = first.display().to_string();
+    project_io::keep_recovery_log(&mut app);
+    push_history(&mut app);
+    for typed in ["b", "b.js", "b.json"] {
+        app.proj.path = dir.join(typed).display().to_string();
+        app.proj.path_edited = true;
+        project_io::keep_recovery_log(&mut app);
+        assert_eq!(
+            recovery_log::project(&app.shared).as_deref(),
+            Some(first.as_path()),
+            "typed {typed}"
+        );
+    }
+    project_io::save_project(&mut app, true).unwrap();
+    project_io::keep_recovery_log(&mut app);
+    assert_eq!(
+        recovery_log::project(&app.shared).as_deref(),
+        Some(second.as_path())
+    );
+    recovery_log::stop(&app.shared);
+    let _ = std::fs::remove_dir_all(&dir);
+    clear_notices();
+}

@@ -178,12 +178,14 @@ fn files(project: &Path) -> Vec<(u64, PathBuf)> {
     found
 }
 
+/// Whether a running WebProbe writes to the log file `path`.
+fn locked(path: &Path) -> bool {
+    File::open(path).is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+}
+
 /// Whether a running WebProbe writes to one of `files`.
 fn in_use(files: &[(u64, PathBuf)]) -> bool {
-    files.iter().any(|(_, path)| {
-        File::open(path)
-            .is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
-    })
+    files.iter().any(|(_, path)| locked(path))
 }
 
 /// Whether there is something to recover for `project`, whose own file may
@@ -311,6 +313,17 @@ pub fn mark(shared: &Shared, target: &Path) -> Option<Mark> {
     })
 }
 
+/// The session with the project id `id` was saved to `project` with no
+/// [`Mark`], because no log was kept for that file: what an earlier session
+/// left there was loaded with the project, so the save holds it. Left in
+/// place, the next load would put it over the save.
+pub fn saved_unlogged(shared: &Shared, project: &Path, id: &str) {
+    // A log begun in the meantime may hold what the save does not.
+    if self::project(shared).as_deref() != Some(project) {
+        delete(project, u64::MAX, id);
+    }
+}
+
 /// Give the log of `from` to the project file it is renamed to.
 pub fn rename(from: &Path, to: &Path) {
     let (dir, prefix) = names(to);
@@ -320,14 +333,15 @@ pub fn rename(from: &Path, to: &Path) {
 }
 
 /// Delete the log files numbered below `end` that belong to the project
-/// `id`: another project's may lie there when its file was replaced.
+/// `id`: another project's may lie there when its file was replaced. One that
+/// is being written stays.
 fn delete(project: &Path, end: u64, id: &str) {
     for (number, path) in files(project) {
         let own = || {
             let mut head = File::open(&path).map(std::io::BufReader::new).ok()?;
             read_head(&mut head).map(|head| head.id)
         };
-        if number < end && own().is_none_or(|found| found == id) {
+        if number < end && !locked(&path) && own().is_none_or(|found| found == id) {
             let _ = std::fs::remove_file(&path);
         }
     }
@@ -389,7 +403,7 @@ impl Writer {
                 }
                 Op::Saved(number) => {
                     if self.file.as_ref().is_some_and(|(n, _)| *n < number) {
-                        self.file = None;
+                        self.close();
                     }
                     delete(&self.project, number, &self.id);
                     self.saved = true;
@@ -399,12 +413,21 @@ impl Writer {
                 }
                 Op::Stop => {
                     self.flush();
+                    self.close();
                     return false;
                 }
             }
         }
         self.flush();
         true
+    }
+
+    /// End the file written last. Windows gives back the lock of a file that
+    /// is only closed at some later time, so it is given back here.
+    fn close(&mut self) {
+        if let Some((_, file)) = self.file.take() {
+            let _ = file.unlock();
+        }
     }
 
     fn put_row(&mut self, list: u8, e: &HistEntry) {
@@ -493,7 +516,8 @@ impl Writer {
                 std::fs::create_dir_all(&dir)?;
             }
             let mut options = std::fs::OpenOptions::new();
-            options.append(true).create_new(true);
+            // Windows does not lock a file that is open for appending only.
+            options.read(true).append(true).create_new(true);
             // Captured traffic: private, as a new project file is.
             #[cfg(unix)]
             std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
@@ -507,6 +531,7 @@ impl Writer {
             head.extend(self.first.to_le_bytes());
             head.push(self.saved.into());
             file.write_all(&head)?;
+            self.close();
             self.file = Some((self.number, file));
         }
         match &mut self.file {
