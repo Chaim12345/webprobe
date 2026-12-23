@@ -132,7 +132,9 @@ pub fn show(view: &mut ApiView, shared: &Arc<net::Shared>, ui: &mut Ui) {
             ui.painter()
                 .layout_job(url_job(text.as_str(), vars, font.clone()))
         };
-        let width = (ui.available_width() - 210.0).max(120.0);
+        let scripted = stream_kind.is_none() && tab.has_scripts();
+        let beside = if scripted { 330.0 } else { 210.0 };
+        let width = (ui.available_width() - beside).max(120.0);
         let field = ui.add(
             egui::TextEdit::singleline(&mut tab.url)
                 .id(egui::Id::unique(("api_url", tab.id.as_str())))
@@ -169,7 +171,12 @@ pub fn show(view: &mut ApiView, shared: &Arc<net::Shared>, ui: &mut Ui) {
                 }
             }
             None if tab.send.busy() => {
-                if ui.button("Cancel").clicked() {
+                let stop = if tab.send.scripts_running() {
+                    "Stop scripts"
+                } else {
+                    "Cancel"
+                };
+                if ui.button(stop).clicked() {
                     tab.send.cancel();
                     send = false;
                 }
@@ -178,6 +185,16 @@ pub fn show(view: &mut ApiView, shared: &Arc<net::Shared>, ui: &mut Ui) {
                 if ui.button("Send").clicked() {
                     send = true;
                 }
+            }
+        }
+        if scripted {
+            let mut run = !tab.skip_scripts;
+            if ui
+                .checkbox(&mut run, "Run scripts")
+                .on_hover_text("Run the pre-request and post-response scripts on Send")
+                .changed()
+            {
+                tab.skip_scripts = !run;
             }
         }
         if ui.button("Code").clicked() {
@@ -195,7 +212,12 @@ pub fn show(view: &mut ApiView, shared: &Arc<net::Shared>, ui: &mut Ui) {
             super::stream::connect(tab, shared, kind);
         }
         None if send && !tab.send.busy() => {
-            super::response::start(tab, shared, &view.allowed_files);
+            if tab.runs_scripts() {
+                let hosts = &view.runner.script_hosts;
+                super::response::start_scripted(tab, shared, &view.allowed_files, hosts);
+            } else {
+                super::response::start(tab, shared, &view.allowed_files);
+            }
         }
         _ => {}
     }
@@ -203,17 +225,18 @@ pub fn show(view: &mut ApiView, shared: &Arc<net::Shared>, ui: &mut Ui) {
         view.dialogs.open_code(shared, tab);
     }
     let names: &[&str] = if stream_kind == Some(StreamKind::WebSocket) {
-        &["Params", "Auth", "Headers", "Body", "Raw", "Messages"]
+        &["Params", "Auth", "Headers", "Body", "Raw", "Messages", "Scripts"]
     } else {
         // The request may have been a WebSocket one a moment ago.
-        tab.sub = tab.sub.min(4);
-        &["Params", "Auth", "Headers", "Body", "Raw"]
+        tab.sub = tab.sub.min(5);
+        &["Params", "Auth", "Headers", "Body", "Raw", "Scripts"]
     };
     if let Some(sub) = msgpane::sub_tabs(ui, names, tab.sub) {
         tab.sub = sub;
     }
+    let section = names.get(tab.sub).copied().unwrap_or_default();
     // A request that does not parse has no fields to edit.
-    if tab.draft.method.is_empty() && tab.sub != 4 {
+    if tab.draft.method.is_empty() && tab.sub != 4 && section != "Scripts" {
         ui.label(
             RichText::new("This request is kept raw and is sent as typed. Edit it under Raw.")
                 .color(theme::ink_dim()),
@@ -244,6 +267,15 @@ pub fn show(view: &mut ApiView, shared: &Arc<net::Shared>, ui: &mut Ui) {
                     super::graphql::show(tab, shared, ui);
                 }
                 super::body::show(tab, &mut view.allowed_files, ui);
+            }
+            _ if section == "Scripts" => {
+                if stream_kind.is_some() {
+                    ui.label(
+                        RichText::new("Scripts do not run on a WebSocket or event stream.")
+                            .color(theme::ink_dim()),
+                    );
+                }
+                super::scripts::request_section(tab, &mut view.runner.script_hosts, ui);
             }
             5 => {
                 if super::stream::messages(tab, ui) {

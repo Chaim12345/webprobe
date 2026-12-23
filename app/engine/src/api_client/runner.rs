@@ -331,6 +331,9 @@ pub struct RunRow {
     pub skipped: Option<String>,
     /// What the scripts skipped, variables without a value.
     pub notes: Vec<String>,
+    /// Scripts that ended before their last statement (an error, the time
+    /// limit, a stop), and why.
+    pub stopped: Vec<String>,
     /// What the scripts printed, a line each.
     pub console: Vec<String>,
     /// Where a script wants the run to go on.
@@ -423,6 +426,13 @@ fn run_scripts(
 ) -> bool {
     for script in list {
         let mut out = run_script(script, vars, request, response, rules, port);
+        let phase = if response.is_none() {
+            "pre-request"
+        } else {
+            "post-response"
+        };
+        row.stopped
+            .extend(out.ended.iter().map(|why| format!("{phase} script: {why}")));
         if response.is_none() {
             let why = out.ended.take();
             row.notes
@@ -446,12 +456,15 @@ fn run_scripts(
 }
 
 /// What the scripts of a request are held to, and how what they send goes
-/// out: past the run's `gate` like any request, but not as a result of it.
+/// out: past `refuse` like any request, but not as a result of the run.
 pub struct Scripting<'a> {
     /// `about` is filled in for each request, but for the iteration.
     pub rules: ScriptRules,
     pub hosts: ScriptHosts,
     pub send: &'a dyn Fn(&Prepared) -> Reply,
+    /// Why a request a script asks for is not sent. The run's own requests
+    /// are checked by its `gate`.
+    pub refuse: &'a dyn Fn(&Prepared) -> Option<String>,
 }
 
 /// The hosts a collection's requests go to under `vars`.
@@ -495,7 +508,7 @@ pub fn run_request(
         raw: o.raw.clone(),
         ..Prepared::default()
     };
-    let refuse = |o: &Outgoing| gate(&prepared(o));
+    let refuse = |o: &Outgoing| (scripting.refuse)(&prepared(o));
     let wire = |o: &Outgoing| {
         let reply = (scripting.send)(&prepared(o));
         match reply.response {
@@ -949,6 +962,7 @@ pub fn run_collection(
         },
         hosts: script_hosts(shared, c, &vars, &job.options.script_hosts),
         send: &send,
+        refuse: gate,
     };
     let mut sent: BTreeSet<String> = BTreeSet::new();
     let mut stopped = None;

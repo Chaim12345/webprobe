@@ -27,6 +27,7 @@ mod graphql;
 mod response;
 mod rows;
 pub mod runner;
+mod scripts;
 mod stream;
 mod tabs;
 pub mod tree;
@@ -58,6 +59,8 @@ pub struct Command {
 pub struct ApiView {
     /// The revision of the engine's copy this state was derived from.
     seen: Option<u64>,
+    /// The same for the variables scripts keep for the session.
+    seen_session: u64,
     pub tree: tree::TreeState,
     /// The open requests, in the order they were opened.
     pub tabs: Vec<RequestTab>,
@@ -83,10 +86,12 @@ impl ApiView {
     /// Catch up with the engine's copy. Does nothing while it is unchanged.
     fn sync(&mut self, shared: &net::Shared) {
         let revision = engine::revision(shared);
-        if self.seen == Some(revision) {
+        let session = engine::session_revision(shared);
+        if self.seen == Some(revision) && self.seen_session == session {
             return;
         }
         self.seen = Some(revision);
+        self.seen_session = session;
         let section = engine::current(shared);
         self.environments = section
             .environments
@@ -94,7 +99,8 @@ impl ApiView {
             .map(|e| (e.id.clone(), e.name.clone()))
             .collect();
         self.active_environment = section.active_environment_id.clone();
-        self.tabs.retain_mut(|t| t.refresh(&section));
+        self.tabs
+            .retain_mut(|t| t.refresh(&section, &engine::session_variables(shared, &t.collection)));
         self.current = self.current.min(self.tabs.len().saturating_sub(1));
         self.tree.stale = true;
     }
@@ -105,7 +111,8 @@ impl ApiView {
             self.current = i;
             return;
         }
-        if let Some(tab) = RequestTab::new(&engine::current(shared), collection, id) {
+        let session = engine::session_variables(shared, collection);
+        if let Some(tab) = RequestTab::new(&engine::current(shared), &session, collection, id) {
             self.tabs.push(tab);
             self.current = self.tabs.len() - 1;
         }
@@ -123,7 +130,12 @@ impl ApiView {
         let opened;
         let tab = match self.tab_of(collection, id) {
             Some(i) => &self.tabs[i],
-            None => match RequestTab::new(&engine::current(shared), collection, id) {
+            None => match RequestTab::new(
+                &engine::current(shared),
+                &engine::session_variables(shared, collection),
+                collection,
+                id,
+            ) {
                 Some(t) => {
                     opened = t;
                     &opened

@@ -86,8 +86,8 @@ pub struct RunnerView {
     iterations: String,
     delay: String,
     bail: bool,
-    /// Hosts the scripts may also send to, as typed.
-    script_hosts: String,
+    /// Hosts the scripts may also send to, as typed: for a run and for Send.
+    pub(super) script_hosts: String,
     /// The data file's name and rows.
     data: Option<(String, Vec<engine::DataRow>)>,
     lists: Lists,
@@ -274,12 +274,7 @@ pub fn start_run(view: &mut ApiView, shared: &Arc<net::Shared>) {
                 .map(|(_, rows)| rows.clone())
                 .unwrap_or_default(),
             script_time: None,
-            script_hosts: runner
-                .script_hosts
-                .split([',', ' '])
-                .filter(|h| !h.is_empty())
-                .map(str::to_string)
-                .collect(),
+            script_hosts: super::scripts::host_list(&runner.script_hosts),
         },
         allowed_files: view.allowed_files.clone(),
     };

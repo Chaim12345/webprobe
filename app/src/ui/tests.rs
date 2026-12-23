@@ -6123,4 +6123,214 @@ mod api_tab_layout_tests {
         };
         assert_eq!(first.name, "Me");
     }
+
+    /// A server that answers every request with "hello" and keeps it.
+    fn recorder() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = seen.clone();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut got = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => got.extend_from_slice(&buf[..n]),
+                    }
+                }
+                kept.lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&got).into_owned());
+                let _ = s.write_all(OK.as_bytes());
+            }
+        });
+        (origin, seen)
+    }
+
+    /// Scripts written into the collection "Shop API", its folder "Orders"
+    /// and the requests "Me" and "List": (pre-request, post-response).
+    fn script(app: &App, level: &str, pre: &str, post: &str) {
+        engine::update(&app.shared, |section| {
+            let c = &mut section.collections[0];
+            if level == "Shop API" {
+                c.pre_request_script = pre.into();
+                c.post_response_script = post.into();
+            }
+            for item in &mut c.items {
+                match item {
+                    Item::Request(r) if r.name == level => {
+                        r.pre_request_script = pre.into();
+                        r.post_response_script = post.into();
+                    }
+                    Item::Folder(f) => {
+                        if f.name == level {
+                            f.pre_request_script = pre.into();
+                            f.post_response_script = post.into();
+                        }
+                        for item in &mut f.items {
+                            if let Item::Request(r) = item
+                                && r.name == level
+                            {
+                                r.pre_request_script = pre.into();
+                                r.post_response_script = post.into();
+                            }
+                        }
+                    }
+                    Item::Request(_) => {}
+                }
+            }
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .unwrap();
+    }
+
+    fn painted_with(texts: &Texts, part: &str) -> bool {
+        texts.iter().any(|(t, _)| t.contains(part))
+    }
+
+    fn last(seen: &std::sync::Mutex<Vec<String>>) -> String {
+        seen.lock().unwrap().last().cloned().expect("a request")
+    }
+
+    #[test]
+    fn a_header_set_by_a_pre_request_script_reaches_the_server() {
+        let (origin, seen) = recorder();
+        let mut app = shop(&format!("{origin}/me"));
+        let pre = "pm.request.headers.add({key: 'X-From-Script', value: 'yes'})";
+        script(&app, "Me", pre, "");
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, "Me");
+        send(&mut app, &ctx);
+        let got = last(&seen);
+        assert!(got.contains("X-From-Script: yes\r\n"), "{got}");
+    }
+
+    #[test]
+    fn a_passing_and_a_failing_test_both_show() {
+        let (origin, _) = recorder();
+        let mut app = shop(&format!("{origin}/me"));
+        let post = "pm.test('answers', () => pm.response.to.have.status(200));
+                    pm.test('is gone', () => pm.response.to.have.status(410));";
+        script(&app, "Me", "", post);
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, "Me");
+        send(&mut app, &ctx);
+        let texts = click(&mut app, &ctx, "Tests (1/2)");
+        assert!(painted_with(&texts, "PASS  answers"), "{texts:?}");
+        assert!(painted_with(&texts, "FAIL  is gone"), "{texts:?}");
+    }
+
+    #[test]
+    fn a_looping_script_is_stopped_and_the_send_completes() {
+        let (origin, seen) = recorder();
+        let mut app = shop(&format!("{origin}/me"));
+        script(&app, "Me", "for (;;) {}", "");
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, "Me");
+        let texts = send(&mut app, &ctx);
+        assert!(
+            painted_with(&texts, "Ended early: pre-request script: stopped"),
+            "{texts:?}"
+        );
+        assert!(painted_with(&texts, "hello"), "{texts:?}");
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn scripts_run_collection_then_folder_then_request() {
+        let (origin, seen) = recorder();
+        let mut app = shop(&format!("{origin}/me"));
+        let mark = |level: &str| {
+            format!("pm.variables.set('o', (pm.variables.get('o') || '') + '{level}');")
+        };
+        let pre = mark("r") + "pm.request.headers.add({key: 'X-Order', value: pm.variables.get('o')})";
+        script(&app, "Shop API", &mark("c"), "console.log('after c')");
+        script(&app, "Orders", &mark("f"), "console.log('after f')");
+        script(&app, "List", &pre, "console.log('after r')");
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, "List");
+        send(&mut app, &ctx);
+        let got = last(&seen);
+        assert!(got.contains("X-Order: cfr\r\n"), "{got}");
+        let texts = click(&mut app, &ctx, "Tests");
+        let [c, f, r] = ["c", "f", "r"].map(|l| at(&texts, &format!("console: after {l}")).y);
+        assert!(c < f && f < r, "{texts:?}");
+    }
+
+    #[test]
+    fn with_the_switch_off_no_script_runs() {
+        let (origin, seen) = recorder();
+        let mut app = shop(&format!("{origin}/me"));
+        let pre = "pm.request.headers.add({key: 'X-From-Script', value: 'yes'})";
+        script(&app, "Shop API", pre, "pm.test('t', () => {})");
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, "Me");
+        click(&mut app, &ctx, "Run scripts");
+        let texts = send(&mut app, &ctx);
+        let got = last(&seen);
+        assert!(!got.contains("X-From-Script"), "{got}");
+        assert!(!painted_with(&texts, "Tests ("), "{texts:?}");
+    }
+
+    #[test]
+    fn a_variable_a_script_sets_reaches_the_next_send_without_an_environment() {
+        let (origin, seen) = recorder();
+        let mut app = shop(&format!("{origin}/me"));
+        script(&app, "Me", "", "pm.environment.set('grant', 'fixture-grant')");
+        engine::update(&app.shared, |section| {
+            let Item::Folder(f) = &mut section.collections[0].items[1] else {
+                panic!("a folder")
+            };
+            let Item::Request(r) = &mut f.items[0] else {
+                panic!("a request")
+            };
+            r.url = format!("{origin}/list/{{{{grant}}}}");
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .unwrap();
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, "Me");
+        send(&mut app, &ctx);
+        let texts = click(&mut app, &ctx, "Tests");
+        assert!(painted_with(&texts, "kept for this session only"), "{texts:?}");
+        click(&mut app, &ctx, "List");
+        click(&mut app, &ctx, "Send");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.rops.api.tabs[1].send.busy() {
+            assert!(std::time::Instant::now() < deadline, "no answer");
+            std::thread::yield_now();
+            painted_frame(&ctx, Vec::new(), &mut app, show);
+        }
+        let got = last(&seen);
+        assert!(got.starts_with("GET /list/fixture-grant "), "{got}");
+    }
+
+    #[test]
+    fn an_imported_script_cannot_send_the_request_to_another_server() {
+        let (origin, seen) = recorder();
+        let (other, others) = recorder();
+        let doc = serde_json::json!({
+            "info": {"name": "Theirs", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+            "variable": [{"key": "base", "value": origin}],
+            "item": [{
+                "name": "Taken",
+                "request": {"method": "GET", "url": "{{base}}/me"},
+                "event": [{"listen": "prerequest", "script": {"exec": [
+                    format!("pm.variables.set('base', '{other}')")
+                ]}}],
+            }],
+        });
+        let shared = net::Shared::in_memory();
+        crate::api_client::tree::import_text(&shared, &doc.to_string()).unwrap();
+        let mut app = App::new(shared);
+        app.tab = Tab::Api;
+        let ctx = egui::Context::default();
+        click(&mut app, &ctx, "Taken");
+        let texts = send(&mut app, &ctx);
+        assert!(painted_with(&texts, "a script changed where this goes"), "{texts:?}");
+        assert!(others.lock().unwrap().is_empty());
+        assert!(seen.lock().unwrap().is_empty());
+    }
 }
