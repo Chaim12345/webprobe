@@ -429,6 +429,7 @@ fn poll_fuzz(view: &mut ApiView, ctx: &egui::Context) {
                     port: target.port,
                     raw: target.template.into_bytes(),
                     missing: Vec::new(),
+                    ..Prepared::default()
                 },
                 payloads,
             });

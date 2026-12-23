@@ -857,6 +857,20 @@ between calls run `webprobe-headless api` (or `mcp`) and keep it with
   call's `origins` must name the target, as for `repeater_send`. A request
   whose body needs a file from disk is refused.
 
+- `api_collection_import` also reads `har`, `insomnia` (a v4 export),
+  `bruno` (a collection exported as one JSON file), `curl` command lines and
+  `raw`, one HTTP request. Files a document names are not read.
+- Auth: OAuth 2.0 (client credentials, password, refresh token), Digest,
+  AWS Signature Version 4 and HMAC work from a send. Tokens are kept in
+  memory, per environment, and a token request must be in the call's
+  origins too. The authorization code grant needs a browser, so it is
+  signed in from the desktop app only. A scan carries an OAuth 2.0 token
+  in the recorded request; it does not sign or refresh AWS, HMAC or Digest
+  requests again.
+- `api_code_generate`, `api_collection_diff` and `api_stream_run` are
+  described in the table below.
+- The secrets typed into those auth kinds are left out of an export.
+
 ```sh
 webprobe-headless tool api_request_send '{"collection": "ID", "request": "ID"}' \
   --origins https://api.test/ --api http://127.0.0.1:8080
@@ -963,14 +977,17 @@ optional `delay_ms` between them).
 |---|---|
 | `add_hint` | Record a strategic hint for the planner. |
 | `add_intent` | Emit one exploration intent (a direction, not a finished test). Batch the highest-value directions in one call. |
+| `api_code_generate` | A saved request as curl, Python, JavaScript, Go, Rust or PowerShell code, secrets left out. |
 | `api_collection_delete` | Delete a saved API collection. |
+| `api_collection_diff` | What a new copy of a definition adds, removes and changes in a saved collection. |
 | `api_collection_export` | A saved collection as Postman v2.1, returned or written to a path. |
 | `api_collection_get` | One collection's folders and requests, with ids and names. |
-| `api_collection_import` | Import a Postman collection or an OpenAPI/Swagger document as a saved collection. |
+| `api_collection_import` | Import a Postman, OpenAPI/Swagger, HAR, Insomnia, Bruno, curl or raw HTTP document as a saved collection. |
 | `api_collections_list` | The project's API collections and environments. |
 | `api_environment_set` | Create or replace an environment's variables, and make it active. |
 | `api_request_get` | One saved request and the variables in force, secrets masked. |
 | `api_request_send` | Send one saved request to a host named in the call's origins. |
+| `api_stream_run` | Open a saved WebSocket or server-sent events request, send its messages and list what comes back. |
 | `authz_identities_set` | Replace the authorization matrix's identities (name, cookies, headers, headers to remove, login request and value rules). |
 | `authz_results` | The authorization matrix's verdicts, or one request and response of it, credentials hidden. |
 | `authz_run` | Send history items or a scope branch again as every identity and with no credential, and compare. In scope only; GET, HEAD and OPTIONS unless state-changing methods are included. |

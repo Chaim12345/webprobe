@@ -80,6 +80,16 @@ struct Gate<'a> {
     shared: &'a Shared,
     /// A narrower scope than the project's (an agent call's origins).
     allowed: &'a dyn Fn(&str) -> bool,
+    /// The environment's id, which OAuth 2.0 tokens are kept by.
+    environment: String,
+}
+
+fn environment_id(source: &Source) -> String {
+    source
+        .environment
+        .as_ref()
+        .map(|e| e.id.clone())
+        .unwrap_or_default()
 }
 
 impl Gate<'_> {
@@ -116,6 +126,19 @@ fn fetch(
     let mut entry = None;
     let row = run_request(c, s, vars, &no_files, &|p| gate.refusal(p), &mut |p| {
         let started = Instant::now();
+        // An OAuth 2.0 token is written in, so that the recorded exchange
+        // (which the scanner and the matrix work from) carries it.
+        let mut p = p.clone();
+        p.environment.clone_from(&gate.environment);
+        let p = match api_client::authorize(shared, &p, &|next| gate.refusal(next)) {
+            Ok(p) => p,
+            Err(why) => {
+                return Reply {
+                    error: Some(why.to_string()),
+                    ..Reply::default()
+                };
+            }
+        };
         match crate::crawl::fetch_request(shared, p.https, &p.raw) {
             Ok(e) => {
                 let response = e
@@ -223,7 +246,11 @@ pub fn prepare_scan(
     if selected.is_empty() {
         return Err(RunError::Empty.into());
     }
-    let gate = Gate { shared, allowed };
+    let gate = Gate {
+        shared,
+        allowed,
+        environment: environment_id(source),
+    };
     let mut vars = api_client::variables(c, source.environment.as_ref());
     let mut out = ScanSet::default();
     let auths: Vec<Auth> = selected.iter().map(|s| s.auth(c)).collect();
@@ -458,7 +485,11 @@ pub fn prepare_matrix(
     if selected.is_empty() {
         return Err(RunError::Empty.into());
     }
-    let gate = Gate { shared, allowed };
+    let gate = Gate {
+        shared,
+        allowed,
+        environment: environment_id(source),
+    };
     let section = api_client::current(shared);
     let mut out = MatrixInput::default();
     let mut made = Vec::new();
@@ -643,7 +674,11 @@ pub fn fuzz_template(
         .iter()
         .find(|s| s.request.id == id)
         .ok_or_else(|| SecurityError::Request(format!("the collection has no request {id}")))?;
-    let gate = Gate { shared, allowed };
+    let gate = Gate {
+        shared,
+        allowed,
+        environment: environment_id(source),
+    };
     let mut vars = api_client::variables(c, source.environment.as_ref());
     let auth = s.auth(c);
     let mut log = Vec::new();
@@ -674,6 +709,10 @@ pub fn fuzz_template(
     if let Some(why) = gate.refusal(&p) {
         return Err(SecurityError::Request(why));
     }
+    let mut p = p;
+    p.environment.clone_from(&gate.environment);
+    let p = api_client::authorize(shared, &p, &|next| gate.refusal(next))
+        .map_err(|e| SecurityError::Request(e.to_string()))?;
     let text = String::from_utf8(p.raw)
         .map_err(|_| SecurityError::Request("the request is not text".into()))?;
     if text.contains('\u{a7}') {

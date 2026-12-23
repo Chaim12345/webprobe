@@ -83,6 +83,7 @@ fn negotiated_version(request: &Value) -> &'static str {
 pub fn annotations(name: &str) -> Value {
     const SENDS: &[&str] = &[
         "api_request_send",
+        "api_stream_run",
         "collection_run",
         "collection_scan",
         "collection_authz",
@@ -152,6 +153,8 @@ pub fn annotations(name: &str) -> Value {
         "authz_results",
         "api_collection_get",
         "api_request_get",
+        "api_code_generate",
+        "api_collection_diff",
         "sitemap",
         "target_analyze",
         "decode",
@@ -541,6 +544,9 @@ mod agent_surface_tests {
             ("api_collection_delete", false, true, false),
             ("api_environment_set", false, false, false),
             ("api_request_send", false, false, true),
+            ("api_stream_run", false, false, true),
+            ("api_code_generate", true, false, false),
+            ("api_collection_diff", true, false, false),
             ("collection_run", false, false, true),
             ("collection_run_results", true, false, false),
             ("collection_scan", false, false, true),

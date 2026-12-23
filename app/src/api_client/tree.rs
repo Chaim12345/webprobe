@@ -222,12 +222,17 @@ fn collection_mut<'a>(section: &'a mut ProjectApiClient, id: &str) -> Option<&'a
     section.collections.iter_mut().find(|c| c.id == id)
 }
 
-/// Import a Postman collection or an OpenAPI document. Returns the message
-/// for the user.
+/// Import a document of any format the engine reads, told apart by what it
+/// holds. Returns the message for the user.
 pub fn import_text(shared: &net::Shared, text: &str) -> Result<String, String> {
-    let collection = engine::import_postman(text).or_else(|postman| {
-        engine::import_openapi(text).map_err(|openapi| format!("{postman}; {openapi}"))
-    })?;
+    let collection = match engine::detect_format(text) {
+        engine::ImportFormat::Postman | engine::ImportFormat::OpenApi => {
+            engine::import_postman(text).or_else(|postman| {
+                engine::import_openapi(text).map_err(|openapi| format!("{postman}; {openapi}"))
+            })?
+        }
+        format => engine::import_collection(text, format).map_err(|e| e.to_string())?,
+    };
     let name = collection.name.clone();
     let (_, requests) = engine::counts(&collection.items);
     change(shared, |section| {
@@ -473,6 +478,7 @@ enum MenuItem {
     Duplicate,
     Delete,
     Export,
+    Compare,
     Send(Target),
     Run,
     Scan,
@@ -534,6 +540,7 @@ fn menu(ui: &mut Ui, row: usize, kind: &Kind, acts: &mut Vec<Act>) {
     if *kind == Kind::Collection {
         ui.separator();
         entry(ui, "Export", MenuItem::Export);
+        entry(ui, "Compare with a definition", MenuItem::Compare);
     }
 }
 
@@ -657,10 +664,17 @@ pub fn show(view: &mut ApiView, shared: &net::Shared, toasts: &mut feedback::Toa
         }
         if ui
             .button("Import")
-            .on_hover_text("A Postman collection or an OpenAPI document")
+            .on_hover_text("Postman, OpenAPI, HAR, Insomnia, Bruno, curl or raw HTTP")
             .clicked()
         {
             file_chooser::open_save(ui.ctx(), IMPORT, crate::save_dir::default_dir(), "");
+        }
+        if ui
+            .button("Paste")
+            .on_hover_text("A curl command or a raw HTTP request")
+            .clicked()
+        {
+            view.dialogs.paste = Some(String::new());
         }
         if ui.button("Export").clicked() {
             match destination(&engine::current(shared), view.tree.selected.as_ref()) {
@@ -803,6 +817,7 @@ fn apply(view: &mut ApiView, shared: &net::Shared, ctx: &egui::Context, act: Act
             confirm::open(ctx, delete_id());
         }
         MenuItem::Export => ask_export(view, shared, ctx, &key.collection),
+        MenuItem::Compare => view.dialogs.compare(ctx, &key.collection),
         MenuItem::Run | MenuItem::Scan | MenuItem::Matrix => {
             let folder = folder_path(&engine::current(shared), &key);
             view.runner.choose(&key.collection, &folder);

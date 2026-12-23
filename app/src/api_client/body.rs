@@ -43,6 +43,7 @@ fn empty(mode: usize) -> Body {
         4 => Body::GraphQl {
             query: String::new(),
             variables: String::new(),
+            operation_name: String::new(),
         },
         5 => Body::BinaryFile {
             path: String::new(),
@@ -213,7 +214,9 @@ pub fn show(tab: &mut RequestTab, allowed: &mut BTreeSet<String>, ui: &mut Ui) {
                 changed = true;
             }
         }
-        Body::GraphQl { query, variables } => {
+        Body::GraphQl {
+            query, variables, ..
+        } => {
             ui.label("Query");
             changed |= text_area(ui, query, 6);
             ui.label("Variables");

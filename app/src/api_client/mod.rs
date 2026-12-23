@@ -18,11 +18,15 @@ use webprobe_core::net;
 
 use crate::{feedback, theme};
 
+mod auth;
 mod body;
 mod builder;
+mod dialogs;
+mod graphql;
 mod response;
 mod rows;
 pub mod runner;
+mod stream;
 mod tabs;
 pub mod tree;
 
@@ -67,6 +71,7 @@ pub struct ApiView {
     closing: Option<(String, String)>,
     commands: Vec<Command>,
     pub runner: runner::RunnerView,
+    pub dialogs: dialogs::Dialogs,
 }
 
 impl ApiView {
@@ -123,6 +128,7 @@ impl ApiView {
         };
         match tab.prepare(&self.allowed_files) {
             Ok(request) => {
+                let request = engine::with_cached_auth(shared, &request);
                 if target == Target::ActiveScan {
                     let ids = [id.to_string()];
                     engine::mark(shared, collection, &ids, engine::Reached::Scanned);
@@ -148,6 +154,9 @@ pub fn show(
     view.sync(shared);
     for tab in &mut view.tabs {
         tab.send.poll(ui.ctx());
+        tab.stream.poll(ui.ctx());
+        tab.token.poll(ui.ctx());
+        tab.schema.poll(ui.ctx());
     }
     runner::poll(view, shared, ui.ctx());
     egui::Panel::left("api_tree")
@@ -187,9 +196,14 @@ pub fn show(
                     ui.allocate_space(ui.available_size());
                 });
             if let Some(tab) = view.tabs.get_mut(view.current) {
-                response::show(tab, ui);
+                if engine::stream_kind(&tab.draft, &tab.context.vars).is_some() {
+                    stream::show(tab, ui);
+                } else {
+                    response::show(tab, ui);
+                }
             }
         });
+    dialogs::show(view, shared, ui.ctx());
     std::mem::take(&mut view.commands)
 }
 

@@ -22,7 +22,7 @@ use super::live::{current, mark};
 use super::{
     Auth, Collection, Environment, Folder, Item, Prepared, ProjectApiClient, Reached, ReadFile,
     SavedRequest, apply_raw_edit, decoded_body, find_environment, inherited_auth, prepare,
-    raw_template, send, variables,
+    raw_template, send_with, variables,
 };
 use crate::api_workbench::{ScriptRun, TestOutcome, Vars, run_script};
 use crate::net::{Shared, tool_slot};
@@ -272,9 +272,14 @@ pub struct Reply {
     pub time_ms: u64,
 }
 
-/// The ordinary send of a saved request (see `api_client::send`).
-pub fn network_reply(shared: &Shared, p: &Prepared) -> Reply {
-    let (up, time_ms) = send(shared, p);
+/// The ordinary send of a saved request (see `api_client::send`). `allow`
+/// says why a further request its auth needs is not sent.
+pub fn network_reply(
+    shared: &Shared,
+    p: &Prepared,
+    allow: &dyn Fn(&Prepared) -> Option<String>,
+) -> Reply {
+    let (up, time_ms) = send_with(shared, p, allow);
     let response = up.resp.filter(|r| !r.is_empty()).map(|r| r.to_vec());
     let error = response
         .is_none()
@@ -853,15 +858,25 @@ pub fn run_collection(
                 break 'run;
             }
             count += 1;
+            let mut hidden = Vec::new();
             let mut row = run_request(c, s, &mut vars, &read, gate, &mut |p| {
-                network_reply(shared, p)
+                hidden.extend(p.hidden.iter().cloned());
+                let p = p.clone().in_environment(job.environment.as_ref());
+                network_reply(shared, &p, gate)
             });
             row.iteration = iteration + 1;
             if !row.request.is_empty() {
                 sent.insert(row.request_id.clone());
             }
             let failed = row.failed();
-            publish(shared, |report| report.rows.push(Arc::new(row)));
+            publish(shared, |report| {
+                for secret in hidden {
+                    if !report.secrets.contains(&secret) {
+                        report.secrets.push(secret);
+                    }
+                }
+                report.rows.push(Arc::new(row));
+            });
             if failed && job.options.bail {
                 stopped = Some("stopped at the first failure".to_string());
                 break 'run;

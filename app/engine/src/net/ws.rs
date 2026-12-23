@@ -1415,22 +1415,46 @@ pub fn ws_client_connect(
     tls: bool,
     handshake: &[u8],
 ) -> Result<(WsClientConn, Vec<u8>), String> {
+    let (conn, resp) = stream_client_connect(shared, host, port, tls, handshake)
+        .map_err(|e| e.to_string())?;
+    let status = util::parse_http(&resp).status;
+    if status != "101" {
+        return Err(format!(
+            "the server answered {status}, not 101 Switching Protocols"
+        ));
+    }
+    Ok((conn, resp))
+}
+
+/// Connect, send `request` and read the response head, whatever it says; the
+/// connection is left open for what follows (a WebSocket, a stream of
+/// server-sent events).
+pub fn stream_client_connect(
+    shared: &Shared,
+    host: &str,
+    port: u16,
+    tls: bool,
+    handshake: &[u8],
+) -> std::io::Result<(WsClientConn, Vec<u8>)> {
+    let other = |why: String| std::io::Error::other(why);
     let config = shared.upstream_for(host);
     let mut conn = if tls {
-        let tcp = webprobe_upstream::upstream::connect_tls_target(&config, host, port)?;
+        let tcp = webprobe_upstream::upstream::connect_tls_target(&config, host, port)
+            .map_err(|e| other(e.to_string()))?;
         tcp.set_read_timeout(webprobe_support::dns::socket_timeout(
             webprobe_support::dns::read_timeout_ms(),
         ))
         .ok();
         let name = rustls::pki_types::ServerName::try_from(host.to_string())
-            .map_err(|e| format!("invalid TLS name {host}: {e}"))?;
+            .map_err(|e| other(format!("invalid TLS name {host}: {e}")))?;
         let mut cfg = (*tls_client_config_base(shared, host)).clone();
         cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
         let c = rustls::ClientConnection::new(Arc::new(cfg), name)
-            .map_err(|e| format!("configure TLS: {e}"))?;
+            .map_err(|e| other(format!("configure TLS: {e}")))?;
         WsClientConn::Tls(Box::new(rustls::StreamOwned::new(c, tcp)))
     } else {
-        let tcp = webprobe_upstream::upstream::connect_target(&config, host, port)?;
+        let tcp = webprobe_upstream::upstream::connect_target(&config, host, port)
+            .map_err(|e| other(e.to_string()))?;
         tcp.set_read_timeout(webprobe_support::dns::socket_timeout(
             webprobe_support::dns::read_timeout_ms(),
         ))
@@ -1447,14 +1471,9 @@ pub fn ws_client_connect(
             port,
         )
     };
-    conn.write_all(&req).map_err(|e| format!("write: {e}"))?;
+    conn.write_all(&req)
+        .map_err(|e| other(format!("write: {e}")))?;
     conn.flush().ok();
-    let resp = read_response_head(&mut conn).map_err(|e| format!("read: {e}"))?;
-    let status = util::parse_http(&resp).status;
-    if status != "101" {
-        return Err(format!(
-            "the server answered {status}, not 101 Switching Protocols"
-        ));
-    }
+    let resp = read_response_head(&mut conn).map_err(|e| other(format!("read: {e}")))?;
     Ok((conn, resp))
 }

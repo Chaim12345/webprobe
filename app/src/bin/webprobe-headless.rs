@@ -821,12 +821,17 @@ fn collection_source(
             let text =
                 webprobe_core::util::read_text_file_capped(std::path::Path::new(what), 32 << 20)
                     .map_err(|e| format!("could not read {what}: {e}"))?;
-            api_client::import_postman(&text)
-                .or_else(|postman| {
-                    api_client::import_openapi(&text)
-                        .map_err(|openapi| format!("{what}: {postman}; {openapi}"))
-                })
-                .map(|c| {
+            match api_client::detect_format(&text) {
+                api_client::ImportFormat::Postman | api_client::ImportFormat::OpenApi => {
+                    api_client::import_postman(&text).or_else(|postman| {
+                        api_client::import_openapi(&text)
+                            .map_err(|openapi| format!("{what}: {postman}; {openapi}"))
+                    })
+                }
+                format => api_client::import_collection(&text, format)
+                    .map_err(|e| format!("{what}: {e}")),
+            }
+            .map(|c| {
                     // Given ids, as a saved collection's requests have.
                     let mut own = api_client::ProjectApiClient::default();
                     api_client::add_collection(&mut own, c);

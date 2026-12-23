@@ -1276,76 +1276,7 @@ pub fn previous_response(history: &[net::RepHistoryEntry]) -> Option<Vec<u8>> {
         .find_map(|e| e.response.clone())
 }
 
-fn py_str(text: &str) -> String {
-    let mut out = String::from("\"");
-    for ch in text.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\x{:02x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
-fn py_bytes(bytes: &[u8]) -> String {
-    let mut out = String::from("b\"");
-    for &b in bytes {
-        match b {
-            b'\\' => out.push_str("\\\\"),
-            b'"' => out.push_str("\\\""),
-            b'\n' => out.push_str("\\n"),
-            b'\r' => out.push_str("\\r"),
-            0x20..=0x7e => out.push(b as char),
-            _ => out.push_str(&format!("\\x{b:02x}")),
-        }
-    }
-    out.push('"');
-    out
-}
-
-/// A Python script that repeats the request with the `requests` library:
-/// headers (without Host, Content-Length and Cookie), cookies as a dict, the
-/// body as bytes, certificate checks and redirects off as in Repeater.
-pub fn python_requests(req: &[u8], url: &str) -> String {
-    let parts = util::parse_http(req);
-    let mut headers = Vec::new();
-    let mut cookies = Vec::new();
-    for (k, v) in &parts.headers {
-        if k.eq_ignore_ascii_case("Cookie") {
-            for c in v.split(';') {
-                if let Some((n, val)) = c.split_once('=') {
-                    cookies.push(format!("{}: {}", py_str(n.trim()), py_str(val.trim())));
-                }
-            }
-        } else if !k.eq_ignore_ascii_case("Host") && !k.eq_ignore_ascii_case("Content-Length") {
-            headers.push(format!("{}: {}", py_str(k), py_str(v)));
-        }
-    }
-    let body = &req[parts.head_len.min(req.len())..];
-    let mut out = String::from("import requests\n\n");
-    out.push_str(&format!("url = {}\n", py_str(url)));
-    out.push_str(&format!("headers = {{{}}}\n", headers.join(", ")));
-    out.push_str(&format!("cookies = {{{}}}\n", cookies.join(", ")));
-    let mut args = format!(
-        "{}, url, headers=headers, cookies=cookies",
-        py_str(&parts.method)
-    );
-    if !body.is_empty() {
-        out.push_str(&format!("data = {}\n", py_bytes(body)));
-        args.push_str(", data=data");
-    }
-    out.push_str(&format!(
-        "response = requests.request({args}, verify=False, allow_redirects=False)\n"
-    ));
-    out.push_str("print(response.status_code)\nprint(response.text)\n");
-    out
-}
+pub use webprobe_core::api_client::python_requests;
 
 /// The absolute URL of a Repeater request.
 pub fn request_url(req: &str, service: &Service) -> String {
