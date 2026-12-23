@@ -150,6 +150,7 @@ mod conn_reuse;
 pub use conn_reuse::*;
 
 mod api_auth;
+mod ntlm_auth;
 pub mod platform_auth;
 pub use api_auth::{AuthRefresher, add_api_session, clear_api_sessions};
 mod log_store;

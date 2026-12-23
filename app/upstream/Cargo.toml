@@ -12,10 +12,18 @@ workspace = true
 [dependencies]
 webprobe-support = { path = "../support" }
 base64.workspace = true
+# NTLMv1 (see src/ntlm.rs); the version ntlmclient uses.
+des = "0.8"
 ntlmclient = "0.2"
 serde.workspace = true
 thiserror = "2"
 time.workspace = true
+# The peer's side of the NTLM handshake, for tests.
+hmac = { version = "0.12", optional = true }
+md-5 = { version = "0.10", optional = true }
+
+[features]
+test-peer = ["dep:hmac", "dep:md-5"]
 
 [dev-dependencies]
 bolero = "0.13"

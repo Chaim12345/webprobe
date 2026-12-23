@@ -78,4 +78,5 @@ keyring = { version = "4", optional = true }
 
 [dev-dependencies]
 webprobe-h3 = { path = "../h3up", features = ["test-origin"] }
+webprobe-upstream = { path = "../upstream", features = ["test-peer"] }
 webprobe-core = { path = "../core" }

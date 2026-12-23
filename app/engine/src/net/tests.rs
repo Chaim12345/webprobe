@@ -16,7 +16,7 @@ fn browser_config(ca: rustls::pki_types::CertificateDer<'static>) -> Arc<ClientC
     )
 }
 
-fn client_config(ca: rustls::pki_types::CertificateDer<'static>) -> Arc<ClientConfig> {
+pub(super) fn client_config(ca: rustls::pki_types::CertificateDer<'static>) -> Arc<ClientConfig> {
     let mut roots = RootCertStore::empty();
     roots.add(ca).unwrap();
     let mut config = ClientConfig::builder()

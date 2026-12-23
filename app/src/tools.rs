@@ -1088,8 +1088,9 @@ pub fn platform_authentication(app: &mut App, ui: &mut Ui) {
         ui,
         "When a server answers 401 and asks for Basic or digest authentication, a request to a \
          matching host (exact, * or *.example.com) is sent again with the row's credential, and \
-         later requests to that server carry it from the start. NTLM rows are kept and not \
-         used. Passwords are saved in the project file.",
+         later requests to that server carry it from the start. NTLM logs a connection in, \
+         which later requests to that server share; the domain and the name of this computer \
+         are for NTLM. Passwords are saved in the project file.",
     );
     let before = platform_auth::settings(&app.shared);
     let mut now = before.clone();
@@ -1100,7 +1101,7 @@ pub fn platform_authentication(app: &mut App, ui: &mut Ui) {
     let mut remove = None;
     let mut menu = RowMenu::new("platform_authentication");
     egui::Grid::new("platform_authentication")
-        .num_columns(6)
+        .num_columns(8)
         .spacing([8.0, 4.0])
         .show(ui, |ui| {
             for (i, row) in now.credentials.iter_mut().enumerate() {
@@ -1130,6 +1131,18 @@ pub fn platform_authentication(app: &mut App, ui: &mut Ui) {
                         .password(true)
                         .desired_width(120.0),
                 );
+                let ntlm = row.auth_type.to_ascii_uppercase().starts_with("NTLM");
+                for (text, hint) in [
+                    (&mut row.domain, "domain"),
+                    (&mut row.domain_hostname, "computer name"),
+                ] {
+                    ui.add_enabled(
+                        ntlm,
+                        egui::TextEdit::singleline(text)
+                            .hint_text(hint)
+                            .desired_width(100.0),
+                    );
+                }
                 if ui.small_button("Remove").clicked() {
                     remove = Some(i);
                 }

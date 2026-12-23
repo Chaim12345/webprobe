@@ -7,13 +7,15 @@
 //! request is sent again with the answer (unless the 401 was itself passed
 //! on as a streaming response), and later requests to that server carry
 //! one from the start, as a browser does. A digest nonce the server calls
-//! stale is answered again with the new one. NTLM rows are kept (they are
-//! saved and exported) and not applied. A request that already has an
-//! `Authorization` header of its own is never touched.
+//! stale is answered again with the new one. NTLM (v1 and v2) logs a
+//! connection in rather than a request: `super::ntlm_auth` does that, and
+//! this module decides when. A request that already has an `Authorization`
+//! header of its own is never touched.
 
 use std::collections::HashMap;
 
 use webprobe_support::digest_auth::Challenge;
+use webprobe_upstream::ntlm::{self, Login, Version};
 
 use serde::{Deserialize, Serialize};
 use webprobe_support::sync::Mutex;
@@ -66,7 +68,28 @@ impl Default for Credential {
 impl Credential {
     /// Whether this row's kind of authentication is one WebProbe performs.
     pub fn applied(&self) -> bool {
-        self.is_basic() || self.is_digest()
+        self.is_basic() || self.is_digest() || self.ntlm_login().is_some()
+    }
+
+    /// Who logs in with this row, when it is an NTLM one. A domain in the
+    /// username (`DOMAIN\user`, `user@domain`) counts when the row has none.
+    fn ntlm_login(&self) -> Option<Login> {
+        let version = match &*self.auth_type.to_ascii_uppercase() {
+            "NTLM_V1" => Version::V1,
+            "NTLM_V2" => Version::V2,
+            _ => return None,
+        };
+        let (domain, username) = match self.domain.trim() {
+            "" => ntlm::split_user(&self.username),
+            domain => (domain.to_string(), self.username.clone()),
+        };
+        Some(Login {
+            domain,
+            username,
+            password: self.password.clone(),
+            workstation: self.domain_hostname.clone(),
+            version,
+        })
     }
 
     fn is_basic(&self) -> bool {
@@ -135,11 +158,15 @@ pub struct PlatformAuthState {
     /// Servers that challenged and were answered: requests to them carry
     /// an answer from the start.
     challenged: Mutex<HashMap<(String, u16, bool), Remembered>>,
+    /// Idle connections logged in with NTLM (`super::ntlm_auth`).
+    pub(super) logged_in: Mutex<super::egress_state::IdleConns>,
 }
 
 /// What a server asked for.
 enum Remembered {
     Basic,
+    /// NTLM, which the connection carries and not the request.
+    Ntlm,
     /// The challenge, how many requests its nonce has answered, and
     /// whether the server has accepted an answer made with it.
     Digest {
@@ -154,7 +181,7 @@ super::tool_slot!(
     pub PlatformAuthSlot(PlatformAuthState)
 );
 
-fn slot(shared: &Shared) -> PlatformAuthSlot {
+pub(super) fn slot(shared: &Shared) -> PlatformAuthSlot {
     shared.tool_state.get_or_insert()
 }
 
@@ -169,6 +196,39 @@ pub fn set(shared: &Shared, auth: PlatformAuth) {
     let slot = slot(shared);
     *slot.settings.lock() = auth;
     slot.challenged.lock().clear();
+    // Logged in as someone the settings may no longer name.
+    *slot.logged_in.lock() = Default::default();
+}
+
+/// The NTLM login to send `request` with: the server asked for NTLM before,
+/// or `up`, its answer to this request, asks for it now. None for any other
+/// request, which goes out as it is.
+pub(crate) fn ntlm_login(
+    shared: &Shared,
+    to: super::ntlm_auth::Server<'_>,
+    request: &[u8],
+    up: Option<&Upstream>,
+) -> Option<Login> {
+    let slot = slot(shared);
+    let login = (slot.settings.lock().credential(to.host)).and_then(|c| c.ntlm_login())?;
+    let key = key(to.host, to.port, to.tls);
+    let mut challenged = slot.challenged.lock();
+    let known = matches!(challenged.get(&key), Some(Remembered::Ntlm));
+    let asks = up
+        .and_then(|up| up.resp.as_deref())
+        .is_some_and(super::ntlm_auth::wanted);
+    if !(known || asks) || has_authorization(request) {
+        return None;
+    }
+    if !known {
+        challenged.insert(key, Remembered::Ntlm);
+    }
+    Some(login)
+}
+
+/// Stop starting requests to this server with a login.
+pub(super) fn forget(shared: &Shared, to: super::ntlm_auth::Server<'_>) {
+    (slot(shared).challenged.lock()).remove(&key(to.host, to.port, to.tls));
 }
 
 /// The value of the request's `Authorization` header, if it has one.
@@ -187,7 +247,7 @@ fn has_authorization(request: &[u8]) -> bool {
 
 /// `request` with `Authorization: value` after its first line, in place
 /// of any it had.
-fn with_authorization(request: &[u8], value: &str) -> Option<Vec<u8>> {
+pub(super) fn with_authorization(request: &[u8], value: &str) -> Option<Vec<u8>> {
     let line_end = request.iter().position(|b| *b == b'\n')? + 1;
     let head_end = webprobe_support::util::find_head_end(request).unwrap_or(request.len());
     let mut out = Vec::with_capacity(request.len() + value.len() + 20);
@@ -235,7 +295,7 @@ fn digest_value(c: &Credential, challenge: &Challenge, nc: u32, request: &[u8]) 
 /// Where the challenge of `scheme` starts in a `WWW-Authenticate` value:
 /// at its start, or after a comma when one line carries several. Text
 /// inside a quoted string is not a challenge.
-fn challenge_at(value: &str, scheme: &str) -> Option<usize> {
+pub(super) fn challenge_at(value: &str, scheme: &str) -> Option<usize> {
     let lower = value.to_ascii_lowercase();
     let bytes = lower.as_bytes();
     let (mut quoted, mut escaped, mut boundary) = (false, false, true);
@@ -340,6 +400,10 @@ pub(crate) fn answer(
     let slot = slot(shared);
     // The common case first: nothing configured, nothing parsed.
     let credential = slot.settings.lock().credential(host)?;
+    if credential.ntlm_login().is_some() {
+        // [`ntlm_login`]'s part.
+        return None;
+    }
     let resp = up.resp.as_deref()?;
     let end = webprobe_support::util::find_head_end(resp).unwrap_or(resp.len());
     let head = String::from_utf8_lossy(&resp[..end]);
