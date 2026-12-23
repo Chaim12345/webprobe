@@ -94,6 +94,9 @@ pub fn keep_recovery_log(app: &mut App) {
         // Said once, not every frame.
         app.proj.log_refused = Some(file.to_path_buf());
         app.shared.log(&e.to_string());
+        if project::hold::is_refused(std::path::Path::new(&app.proj.path)) {
+            crate::feedback::toast(crate::feedback::Level::Warn, e.to_string());
+        }
     }
 }
 
@@ -838,6 +841,11 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
     if background && app.proj.load_failed {
         return Ok(());
     }
+    // Another WebProbe has the project open: said when it was opened, not at
+    // every autosave.
+    if background && project::hold::is_refused(std::path::Path::new(&app.proj.path)) {
+        return Ok(());
+    }
     // The restore at start is still reading the file at the project path:
     // the session is not that project yet, so nothing is written over it.
     if app.proj.restoring_at_start() {
@@ -1411,7 +1419,7 @@ pub(crate) fn install_config_client_certs(app: &App) {
 }
 
 pub fn restore_project(app: &mut App, quiet: bool) {
-    let loaded = project::load(std::path::Path::new(&app.proj.path)).map_err(|e| e.to_string());
+    let loaded = project::open(std::path::Path::new(&app.proj.path)).map_err(|e| e.to_string());
     finish_restore(app, loaded.as_ref().map_err(String::as_str), None, quiet);
 }
 

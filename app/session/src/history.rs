@@ -11,6 +11,7 @@ use crate::rows::{self, List as _};
 use blocks::{Blocks, Ready};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use webprobe_support::body::{Bodies, Body};
 use webprobe_support::hist::HistEntry;
 use webprobe_support::sync::{Mutex, MutexGuard};
 
@@ -20,6 +21,7 @@ mod record;
 mod walk;
 
 pub use blocks::{Row, Shot};
+pub use record::{Stored, encode_records, messages_in};
 pub use walk::Which;
 
 /// A whole item read from the history ([`Row::entry`]), shared by whoever
@@ -37,6 +39,18 @@ impl Prepared {
             rows.push(&Ready::of(e));
         }
         Prepared(rows)
+    }
+
+    /// The items of a project as its index lists them: `chunks`, each with
+    /// what [`encode_records`] wrote of it. No message is read; they are in
+    /// `bodies`. `None` when the parts do not go together.
+    pub fn of_index(chunks: Vec<(index::Chunk, Body)>, bodies: Arc<dyn Bodies>) -> Option<Self> {
+        Blocks::of_index(chunks, &bodies).map(Prepared)
+    }
+
+    /// Rows that are ready already.
+    pub fn of_shot(rows: Shot) -> Self {
+        Prepared(rows.0)
     }
 
     /// The rows as the history will have them.
@@ -404,18 +418,26 @@ impl ProxyHistory {
     }
 
     /// Change the entry of row `at`. An edit is rare and small: its record is
-    /// written with the lock held.
+    /// written with the lock held. Messages that stay as they are and are in
+    /// a project file are not read.
     fn edit(&self, rows: &mut Blocks, at: usize, f: impl FnOnce(&mut HistEntry)) {
-        let mut e = Arc::unwrap_or_clone(rows.row(at).entry());
-        // The same bytes at the same place: the response was not touched.
-        let place = |e: &HistEntry| e.resp_raw.as_ref().map(|b| (b.as_ptr() as usize, b.len()));
-        let (before, held) = (place(&e), e.resp_raw.clone());
+        let (types, mut e) = {
+            let row = rows.row(at);
+            (row.types(), Arc::unwrap_or_clone(row.entry()))
+        };
+        let before = e.resp_raw.clone();
         f(&mut e);
-        if place(&e) != before {
+        let same = match (&before, &e.resp_raw) {
+            (Some(before), Some(now)) => before.same_place(now),
+            (before, now) => before.is_none() && now.is_none(),
+        };
+        let item = if same {
+            Ready::with(e, types)
+        } else {
             self.responses.fetch_add(1, Ordering::SeqCst);
-        }
-        drop(held);
-        rows.set(at, Ready::of(e));
+            Ready::of(e)
+        };
+        rows.set(at, item);
         self.tell_of(rows, at);
     }
 
@@ -956,6 +978,154 @@ mod tests {
         change(&mut changed);
         assert_same_entry(&h.entry(2).unwrap(), &changed);
         assert_same_entry(&h.entry(3).unwrap(), &full(3));
+    }
+
+    use webprobe_support::body::Unreadable;
+
+    /// A project's messages, counted as they are read.
+    #[derive(Default)]
+    struct Kept {
+        messages: std::collections::HashMap<[u8; 32], Body>,
+        reads: AtomicU64,
+    }
+
+    impl Bodies for Kept {
+        fn read(&self, named: &webprobe_support::body::Named) -> Result<Body, Unreadable> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            let found = self.messages.get(&named.hash).cloned();
+            found.ok_or_else(|| Unreadable("not there".into()))
+        }
+        fn read_ahead(&self, named: &webprobe_support::body::Named) -> Result<Body, Unreadable> {
+            self.read(named)
+        }
+        fn packed(
+            &self,
+            _: &[u8; 32],
+            _: &std::path::Path,
+        ) -> Result<Option<webprobe_support::body::Packed>, Unreadable> {
+            Ok(None)
+        }
+        fn at_hand(&self, _: &[u8; 32]) -> Option<Option<Body>> {
+            None
+        }
+        fn matching(
+            &self,
+            _: &(dyn Fn(&[u8]) -> bool + Sync),
+            _: &dyn Fn() -> bool,
+        ) -> Option<std::collections::HashSet<[u8; 32]>> {
+            None
+        }
+    }
+
+    /// The items `ids` as a project gives them back: two blocks of the
+    /// index, and the messages apart.
+    fn opened(ids: std::ops::Range<u64>) -> (ProxyHistory, Arc<Kept>) {
+        let mut kept = Kept::default();
+        let strings = Arc::new(index::Strings::default());
+        let entries: Vec<HistEntry> = ids.map(full).collect();
+        let mut chunks = Vec::new();
+        for part in entries.chunks(entries.len().div_ceil(2)) {
+            let mut chunk = index::Chunk::new(strings.clone());
+            let mut messages = Vec::new();
+            for e in part {
+                chunk.push(e);
+                let mut name = |body: Option<&Body>, part: u8| {
+                    let Some(body) = body else {
+                        return Stored::Absent;
+                    };
+                    let mut hash = [part; 32];
+                    hash[..8].copy_from_slice(&e.id.to_le_bytes());
+                    kept.messages.insert(hash, body.clone());
+                    Stored::As(hash)
+                };
+                messages.push([
+                    name(Some(&e.req_raw), 0),
+                    name(e.resp_raw.as_ref(), 1),
+                    name(e.orig_req.as_ref(), 2),
+                    name(e.orig_resp.as_ref(), 3),
+                ]);
+            }
+            let bytes = encode_records(part.iter().zip(messages));
+            chunks.push((chunk, webprobe_support::body::store_all(&bytes)));
+        }
+        let kept = Arc::new(kept);
+        let ready = Prepared::of_index(chunks, kept.clone()).expect("they go together");
+        let history = ProxyHistory::default();
+        history.replace_with(ready);
+        (history, kept)
+    }
+
+    /// What a table shows and what a person changes needs no message.
+    #[test]
+    fn the_messages_of_an_opened_project_are_read_only_when_asked_for() {
+        use webprobe_support::hist::Listed;
+        let (h, kept) = opened(1..8);
+        let reads = || kept.reads.load(Ordering::SeqCst);
+        let row = h.row(2).unwrap();
+        assert_eq!(row.title(), full(2).title);
+        assert_eq!(row.cookies(), full(2).cookies);
+        assert_eq!(row.note().as_deref(), Some("note 2"));
+        let mark = row.mark();
+        assert_eq!(h.row(2).unwrap().mark(), mark, "the same until it changes");
+        let entry = h.entry(2).unwrap();
+        assert_eq!(entry.mime_code(), full(2).mime_code());
+        assert_eq!(entry.timing, full(2).timing);
+        let responses = h.responses_rev();
+        h.update(2, |e| e.note = Some("seen".into()));
+        assert_ne!(h.row(2).unwrap().mark(), mark);
+        assert_eq!(h.responses_rev(), responses);
+        h.remove_where(|e| e.id == 3);
+        h.push(full(20));
+        assert_eq!(reads(), 0);
+
+        for id in [1, 2, 7, 20] {
+            let mut expected = full(id);
+            if id == 2 {
+                expected.note = Some("seen".into());
+            }
+            assert_same_entry(&h.get(id).unwrap(), &expected);
+        }
+        assert!(reads() > 0);
+        h.update(1, |e| e.resp_raw = Some("other".into()));
+        assert_ne!(h.responses_rev(), responses);
+        assert_eq!(h.get(1).unwrap().resp_raw.unwrap(), "other");
+    }
+
+    #[test]
+    fn an_opened_project_is_brought_up_to_date_with_what_was_logged() {
+        use webprobe_support::hist::Listed;
+        let (h, _) = opened(1..8);
+        let mut shot = h.shot();
+        let noted = HistEntry {
+            note: Some("late".into()),
+            ..full(5)
+        };
+        let removed = [2, 6].into();
+        assert_eq!(shot.catch_up(false, &removed, [full(9), noted, full(6)]), 2);
+        let ids: Vec<u64> = shot.rows().map(|row| row.id).collect();
+        assert_eq!(ids, [1, 3, 4, 5, 7, 9, 6]);
+        assert_eq!(shot.row(5).unwrap().note().as_deref(), Some("late"));
+        assert_eq!(h.len(), 7, "the history is left as it is");
+        assert_eq!(shot.catch_up(true, &removed, [full(1)]), 1);
+        assert_eq!(shot.len(), 1);
+    }
+
+    #[test]
+    fn records_of_other_items_are_not_taken_for_a_chunks() {
+        let e = full(1);
+        let mut chunk = index::Chunk::new(Default::default());
+        chunk.push(&e);
+        let kept: Arc<dyn Bodies> = Arc::new(Kept::default());
+        let absent = [Stored::Absent; 4];
+        let of = |entries: &[HistEntry]| {
+            let bytes = encode_records(entries.iter().map(|e| (e, absent)));
+            Prepared::of_index(vec![(chunk.clone(), bytes.into())], kept.clone())
+        };
+        assert!(of(&[full(1)]).is_some());
+        assert!(of(&[full(2)]).is_none());
+        assert!(of(&[full(1), full(2)]).is_none());
+        let torn = vec![(chunk.clone(), Body::from("no record"))];
+        assert!(Prepared::of_index(torn, kept.clone()).is_none());
     }
 
     /// Rows go and come back across the blocks they are kept in, and what was

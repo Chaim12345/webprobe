@@ -22,7 +22,9 @@
 //! A save also writes what tables show of the items ([`write_index`], task
 //! DL-6), so that a long history can be listed without reading its messages.
 //! It belongs to one save: a build that does not know it leaves it behind,
-//! and it is then not used.
+//! and it is then not used. [`open`] reads the index and leaves the messages
+//! in the file ([`filed`]); a file without a usable index, from an older
+//! build, is read whole, and its first save writes one.
 //!
 //! A path ending in `.wpdb` is saved in this form; a file is loaded in
 //! this form when it starts with SQLite's header, whatever its name.
@@ -39,11 +41,13 @@ use std::ops::{ControlFlow, Range};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
-use webprobe_session::history::Shot;
+use webprobe_session::history::{Prepared, Shot, Stored};
 use webprobe_session::history::index::{self, Chunk, Strings, Types};
-use webprobe_support::body::Body;
+use webprobe_support::body::{Body, Packed};
 use webprobe_support::hist::HistEntry;
 use webprobe_support::sync::Mutex;
+
+mod filed;
 
 /// The extension that selects the database form on save.
 pub const EXTENSION: &str = "wpdb";
@@ -72,6 +76,23 @@ const BATCH_BYTES: usize = 64 << 20;
 /// worker has its own `state` (a compressor is worth keeping between
 /// bodies). A few items are done here: threads cost more than they save.
 fn par_map<T: Send, S, R: Send>(
+    items: Vec<T>,
+    state: impl Fn() -> S + Sync,
+    f: impl Fn(&mut S, T) -> R + Sync,
+) -> Vec<R> {
+    if items.len() < 32 {
+        let mut state = state();
+        return items.into_iter().map(|item| f(&mut state, item)).collect();
+    }
+    par_map_large(items, state, f)
+}
+
+/// [`par_map`] of items that are worth a thread however few they are.
+fn par_map_all<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> R + Sync) -> Vec<R> {
+    par_map_large(items, || (), |(), item| f(item))
+}
+
+fn par_map_large<T: Send, S, R: Send>(
     mut items: Vec<T>,
     state: impl Fn() -> S + Sync,
     f: impl Fn(&mut S, T) -> R + Sync,
@@ -79,7 +100,7 @@ fn par_map<T: Send, S, R: Send>(
     let workers = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .min(8);
-    if workers < 2 || items.len() < 32 {
+    if workers < 2 || items.len() < 2 {
         let mut state = state();
         return items.into_iter().map(|item| f(&mut state, item)).collect();
     }
@@ -209,7 +230,7 @@ impl StoredRow {
     /// The row of `entry`, whose messages go into the `body` table.
     fn of(entry: &ProjectHistory) -> Self {
         let [request, response, original_request, original_response] =
-            parts_of(entry).map(|body| body.map(|body| BodyHash::of(body)));
+            parts_of(entry).map(|body| body.map(hash_of));
         let mut item = entry.clone();
         item.request = Body::default();
         item.response = None;
@@ -234,6 +255,14 @@ impl StoredRow {
     }
 }
 
+/// The hash of a message, which one in a project file has already.
+fn hash_of(body: &Body) -> BodyHash {
+    match body.filed_as() {
+        Some((named, _)) => BodyHash(named.hash),
+        None => BodyHash::of(body),
+    }
+}
+
 fn packer() -> flate2::Compress {
     flate2::Compress::new(flate2::Compression::new(6), false)
 }
@@ -255,6 +284,15 @@ fn encode_body<'a>(packer: &mut flate2::Compress, bytes: &'a [u8]) -> (i64, Cow<
     }
     (CODEC_STORED, Cow::Borrowed(bytes))
 }
+
+/// What an error calls the messages of an item, in the order of
+/// [`StoredRow::hashes`].
+const PARTS: [&str; 4] = [
+    "request",
+    "response",
+    "original request",
+    "original response",
+];
 
 /// A body that a row of a save names: which message of which item.
 struct WantedBody {
@@ -295,40 +333,72 @@ impl<'c> BodyWriter<'c> {
 
     /// Write the rows of the bodies the file does not hold yet, compressed on
     /// all cores, [`BATCH_BYTES`] at a time.
+    /// One that is still in another project file is copied as it is there.
     fn add_all(
         &mut self,
+        path: &Path,
         source: Source<'_>,
         mut wanted: Vec<WantedBody>,
-    ) -> Result<(), rusqlite::Error> {
+    ) -> Result<(), ProjectError> {
+        enum Found {
+            Here(Body),
+            Packed(Packed),
+        }
+        let err = db_error(path);
+        let this_file = filed::full(path);
         // In key order, so the table grows at its end instead of all over.
         wanted.sort_unstable_by_key(|body| body.hash.0);
         wanted.dedup_by_key(|body| body.hash);
         let mut wanted = wanted.into_iter();
         loop {
-            let mut batch: Vec<(BodyHash, Body)> = Vec::new();
+            let mut batch: Vec<(BodyHash, Found)> = Vec::new();
             let mut bytes = 0;
             while bytes < BATCH_BYTES
                 && let Some(WantedBody { hash, at, part }) = wanted.next()
             {
                 // Looked up first: a body already held is not compressed again.
-                if !self.starts_empty && self.has.exists(rusqlite::params![hash.0])? {
+                let held = !self.starts_empty
+                    && (self.has.exists(rusqlite::params![hash.0])).map_err(&err)?;
+                if held {
                     continue;
                 }
-                if let Some(body) = source.body(at as usize, part) {
+                let Some(body) = source.body(at as usize, part) else {
+                    continue;
+                };
+                let Some((_, bodies)) = body.filed_as() else {
                     bytes += body.len();
-                    batch.push((hash, body));
+                    batch.push((hash, Found::Here(body)));
+                    continue;
+                };
+                // One that no file has any more is not in this one either: it
+                // is reported when it is asked for.
+                let packed = bodies.packed(&hash.0, &this_file);
+                let packed = packed.map_err(|e| ProjectError::Unreadable { reason: e.0 })?;
+                if let Some(packed) = packed {
+                    bytes += packed.data.len();
+                    batch.push((hash, Found::Packed(packed)));
                 }
             }
             if batch.is_empty() {
                 return Ok(());
             }
             let packed = par_map(batch, packer, |packer, (hash, body)| {
+                let body = match body {
+                    Found::Packed(packed) => return (hash, packed),
+                    Found::Here(body) => body,
+                };
                 let (codec, data) = encode_body(packer, &body);
-                (hash, codec, body.len() as i64, data.into_owned())
+                let packed = Packed {
+                    codec,
+                    raw_len: body.len() as i64,
+                    data: data.into_owned(),
+                };
+                (hash, packed)
             });
-            for (hash, codec, raw_len, data) in packed {
+            for (hash, p) in packed {
                 self.put
-                    .execute(rusqlite::params![hash.0, codec, raw_len, data])?;
+                    .execute(rusqlite::params![hash.0, p.codec, p.raw_len, p.data])
+                    .map_err(&err)?;
             }
         }
     }
@@ -346,16 +416,21 @@ struct NamedBodies {
     original_response: Option<BodyHash>,
 }
 
-fn bodies_named(row: &[u8]) -> Result<Vec<BodyHash>, serde_json::Error> {
+/// The hashes of an item's messages, in the order of [`StoredRow::hashes`].
+type Names = [Option<BodyHash>; 4];
+
+fn names_in(row: &[u8]) -> Result<Names, serde_json::Error> {
     let named: NamedBodies = serde_json::from_slice(row)?;
-    let others = [
+    Ok([
+        Some(named.request),
         named.response,
         named.original_request,
         named.original_response,
-    ];
-    let mut out = vec![named.request];
-    out.extend(others.into_iter().flatten());
-    Ok(out)
+    ])
+}
+
+fn bodies_named(row: &[u8]) -> Result<Vec<BodyHash>, serde_json::Error> {
+    Ok(names_in(row)?.into_iter().flatten().collect())
 }
 
 /// How many stored rows are looked through at a time for the bodies they
@@ -396,7 +471,11 @@ fn for_bodies_named(
 }
 
 /// Remove every body that no history row names.
-fn sweep_bodies(conn: &rusqlite::Connection, path: &Path) -> Result<(), ProjectError> {
+fn sweep_bodies(
+    conn: &rusqlite::Connection,
+    path: &Path,
+    readers: &[Arc<filed::ProjectFile>],
+) -> Result<(), ProjectError> {
     let err = db_error(path);
     conn.execute_batch("CREATE TEMP TABLE live_body(hash BLOB PRIMARY KEY) WITHOUT ROWID;")
         .map_err(&err)?;
@@ -410,6 +489,16 @@ fn sweep_bodies(conn: &rusqlite::Connection, path: &Path) -> Result<(), ProjectE
             }
             Ok(ControlFlow::Continue(()))
         })?;
+    }
+    if !readers.is_empty() {
+        let mut unused = conn
+            .prepare("SELECT hash FROM body WHERE hash NOT IN (SELECT hash FROM temp.live_body)")
+            .map_err(&err)?;
+        let mut found = unused.query([]).map_err(&err)?;
+        while let Some(row) = found.next().map_err(&err)? {
+            let hash = row.get(0).map_err(&err)?;
+            filed::hand_over(readers, conn, &hash).map_err(&err)?;
+        }
     }
     conn.execute_batch(
         "DELETE FROM body WHERE hash NOT IN (SELECT hash FROM temp.live_body);
@@ -425,6 +514,7 @@ fn drop_bodies(
     conn: &rusqlite::Connection,
     path: &Path,
     mut dropped: HashSet<BodyHash>,
+    readers: &[Arc<filed::ProjectFile>],
 ) -> Result<(), ProjectError> {
     // An empty body has no row.
     dropped.remove(&BodyHash::of(&[]));
@@ -452,6 +542,7 @@ fn drop_bodies(
         .prepare("DELETE FROM body WHERE hash = ?1")
         .map_err(&err)?;
     for hash in dropped {
+        filed::hand_over(readers, conn, &hash.0).map_err(&err)?;
         delete.execute(rusqlite::params![hash.0]).map_err(&err)?;
     }
     Ok(())
@@ -459,12 +550,21 @@ fn drop_bodies(
 
 /// The bytes of a body row, checked against the length the row states and
 /// the hash that is its key; the error says what is wrong with it.
-fn decode_body(
-    codec: i64,
-    raw_len: i64,
-    data: Vec<u8>,
-    hash: BodyHash,
-) -> Result<Vec<u8>, &'static str> {
+fn decode_body(packed: Packed, hash: BodyHash) -> Result<Vec<u8>, &'static str> {
+    let bytes = unpack_body(packed)?;
+    if BodyHash::of(&bytes) != hash {
+        return Err("its content does not match its hash");
+    }
+    Ok(bytes)
+}
+
+/// [`decode_body`] without the hash.
+fn unpack_body(packed: Packed) -> Result<Vec<u8>, &'static str> {
+    let Packed {
+        codec,
+        raw_len,
+        data,
+    } = packed;
     let raw_len = u64::try_from(raw_len).map_err(|_| "its length is negative")?;
     let bytes = match codec {
         CODEC_STORED => data,
@@ -484,9 +584,6 @@ fn decode_body(
     if bytes.len() as u64 != raw_len {
         return Err("its length does not match");
     }
-    if BodyHash::of(&bytes) != hash {
-        return Err("its content does not match its hash");
-    }
     Ok(bytes)
 }
 
@@ -504,13 +601,7 @@ fn items_with_bodies(
     // Each body with the first message that names it, which an error names.
     let mut wanted: HashMap<BodyHash, (u64, &'static str)> = HashMap::new();
     for row in &rows {
-        let parts = [
-            "request",
-            "response",
-            "original request",
-            "original response",
-        ];
-        for (hash, part) in row.hashes().into_iter().zip(parts) {
+        for (hash, part) in row.hashes().into_iter().zip(PARTS) {
             if let Some(hash) = hash
                 && hash != empty
             {
@@ -519,12 +610,12 @@ fn items_with_bodies(
         }
     }
     let mut loaded: HashMap<BodyHash, Body> = HashMap::with_capacity(wanted.len());
-    let mut decode = |batch: Vec<(BodyHash, i64, i64, Vec<u8>)>| -> Result<(), ProjectError> {
+    let mut decode = |batch: Vec<(BodyHash, Packed)>| -> Result<(), ProjectError> {
         let decoded = par_map(
             batch,
             || (),
-            |(), (hash, codec, raw_len, data)| {
-                let body = decode_body(codec, raw_len, data, hash)
+            |(), (hash, packed)| {
+                let body = decode_body(packed, hash)
                     .map(|bytes| webprobe_support::body::spill(&bytes.into()));
                 (hash, body)
             },
@@ -563,7 +654,12 @@ fn items_with_bodies(
         let data: Vec<u8> = row.get(3).map_err(&err)?;
         // What the batch holds once decoded, as far as the row is honest.
         bytes = bytes.saturating_add(data.len().max(usize::try_from(raw_len).unwrap_or(0)));
-        batch.push((hash, codec, raw_len, data));
+        let packed = Packed {
+            codec,
+            raw_len,
+            data,
+        };
+        batch.push((hash, packed));
         if bytes >= BATCH_BYTES {
             decode(std::mem::take(&mut batch))?;
             bytes = 0;
@@ -573,13 +669,7 @@ fn items_with_bodies(
     // In the order of the rows, so the first message without its body is
     // the one named.
     for row in &rows {
-        let parts = [
-            "request",
-            "response",
-            "original request",
-            "original response",
-        ];
-        for (hash, part) in row.hashes().into_iter().zip(parts) {
+        for (hash, part) in row.hashes().into_iter().zip(PARTS) {
             if let Some(hash) = hash
                 && hash != empty
                 && !loaded.contains_key(&hash)
@@ -635,20 +725,63 @@ struct IndexBlock(i64, usize);
 struct IndexList {
     generation: String,
     blocks: Vec<IndexBlock>,
+    /// The form of the blocks' records ([`RECORDS`]); 0 in a file of a build
+    /// that stored only the texts there, whose index is made anew.
+    #[serde(default)]
+    records: u8,
 }
+
+/// The form of `history_texts` this build writes: what
+/// [`webprobe_session::history::encode_records`] makes of a block.
+const RECORDS: u8 = 2;
 
 /// How many blocks are put together at a time, all cores working on them.
 const INDEX_BLOCKS: usize = 64;
 
+/// The names of the messages of item `at`, whose row is in the file by now:
+/// from `written`, which has those of the rows this save wrote, in order; or
+/// from the item, or its row, for one it did not. A message that is there and
+/// is not named is empty.
+fn names_of(
+    stored_row: &mut rusqlite::Statement<'_>,
+    history: Source<'_>,
+    at: usize,
+    key: i64,
+    written: Option<&[WantedBody]>,
+) -> Result<Names, rusqlite::Error> {
+    use rusqlite::OptionalExtension as _;
+    if let Some(written) = written {
+        let from = written.partition_point(|body| (body.at as usize) < at);
+        let mut names = [None; 4];
+        for body in written[from..].iter().take_while(|b| b.at as usize == at) {
+            if let Some(name) = names.get_mut(usize::from(body.part)) {
+                *name = Some(body.hash);
+            }
+        }
+        return Ok(names);
+    }
+    if let Some(names) = history.names(at) {
+        return Ok(names);
+    }
+    let row: Option<Vec<u8>> = stored_row.query_row([key], |r| r.get(0)).optional()?;
+    // A damaged row was not written by this save: the messages say it.
+    let hashed = || [0, 1, 2, 3].map(|part| history.body(at, part).as_ref().map(hash_of));
+    Ok(row
+        .and_then(|row| names_in(&row).ok())
+        .unwrap_or_else(hashed))
+}
+
 /// Write the index of `history`: the blocks whose items changed, came or
 /// went, and nothing else. `old` is the order and the blocks this process
-/// knows the file to have. Returns the blocks there are now.
+/// knows the file to have; `written` are the messages of the changed items.
+/// Returns the blocks there are now.
 fn write_index(
     tx: &rusqlite::Transaction<'_>,
     path: &Path,
     history: Source<'_>,
     keys: &[i64],
     changed: &[bool],
+    written: &[WantedBody],
     old: (&[i64], &[IndexBlock]),
 ) -> Result<Vec<IndexBlock>, ProjectError> {
     let err = db_error(path);
@@ -713,13 +846,38 @@ fn write_index(
         .map_err(&err)
     };
     let (mut put_lines, mut put_texts) = (insert("history_index")?, insert("history_texts")?);
+    let mut stored_row = tx
+        .prepare("SELECT row FROM history WHERE key = ?1")
+        .map_err(&err)?;
+    let empty = BodyHash::of(&[]);
     for some in to_write.chunks(INDEX_BLOCKS) {
+        let mut blocks = Vec::with_capacity(some.len());
+        for (key, range) in some {
+            let names: Vec<Names> = range
+                .clone()
+                .map(|at| {
+                    let written = changed[at].then_some(written);
+                    names_of(&mut stored_row, history, at, keys[at], written)
+                })
+                .collect::<Result<_, _>>()
+                .map_err(&err)?;
+            blocks.push((*key, range.clone(), names));
+        }
         let made = par_map(
-            some.to_vec(),
+            blocks,
             || (),
-            |(), (key, range)| {
+            |(), (key, range, names)| {
                 let items = history.items(range);
                 let entries: Vec<HistEntry> = items.iter().map(|item| item.to_entry()).collect();
+                let stored = items.iter().zip(names).map(|(item, names)| {
+                    let mut names = names.into_iter();
+                    parts_of(item).map(|body| match (body, names.next().flatten()) {
+                        (None, _) => Stored::Absent,
+                        (Some(_), Some(hash)) if hash != empty => Stored::As(hash.0),
+                        _ => Stored::Empty,
+                    })
+                });
+                let records = webprobe_session::history::encode_records(entries.iter().zip(stored));
                 let mut chunk = Chunk::new(Default::default());
                 for (item, e) in items.iter().zip(&entries) {
                     match &item.derived {
@@ -730,7 +888,7 @@ fn write_index(
                         None => chunk.push(e),
                     }
                 }
-                (key, chunk.encode(), index::encode_texts(&entries))
+                (key, chunk.encode(), records)
             },
         );
         for (key, lines, texts) in made {
@@ -755,7 +913,8 @@ fn crc(bytes: &[u8]) -> u32 {
 /// file is from.
 fn index_blocks(meta: impl Fn(&str) -> Option<Vec<u8>>) -> Option<Vec<IndexBlock>> {
     let list: IndexList = serde_json::from_slice(&meta("history_index")?).ok()?;
-    (Some(list.generation.as_bytes()) == meta("generation").as_deref()).then_some(list.blocks)
+    let current = Some(list.generation.as_bytes()) == meta("generation").as_deref();
+    (current && list.records == RECORDS).then_some(list.blocks)
 }
 
 /// The index of the project at `path`, in the order of its items. `None`
@@ -766,58 +925,97 @@ pub fn read_index(path: &Path) -> Result<Option<Vec<Chunk>>, ProjectError> {
     let conn = open_to_read(path)?;
     // One state of the file for all that follows.
     let tx = conn.unchecked_transaction().map_err(&err)?;
-    let meta = |key: &str| meta_value(&tx, key);
+    let listed = listed_in(&tx).map_err(&err)?;
+    Ok(listed.map(|(chunks, _)| chunks.into_iter().map(|(chunk, _)| chunk).collect()))
+}
+
+/// A block of the index as it is stored: how many items it lists, then the
+/// checksum and the bytes of its lines and of its records.
+type StoredBlock = (usize, (u32, Vec<u8>), (u32, Vec<u8>));
+/// The index of a file: each block's lines and records, and the blocks.
+type Listed = (Vec<(Chunk, Body)>, Vec<IndexBlock>);
+
+/// [`read_index`], with the records, on a connection that sees one state of
+/// the file.
+fn listed_in(conn: &rusqlite::Connection) -> Result<Option<Listed>, rusqlite::Error> {
+    use rusqlite::OptionalExtension as _;
+    let meta = |key: &str| meta_value(conn, key);
     let known_form = meta("format").as_deref() == Some(FORMAT.as_bytes());
     let Some(blocks) = index_blocks(meta).filter(|_| known_form) else {
         return Ok(None);
     };
-    let items: i64 = tx
-        .query_row("SELECT count(*) FROM history_order", [], |r| r.get(0))
-        .map_err(&err)?;
-    if blocks.iter().map(|b| b.1).sum::<usize>() as i64 != items {
+    // As many places as items, from 0 on: a save adds to them.
+    let (items, end): (i64, i64) = conn.query_row(
+        "SELECT count(*), coalesce(max(seq), -1) + 1 FROM history_order WHERE seq >= 0",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let listed: usize = blocks.iter().map(|b| b.1).sum();
+    if (items, end) != (listed as i64, listed as i64) {
         return Ok(None);
     }
     let strings = Arc::new(Strings::default());
-    let mut read = tx
-        .prepare("SELECT crc, data FROM history_index WHERE key = ?1")
-        .map_err(&err)?;
-    let mut chunks = Vec::with_capacity(blocks.len());
+    let mut read = conn.prepare(
+        "SELECT i.crc, i.data, t.crc, t.data FROM history_index i
+         JOIN history_texts t ON t.key = i.key WHERE i.key = ?1",
+    )?;
+    let mut parts = Vec::with_capacity(blocks.len());
     for some in blocks.chunks(INDEX_BLOCKS) {
-        let mut stored: Vec<(usize, u32, Vec<u8>)> = Vec::with_capacity(some.len());
+        let mut stored: Vec<StoredBlock> = Vec::with_capacity(some.len());
         for block in some {
-            use rusqlite::OptionalExtension as _;
             let row = read
-                .query_row([block.0], |r| Ok((block.1, r.get(0)?, r.get(1)?)))
-                .optional()
-                .map_err(&err)?;
+                .query_row([block.0], |r| {
+                    let (lines, records) = ((r.get(0)?, r.get(1)?), (r.get(2)?, r.get(3)?));
+                    Ok((block.1, lines, records))
+                })
+                .optional()?;
             let Some(row) = row else { return Ok(None) };
             stored.push(row);
         }
-        let read = par_map(
-            stored,
-            || (),
-            |(), (rows, sum, data)| {
-                let chunk = (crc(&data) == sum).then(|| Chunk::decode(&strings, &data))??;
-                (chunk.len() == rows).then_some(chunk)
-            },
-        );
-        for chunk in read {
-            let Some(chunk) = chunk else { return Ok(None) };
-            chunks.push(chunk);
+        let read = par_map_all(stored, |(rows, lines, records)| {
+            let sound = crc(&lines.1) == lines.0 && crc(&records.1) == records.0;
+            let chunk = sound.then(|| Chunk::decode(&strings, &lines.1))??;
+            // In the store, not in memory: a thousand items in one piece.
+            let records = webprobe_support::body::store_all(&records.1);
+            (chunk.len() == rows).then_some((chunk, records))
+        });
+        for part in read {
+            let Some(part) = part else { return Ok(None) };
+            parts.push(part);
         }
     }
-    Ok(Some(chunks))
+    Ok(Some((parts, blocks)))
 }
 
-/// How often a project file was opened to be read, counted in debug builds
-/// only: the frame guard shows that the UI thread never does (DL-6).
+/// How often each thread read a project file.
 #[cfg(debug_assertions)]
-pub static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static READS: Mutex<Vec<(std::thread::ThreadId, u64)>> = Mutex::new(Vec::new());
+
+/// How often this thread read a project file, counted in debug builds only:
+/// the frame guard shows that the UI thread never does (DL-6).
+#[cfg(debug_assertions)]
+pub fn reads_here() -> u64 {
+    let here = std::thread::current().id();
+    let reads = READS.lock();
+    let mine = reads.iter().find(|(thread, _)| *thread == here);
+    mine.map_or(0, |(_, n)| *n)
+}
+
+fn count_read() {
+    #[cfg(debug_assertions)]
+    {
+        let here = std::thread::current().id();
+        let mut reads = READS.lock();
+        match reads.iter_mut().find(|(thread, _)| *thread == here) {
+            Some((_, n)) => *n += 1,
+            None => reads.push((here, 1)),
+        }
+    }
+}
 
 /// A connection that only reads the project at `path`.
 fn open_to_read(path: &Path) -> Result<rusqlite::Connection, ProjectError> {
-    #[cfg(debug_assertions)]
-    READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    count_read();
     let err = db_error(path);
     let conn = rusqlite::Connection::open_with_flags(
         path,
@@ -958,15 +1156,6 @@ fn db_error(path: &Path) -> impl Fn(rusqlite::Error) -> ProjectError + '_ {
     }
 }
 
-fn hash_body(h: &mut impl Hasher, body: &webprobe_support::body::Body) {
-    match body.stored_key() {
-        // A stored body is never rewritten and its key is never used
-        // again, so the key names its content.
-        Some(key) => (1u8, key).hash(h),
-        None => (0u8, &body[..]).hash(h),
-    }
-}
-
 /// A value that changes when the row's saved form would.
 fn signature(e: &ProjectHistory) -> u64 {
     if let Some(known) = &e.derived {
@@ -977,12 +1166,12 @@ fn signature(e: &ProjectHistory) -> u64 {
     (&e.path, &e.status, &e.note, e.highlight, &e.item_uuid).hash(&mut h);
     (e.edited, &e.ip, e.listener_port, e.source).hash(&mut h);
     e.timing.hash(&mut h);
-    hash_body(&mut h, &e.request);
+    e.request.identify(&mut h);
     for body in [&e.response, &e.original_request, &e.original_response] {
         match body {
             Some(b) => {
                 1u8.hash(&mut h);
-                hash_body(&mut h, b);
+                b.identify(&mut h);
             }
             None => 0u8.hash(&mut h),
         }
@@ -1052,6 +1241,25 @@ impl<'a> Source<'a> {
                 }
             }
         }
+    }
+
+    /// The names of an item's messages, when they are in a project file.
+    fn names(self, at: usize) -> Option<Names> {
+        let name = |body: Option<Body>| match body {
+            None => Some(None),
+            Some(body) => match body.filed_as() {
+                Some((named, _)) => Some(Some(BodyHash(named.hash))),
+                // An empty one is in no file.
+                None if body.is_empty() => Some(None),
+                None => None,
+            },
+        };
+        Some([
+            name(self.body(at, 0))?,
+            name(self.body(at, 1))?,
+            name(self.body(at, 2))?,
+            name(self.body(at, 3))?,
+        ])
     }
 
     /// The [`signature`] of each item, worked out on all cores, in no more
@@ -1213,6 +1421,9 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
     drop(shell);
 
     let err = db_error(path);
+    let _saving = filed::Saving::begin();
+    // Who reads messages from this very file.
+    let readers = filed::readers_of(path);
     let mut times = SaveTimes::default();
     let mut clock = Instant::now();
     let mut conn = rusqlite::Connection::open(path).map_err(&err)?;
@@ -1227,6 +1438,12 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
     }
     conn.busy_timeout(std::time::Duration::from_secs(10))
         .map_err(&err)?;
+    if !readers.is_empty() {
+        // Once the changed pages do not fit into SQLite's memory it locks
+        // readers out until the save ends. With 64 MB only a large one does.
+        conn.pragma_update(None, "cache_size", -65_536)
+            .map_err(&err)?;
+    }
     let tx = conn.transaction().map_err(&err)?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value BLOB NOT NULL);
@@ -1255,6 +1472,7 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
     let by_id = keys.first() == ids.first().map(|id| id.cast_signed()).as_ref();
     drop(ids);
     let source = Source::of(&history);
+    let of_session = matches!(source, Source::Session(_));
     // Rows this process wrote and nobody has changed since can be kept.
     let mut previous = written()
         .lock()
@@ -1352,7 +1570,18 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
             }
         }
         times.rows = lap(&mut clock);
-        bodies.add_all(source, wanted).map_err(&err)?;
+        // Items kept by position have no index: it finds them by their ids.
+        // It is made before the bodies are written, while `wanted` is in the
+        // order of the items.
+        let old_blocks = previous.as_ref().map_or(&[][..], |w| &w.blocks);
+        blocks = if by_id {
+            let old = (old_order, old_blocks);
+            write_index(&tx, path, source, &keys, &changed, &wanted, old)?
+        } else {
+            write_index(&tx, path, Source::Items(&[]), &[], &[], &[], (&[], &[]))?
+        };
+        times.index = lap(&mut clock);
+        bodies.add_all(path, source, wanted)?;
         times.bodies = lap(&mut clock);
         if !moved.is_empty() {
             let kept: HashSet<i64> = keys.iter().copied().collect();
@@ -1364,21 +1593,13 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
                 drop_row.execute([key]).map_err(&err)?;
             }
         }
-        // Items kept by position have no index: it finds them by their ids.
-        let old_blocks = previous.as_ref().map_or(&[][..], |w| &w.blocks);
-        blocks = if by_id {
-            write_index(&tx, path, source, &keys, &changed, (old_order, old_blocks))?
-        } else {
-            write_index(&tx, path, Source::Items(&[]), &[], &[], (&[], &[]))?
-        };
-        times.index = lap(&mut clock);
         // Bodies no row names any more. A file this process does not know
         // (every row was just written again) is always swept, unless it had
         // none.
         if !fresh {
-            drop_bodies(&tx, path, dropped)?;
+            drop_bodies(&tx, path, dropped, &readers)?;
         } else if !bodies.starts_empty {
-            sweep_bodies(&tx, path)?;
+            sweep_bodies(&tx, path, &readers)?;
         }
         times.unused = lap(&mut clock);
         // The order: appended to when the old one is a prefix of the new one
@@ -1429,6 +1650,7 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
         let list = IndexList {
             generation: generation.clone(),
             blocks: blocks.clone(),
+            records: RECORDS,
         };
         if by_id {
             let list =
@@ -1446,6 +1668,9 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
     times.commit = lap(&mut clock);
     tracing::debug!(target: "webprobe", event_code = "project.save.times", ?times, "Project database saved");
     *LAST_SAVE.lock() = Some(times);
+    if of_session {
+        filed::saved_to(path);
+    }
     written().lock().insert(
         path.to_path_buf(),
         Written {
@@ -1459,11 +1684,58 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
     Ok(())
 }
 
-/// Read the database at `path`.
+/// Read the database at `path`, every message of it.
 pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
+    read(path, false)
+}
+
+/// Read the database at `path` for a session: the history from its index,
+/// with the messages left in the file until they are asked for. They are
+/// checked in the background. A file whose index cannot be used is read as
+/// [`load`] does.
+pub fn open(path: &Path) -> Result<ProjectData, ProjectError> {
+    read(path, true)
+}
+
+/// The history of the file as its index lists it, and its blocks. `None`
+/// when it has to be read item by item.
+fn open_listed(
+    conn: &rusqlite::Connection,
+    path: &Path,
+) -> Result<Option<(HistoryItems, Vec<IndexBlock>)>, ProjectError> {
+    let Some((parts, blocks)) = listed_in(conn).map_err(db_error(path))? else {
+        return Ok(None);
+    };
+    // Another WebProbe that opened the file just now may take messages out.
+    let Ok(hold) = super::hold::take(path) else {
+        return Ok(None);
+    };
+    let records = parts.iter().map(|(_, records)| records.clone()).collect();
+    let (file, closed) = filed::ProjectFile::open(path, records, hold)?;
+    let Some(rows) = Prepared::of_index(parts, file.clone()) else {
+        return Ok(None);
+    };
+    let history = HistoryItems {
+        file: Some(path.into()),
+        ..HistoryItems::of_session(rows.shot())
+    };
+    let ids = history.ids();
+    // Listed by their ids, as a save lists them.
+    if !keys(&ids).iter().zip(&ids).all(|(key, id)| *key == id.cast_signed()) {
+        return Ok(None);
+    }
+    filed::check_in_background(&file, closed);
+    Ok(Some((history, blocks)))
+}
+
+fn read(path: &Path, for_session: bool) -> Result<ProjectData, ProjectError> {
     let err = db_error(path);
     let label = path.display().to_string();
     let conn = open_to_read(path)?;
+    // One state of the file for the index and what follows it.
+    let _tx = (for_session.then(|| conn.unchecked_transaction()))
+        .transpose()
+        .map_err(&err)?;
     let meta = |key: &str| meta_value(&conn, key);
     let format = meta("format");
     let with_bodies = format.as_deref() == Some(FORMAT.as_bytes());
@@ -1480,6 +1752,11 @@ pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
     // Read first and again at the end: the same both times, nobody saved to
     // the file meanwhile, and what was read is what it holds.
     let generation = meta("generation");
+    let listed = if for_session {
+        open_listed(&conn, path)?
+    } else {
+        None
+    };
     let mut rows = conn
         .prepare(
             "SELECT h.row, o.seq, o.key FROM history_order o
@@ -1487,6 +1764,7 @@ pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
         )
         .map_err(&err)?;
     let mut found = rows.query([]).map_err(&err)?;
+    let from_index = listed.is_some();
     let parse = |source| ProjectError::Parse {
         label: label.clone(),
         source,
@@ -1497,7 +1775,7 @@ pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
     let mut order: Vec<i64> = Vec::new();
     // The order's places count up from 0, as a save that adds to it expects.
     let mut in_place = true;
-    while let Some(row) = found.next().map_err(&err)? {
+    while !from_index && let Some(row) = found.next().map_err(&err)? {
         in_place &= row.get::<_, i64>(1).map_err(&err)? == order.len() as i64;
         order.push(row.get(2).map_err(&err)?);
         let bytes = row.get_ref(0).map_err(&err)?.as_blob().map_err(|e| {
@@ -1514,7 +1792,12 @@ pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
                 .push(serde_json::from_slice(bytes).map_err(parse)?);
         }
     }
-    if with_bodies {
+    let mut blocks = None;
+    if let Some((history, listed)) = listed {
+        order = history.ids().iter().map(|id| id.cast_signed()).collect();
+        data.history = history;
+        blocks = Some(listed);
+    } else if with_bodies {
         data.history = items_with_bodies(&conn, path, stored)?.into();
     }
     let mut sections: HashMap<&'static str, Vec<RowHash>> = HashMap::new();
@@ -1540,13 +1823,17 @@ pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
     if known && let Some(generation) = generation.and_then(|g| String::from_utf8(g).ok()) {
         // Held as long as the process runs.
         order.shrink_to_fit();
-        let by_id = (order.iter().zip(&data.history)).all(|(key, e)| *key == e.id.cast_signed());
+        let ids = data.history.ids();
+        let by_id = (order.iter().zip(&ids)).all(|(key, id)| *key == id.cast_signed());
         written().lock().insert(
             path.to_path_buf(),
             Written {
                 generation,
                 rows: by_id.then(|| Source::of(&data.history).signatures()),
-                blocks: index_blocks(meta)
+                // An index that could not be used is made anew by the first
+                // save.
+                blocks: blocks
+                    .or_else(|| index_blocks(meta).filter(|_| !for_session))
                     .filter(|blocks| blocks.iter().map(|b| b.1).sum::<usize>() == order.len())
                     .unwrap_or_default(),
                 order,
@@ -2140,6 +2427,214 @@ mod tests {
         assert_eq!(back[1].note.as_deref(), Some("seen"));
         assert_eq!(back[1].ip, "127.0.0.1");
         assert_eq!(back[0].response.as_deref(), Some(&page()[..]));
+    }
+
+    /// The project at `path` as a session that was just started has it.
+    fn opened(path: &Path) -> webprobe_session::history::ProxyHistory {
+        written().lock().remove(path);
+        let data = open(path).unwrap();
+        assert!(data.history.session.is_some(), "opened from its index");
+        let session = webprobe_session::history::ProxyHistory::default();
+        session.replace_with(super::super::prepare_history(&data));
+        session
+    }
+
+    fn save_rows(path: &Path, session: &webprobe_session::history::ProxyHistory) {
+        let data = ProjectData {
+            history: HistoryItems::of_session(session.shot()),
+            ..Default::default()
+        };
+        save(path, &data, false).unwrap();
+        assert!(data.history.items.get().is_none(), "no list was made");
+    }
+
+    /// Items with messages of every kind.
+    fn items(n: u64) -> HistoryItems {
+        let item = |i: u64| {
+            let mut e = entry(i, if i.is_multiple_of(3) { "noted" } else { "" });
+            e.response = Some([&page()[..], format!("n{i}").as_bytes()].concat().into());
+            e.original_response = (i == 2).then(Body::default);
+            e.original_request = (i == 3).then(|| "GET /before HTTP/1.1\r\n\r\n".into());
+            e
+        };
+        (1..=n).map(item).collect()
+    }
+
+    #[test]
+    fn a_project_opened_from_its_index_has_the_items_and_saves_only_what_changed() {
+        let dir = TestDir::new();
+        let path = dir.0.join("p.wpdb");
+        let data = ProjectData {
+            history: items(9),
+            ..Default::default()
+        };
+        save(&path, &data, false).unwrap();
+        watch_writes(&path);
+        let session = opened(&path);
+        let row = session.row(3).unwrap();
+        #[cfg(debug_assertions)]
+        let before = reads_here();
+        assert_eq!((row.path(), row.has_note), ("/p/3", true));
+        session.update(4, |e| e.note = Some("seen".into()));
+        #[cfg(debug_assertions)]
+        assert_eq!(reads_here(), before, "no message was needed so far");
+        save_rows(&path, &session);
+        let saved = || (touched(&path, "history"), touched(&path, "body"));
+        assert_eq!(saved(), (1, 0), "the note");
+        for (e, item) in session.shot().entries().zip(&data.history) {
+            let back = ProjectHistory::from_entry(&e);
+            assert_eq!(back.request, item.request);
+            assert_eq!(back.response, item.response);
+            assert_eq!(back.original_request, item.original_request);
+            assert_eq!(back.original_response, item.original_response);
+            assert_eq!((e.resp_len, &e.ip), (item.to_entry().resp_len, &item.ip));
+        }
+        session.push(entry(10, "").to_entry());
+        save_rows(&path, &session);
+        assert_eq!(saved(), (2, 2), "a new item");
+        assert_eq!(indexed(&path), Some((1..=10).collect()));
+        // And once more from what this session wrote.
+        let again = opened(&path);
+        assert_eq!(again.get(4).unwrap().note.as_deref(), Some("seen"));
+        assert_eq!(again.get(3).unwrap().orig_req, data.history[2].original_request);
+        assert_eq!(again.get(10).unwrap().req_raw, entry(10, "").request);
+    }
+
+    /// The save took the messages out of the file, and Undo needs them.
+    #[test]
+    fn an_item_deleted_and_saved_can_still_be_put_back() {
+        let dir = TestDir::new();
+        let path = dir.0.join("p.wpdb");
+        let data = ProjectData {
+            history: items(5),
+            ..Default::default()
+        };
+        save(&path, &data, false).unwrap();
+        let session = opened(&path);
+        let removed = session.remove_where(|e| e.id == 2 || e.id == 3);
+        save_rows(&path, &session);
+        assert_eq!(body_rows(&path), 6);
+        // The other way a save removes them: of a file it does not know.
+        let more = session.remove_where(|e| e.id == 5);
+        written().lock().remove(&path);
+        save_rows(&path, &session);
+        assert_eq!(body_rows(&path), 4);
+        session.restore(more);
+        session.restore(removed);
+        assert_eq!(session.get(3).unwrap().resp_raw, data.history[2].response);
+        save_rows(&path, &session);
+        let back = load(&path).unwrap().history;
+        assert_eq!(back.len(), 5);
+        for (item, was) in back.iter().zip(&data.history) {
+            assert_eq!((&item.request, &item.response), (&was.request, &was.response));
+        }
+    }
+
+    #[test]
+    fn a_session_saved_to_another_file_has_its_messages_in_both() {
+        let dir = TestDir::new();
+        let (path, copy) = (dir.0.join("p.wpdb"), dir.0.join("copy.wpdb"));
+        let data = ProjectData {
+            history: items(5),
+            ..Default::default()
+        };
+        save(&path, &data, false).unwrap();
+        let session = opened(&path);
+        save_rows(&copy, &session);
+        let back = load(&copy).unwrap().history;
+        assert_eq!(back[4].response, data.history[4].response);
+        assert_eq!(indexed(&copy), Some((1..=5).collect()));
+        // Another program takes the messages out of the first file.
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute("DELETE FROM body", [])
+            .unwrap();
+        assert_eq!(session.get(1).unwrap().resp_raw, data.history[0].response);
+        // And the files themselves go: the first is held open.
+        let session = opened(&copy);
+        std::fs::remove_file(&copy).unwrap();
+        assert_eq!(session.get(1).unwrap().resp_raw, data.history[0].response);
+    }
+
+    /// The project opens, and says which item is damaged when that is read, or
+    /// when the check comes to it.
+    #[test]
+    fn a_damaged_message_is_reported_when_it_is_read_and_by_the_check() {
+        let dir = TestDir::new();
+        let path = dir.0.join("p.wpdb");
+        let data = ProjectData {
+            history: items(5),
+            ..Default::default()
+        };
+        save(&path, &data, false).unwrap();
+        let hash = |body: &Body| BodyHash::of(body).0;
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute(
+            "UPDATE body SET codec = 0, data = zeroblob(raw_len) WHERE hash = ?1",
+            [hash(data.history[1].response.as_ref().unwrap())],
+        )
+        .unwrap();
+        conn.execute(
+            "DELETE FROM body WHERE hash = ?1",
+            [hash(&data.history[3].request)],
+        )
+        .unwrap();
+        drop(conn);
+        let session = opened(&path);
+        let damaged = session.get(2).unwrap().resp_raw.unwrap();
+        let error = damaged.checked().unwrap_err().to_string();
+        assert!(error.contains("history item 2: its response body is damaged"));
+        assert!(session.get(2).unwrap().resp_raw.unwrap().is_empty());
+        assert_eq!(session.get(1).unwrap().resp_raw, data.history[0].response);
+
+        let found = filed::readers_of(&path)[0].check();
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert_eq!(found[0], error);
+        assert!(found[1].contains("history item 4: its request body is missing"));
+
+        // A file is not written with an empty message in its place.
+        let json = dir.0.join("p.json");
+        let data = ProjectData {
+            history: HistoryItems::of_session(session.shot()),
+            ..Default::default()
+        };
+        let saved = super::super::save(&json, &data);
+        assert!(saved.unwrap_err().to_string().contains("history item 2"));
+        assert!(!json.exists());
+    }
+
+    /// A file without an index, or with one of an earlier form: it is read
+    /// whole once, and its first save writes the index.
+    #[test]
+    fn a_file_without_an_index_opens_the_long_way_once() {
+        let dir = TestDir::new();
+        let path = dir.0.join("p.wpdb");
+        let data = ProjectData {
+            history: items(5),
+            ..Default::default()
+        };
+        for change in [
+            "DELETE FROM meta WHERE key = 'history_index'",
+            "UPDATE meta SET value = CAST(replace(CAST(value AS TEXT), '\"records\":2',
+                 '\"records\":0') AS BLOB) WHERE key = 'history_index'",
+            "DELETE FROM history_texts",
+            "UPDATE history_texts SET data = zeroblob(length(data))",
+        ] {
+            save(&path, &data, false).unwrap();
+            rusqlite::Connection::open(&path)
+                .unwrap()
+                .execute_batch(change)
+                .unwrap();
+            written().lock().remove(&path);
+            let read = open(&path).unwrap();
+            assert!(read.history.session.is_none(), "{change}");
+            assert_eq!(read.history[4].response, data.history[4].response);
+            let session = webprobe_session::history::ProxyHistory::default();
+            session.replace_with(super::super::prepare_history(&read));
+            save_rows(&path, &session);
+            assert_eq!(opened(&path).len(), 5, "{change}");
+            let _ = std::fs::remove_file(&path);
+        }
     }
 
     /// A session's rows written as JSON, or left out of a backup, are read one

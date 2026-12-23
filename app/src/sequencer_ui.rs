@@ -405,6 +405,7 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                 .sequencer
                 .req_sel
                 .and_then(|i| app.sequencer.requests.get(i))
+                .filter(|e| crate::detail_view::at_hand(&app.shared, e))
                 .and_then(|e| e.resp_raw.clone())
                 .unwrap_or_default();
             let cookies = set_cookie_names(&resp);

@@ -91,7 +91,8 @@ body, and saves it unchanged, with 100 new items and with those deleted.
 - `history_order`: the order of the items.
 - `history_index` and `history_texts`: what tables show of the items, in
   blocks of up to 1,024: the index (number, time, host, path, status, length,
-  MIME type and so on) and the titles, cookies and notes. `meta` names the
+  MIME type and so on), and the titles, cookies, notes, timing and the hashes
+  of the messages. `meta` names the
   blocks in order (`history_index`) with the `generation` they belong to. A
   save writes the blocks whose items changed. They repeat what `history` and
   `body` say: with another `generation` in the file, as after a save by an
@@ -128,10 +129,50 @@ bodies that no remaining item names are removed in the same transaction.
 The file does not shrink when that happens: SQLite reuses the free pages for
 later saves, and nothing rewrites the whole file on a save.
 
-Opening a project reads the body table once from end to end and checks
-every body against its length and hash, on all cores. A missing
-or damaged body is an error that names the history item; it never loads as
-an empty message.
+## Opening
+
+The desktop app and a headless run open a project from its index: what
+tables show of the items is read, and the messages stay in the file. A
+message is read when something asks for it (a pane, a scan, a search), and
+its length and hash are checked then. Nothing is copied to the temporary
+files but the titles, cookies, notes and hashes, about 150 bytes an item. A search
+of the history reads the body table once from end to end after the first
+2,048 items.
+
+A missing or damaged message is an error that names the history item. It is
+shown when the message is read, and every message is also checked once in the
+background after opening: by one thread, 4 MB at a time with a rest of a
+tenth of a second after each step, and only when nothing was recorded or saved
+for three seconds. The check ends when the project is closed. A message that
+cannot be read is never written to another file as an empty one: a JSON save
+fails and names it, and a database keeps its hash.
+
+A project is read whole instead, with every message checked and copied to the
+temporary files, when:
+
+- it was last saved by a build that wrote no index, or no index of this form.
+  Its first save writes one, so this happens once;
+- its index is damaged, or two of its items have the same number;
+- another running WebProbe has it open, which may remove messages from it.
+
+Tools that read a project without opening it for work (comparing site maps, a
+team server) read it whole too, and so is a JSON project.
+
+While a project is open its messages are needed from the file. A message of a
+deleted item is copied to the temporary files before a save removes it, so
+that Undo works. After Save as, both files are looked in. If another program
+removes messages from the file meanwhile, and no other copy was saved, they are
+lost to the session too.
+
+Another WebProbe does not do that. While a session has a project open, of
+either form, it holds a lock on `.<file name>.open` beside it. A second
+WebProbe that opens the project reads it whole, says that the other one has it,
+and may not save over it: its autosave skips the file, and Save is refused with
+the reason. That lasts until it opens the project again, also when the other
+one was closed meanwhile, because what it read is then an old state. Save as
+under another name works. The lock ends with the process; after a crash the
+empty file may stay, and is used again. On a file system without locks nothing
+is refused.
 
 Only proxy history uses the body table. Crawl items are the same kind of
 item but are kept in `section_rows` with their messages inside, as before,
@@ -181,7 +222,7 @@ what it covers, and a clean exit leaves only the project file.
   crash they are as old as the last save.
 - It holds the messages uncompressed and is readable only by the user, like
   the project. In a headless run it grows until the run ends.
-- A project another running WebProbe has open is read as last saved, and no
+- A project another running WebProbe has open is read whole, as last saved, and no
   second log is kept for it.
 - With `WEBPROBE_NO_AUTOSAVE` set the desktop app keeps none.
 

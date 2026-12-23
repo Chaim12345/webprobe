@@ -1409,7 +1409,7 @@ fn open_project_with(
         eprintln!("{}", burp_given_as_project(path));
         std::process::exit(1);
     }
-    match project::load(file) {
+    match project::open(file) {
         Ok(data) => {
             // The port is --port, a headless proxy never holds a message,
             // and unfinished tasks stay in the file: listeners, interception

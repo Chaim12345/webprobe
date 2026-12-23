@@ -107,7 +107,7 @@ pub fn checked_load(path: &Path) -> Result<(Summary, crate::project::ProjectData
             source,
         })?
         .len();
-    let data = crate::project::load(path)?;
+    let data = crate::project::open(path)?;
     let summary = Summary {
         version: data.version,
         saved_at: data.saved_at,

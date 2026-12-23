@@ -5,8 +5,8 @@
 //!
 //! Rows are kept in chunks of [`ROWS`]. A chunk is also what a database
 //! project stores, so that a project opens without reading its messages.
-//! The texts that few readers want for every item (title, cookies, note)
-//! are stored beside it ([`encode_texts`]).
+//! What few readers want for every item (title, cookies, note, the names of
+//! its messages) is stored beside it ([`super::encode_records`]).
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -222,6 +222,10 @@ impl Chunk {
 
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
+    }
+
+    pub(super) fn strings(&self) -> &Arc<Strings> {
+        &self.strings
     }
 
     pub fn line(&self, at: usize) -> Option<Line<'_>> {
@@ -486,47 +490,6 @@ const VERSION: u8 = 1;
 const ROW_BYTES: usize = 2 * 8 + 3 * 4 + 6 * 4 + 3 * 2 + 3;
 const NO_HIGHLIGHT: u8 = u8::MAX;
 
-/// The texts of an item that its index row only says are there.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Texts {
-    pub title: String,
-    pub cookies: String,
-    pub note: Option<String>,
-}
-
-/// The [`Texts`] of `entries`, in order, as a project stores them.
-pub fn encode_texts(entries: &[HistEntry]) -> Vec<u8> {
-    let mut out = vec![VERSION];
-    put_len(&mut out, entries.len());
-    for e in entries {
-        put_text(&mut out, &e.title);
-        put_text(&mut out, &e.cookies);
-        out.push(e.note.is_some().into());
-        put_text(&mut out, e.note.as_deref().unwrap_or_default());
-    }
-    out
-}
-
-/// What [`encode_texts`] wrote; `None` for bytes that are not that.
-pub fn decode_texts(bytes: &[u8]) -> Option<Vec<Texts>> {
-    let mut parts = Parts(bytes);
-    if parts.byte()? != VERSION {
-        return None;
-    }
-    let mut out = Vec::new();
-    for _ in 0..parts.count()? {
-        let (title, cookies) = (parts.text()?.to_string(), parts.text()?.to_string());
-        let noted = parts.byte()? != 0;
-        let note = parts.text()?;
-        out.push(Texts {
-            title,
-            cookies,
-            note: noted.then(|| note.to_string()),
-        });
-    }
-    parts.0.is_empty().then_some(out)
-}
-
 fn put_len(out: &mut Vec<u8>, len: usize) {
     out.extend((len as u64).to_le_bytes());
 }
@@ -674,11 +637,6 @@ mod tests {
             assert_eq!((line.method(), line.ip()), (e.method.as_str(), "127.0.0.1"));
             assert_eq!((line.edited, line.https), (e.edited, e.https));
         }
-        let texts = decode_texts(&encode_texts(&entries)).expect("texts");
-        assert_eq!(texts[2].title, "A title");
-        assert_eq!(texts[3].cookies, "a=b");
-        assert_eq!(texts[3].note.as_deref(), Some("note 3"));
-        assert_eq!(texts[4], Texts::default());
     }
 
     #[test]
@@ -700,6 +658,5 @@ mod tests {
                 }
             }
         }
-        assert!(decode_texts(&[VERSION, 9, 9]).is_none());
     }
 }

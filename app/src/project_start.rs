@@ -459,7 +459,7 @@ fn restore_behind_window(
 /// words `project_io::restore_project` reports a failure in, and convert
 /// its history items, which is most of the work of a large project.
 fn read_for_restore(file: &std::path::Path) -> Loaded {
-    let data = webprobe_core::project::load(file).map_err(|e| e.to_string())?;
+    let data = webprobe_core::project::open(file).map_err(|e| e.to_string())?;
     let history = crate::project_io::history_entries(&data);
     Ok((data, Some(history)))
 }
@@ -614,7 +614,7 @@ fn switch_to(
     save_current(app)?;
     let (data, history) = if same_file {
         drop((checked, history));
-        let data = webprobe_core::project::load(p).map_err(|e| format!("{path}: {e}"))?;
+        let data = webprobe_core::project::open(p).map_err(|e| format!("{path}: {e}"))?;
         (data, None)
     } else {
         (checked, history)
