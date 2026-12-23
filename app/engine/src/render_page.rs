@@ -22,6 +22,7 @@
 mod browser;
 #[cfg(test)]
 mod tests;
+pub mod worker;
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
