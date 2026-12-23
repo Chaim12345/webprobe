@@ -33,20 +33,22 @@ python3 scripts/bapp_registry_check.py --all \
 | JWT Monitor (10) | loads | none | QA-verified on the display |
 | JSON Web Tokens (33) | fails headless | - | its own `Config.loadConfig` NPEs on a null `IOException` cause during `initialize()`; QA-verified on the display |
 | JWT Editor (22) | fails headless | - | calls `suiteFrame()` at `initialize`; the headless bridge frame has no Swing tree; QA-verified on the display |
-| MCP Server (12) | loads | none | QA-verified on the display |
+| MCP Server (17) | loads | none | QA-verified on the display |
 | Param Miner (39) | loads | none | harness PASS 2026-12-09 |
 | Reshaper (28) | fails headless | - | builds Swing components in UI init (`HeadlessException`); loads in the GUI, rule run open (#880, #881) |
-| Hackvertor (68) | loads | `IBurpExtenderCallbacks.registerMessageEditorTabFactory` | legacy entry, loads through the legacy shim with the legacy Extender API jar on the class path |
+| Hackvertor (70) | loads | `IBurpExtenderCallbacks.registerMessageEditorTabFactory` | legacy entry, loads through the legacy shim with the legacy Extender API jar on the class path |
 | Turbo Intruder (69) | loads | none | harness PASS |
 | HTTP Request Smuggler (52) | loads | none | harness PASS 2026-12-09 |
-| Stepper (10) | loads | none | logs a headless UI tab-registration error but loads healthy; harness PASS 2026-12-09 |
+| Stepper (11) | loads | none | logs a headless UI tab-registration error but loads healthy; harness PASS 2026-12-09 |
 | Backslash Powered Scanner (29) | loads | none | harness PASS 2026-12-09 |
 | Sharpener (46) | fails headless | none reported before unload | Sidecar closed stdout after AWT event-dispatch frames; a different signature from serial 45. Remeasured 2026-12-17; GUI behavior not retested. |
 | WebSocket Turbo Intruder (5) | loads | none | harness PASS 2026-12-09 |
 | InQL | store-missing | - | delisted from the BApp Store between 2026-12-06 and 2026-12-09; the load check re-enables if it returns |
 
 Unless noted, the baseline was measured 2026-12-09 on parity `aeb27111`
-(headless). Sharpener serial 46 was measured 2026-12-17 at pin commit
+(headless). MCP Server serial 17, Hackvertor serial 70 and Stepper serial 11
+were measured 2026-12-23 by the registry workflow on a hosted runner (run
+51337933265), with the same verdicts as their earlier builds. Sharpener serial 46 was measured 2026-12-17 at pin commit
 `7f9965ad` on parity `6ba1accc` (GitHub Codespaces Linux x86_64, Rust 1.100.0,
 Temurin 21.0.13.1+2, checksum-verified Montoya 2026.7 and Extender 2.3).
 The bubblewrap 0.9.0 probe passed, a separate check confirmed an isolated
