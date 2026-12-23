@@ -61,6 +61,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "iterations": prop("integer", "default: one for each data row, or one"),
                     "delay_ms": prop("integer", "between requests"),
                     "bail": prop("boolean", "stop at the first failure"),
+                    "script_hosts": {"type": "array", "items": {"type": "string"}, "description": "hosts the scripts may send to (pm.sendRequest) beside the collection's own, when the project has no scope; they must be in the call's origins too"},
                     "script_timeout_s": prop("integer", "seconds each script may run (default 5, at most 60)"),
                 }),
                 &["collection"],
@@ -197,6 +198,14 @@ fn run(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         data,
         script_time: number(args, "script_timeout_s")
             .map(|n| Duration::from_secs(n.clamp(1, 60) as u64)),
+        script_hosts: args
+            .get("script_hosts")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect(),
     };
     let job = required(args, "collection").and_then(|collection| {
         api_client::job_for(

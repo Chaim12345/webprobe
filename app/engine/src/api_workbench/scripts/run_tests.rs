@@ -72,7 +72,7 @@ fn a_script_runs_off_the_callers_thread_and_its_requests_go_out_on_it() {
     impl ScriptPort for Port {
         fn send(&mut self, request: ScriptRequest) -> ScriptReply {
             self.0.push((request, std::thread::current().id()));
-            Ok(b"answer".to_vec())
+            Ok(Answer::from(&b"answer"[..]))
         }
     }
     let engine = Engine(|script: &str, _: ScriptInput, port: &mut dyn ScriptPort| {
@@ -83,7 +83,7 @@ fn a_script_runs_off_the_callers_thread_and_its_requests_go_out_on_it() {
         ScriptOutcome {
             notes: vec![
                 format!("{:?}", std::thread::current().id()),
-                String::from_utf8(reply.unwrap()).unwrap(),
+                String::from_utf8(reply.unwrap().raw.to_vec()).unwrap(),
             ],
             ..ScriptOutcome::default()
         }

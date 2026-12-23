@@ -217,6 +217,7 @@ fn response_headers_code_and_legacy_calls() {
         &mut req,
         Some(&Answer::from(&resp[..])),
         &ScriptRules::default(),
+        &mut NoSending,
     );
     assert!(out.notes.is_empty(), "{:?}", out.notes);
     assert_eq!(v.get("csrf"), Some("c1"));

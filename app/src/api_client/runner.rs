@@ -86,6 +86,8 @@ pub struct RunnerView {
     iterations: String,
     delay: String,
     bail: bool,
+    /// Hosts the scripts may also send to, as typed.
+    script_hosts: String,
     /// The data file's name and rows.
     data: Option<(String, Vec<engine::DataRow>)>,
     lists: Lists,
@@ -272,6 +274,12 @@ pub fn start_run(view: &mut ApiView, shared: &Arc<net::Shared>) {
                 .map(|(_, rows)| rows.clone())
                 .unwrap_or_default(),
             script_time: None,
+            script_hosts: runner
+                .script_hosts
+                .split([',', ' '])
+                .filter(|h| !h.is_empty())
+                .map(str::to_string)
+                .collect(),
         },
         allowed_files: view.allowed_files.clone(),
     };
@@ -516,6 +524,15 @@ fn settings(view: &mut ApiView, ui: &mut Ui) {
                 .desired_width(56.0),
         );
         ui.checkbox(&mut runner.bail, "Stop on first failure");
+        ui.label("Script hosts");
+        ui.add(
+            egui::TextEdit::singleline(&mut runner.script_hosts)
+                .hint_text("auth.example.com")
+                .desired_width(140.0),
+        )
+        .on_hover_text(
+            "Hosts pm.sendRequest may send to beside the collection's own, separated by commas. With a target scope, the scope decides instead.",
+        );
         if ui
             .button("Data file")
             .on_hover_text("CSV with a header line, or a JSON array of objects")

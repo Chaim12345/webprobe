@@ -24,7 +24,10 @@ use super::{
     SavedRequest, apply_raw_edit, decoded_body, find_environment, inherited_auth, prepare,
     raw_template, send_with, variables,
 };
-use crate::api_workbench::scripts::{Answer, DEFAULT_TIME, ScriptRules, run_script};
+use crate::api_workbench::scripts::{
+    Answer, DEFAULT_TIME, GuardedPort, Outgoing, ScriptErr, ScriptHosts, ScriptPort, ScriptRules,
+    run_script,
+};
 use crate::api_workbench::{TestOutcome, Vars};
 use crate::net::{Shared, tool_slot};
 
@@ -411,10 +414,11 @@ fn run_scripts(
     request: &mut Vec<u8>,
     response: Option<&Answer>,
     rules: &ScriptRules,
+    port: &mut dyn ScriptPort,
     row: &mut RunRow,
 ) {
     for script in list {
-        let mut out = run_script(script, vars, request, response, rules);
+        let mut out = run_script(script, vars, request, response, rules, port);
         if response.is_none() {
             let why = out.ended.take();
             row.notes
@@ -430,8 +434,39 @@ fn run_scripts(
     }
 }
 
+/// What the scripts of a request are held to, and how what they send goes
+/// out: past the run's `gate` like any request, but not as a result of it.
+pub struct Scripting<'a> {
+    pub rules: ScriptRules,
+    pub hosts: ScriptHosts,
+    pub send: &'a dyn Fn(&Prepared) -> Reply,
+}
+
+/// The hosts a collection's requests go to under `vars`.
+fn request_hosts(c: &Collection, vars: &Vars) -> BTreeSet<String> {
+    all_requests(c)
+        .into_iter()
+        .filter_map(|s| s.request.destination(vars).ok())
+        .map(|(_, host, _)| host)
+        .collect()
+}
+
+/// Where the scripts of a collection may send: anywhere in the project's
+/// scope if it has one, else to the hosts the collection's requests use
+/// under `vars` and to `allowed`.
+pub fn script_hosts(
+    shared: &Shared,
+    c: &Collection,
+    vars: &Vars,
+    allowed: &[String],
+) -> ScriptHosts {
+    let by_scope = shared.scope.lock().has_includes();
+    let own = request_hosts(c, vars).into_iter();
+    ScriptHosts::new(by_scope, own.chain(allowed.iter().cloned()))
+}
+
 /// One request: pre-request scripts, the bytes, `gate`, `sender`, then the
-/// post-response scripts, held to `rules`. `vars` keeps what the scripts set.
+/// post-response scripts, run as `scripting` says. `vars` keeps what the scripts set.
 pub fn run_request(
     c: &Collection,
     s: &Selected<'_>,
@@ -439,8 +474,30 @@ pub fn run_request(
     read_file: ReadFile<'_>,
     gate: &dyn Fn(&Prepared) -> Option<String>,
     sender: &mut dyn FnMut(&Prepared) -> Reply,
-    rules: &ScriptRules,
+    scripting: &Scripting<'_>,
 ) -> RunRow {
+    let prepared = |o: &Outgoing| Prepared {
+        https: o.https,
+        host: o.host.clone(),
+        port: o.port,
+        raw: o.raw.clone(),
+        ..Prepared::default()
+    };
+    let refuse = |o: &Outgoing| gate(&prepared(o));
+    let wire = |o: &Outgoing| {
+        let reply = (scripting.send)(&prepared(o));
+        match reply.response {
+            Some(raw) => Ok(Answer {
+                raw: for_scripts(&raw).into(),
+                time_ms: Some(reply.time_ms),
+            }),
+            None => Err(ScriptErr(
+                reply.error.unwrap_or_else(|| "no response".into()),
+            )),
+        }
+    };
+    let mut port = GuardedPort::new(&scripting.hosts, &refuse, &wire);
+    let rules = &scripting.rules;
     let mut row = RunRow {
         iteration: 1,
         request_id: s.request.id.clone(),
@@ -458,7 +515,7 @@ pub fn run_request(
         let before = vars.clone();
         let template = raw_template(&draft, &before, read_file).unwrap_or_default();
         let mut edited = template.clone();
-        run_scripts(&pre, vars, &mut edited, None, rules, &mut row);
+        run_scripts(&pre, vars, &mut edited, None, rules, &mut port, &mut row);
         if edited != template && !template.is_empty() {
             draft = apply_raw_edit(
                 &draft,
@@ -500,7 +557,15 @@ pub fn run_request(
             };
             let mut request = p.raw.clone();
             let post = scripts(c, s, false);
-            run_scripts(&post, vars, &mut request, Some(&seen), rules, &mut row);
+            run_scripts(
+                &post,
+                vars,
+                &mut request,
+                Some(&seen),
+                rules,
+                &mut port,
+                &mut row,
+            );
             response.truncate(MAX_KEPT_RESPONSE);
             row.response = response;
         }
@@ -521,6 +586,8 @@ pub struct RunOptions {
     pub data: Vec<DataRow>,
     /// How long each script may run; None: [`DEFAULT_TIME`].
     pub script_time: Option<Duration>,
+    /// Hosts the user lets the scripts send to, beside the collection's own.
+    pub script_hosts: Vec<String>,
 }
 
 impl RunOptions {
@@ -838,11 +905,16 @@ pub fn run_collection(
             Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
         }
     };
-    let rules = ScriptRules {
-        time: job.options.script_time.unwrap_or(DEFAULT_TIME),
-        stop: Some(state.stop.flag()),
-    };
     let mut vars = variables(c, job.environment.as_ref());
+    let send = |p: &Prepared| network_reply(shared, p, gate);
+    let scripting = Scripting {
+        rules: ScriptRules {
+            time: job.options.script_time.unwrap_or(DEFAULT_TIME),
+            stop: Some(state.stop.flag()),
+        },
+        hosts: script_hosts(shared, c, &vars, &job.options.script_hosts),
+        send: &send,
+    };
     let mut sent: BTreeSet<String> = BTreeSet::new();
     let mut stopped = None;
     let mut count = 0;
@@ -879,7 +951,7 @@ pub fn run_collection(
                 let p = p.clone().in_environment(job.environment.as_ref());
                 network_reply(shared, &p, gate)
             };
-            let mut row = run_request(c, s, &mut vars, &read, gate, &mut sender, &rules);
+            let mut row = run_request(c, s, &mut vars, &read, gate, &mut sender, &scripting);
             row.iteration = iteration + 1;
             if !row.request.is_empty() {
                 sent.insert(row.request_id.clone());

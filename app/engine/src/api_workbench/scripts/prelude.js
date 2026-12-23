@@ -71,17 +71,24 @@ const pattern = (p) => {
   return m ? new RegExp(m[1], m[2]) : new RegExp(p);
 };
 
-// ---- the response, read when it is first asked for
-let parts, body, json;
-const answer = () => (parts ??= host("response"));
-const bodyText = () => (body ??= host("response.body"));
-const bodyJson = () => {
-  if (json === undefined) {
-    const t = bodyText();
-    try { json = parse(t); } catch (e) { throw new Error("the response is not JSON: " + e.message); }
-  }
-  return json;
+// ---- a response, read when it is first asked for
+const reader = (readParts, readBody) => {
+  let parts, body, json;
+  const r = {
+    answer: () => (parts ??= readParts()),
+    text: () => (body ??= readBody()),
+    json: () => {
+      if (json === undefined) {
+        const t = r.text();
+        try { json = parse(t); } catch (e) { throw new Error("the response is not JSON: " + e.message); }
+      }
+      return json;
+    },
+  };
+  return r;
 };
+const main = reader(() => host("response"), () => host("response.body"));
+const { answer } = main;
 const find = (list, name) => list.find(([k]) => k.toLowerCase() === text(name).toLowerCase())?.[1];
 const headerList = (path, list, more) => offer(path, {
   get: (name) => find(list(), name),
@@ -91,22 +98,29 @@ const headerList = (path, list, more) => offer(path, {
   each: (f) => list().forEach(([key, value]) => f({ key, value })),
   ...more,
 });
-const response = offer("pm.response", {
-  get code() { return answer().code; },
-  get status() { return answer().status; },
-  get responseSize() { return answer().size; },
-  get responseTime() { return answer().time ?? notOffered("pm.response.responseTime without a measured time"); },
-  reason: () => answer().status,
-  text: bodyText,
-  json: bodyJson,
-  headers: headerList("pm.response.headers", () => answer().headers),
-  get to() { return expect(response); },
-});
+// The reader behind each response object, for the assertions about it.
+const readers = new WeakMap();
+const responseOf = (path, r) => {
+  const made = offer(path, {
+    get code() { return r.answer().code; },
+    get status() { return r.answer().status; },
+    get responseSize() { return r.answer().size; },
+    get responseTime() { return r.answer().time ?? notOffered(path + ".responseTime without a measured time"); },
+    reason: () => r.answer().status,
+    text: r.text,
+    json: r.json,
+    headers: headerList(path + ".headers", () => r.answer().headers),
+    get to() { return expect(made); },
+  });
+  readers.set(made, r);
+  return made;
+};
+const response = responseOf("pm.response", main);
 
 // ---- pm.expect
 const CHAIN = new Set("to be been is that which and has have with at of same but does still itself deep".split(" "));
 const FLAGS = new Set(["nested", "own", "any", "all", "ordered"]);
-const statusIs = (test, what) => [() => test(answer().code), "to be " + what];
+const statusIs = (test, what) => [(r) => test(r.answer().code), "to be " + what];
 const RESPONSE_IS = {
   ok: statusIs((c) => c >= 200 && c < 300, "a 2xx status"),
   success: statusIs((c) => c >= 200 && c < 300, "a 2xx status"),
@@ -115,7 +129,7 @@ const RESPONSE_IS = {
   clientError: statusIs((c) => c >= 400 && c < 500, "a 4xx status"),
   serverError: statusIs((c) => c >= 500, "a 5xx status"),
   error: statusIs((c) => c >= 400, "an error status"),
-  json: [() => { try { bodyJson(); return true; } catch { return false; } }, "to be a JSON body"],
+  json: [(r) => { try { r.json(); return true; } catch { return false; } }, "to be a JSON body"],
 };
 for (const [name, code] of Object.entries({ accepted: 202, badRequest: 400, unauthorized: 401, forbidden: 403, notFound: 404, rateLimited: 429 })) {
   RESPONSE_IS[name] = statusIs((c) => c === code, "status " + code);
@@ -133,19 +147,19 @@ const IS = {
 };
 IS.exists = IS.exist;
 const RESPONSE_HAS = {
-  status: (_, want) => [
-    typeof want === "number" ? answer().code === want : answer().status.toLowerCase() === text(want).toLowerCase(),
+  status: ({ about }, want) => [
+    typeof want === "number" ? about.answer().code === want : about.answer().status.toLowerCase() === text(want).toLowerCase(),
     "to have status " + show(want)],
-  header: (_, name, ...want) => {
-    const got = find(answer().headers, name);
+  header: ({ about }, name, ...want) => {
+    const got = find(about.answer().headers, name);
     return [want.length ? got === text(want[0]) : got !== undefined, "to have header " + show(name)];
   },
-  body: (_, ...want) => [
-    !want.length ? bodyText() !== "" : want[0] instanceof RegExp ? want[0].test(bodyText()) : bodyText() === text(want[0]),
+  body: ({ about }, ...want) => [
+    !want.length ? about.text() !== "" : want[0] instanceof RegExp ? want[0].test(about.text()) : about.text() === text(want[0]),
     "to have the body"],
-  jsonBody: (_, ...want) => {
+  jsonBody: ({ about }, ...want) => {
     let doc;
-    try { doc = bodyJson(); } catch { return [false, "to have a JSON body"]; }
+    try { doc = about.json(); } catch { return [false, "to have a JSON body"]; }
     const what = "to have a JSON body with " + show(want[0]);
     if (!want.length) return [true, what];
     if (typeof want[0] !== "string") return [includes(doc, want[0]), what];
@@ -200,7 +214,7 @@ for (const [name, others] of Object.entries({
 
 const judge = (s, [pass, what]) => {
   if (!!pass !== s.not) return;
-  const value = s.value === response ? "the response (" + answer().code + ")" : show(s.value);
+  const value = s.about ? "the response (" + s.about.answer().code + ")" : show(s.value);
   throw new AssertionError((s.message ? s.message + ": " : "") + "expected " + value + (s.not ? " not " : " ") + what);
 };
 const chain = (s) => new Proxy({}, {
@@ -209,23 +223,23 @@ const chain = (s) => new Proxy({}, {
     if (CHAIN.has(key)) return chain(s);
     if (key === "not") return chain({ ...s, not: !s.not });
     if (FLAGS.has(key)) return chain({ ...s, [key]: true });
-    const about = s.value === response;
+    const { about } = s;
     const is = (about && Object.hasOwn(RESPONSE_IS, key) && RESPONSE_IS[key]) || (Object.hasOwn(IS, key) && IS[key]);
-    if (is) { judge(s, [is[0](s.value), is[1]]); return chain(s); }
+    if (is) { judge(s, [is[0](about ?? s.value), is[1]]); return chain(s); }
     const has = (about && Object.hasOwn(RESPONSE_HAS, key) && RESPONSE_HAS[key]) || (Object.hasOwn(HAS, key) && HAS[key]);
     if (!has) return notOffered("the assertion ." + key);
     const call = (...args) => {
       const result = has(s, ...args);
       judge(s, result);
       // What follows .property(name) is about that property.
-      return chain(has === HAS.property && !s.not ? { ...s, value: result[2] } : s);
+      return chain(has === HAS.property && !s.not ? { ...s, value: result[2], about: undefined } : s);
     };
     // .length.above(1), .include.members([..]), .contain.keys(..)
-    const on = has === HAS.lengthOf ? { ...s, value: size(plain(s.value)) } : { ...s, include: s.include || has === HAS.include };
+    const on = has === HAS.lengthOf ? { ...s, value: size(plain(s.value)), about: undefined } : { ...s, include: s.include || has === HAS.include };
     return new Proxy(call, { get: (_, next) => chain(on)[next] });
   },
 });
-const expect = (value, message) => chain({ value, message, not: false });
+const expect = (value, message) => chain({ value, message, not: false, about: readers.get(value) });
 expect.fail = (message) => { throw new AssertionError(text(message) || "expect.fail()"); };
 
 // ---- pm.test
@@ -297,6 +311,54 @@ const request = offer("pm.request", {
   removeHeader,
 });
 
+// ---- pm.sendRequest: asked for now, sent when the script's own code has run
+const asked = new Map();
+const headerPairs = (list) => {
+  if (!list) return [];
+  if (typeof list === "string") list = list.split("\n").filter((l) => l.trim());
+  if (!Array.isArray(list)) return Object.entries(list).map(([k, v]) => [k, text(v)]);
+  return list.filter((h) => !h.disabled).map((h) => {
+    if (typeof h !== "string") return [text(h.key), text(h.value)];
+    const i = h.indexOf(":");
+    return [h.slice(0, i).trim(), h.slice(i + 1).trim()];
+  });
+};
+const FORM = "application/x-www-form-urlencoded";
+const requestBody = (b) => {
+  if (b === undefined || b === null || typeof b === "string") return [text(b)];
+  switch (b.mode) {
+    case undefined: case "raw": return [text(b.mode ? b.raw : b), b.options?.raw?.language === "json" ? "application/json" : undefined];
+    case "urlencoded": {
+      const pairs = typeof b.urlencoded === "string" ? null : headerPairs(b.urlencoded);
+      return [pairs ? pairs.map((p) => p.map(encodeURIComponent).join("=")).join("&") : b.urlencoded, FORM];
+    }
+    default: return notOffered("pm.sendRequest with a " + b.mode + " body");
+  }
+};
+const sendRequest = (what, done) => {
+  const r = typeof what === "string" || what instanceof String ? { url: String(what) } : what;
+  const url = typeof r.url === "object" && r.url && "raw" in r.url ? r.url.raw : r.url;
+  const headers = headerPairs(r.header ?? r.headers);
+  const [body, type] = requestBody(r.body);
+  if (type && find(headers, "content-type") === undefined) headers.push(["Content-Type", type]);
+  const id = host("send", text(r.method), text(url), headers, body);
+  return new Promise((ok, no) => {
+    asked.set(id, (error, answer) => {
+      if (!done) return error ? no(error) : ok(answer);
+      ok(answer);
+      done(error, answer);
+    });
+  });
+};
+// Called with each answer.
+const deliver = (id, reply) => {
+  const { err, parts, body } = parse(reply);
+  const take = asked.get(id);
+  asked.delete(id);
+  if (err !== undefined) take(new Error(err), undefined);
+  else take(null, responseOf("response", reader(() => parts, () => body)));
+};
+
 // ---- hashes, encodings, tokens
 const recode = (t, from, to) => host("bytes.to", host("bytes.from", text(t), from), to);
 const digest = (op, algorithm, encoding, ...data) =>
@@ -338,7 +400,7 @@ const pm = offer("pm", {
   collectionVariables: scope("pm.collectionVariables"),
   globals: scope("pm.globals"),
   iterationData: scope("pm.iterationData"),
-  request, test, expect,
+  request, sendRequest, test, expect,
   get response() { answer(); return response; },
   crypto: crypt, jwt: token, uuid,
   // Nothing here draws a script's page; that is no reason to end the script.
@@ -365,7 +427,7 @@ Object.assign(globalThis, {
   require: (name) => (Object.hasOwn(modules, name) ? modules[name]() : notOffered('require("' + name + '")')),
 });
 for (const [name, get] of Object.entries({
-  responseBody: bodyText,
+  responseBody: main.text,
   responseTime: () => response.responseTime,
   responseCode: () => ({ code: answer().code, name: answer().status }),
   responseHeaders: () => Object.fromEntries(answer().headers),
@@ -373,9 +435,10 @@ for (const [name, get] of Object.entries({
 
 // Called when the script has ended: `tests["name"] = passed` is how scripts
 // recorded a test before pm.test.
-return () => {
+const finish = () => {
   for (const [name, passed] of Object.entries(tests)) {
     host("test.end", host("test.start", name), passed ? "passed" : "failed", "AssertionError: it is " + show(passed));
   }
 };
+return { finish, deliver };
 })

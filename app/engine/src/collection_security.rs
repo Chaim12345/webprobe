@@ -17,10 +17,10 @@ use webprobe_support::util;
 
 use crate::api_client::{
     self, Auth, Collection, Environment, Prepared, ProjectApiClient, Reached, Reply, RunError,
-    RunRow, Selected, all_requests, find_collection, pick_environment, run_request, scripts,
-    select,
+    RunRow, Scripting, Selected, all_requests, find_collection, network_reply, pick_environment,
+    run_request, script_hosts, scripts, select,
 };
-use crate::api_workbench::scripts::ScriptRules;
+use crate::api_workbench::scripts::{ScriptHosts, ScriptRules};
 use crate::api_workbench::{
     ApiAuth, ApiRun, ApiVar, ApiWorkspace, Operation, Vars, apply_auth, resolve, session,
 };
@@ -58,6 +58,8 @@ pub struct Source {
     pub collection: Collection,
     pub environment: Option<Environment>,
     pub folder: Option<String>,
+    /// Hosts the user lets the scripts send to, beside the collection's own.
+    pub script_hosts: Vec<String>,
 }
 
 impl Source {
@@ -72,6 +74,7 @@ impl Source {
             collection: find_collection(section, collection)?.clone(),
             environment: pick_environment(section, environment)?,
             folder: folder.map(str::to_string),
+            script_hosts: Vec::new(),
         })
     }
 }
@@ -83,6 +86,8 @@ struct Gate<'a> {
     allowed: &'a dyn Fn(&str) -> bool,
     /// The environment's id, which OAuth 2.0 tokens are kept by.
     environment: String,
+    /// Hosts the user lets the scripts send to.
+    script_hosts: &'a [String],
 }
 
 fn environment_id(source: &Source) -> String {
@@ -123,6 +128,7 @@ fn fetch(
     s: &Selected<'_>,
     vars: &mut Vars,
     gate: &Gate<'_>,
+    hosts: &ScriptHosts,
 ) -> (RunRow, Option<HistEntry>) {
     let mut entry = None;
     let mut sender = |p: &Prepared| {
@@ -161,6 +167,13 @@ fn fetch(
             },
         }
     };
+    // What a script sends is not the request's own exchange.
+    let send = |p: &Prepared| network_reply(shared, p, &|next| gate.refusal(next));
+    let scripting = Scripting {
+        rules: ScriptRules::default(),
+        hosts: hosts.clone(),
+        send: &send,
+    };
     let row = run_request(
         c,
         s,
@@ -168,7 +181,7 @@ fn fetch(
         &no_files,
         &|p| gate.refusal(p),
         &mut sender,
-        &ScriptRules::default(),
+        &scripting,
     );
     (row, entry)
 }
@@ -226,8 +239,9 @@ fn sign_in(
         return;
     }
     let names = login_names(c, used);
+    let hosts = script_hosts(shared, c, vars, gate.script_hosts);
     for s in all_requests(c).iter().filter(|s| names.contains(&s.name)) {
-        let (row, _) = fetch(shared, c, s, vars, gate);
+        let (row, _) = fetch(shared, c, s, vars, gate, &hosts);
         match row.error.or(row.skipped) {
             Some(why) => log.push(format!("sign-in {}: {why}", s.name)),
             None => log.push(format!("signed in with {}: {}", s.name, row.status)),
@@ -260,8 +274,10 @@ pub fn prepare_scan(
         shared,
         allowed,
         environment: environment_id(source),
+        script_hosts: &source.script_hosts,
     };
     let mut vars = api_client::variables(c, source.environment.as_ref());
+    let hosts = script_hosts(shared, c, &vars, &source.script_hosts);
     let mut out = ScanSet::default();
     let auths: Vec<Auth> = selected.iter().map(|s| s.auth(c)).collect();
     sign_in(shared, c, &selected, &auths, &mut vars, &gate, &mut out.log);
@@ -273,7 +289,7 @@ pub fn prepare_scan(
             out.log.push("stopped before every request was sent".into());
             break;
         }
-        let (row, entry) = fetch(shared, c, s, &mut vars, &gate);
+        let (row, entry) = fetch(shared, c, s, &mut vars, &gate, &hosts);
         if let Some(why) = row.error.as_ref().or(row.skipped.as_ref()) {
             out.log.push(format!("{}: {why}", s.name));
         }
@@ -335,8 +351,24 @@ fn keep_signed_in(
             notes: Vec::new(),
         });
     }
+    // The refresh outlives this call, and with it the call's own scope: its
+    // scripts keep to the hosts that scope lets through. Without such a scope
+    // (it would let a made-up host through) the project's rule holds.
+    let own_scope = !(gate.allowed)("https://made-up.invalid/");
+    let hosts: BTreeSet<String> = all_requests(c)
+        .iter()
+        .filter_map(|s| s.request.destination(vars).ok())
+        .filter(|(https, host, port)| {
+            let scheme = if *https { "https" } else { "http" };
+            (gate.allowed)(&format!("{scheme}://{host}:{port}/"))
+        })
+        .map(|(_, host, _)| host)
+        .chain(gate.script_hosts.iter().filter(|_| !own_scope).cloned())
+        .collect();
     for (auth, entries) in groups {
         let ws = ApiWorkspace {
+            script_hosts: hosts.iter().cloned().collect(),
+            only_script_hosts: own_scope,
             auth,
             variables: vars
                 .0
@@ -500,6 +532,7 @@ pub fn prepare_matrix(
         shared,
         allowed,
         environment: environment_id(source),
+        script_hosts: &source.script_hosts,
     };
     let section = api_client::current(shared);
     let mut out = MatrixInput::default();
@@ -555,6 +588,7 @@ pub fn prepare_matrix(
             (vars, None)
         }
     };
+    let hosts = script_hosts(shared, c, &vars, &source.script_hosts);
     let keys = key_headers(c, &selected, &vars)?;
     let mut identities_now = if made.is_empty() {
         authz::current(shared).identities.clone()
@@ -592,7 +626,7 @@ pub fn prepare_matrix(
         let method = request.method.to_ascii_uppercase();
         let safe = authz::SAFE_METHODS.contains(&method.as_str());
         let entry = if safe || include_state_changing {
-            let (row, entry) = fetch(shared, c, &s, &mut vars, &gate);
+            let (row, entry) = fetch(shared, c, &s, &mut vars, &gate, &hosts);
             if let Some(why) = row.error.as_ref().or(row.skipped.as_ref()) {
                 out.log.push(format!("{}: {why}", s.name));
             }
@@ -689,6 +723,7 @@ pub fn fuzz_template(
         shared,
         allowed,
         environment: environment_id(source),
+        script_hosts: &source.script_hosts,
     };
     let mut vars = api_client::variables(c, source.environment.as_ref());
     let auth = s.auth(c);

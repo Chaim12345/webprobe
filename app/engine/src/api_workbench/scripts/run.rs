@@ -2,7 +2,7 @@
 //! holds up its run for a few seconds and nothing else.
 
 use super::{
-    Answer, Effect, NoSending, ScriptEngine, ScriptErr, ScriptInput, ScriptOutcome, ScriptPort,
+    Answer, Effect, ScriptEngine, ScriptErr, ScriptInput, ScriptOutcome, ScriptPort,
     ScriptReply, ScriptRequest, ScriptRules, quickjs::QuickJs,
 };
 use crate::api_workbench::Vars;
@@ -85,6 +85,7 @@ pub fn run_script(
     request: &mut Vec<u8>,
     response: Option<&Answer>,
     rules: &ScriptRules,
+    port: &mut dyn ScriptPort,
 ) -> ScriptOutcome {
     let input = ScriptInput {
         vars: vars.clone(),
@@ -92,7 +93,8 @@ pub fn run_script(
         response: response.cloned(),
         rules: rules.clone(),
     };
-    let out = run_on(Arc::new(QuickJs), &WATCH, script, input, &mut NoSending);
+    let mut out = run_on(Arc::new(QuickJs), &WATCH, script, input, port);
+    out.notes.extend(port.take_notes());
     for effect in &out.effects {
         Effect::apply(effect, vars, request);
     }

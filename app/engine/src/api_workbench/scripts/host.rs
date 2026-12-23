@@ -5,8 +5,12 @@
 //! Bytes cross as hexadecimal text.
 
 use super::super::{Vars, guid, resolve, sign_jwt};
-use super::{Answer, Effect, ScriptErr, ScriptInput, ScriptOutcome, TestOutcome};
+use super::send::header_list;
+use super::{
+    Answer, Effect, ScriptErr, ScriptInput, ScriptOutcome, ScriptRequest, TestOutcome,
+};
 use serde_json::{Map, Value, json};
+use std::collections::VecDeque;
 use webprobe_codec::decoder_ops::{Op, hash_bytes_hex};
 use webprobe_support::{jwt, util};
 
@@ -16,6 +20,8 @@ const MAX_BODY: usize = 10 << 20;
 /// notes. The engine's memory limit does not cover these.
 const MAX_HELD: usize = 16 << 20;
 const MAX_TESTS: usize = 1000;
+/// Requests one script can send.
+const MAX_SENDS: u64 = 50;
 const MAX_CONSOLE_LINES: usize = 1000;
 const MAX_CONSOLE_BYTES: usize = 256 << 10;
 
@@ -27,6 +33,9 @@ pub struct Host {
     out: ScriptOutcome,
     held: usize,
     console_bytes: usize,
+    /// Requests asked for and not sent yet, by number.
+    asks: VecDeque<(u64, ScriptRequest)>,
+    asked: u64,
 }
 
 impl Host {
@@ -38,6 +47,8 @@ impl Host {
             out: ScriptOutcome::default(),
             held: 0,
             console_bytes: 0,
+            asks: VecDeque::new(),
+            asked: 0,
         }
     }
 
@@ -86,8 +97,9 @@ impl Host {
                 value: owned(1),
             }),
             "header.remove" => self.edit(Effect::RemoveHeader { name: owned(0) }),
-            "response" => self.response_parts(),
-            "response.body" => self.response_body().map(Value::from),
+            "response" => self.answer().map(parts_of),
+            "response.body" => body_of(self.answer()?).map(Value::from),
+            "send" => self.ask(text(0), text(1), args.get(2), text(3)),
             "test.start" => self.start_test(text(0)),
             "test.end" => self.end_test(args.first(), text(1), text(2)),
             "console" => {
@@ -170,30 +182,36 @@ impl Host {
             .ok_or_else(|| "pm.response is only there after the request".into())
     }
 
-    fn response_parts(&self) -> Result<Value, ScriptErr> {
-        let Answer { raw, time_ms } = self.answer()?;
-        let parts = util::parse_http(raw);
-        let mut first = parts.first.splitn(3, ' ').skip(1);
-        let code = first.next().and_then(|s| s.trim().parse::<u16>().ok());
-        Ok(json!({
-            "code": code.unwrap_or(0),
-            "status": first.next().unwrap_or(""),
-            "headers": parts.headers,
-            "size": crate::subdomains::body_of(raw).len(),
-            "time": time_ms,
-        }))
+    /// Put a request in line; the engine sends it when the script's own code
+    /// has run. The answer is its number.
+    fn ask(
+        &mut self,
+        method: &str,
+        url: &str,
+        headers: Option<&Value>,
+        body: &str,
+    ) -> Result<Value, ScriptErr> {
+        if self.asked >= MAX_SENDS {
+            return Err(format!("a script can send {MAX_SENDS} requests at most").into());
+        }
+        let mut request = ScriptRequest {
+            method: method.to_string(),
+            url: self.resolve(url)?,
+            headers: headers.map(header_list).unwrap_or_default(),
+            body: self.resolve(body)?.into_bytes(),
+        };
+        for (_, value) in &mut request.headers {
+            *value = self.resolve(value)?;
+        }
+        self.hold(request.url.len() + request.body.len())?;
+        self.asked += 1;
+        self.asks.push_back((self.asked, request));
+        Ok(self.asked.into())
     }
 
-    fn response_body(&self) -> Result<String, ScriptErr> {
-        let body = crate::subdomains::body_of(&self.answer()?.raw);
-        if body.len() > MAX_BODY {
-            return Err(format!(
-                "the response body is larger than the {} MiB a script can read",
-                MAX_BODY >> 20
-            )
-            .into());
-        }
-        Ok(String::from_utf8_lossy(&body).into_owned())
+    /// The next request to send, with its number.
+    pub fn next_ask(&mut self) -> Option<(u64, ScriptRequest)> {
+        self.asks.pop_front()
     }
 
     /// A test begins: it has failed until it says otherwise, so one that
@@ -237,6 +255,33 @@ impl Host {
         }
         self.out.console.push(line.to_string());
     }
+}
+
+/// A response as the prelude takes it, without the body.
+pub fn parts_of(answer: &Answer) -> Value {
+    let parts = util::parse_http(&answer.raw);
+    let mut first = parts.first.splitn(3, ' ').skip(1);
+    let code = first.next().and_then(|s| s.trim().parse::<u16>().ok());
+    json!({
+        "code": code.unwrap_or(0),
+        "status": first.next().unwrap_or(""),
+        "headers": parts.headers,
+        "size": crate::subdomains::body_of(&answer.raw).len(),
+        "time": answer.time_ms,
+    })
+}
+
+/// A response's body as text, if a script may read that much.
+pub fn body_of(answer: &Answer) -> Result<String, ScriptErr> {
+    let body = crate::subdomains::body_of(&answer.raw);
+    if body.len() > MAX_BODY {
+        return Err(format!(
+            "the response body is larger than the {} MiB a script can read",
+            MAX_BODY >> 20
+        )
+        .into());
+    }
+    Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
 fn bytes(hex: &str) -> Result<Vec<u8>, ScriptErr> {

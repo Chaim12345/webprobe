@@ -27,10 +27,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use webprobe_support::util;
 
 pub mod scripts;
+mod sending;
 pub mod session;
 
 pub use scripts::{ScriptErr, TestOutcome, TestResult};
-use scripts::{Answer, ScriptRules};
+use scripts::{Answer, NoSending, ScriptPort, ScriptRules};
 
 /// One user variable. A disabled one is kept but not used.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,6 +208,14 @@ pub struct ApiWorkspace {
     /// workspace's own: see [`load_definition`].
     #[serde(skip)]
     pub collection_scripts: CollectionScripts,
+    /// Hosts a script may send to (`pm.sendRequest`) beside those of the
+    /// operations. A project's scope decides instead, if it has one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub script_hosts: Vec<String>,
+    /// Hold scripts to those hosts whatever the project's scope: for a caller
+    /// with a narrower scope of its own.
+    #[serde(skip)]
+    pub only_script_hosts: bool,
     /// Names of the operations left out of the scan ("GET /pets/{id}").
     #[serde(default)]
     pub disabled: BTreeSet<String>,
@@ -801,15 +810,17 @@ pub fn prepare(
     vars: &mut Vars,
     notes: &mut Vec<String>,
 ) -> Vec<u8> {
-    prepare_within(op, ws, vars, &ScriptRules::default(), notes)
+    let rules = ScriptRules::default();
+    prepare_within(op, ws, vars, &rules, &mut NoSending, notes)
 }
 
-/// [`prepare`], its scripts held to `rules`.
+/// [`prepare`], its scripts held to `rules` and sending through `port`.
 fn prepare_within(
     op: &Operation,
     ws: &ApiWorkspace,
     vars: &mut Vars,
     rules: &ScriptRules,
+    port: &mut dyn ScriptPort,
     notes: &mut Vec<String>,
 ) -> Vec<u8> {
     let mut raw = op.raw.clone();
@@ -820,7 +831,7 @@ fn prepare_within(
         &op.pre_request_scripts,
     );
     for script in list {
-        let mut out = scripts::run_script(script, vars, &mut raw, None, rules);
+        let mut out = scripts::run_script(script, vars, &mut raw, None, rules, port);
         notes.extend(
             out.take_remarks()
                 .into_iter()
@@ -870,17 +881,19 @@ pub fn after(
         vars,
         (request, &answer),
         &ScriptRules::default(),
+        &mut NoSending,
         notes,
     )
 }
 
-/// [`after`], its scripts held to `rules`.
+/// [`after`], its scripts held to `rules` and sending through `port`.
 fn after_within(
     op: &Operation,
     ws: &ApiWorkspace,
     vars: &mut Vars,
     (request, answer): (&[u8], &Answer),
     rules: &ScriptRules,
+    port: &mut dyn ScriptPort,
     notes: &mut Vec<String>,
 ) -> Vec<TestResult> {
     let mut results = Vec::new();
@@ -891,7 +904,7 @@ fn after_within(
         &op.post_response_scripts,
     );
     for script in list {
-        let mut out = scripts::run_script(script, vars, &mut request, Some(answer), rules);
+        let mut out = scripts::run_script(script, vars, &mut request, Some(answer), rules, port);
         results.extend(
             out.take_results()
                 .into_iter()
@@ -906,6 +919,9 @@ fn after_within(
     }
     results
 }
+
+/// The Logger's name for what the scripts of an API scan send.
+const TOOL: &str = "API";
 
 /// What [`run_operations`] did.
 #[derive(Default)]
@@ -952,10 +968,14 @@ pub fn run_operations(
     log: &mut dyn FnMut(String),
 ) -> ApiRun {
     let mut vars = Vars::from_workspace(ws);
+    let hosts = sending::script_hosts(shared, ops, ws, &vars);
+    let rules = ScriptRules::default();
     let mut out = ApiRun::default();
     for op in enabled(ops, ws) {
         let mut notes = Vec::new();
-        let raw = prepare(op, ws, &mut vars, &mut notes);
+        let raw = sending::with_port(shared, &hosts, TOOL, |port| {
+            prepare_within(op, ws, &mut vars, &rules, port, &mut notes)
+        });
         let missing = unresolved(&String::from_utf8_lossy(&raw), &vars);
         if !missing.is_empty() {
             log(format!(
@@ -979,14 +999,10 @@ pub fn run_operations(
                             .and_then(|t| t.end_nanos)
                             .map(|n| n / 1_000_000),
                     };
-                    let results = after_within(
-                        op,
-                        ws,
-                        &mut vars,
-                        (&sent, &answer),
-                        &ScriptRules::default(),
-                        &mut notes,
-                    );
+                    let results = sending::with_port(shared, &hosts, TOOL, |port| {
+                        let exchange = (sent.as_slice(), &answer);
+                        after_within(op, ws, &mut vars, exchange, &rules, port, &mut notes)
+                    });
                     notes.extend(results.iter().map(TestResult::line));
                     out.tests.extend(results);
                 }
@@ -1030,6 +1046,8 @@ pub fn load_definition(
     merged.headers = ws.headers.clone();
     merged.disabled = ws.disabled.clone();
     merged.session = ws.session.clone();
+    merged.script_hosts = ws.script_hosts.clone();
+    merged.only_script_hosts = ws.only_script_hosts;
     let url_vars: Vec<(String, String)> = merged
         .variables
         .iter()

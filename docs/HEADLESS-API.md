@@ -746,15 +746,27 @@ Postman:
     `pm.uuid()`;
   - the hashes, HMACs and encodings of `CryptoJS` (not its ciphers), also as
     `require("crypto-js")`; `btoa`, `atob`, `crypto.randomUUID()`;
+  - `pm.sendRequest(url or request[, callback])`, which also returns a
+    promise. The request (`url`, `method`, `header`, a `raw` or
+    `urlencoded` body) is sent when the script's own code has run, and a
+    script can send 50;
   - `console.log` and its kin: the lines go to the log, and into the results
     of a collection run.
 
-  A script cannot reach a file, the network, a timer or a module. It is
-  stopped after 5 seconds (`collection run --script-timeout SECONDS` sets
-  another limit), or when it needs more than 64 MiB of memory; it
-  can read a response body of up to 10 MiB. An error nothing in the script
-  catches ends it there. The log says why and at which line, and what the
-  script had done by then stands.
+  A script cannot reach a file, a timer or a module, nor the network but
+  through `pm.sendRequest`. A collection's scripts may be a stranger's and
+  can read every variable, so where they may send is limited: with a target
+  scope in the project, the scope decides; without one, only the hosts the
+  collection's own requests use, and those given with `--script-host HOST`
+  (`script_hosts` in the workspace and in the `collection_run` tool, Script
+  hosts in the Runner). Anything else is not sent; the callback gets an
+  error and the log names the host.
+
+  A script is stopped after 5 seconds (`collection run --script-timeout
+  SECONDS` sets another limit), not counting the requests it waits for, or
+  when it needs more than 64 MiB of memory. It can read a response body of up
+  to 10 MiB. An error nothing in the script catches ends it there. The log
+  says why and at which line, and what the script had done by then stands.
 - **Tests.** `pm.test("name", function () { ... })` runs, an `async`
   function or one that takes `done` included, and its result goes to the log
   as `PASS`, `FAIL` (with the message) or `NOT RUN` (it uses something
@@ -797,6 +809,7 @@ Postman:
 | `--api-env FILE` | A Postman environment export, or a JSON object of names to values. Repeatable. |
 | `--api-var NAME=VALUE` | One variable. Repeatable. |
 | `--api-var-env NAME=ENVVAR` | One variable read from an environment variable, so a secret stays off the command line. |
+| `--script-host HOST` | A host scripts may send to beside the operations' own, when the project has no scope. Repeatable. |
 | `--api-list` | Print the operations' names (`off` after a left-out one) and exit. |
 | `--api-fail-on-test` | Exit with code 5 when a `pm.test` failed. |
 

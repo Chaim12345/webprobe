@@ -22,8 +22,12 @@ mod quickjs_tests;
 mod run;
 #[cfg(test)]
 mod run_tests;
+mod send;
+#[cfg(test)]
+mod send_tests;
 
 pub use run::run_script;
+pub use send::{GuardedPort, Outgoing, ScriptHosts};
 
 use super::Vars;
 use std::sync::Arc;
@@ -190,13 +194,18 @@ pub struct ScriptRequest {
     pub body: Vec<u8>,
 }
 
-/// The raw response to it, or why there is none.
-pub type ScriptReply = Result<Vec<u8>, ScriptErr>;
+/// The response to it, or why there is none.
+pub type ScriptReply = Result<Answer, ScriptErr>;
 
 /// The one way out of a script: the caller sends its requests, on the
 /// caller's own thread and under the caller's own rules.
 pub trait ScriptPort {
     fn send(&mut self, request: ScriptRequest) -> ScriptReply;
+
+    /// What the user should know about the requests since the last call.
+    fn take_notes(&mut self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// For a run whose scripts may not send.

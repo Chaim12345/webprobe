@@ -320,3 +320,55 @@ fn an_endless_script_fails_its_request_and_the_run_goes_on() {
     assert_eq!(report.rows[1].passed(), 1);
     assert_eq!(report.to_json()["results"][0]["console"][0], "before");
 }
+
+/// A collection can come from anyone, and its scripts can read the tokens.
+#[test]
+fn a_script_sends_to_the_collections_hosts_and_to_others_only_when_allowed() {
+    let (origin, seen) = serve(|_| ("200 OK", r#"{"token":"fixture-token"}"#.into()));
+    // The same address under another name.
+    let elsewhere = origin.replace("127.0.0.1", "localhost");
+    let script = |target: &str| {
+        format!(
+            "pm.sendRequest('{target}/token', (e, r) => pm.variables.set('t', e ? 'none' : r.json().token));"
+        )
+    };
+    let run_with = |target: &str, script_hosts: Vec<String>, scope: Option<&str>| {
+        seen.lock().unwrap().clear();
+        let mut c = collection(vec![item("a", "GET", &format!("{origin}/a?t={{{{t}}}}"), &[])]);
+        c.pre_request_script = script(target);
+        let shared = Shared::in_memory();
+        if let Some(url) = scope {
+            assert!(shared.scope.lock().add_url(url, true));
+        }
+        let options = RunOptions {
+            script_hosts,
+            ..RunOptions::default()
+        };
+        let report = run(
+            &shared,
+            &Job {
+                collection: c,
+                options,
+                ..Job::default()
+            },
+        );
+        (lines(&seen), report.rows[0].notes.clone())
+    };
+
+    let (sent, notes) = run_with(&origin, vec![], None);
+    assert_eq!(sent, ["GET /token HTTP/1.1", "GET /a?t=fixture-token HTTP/1.1"]);
+    assert!(notes.is_empty(), "{notes:?}");
+
+    let (sent, notes) = run_with(&elsewhere, vec![], None);
+    assert_eq!(sent, ["GET /a?t=none HTTP/1.1"]);
+    assert!(notes[0].contains("localhost is not a host"), "{notes:?}");
+
+    let (sent, _) = run_with(&elsewhere, vec!["localhost".into()], None);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+
+    // With a scope, the scope decides, whatever the run allows.
+    let scope = format!("{origin}/");
+    let (sent, notes) = run_with(&elsewhere, vec!["localhost".into()], Some(&scope));
+    assert_eq!(sent, ["GET /a?t=none HTTP/1.1"]);
+    assert!(notes[0].ends_with("out of scope"), "{notes:?}");
+}

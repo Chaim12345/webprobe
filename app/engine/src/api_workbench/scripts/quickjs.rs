@@ -7,11 +7,12 @@
 //! to itself: see [`Host`].
 
 use super::host::Host;
+use super::send::reply_json;
 use super::{ScriptEngine, ScriptInput, ScriptOutcome, ScriptPort, ScriptRules};
 use rquickjs::context::EvalOptions;
 use rquickjs::convert::Coerced;
 use rquickjs::promise::{MaybePromise, PromiseState};
-use rquickjs::{CatchResultExt, CaughtError, Context, Ctx, Function, Runtime, Value};
+use rquickjs::{CatchResultExt, CaughtError, Context, Ctx, Function, Object, Runtime, Value};
 use serde_json::Value as Json;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -28,14 +29,14 @@ const STACK: usize = 512 << 10;
 pub(super) struct QuickJs;
 
 impl ScriptEngine for QuickJs {
-    fn run(&self, script: &str, input: ScriptInput, _: &mut dyn ScriptPort) -> ScriptOutcome {
+    fn run(&self, script: &str, input: ScriptInput, port: &mut dyn ScriptPort) -> ScriptOutcome {
         let clock = Rc::new(Clock {
             rules: input.rules.clone(),
             until: Cell::new(Instant::now() + input.rules.time),
             over: Cell::new(false),
         });
         let host = Rc::new(RefCell::new(Host::new(input)));
-        let ended = run(script, &host, &clock)
+        let ended = run(script, &host, &clock, port)
             .unwrap_or_else(|e| Some(format!("the script engine could not start: {e}")));
         host.borrow_mut().finish(ended)
     }
@@ -55,6 +56,14 @@ impl Clock {
         stop.is_some_and(|stop| stop.load(Ordering::SeqCst))
     }
 
+    /// Do `work` without its time counting as the script's.
+    fn pause<T>(&self, work: impl FnOnce() -> T) -> T {
+        let from = Instant::now();
+        let out = work();
+        self.until.set(self.until.get() + from.elapsed());
+        out
+    }
+
     fn is_over(&self) -> bool {
         if self.is_stopped() || Instant::now() >= self.until.get() {
             self.over.set(true);
@@ -68,6 +77,7 @@ fn run(
     script: &str,
     host: &Rc<RefCell<Host>>,
     clock: &Rc<Clock>,
+    port: &mut dyn ScriptPort,
 ) -> rquickjs::Result<Option<String>> {
     let runtime = Runtime::new()?;
     runtime.set_memory_limit(MEMORY);
@@ -93,8 +103,16 @@ fn run(
             calls.borrow_mut().call_json(&op, &args)
         })?;
         let prelude: Function = ctx.eval(PRELUDE)?;
-        let finish: Function = prelude.call((call,))?;
-        let failure = run_program(&ctx, script, clock)
+        let ends: Object = prelude.call((call,))?;
+        let (finish, deliver): (Function, Function) = (ends.get("finish")?, ends.get("deliver")?);
+        // Send what the script asked for, one at a time, and hand each answer
+        // back: what the script does with it may ask for more.
+        let mut send_next = || {
+            let (id, request) = host.borrow_mut().next_ask()?;
+            let reply = clock.pause(|| port.send(request));
+            Some(deliver.call::<_, ()>((id as f64, reply_json(&reply))))
+        };
+        let failure = run_program(&ctx, script, clock, &mut send_next)
             .or_else(|| rejected.borrow_mut().drain(..).next());
         // Only fails when the script is already out of time or memory.
         let _ = finish.call::<_, ()>(());
@@ -102,8 +120,14 @@ fn run(
     })
 }
 
-/// Run the script and everything it left to do later.
-fn run_program(ctx: &Ctx<'_>, script: &str, clock: &Clock) -> Option<Failure> {
+/// Run the script and everything it left to do later. `send_next` sends one
+/// request it asked for; None when there is none left.
+fn run_program(
+    ctx: &Ctx<'_>,
+    script: &str,
+    clock: &Clock,
+    send_next: &mut dyn FnMut() -> Option<rquickjs::Result<()>>,
+) -> Option<Failure> {
     let mut options = EvalOptions::default();
     // `await` outside a function needs the program to be a promise.
     let waits = script.contains("await");
@@ -114,14 +138,20 @@ fn run_program(ctx: &Ctx<'_>, script: &str, clock: &Clock) -> Option<Failure> {
         .catch(ctx)
     {
         Ok(value) => MaybePromise::from_value(value),
-        Err(CaughtError::Exception(e)) => return Some(Failure::of(e.as_object().as_value())),
-        Err(CaughtError::Value(v)) => return Some(Failure::of(&v)),
-        Err(CaughtError::Error(e)) => return Some(Failure::new(e.to_string())),
+        Err(e) => return Some(Failure::caught(e)),
     };
-    // A job that throws ends a drain; the jobs after it still run.
-    while !clock.is_over() && ctx.drain_jobs().is_err() {}
-    if clock.over.get() {
-        return Some(Failure::default());
+    loop {
+        // A job that throws ends a drain; the jobs after it still run.
+        while !clock.is_over() && ctx.drain_jobs().is_err() {}
+        if clock.over.get() {
+            return Some(Failure::default());
+        }
+        match send_next().map(|delivered| delivered.catch(ctx)) {
+            None => break,
+            Some(Ok(())) => {}
+            // The callback threw.
+            Some(Err(e)) => return Some(Failure::caught(e)),
+        }
     }
     (waits && matches!(result.state(), PromiseState::Pending))
         .then(|| Failure::new("it waits for something that never happens".into()))
@@ -141,6 +171,14 @@ impl Failure {
         Failure {
             message,
             ..Failure::default()
+        }
+    }
+
+    fn caught(e: CaughtError<'_>) -> Failure {
+        match e {
+            CaughtError::Exception(e) => Failure::of(e.as_object().as_value()),
+            CaughtError::Value(v) => Failure::of(&v),
+            CaughtError::Error(e) => Failure::new(e.to_string()),
         }
     }
 
