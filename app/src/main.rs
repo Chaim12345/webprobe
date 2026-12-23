@@ -805,7 +805,8 @@ fn main() {
     // #1191: Script-mode match and replace rules run through the sidecar.
     webprobe_core::mr_script::install();
     // Environment mutation precedes diagnostics, signal setup and worker/window libraries.
-    gl_env::apply();
+    // Child processes get the user's own values back (#1682).
+    webprobe_core::child_env::remember(gl_env::apply());
     webprobe_core::diagnostics::init_stderr();
     // Panic policy "contain and continue" (issue #32): worker panics are
     // contained per thread (catch_unwind at spawn boundaries, poison-tolerant

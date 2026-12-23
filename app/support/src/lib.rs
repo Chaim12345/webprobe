@@ -8,6 +8,7 @@ pub mod body;
 pub mod browser_sandbox;
 pub mod cancel;
 pub mod charset;
+pub mod child_env;
 pub mod compare;
 pub mod dedup;
 pub mod diagnostics;

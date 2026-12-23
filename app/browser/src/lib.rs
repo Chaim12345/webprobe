@@ -380,6 +380,7 @@ pub fn launch_preconfigured_browser(
     for name in browser_candidates() {
         let log = std::fs::File::create(&log_path).ok();
         let mut cmd = std::process::Command::new(&name);
+        webprobe_core::child_env::restore(&mut cmd);
         webprobe_core::util::own_process_group(&mut cmd);
         cmd.args(&args).stdout(std::process::Stdio::null());
         if let Some(h) = &home {

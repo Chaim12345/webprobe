@@ -2604,6 +2604,7 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
     let profile =
         std::env::temp_dir().join(format!("webprobe-crawl-{}-{dport}", std::process::id()));
     let mut cmd = std::process::Command::new(&bin);
+    webprobe_support::child_env::restore(&mut cmd);
     webprobe_support::util::own_process_group(&mut cmd);
     if let Some(confine) = &confine {
         // Never --stealth (it fakes the fingerprint and blocks trackers);
@@ -4241,6 +4242,7 @@ fn dom_probe_with_binary(
         .map_err(|e| DomProbeError::Port(e.to_string()))?
         .port();
     let mut cmd = std::process::Command::new(&bin);
+    webprobe_support::child_env::restore(&mut cmd);
     webprobe_support::util::own_process_group(&mut cmd);
     cmd.args(webprobe_support::browser_sandbox::args_for(
         std::path::Path::new(&bin),
