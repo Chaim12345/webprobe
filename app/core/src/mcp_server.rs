@@ -168,32 +168,34 @@ pub fn handle_with(backend: &dyn Backend, request: &Value) -> Option<Value> {
         })),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({
-            "tools": backend
-                .list()
-                .get("tools")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default()
-                .iter()
-                .map(|tool| {
-                    let name = tool.get("name").and_then(Value::as_str).unwrap_or_default();
-                    json!({
-                        "name": name,
-                        "description": tool.get("description").cloned().unwrap_or(Value::Null),
-                        "inputSchema": tool
-                            .get("parameters")
-                            .or_else(|| tool.get("inputSchema"))
-                            .cloned()
-                            .unwrap_or_else(|| json!({"type": "object"})),
-                        // A WebProbe too old to declare them says nothing.
-                        "annotations": tool
-                            .get("annotations")
-                            .cloned()
-                            .unwrap_or_else(|| catalog::annotations(None)),
-                    })
-                })
-                .collect::<Vec<_>>(),
-        })),
+                    "tools": backend
+                        .list()
+                        .get("tools")
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|tool| {
+                            let name = tool.get("name").and_then(Value::as_str).unwrap_or_default();
+                            json!({
+                                "name": name,
+                                "description": tool.get("description").cloned().unwrap_or(Value::Null),
+                                "inputSchema": tool
+                                    .get("parameters")
+                                    .or_else(|| tool.get("inputSchema"))
+                                    .cloned()
+                                    .unwrap_or_else(|| json!({"type": "object"})),
+                                // A WebProbe too old to declare them says nothing.
+                                "annotations": tool
+                                    .get("annotations")
+                                    .cloned()
+                                    .unwrap_or_else(|| {
+        crate::agent::artex::catalog::annotations(None)
+        }),
+                            })
+                        })
+                        .collect::<Vec<_>>(),
+                })),
         "tools/call" => call_tool(backend, request.get("params")),
         "prompts/list" => Ok(json!({
             "prompts": PROMPTS

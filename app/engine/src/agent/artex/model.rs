@@ -16,12 +16,13 @@ pub struct ToolSpec {
     pub parameters: serde_json::Value,
     /// What a call does, for a client that asks before some of them; `None`
     /// for a tool that does not say, which the catalog's test refuses.
+    #[serde(default)]
     pub hints: Option<ToolHints>,
 }
 
 /// What calling a tool does: MCP's tool annotations, declared beside each
 /// tool's definition (#1685).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolHints {
     /// Stores nothing, changes nothing and sends nothing.
     pub read_only: bool,
