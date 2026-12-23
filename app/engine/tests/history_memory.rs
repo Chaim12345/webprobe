@@ -137,7 +137,10 @@ fn heap_per_proxied_exchange_besides_the_bodies() {
         }
         let row = (live() - before) / ROWS;
         println!("  a history row, {what}: {row} bytes");
-        assert!(row < ROW_LIMIT, "{row} bytes a row, over the {ROW_LIMIT} guard");
+        assert!(
+            row < ROW_LIMIT,
+            "{row} bytes a row, over the {ROW_LIMIT} guard"
+        );
     }
 }
 

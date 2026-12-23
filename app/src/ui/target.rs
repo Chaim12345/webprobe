@@ -3296,7 +3296,11 @@ impl Annotation {
 pub(crate) fn annotate_site_rows(app: &mut App, keys: &[u64], change: &Annotation) {
     let (history_ids, crawl_ids) = split_site_keys(keys);
     for id in history_ids {
-        let uuid = app.shared.history.entry(id).and_then(|e| e.item_uuid.clone());
+        let uuid = app
+            .shared
+            .history
+            .entry(id)
+            .and_then(|e| e.item_uuid.clone());
         let by_team = uuid.is_some_and(|uuid| match change {
             Annotation::Note(note) => {
                 crate::team_ui::add_note(app, &uuid, note.as_deref().unwrap_or(""))
@@ -3539,10 +3543,7 @@ fn site_window_contents(
         f.made == contents.made && f.from.0 == at && f.from.1 == count && f.from.2 == w.filter
     }) {
         let rows = site_rows_matching(&w.rows.rows, &items, &w.filter);
-        let keys = rows
-            .iter()
-            .map(|r| site_key(r.key))
-            .collect();
+        let keys = rows.iter().map(|r| site_key(r.key)).collect();
         w.filtered = Some(crate::target_view::FilteredRows {
             made: contents.made,
             from: (at, count, w.filter.clone()),

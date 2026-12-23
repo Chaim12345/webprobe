@@ -652,7 +652,8 @@ pub fn branch_items(shared: &Shared, url: &str) -> Result<Vec<HistEntry>, AuthzE
     let authority = authority.strip_suffix(default).unwrap_or(authority);
     let origin = format!("{scheme}://{authority}");
     let mut latest = std::collections::BTreeMap::new();
-    let on_origin = |e: &webprobe_session::history::Row| history_host(e).eq_ignore_ascii_case(&origin);
+    let on_origin =
+        |e: &webprobe_session::history::Row| history_host(e).eq_ignore_ascii_case(&origin);
     let crawled = shared.crawl.items.select(Which::All, on_origin);
     let proxied = shared.history.select(Which::Proxied, on_origin);
     for e in crawled.into_iter().chain(proxied) {

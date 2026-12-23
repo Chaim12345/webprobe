@@ -886,15 +886,33 @@ mod tests {
 
     fn assert_same_entry(a: &HistEntry, b: &HistEntry) {
         let strings = |e: &HistEntry| {
-            [&e.method, &e.host, &e.path, &e.status, &e.extension, &e.title, &e.cookies, &e.ip]
-                .map(String::clone)
+            [
+                &e.method,
+                &e.host,
+                &e.path,
+                &e.status,
+                &e.extension,
+                &e.title,
+                &e.cookies,
+                &e.ip,
+            ]
+            .map(String::clone)
         };
         assert_eq!(strings(a), strings(b));
         assert_eq!((a.id, a.ts, a.port, a.https), (b.id, b.ts, b.port, b.https));
         assert_eq!((a.resp_len, a.diffs), (b.resp_len, b.diffs));
-        assert_eq!((&a.note, a.highlight, a.audited), (&b.note, b.highlight, b.audited));
-        assert_eq!((a.params, a.edited, a.listener_port), (b.params, b.edited, b.listener_port));
-        assert_eq!((&a.item_uuid, a.timing, a.source), (&b.item_uuid, b.timing, b.source));
+        assert_eq!(
+            (&a.note, a.highlight, a.audited),
+            (&b.note, b.highlight, b.audited)
+        );
+        assert_eq!(
+            (a.params, a.edited, a.listener_port),
+            (b.params, b.edited, b.listener_port)
+        );
+        assert_eq!(
+            (&a.item_uuid, a.timing, a.source),
+            (&b.item_uuid, b.timing, b.source)
+        );
         assert_eq!((&a.req_raw, &a.resp_raw), (&b.req_raw, &b.resp_raw));
         assert_eq!((&a.orig_req, &a.orig_resp), (&b.orig_req, &b.orig_resp));
         assert_eq!(a.mime_code(), b.mime_code());
@@ -921,7 +939,10 @@ mod tests {
         assert_eq!(back.resp_raw.as_ref().and_then(|b| b.stored_key()), place);
         assert_same_entry(&h.entry(0).unwrap(), &HistEntry::default());
         let row = h.row(2).unwrap();
-        assert_eq!((row.title(), row.cookies()), ("title 2".into(), "a=b".into()));
+        assert_eq!(
+            (row.title(), row.cookies()),
+            ("title 2".into(), "a=b".into())
+        );
         assert_eq!(row.note().as_deref(), Some("note 2"));
         assert_eq!(row.request(), full(2).req_raw);
         assert_eq!(row.response(), full(2).resp_raw);
@@ -950,7 +971,7 @@ mod tests {
         let h = ProxyHistory::default();
         h.extend((1..=n).map(row));
         let before = h.shot();
-        let gone = |id: u64| id % 7 == 0 || (1500..2500).contains(&id) || id == n;
+        let gone = |id: u64| id.is_multiple_of(7) || (1500..2500).contains(&id) || id == n;
         let removed = h.remove_where(|e| gone(e.id));
         let left: Vec<u64> = (1..=n).filter(|id| !gone(*id)).collect();
         assert_eq!(h.ids(Which::All, |_| true), left);

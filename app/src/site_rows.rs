@@ -145,10 +145,7 @@ impl SiteRows {
             rows.push(row);
         }
         rows.extend(old);
-        self.keys = rows
-            .iter()
-            .map(|r| site_key(r.key))
-            .collect();
+        self.keys = rows.iter().map(|r| site_key(r.key)).collect();
         self.rows = rows;
     }
 }

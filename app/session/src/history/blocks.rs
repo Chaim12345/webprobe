@@ -3,9 +3,9 @@
 //! history as it is at one moment ([`Shot`]) costs a handle for every
 //! thousand rows, and a change copies one block at most.
 
+use super::Entry;
 use super::index::{Chunk, IndexRow, Line, ROWS, Strings, Types};
 use super::record::Record;
-use super::Entry;
 use crate::rows::{self, List, Numbered};
 use std::ops::{Deref, Range};
 use std::sync::Arc;

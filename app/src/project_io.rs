@@ -9,10 +9,10 @@ use eframe::egui::{self, RichText, Ui};
 
 use crate::App;
 use crate::net;
-use webprobe_core::history::Prepared;
 use crate::project;
 use crate::theme;
 use crate::tools::{burp_options_json, hint};
+use webprobe_core::history::Prepared;
 
 /// Top-level tool names for the project layout (same words as WEBPROBE_TAB).
 const TAB_NAMES: [(&str, crate::nav::Tab); 18] = [

@@ -4520,9 +4520,7 @@ pub fn apply_engine_content(shared: &crate::net::Shared, data: &ProjectData) {
 /// [`apply_engine_content`] without the Repeater tabs and Organizer items:
 /// the session keeps its own.
 pub(crate) fn apply_engine_traffic(shared: &crate::net::Shared, data: &ProjectData) {
-    shared
-        .history
-        .replace_with(prepare_history(data));
+    shared.history.replace_with(prepare_history(data));
     ProjectInterim::restore(shared, &data.interim_responses);
     // #1479: the live crawl's record, queue, counters and log were the
     // replaced history's.

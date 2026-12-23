@@ -1311,14 +1311,7 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
         // Items kept by position have no index: it finds them by their ids.
         let old_blocks = previous.as_ref().map_or(&[][..], |w| &w.blocks);
         blocks = if by_id {
-            write_index(
-                &tx,
-                path,
-                source,
-                &keys,
-                &changed,
-                (old_order, old_blocks),
-            )?
+            write_index(&tx, path, source, &keys, &changed, (old_order, old_blocks))?
         } else {
             write_index(&tx, path, Source::Items(&[]), &[], &[], (&[], &[]))?
         };

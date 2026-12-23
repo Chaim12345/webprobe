@@ -263,7 +263,10 @@ impl HistoryFilter {
             return false;
         }
         if self.hide_specific && !entry.extension().is_empty() {
-            let ext = entry.extension().trim_start_matches('.').to_ascii_lowercase();
+            let ext = entry
+                .extension()
+                .trim_start_matches('.')
+                .to_ascii_lowercase();
             if self
                 .hide_items
                 .split(',')
@@ -753,9 +756,12 @@ impl CompiledHistoryFilter<'_> {
             }
         }
         if f.in_scope_only
-            && !self
-                .scope
-                .in_scope_exchange(entry.https(), entry.host(), entry.port(), entry.path())
+            && !self.scope.in_scope_exchange(
+                entry.https(),
+                entry.host(),
+                entry.port(),
+                entry.path(),
+            )
         {
             return false;
         }

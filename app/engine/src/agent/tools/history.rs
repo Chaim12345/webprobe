@@ -49,7 +49,9 @@ pub fn history_list(shared: &Shared, scope: &ScopeRules, args: &serde_json::Valu
     let total = scoped.len();
     let start = page * HISTORY_PAGE_ROWS;
     let page_ids = scoped.iter().skip(start).take(HISTORY_PAGE_ROWS);
-    let page_rows: Vec<_> = page_ids.filter_map(|id| shared.history.entry(*id)).collect();
+    let page_rows: Vec<_> = page_ids
+        .filter_map(|id| shared.history.entry(*id))
+        .collect();
     let mut context = format!(
         "{total} exchanges in scope; page {page} ({} rows)\n",
         page_rows.len()
