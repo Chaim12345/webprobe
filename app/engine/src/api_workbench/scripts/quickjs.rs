@@ -12,17 +12,20 @@ use super::{ScriptEngine, ScriptInput, ScriptOutcome, ScriptPort, ScriptRules};
 use rquickjs::context::EvalOptions;
 use rquickjs::convert::Coerced;
 use rquickjs::promise::{MaybePromise, PromiseState};
-use rquickjs::{CatchResultExt, CaughtError, Context, Ctx, Function, Object, Runtime, Value};
+use rquickjs::{CatchResultExt, CaughtError, Context, Ctx, Function, Object, Runtime, Value, qjs};
 use serde_json::Value as Json;
 use std::cell::{Cell, RefCell};
+use std::mem::MaybeUninit;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const PRELUDE: &str = include_str!("prelude.js");
 /// Memory of one script. Not kept by rquickjs with its `rust-alloc` or
 /// `allocator` feature, which must stay off.
 const MEMORY: usize = 64 << 20;
+/// The shortest time between two looks at the memory in use.
+const LOOK_EVERY: Duration = Duration::from_millis(20);
 /// Well under the 2 MiB a thread has.
 const STACK: usize = 512 << 10;
 
@@ -38,20 +41,23 @@ impl ScriptEngine for QuickJs {
                 ..ScriptOutcome::default()
             };
         }
-        start(script, input, clock, port)
+        start(script, input, clock, MEMORY, port)
     }
 }
 
-/// Run the script under a clock that is already going.
+/// Run the script under a clock that is already going. `engine_limit` is the
+/// memory at which the engine itself refuses more; 0 leaves that to the
+/// [`Gauge`] alone.
 pub(super) fn start(
     script: &str,
     input: ScriptInput,
     clock: Clock,
+    engine_limit: usize,
     port: &mut dyn ScriptPort,
 ) -> ScriptOutcome {
     let clock = Rc::new(clock);
     let host = Rc::new(RefCell::new(Host::new(input)));
-    let ended = run(script, &host, &clock, port).unwrap_or_else(|e| {
+    let ended = run(script, &host, &clock, engine_limit, port).unwrap_or_else(|e| {
         // The clock can run out while the prelude is still being read.
         clock
             .reason()
@@ -112,18 +118,91 @@ impl Clock {
     }
 }
 
+/// Watches the memory of a script beside the engine's own limit, which rests
+/// on what the platform's allocator says of its blocks.
+struct Gauge {
+    runtime: *mut qjs::JSRuntime,
+    /// The most seen in use.
+    peak: Cell<usize>,
+    next_look: Cell<Instant>,
+    over: Cell<bool>,
+}
+
+impl Gauge {
+    fn new(context: &Context) -> Gauge {
+        Gauge {
+            runtime: context.get_runtime_ptr(),
+            peak: Cell::new(0),
+            next_look: Cell::new(Instant::now() + LOOK_EVERY),
+            over: Cell::new(false),
+        }
+    }
+
+    /// Measure the memory in use. This walks every object the script has.
+    fn look(&self) {
+        let mut usage = MaybeUninit::<qjs::JSMemoryUsage>::uninit();
+        // SAFETY: a gauge is made and used inside `run` only, whose runtime
+        // outlives it, and on that runtime's one thread. The call fills in
+        // all of `usage`. It only reads, and what it reads are the lists the
+        // garbage collector walks, which are whole wherever the engine runs
+        // the interrupt handler or has returned to us. `Runtime` has a safe
+        // call for this, but it panics while `Context::with` is going on.
+        let usage = unsafe {
+            qjs::JS_ComputeMemoryUsage(self.runtime, usage.as_mut_ptr());
+            usage.assume_init()
+        };
+        // The allocator's count, or the sizes of the objects themselves.
+        let used = usage.malloc_size.max(usage.memory_used_size);
+        let used = usize::try_from(used).unwrap_or(0);
+        self.peak.set(self.peak.get().max(used));
+    }
+
+    /// Look now and then, so that looking takes a tenth of the time at most.
+    fn is_over(&self) -> bool {
+        let from = Instant::now();
+        if !self.over.get() && from >= self.next_look.get() {
+            self.look();
+            self.over.set(self.peak.get() > MEMORY);
+            let took = from.elapsed();
+            self.next_look
+                .set(Instant::now() + LOOK_EVERY.max(took * 10));
+        }
+        self.over.get()
+    }
+
+    /// So close to the limit that an error may not have had room.
+    fn was_nearly_full(&self) -> bool {
+        self.peak.get() >= MEMORY / 8 * 7
+    }
+
+    /// The script ended for want of memory; `how` that showed, and the
+    /// figure, tell a bug report from one platform or another apart.
+    fn reason(&self, how: &str) -> String {
+        format!(
+            "stopped: it needed more than {} MiB of memory ({how}; {:.1} MiB seen in use)",
+            MEMORY >> 20,
+            self.peak.get() as f64 / f64::from(1 << 20)
+        )
+    }
+}
+
 /// Run the script. The answer is why it ended early, if it did.
 fn run(
     script: &str,
     host: &Rc<RefCell<Host>>,
     clock: &Rc<Clock>,
+    engine_limit: usize,
     port: &mut dyn ScriptPort,
 ) -> rquickjs::Result<Option<String>> {
     let runtime = Runtime::new()?;
-    runtime.set_memory_limit(MEMORY);
+    runtime.set_memory_limit(engine_limit);
     runtime.set_max_stack_size(STACK);
-    let watched = clock.clone();
-    runtime.set_interrupt_handler(Some(Box::new(move || watched.is_over())));
+    let context = Context::full(&runtime)?;
+    let gauge = Rc::new(Gauge::new(&context));
+    let watched = (clock.clone(), gauge.clone());
+    runtime.set_interrupt_handler(Some(Box::new(move || {
+        watched.0.is_over() || watched.1.is_over()
+    })));
     let rejected = Rc::new(RefCell::new(Vec::new()));
     let kept = rejected.clone();
     runtime.set_host_promise_rejection_tracker(Some(Box::new(move |_, _, reason, handled| {
@@ -136,7 +215,6 @@ fn run(
             kept.remove(at);
         }
     })));
-    let context = Context::full(&runtime)?;
     context.with(|ctx| {
         let calls = host.clone();
         let call = Function::new(ctx.clone(), move |op: String, args: String| {
@@ -152,11 +230,15 @@ fn run(
             let reply = clock.pause(|| port.send(request));
             Some(deliver.call::<_, ()>((id as f64, reply_json(&reply))))
         };
-        let failure = run_program(&ctx, script, clock, &mut send_next)
+        let failure = run_program(&ctx, script, clock, &gauge, &mut send_next)
             .or_else(|| rejected.borrow_mut().drain(..).next());
+        if failure.is_some() {
+            // While what the script held is still there to be seen.
+            gauge.look();
+        }
         // Only fails when the script is already out of time or memory.
         let _ = finish.call::<_, ()>(());
-        Ok(failure.and_then(|f| f.report(script, host, clock)))
+        Ok(failure.and_then(|f| f.report(script, host, clock, &gauge)))
     })
 }
 
@@ -166,6 +248,7 @@ fn run_program(
     ctx: &Ctx<'_>,
     script: &str,
     clock: &Clock,
+    gauge: &Gauge,
     send_next: &mut dyn FnMut() -> Option<rquickjs::Result<()>>,
 ) -> Option<Failure> {
     let mut options = EvalOptions::default();
@@ -182,8 +265,8 @@ fn run_program(
     };
     loop {
         // A job that throws ends a drain; the jobs after it still run.
-        while !clock.is_over() && ctx.drain_jobs().is_err() {}
-        if clock.over.get() {
+        while !clock.is_over() && !gauge.is_over() && ctx.drain_jobs().is_err() {}
+        if clock.over.get() || gauge.over.get() {
             return Some(Failure::default());
         }
         match send_next().map(|delivered| delivered.catch(ctx)) {
@@ -204,6 +287,10 @@ struct Failure {
     message: String,
     /// The line of the script's top level it came from, from 1.
     line: Option<usize>,
+    /// It says nothing: null was thrown, or an error whose message is empty
+    /// or cannot be read. The engine does that when it has no memory left to
+    /// make its "out of memory" error with; a script can do it too.
+    blank: bool,
 }
 
 impl Failure {
@@ -224,8 +311,21 @@ impl Failure {
 
     fn of(thrown: &Value<'_>) -> Failure {
         let Some(error) = thrown.as_object().filter(|_| thrown.is_error()) else {
-            let said = thrown.get::<Coerced<String>>();
-            return Failure::new(said.map_or_else(|_| "an error".into(), |s| s.0));
+            let said = thrown.get::<Coerced<String>>().map(|s| s.0);
+            let said = said.unwrap_or_default();
+            let blank = thrown.is_null() || said.is_empty();
+            let message = if said.is_empty() {
+                "it threw a value with no text".into()
+            } else if thrown.is_null() || thrown.is_undefined() {
+                format!("it threw {said}")
+            } else {
+                said
+            };
+            return Failure {
+                message,
+                blank,
+                ..Failure::default()
+            };
         };
         let text = |key: &str| {
             error
@@ -233,26 +333,50 @@ impl Failure {
                 .map(|s| s.0)
                 .unwrap_or_default()
         };
+        let message = text("message");
         Failure {
             name: text("name"),
-            message: text("message"),
             line: line_of(&text("stack")),
+            blank: message.is_empty(),
+            message,
         }
     }
 
     /// Why the script ended, for the user. A failed assertion is written
     /// down as a failed test, named after its line, and is no other reason.
-    fn report(self, script: &str, host: &RefCell<Host>, clock: &Clock) -> Option<String> {
+    fn report(
+        self,
+        script: &str,
+        host: &RefCell<Host>,
+        clock: &Clock,
+        gauge: &Gauge,
+    ) -> Option<String> {
         if clock.over.get() {
             return clock.reason();
         }
+        if gauge.over.get() {
+            return Some(gauge.reason("found by WebProbe's own check"));
+        }
         if self.message == "out of memory" {
+            return Some(gauge.reason("the engine refused it more"));
+        }
+        if self.blank && gauge.was_nearly_full() {
+            return Some(gauge.reason("no room was left even for the error"));
+        }
+        let place = self.line.map(|n| format!("line {n}: ")).unwrap_or_default();
+        if self.blank {
+            // What the script held may be gone by now, so the memory in use
+            // cannot rule the engine out.
+            let said = match self.name.as_str() {
+                "" => self.message,
+                name => format!("{name} with no message"),
+            };
             return Some(format!(
-                "stopped: it needed more than {} MiB of memory",
+                "{place}{said}. The engine also ends a script like this when nothing is left of \
+                 its {} MiB of memory",
                 MEMORY >> 20
             ));
         }
-        let place = self.line.map(|n| format!("line {n}: ")).unwrap_or_default();
         match self.name.as_str() {
             "AssertionError" => {
                 let mut lines = script.lines().skip(self.line.map_or(usize::MAX, |n| n - 1));
