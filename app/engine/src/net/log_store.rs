@@ -449,10 +449,8 @@ mod tests {
         );
         let path = std::env::temp_dir().join(name);
         let saved = Shared::in_memory();
-        saved.history.extend((1..=5).map(|id| HistEntry {
-            resp_len: 70,
-            ..item(id, "/p")
-        }));
+        saved.history.extend((1..=5).map(|id| item(id, "/p")));
+        let length = saved.history.get(1).unwrap().resp_raw.unwrap().len();
         crate::project::save(&path, &crate::project::capture_engine(&saved)).unwrap();
         let data = crate::project::open(&path).unwrap();
         let shared = Shared::in_memory();
@@ -469,7 +467,10 @@ mod tests {
         let state = store.lock();
         assert_eq!(state.logger.entries.len(), 5);
         let row = &state.logger.entries[0];
-        assert_eq!((row.mime.as_str(), row.resp_len), ("application/json", 70));
+        assert_eq!(
+            (row.mime.as_str(), row.resp_len),
+            ("application/json", length)
+        );
         assert_eq!(row.hist_id, Some(1));
         let _ = std::fs::remove_file(&path);
     }

@@ -2480,9 +2480,10 @@ mod tests {
         let before = reads_here();
         assert_eq!((row.path(), row.has_note), ("/p/3", true));
         session.update(4, |e| e.note = Some("seen".into()));
+        save_rows(&path, &session);
+        // Nor by the save, which makes the block of the index anew.
         #[cfg(debug_assertions)]
         assert_eq!(reads_here(), before, "no message was needed so far");
-        save_rows(&path, &session);
         let saved = || (touched(&path, "history"), touched(&path, "body"));
         assert_eq!(saved(), (1, 0), "the note");
         for (e, item) in session.shot().entries().zip(&data.history) {
@@ -2798,6 +2799,7 @@ mod tests {
             cookies: String::new(),
             mime: 260,
             content_type: "application/told".into(),
+            resp_len: 5,
             mark: 1,
         }));
         let data = ProjectData {

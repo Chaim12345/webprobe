@@ -299,3 +299,52 @@ fn a_new_connection_is_not_taken_for_one_in_the_file() {
     stop(&shared);
     assert_eq!(sockets(&project::load(&path).unwrap()), [0, 1, 2, 2]);
 }
+
+/// A save made with no log running deletes what an earlier session left,
+/// because that was loaded with the project. So it is of a project opened
+/// from its index too: the log's rows are in the session before any save.
+#[test]
+fn a_log_applied_to_an_index_is_in_the_save_that_deletes_it() {
+    let dir = Dir::new("unlogged");
+    let path = dir.0.join("p.wpdb");
+    let killed = Shared::in_memory();
+    crate::ext_calls::open_project_identity(&killed, "p.wpdb", None);
+    let id = crate::ext_calls::project_id(&killed);
+    let captured = |shared: &Shared| ProjectData {
+        project_id: id.clone(),
+        ..project::capture_engine(shared)
+    };
+    killed.history.extend([row(1), row(2), row(3)]);
+    project::save(&path, &captured(&killed)).unwrap();
+    let known = Known {
+        history: 3,
+        ..Default::default()
+    };
+    start(&killed, &path, known).unwrap();
+    killed.history.push(row(4));
+    killed
+        .history
+        .update(1, |e| e.note = Some("logged".into()));
+    killed.history.remove_where(|e| e.id == 2);
+    stop(&killed);
+    killed.history.clear();
+
+    let data = project::open(&path).unwrap();
+    let session = Shared::in_memory();
+    session
+        .history
+        .replace_with(project::prepare_history(&data));
+    let third = session.history.get(3).unwrap();
+    assert!(third.req_raw.filed_as().is_some(), "from the index");
+    assert_eq!(session.history.len(), 3);
+    project::save(&path, &captured(&session)).unwrap();
+    saved_unlogged(&session, &path, &id);
+    assert!(files(&path).is_empty(), "the log is gone");
+    for read in [project::load, project::open] {
+        let back = read(&path).unwrap();
+        assert_eq!((ids(&back), back.recovered), (vec![1, 3, 4], 0));
+        assert_eq!(back.history[0].note.as_deref(), Some("logged"));
+        assert_eq!(back.history[2].request, row(4).req_raw);
+        assert_eq!(back.history[2].response, row(4).resp_raw);
+    }
+}

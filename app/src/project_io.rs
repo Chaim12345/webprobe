@@ -869,6 +869,12 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
     } else {
         app.proj.path.clone()
     };
+    // Before the log is told that a save begins.
+    if let Err(e) = project::hold::check_save(std::path::Path::new(&target)) {
+        let text = e.to_string();
+        report_save_result(app, &target, quiet, false, &Err(e));
+        return Err(text);
+    }
     let mark = project::recovery_log::mark(&app.shared, std::path::Path::new(&target));
     let logged = {
         let shared = app.shared.clone();

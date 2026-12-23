@@ -325,6 +325,8 @@ pub struct DerivedFields {
     pub cookies: String,
     pub mime: u16,
     pub content_type: String,
+    /// The length of the response, which may still be in a project file.
+    pub resp_len: usize,
     /// The row's [`webprobe_session::history::Row::mark`].
     pub mark: u64,
 }
@@ -3561,6 +3563,7 @@ impl ProjectHistory {
                 cookies: e.cookies.clone(),
                 mime: row.mime,
                 content_type: row.content_type(),
+                resp_len: e.resp_len,
                 mark: row.mark(),
             })),
             ..Self::from_entry(&e)
@@ -3578,7 +3581,12 @@ impl ProjectHistory {
             https: self.https,
             path: self.path.clone(),
             status: self.status.clone(),
-            resp_len: self.response.as_ref().map(|r| r.len()).unwrap_or(0),
+            // One in a project file is not read for it.
+            resp_len: match (&self.response, &self.derived) {
+                (Some(resp), Some(known)) if resp.filed_as().is_some() => known.resp_len,
+                (Some(resp), _) => resp.len(),
+                (None, _) => 0,
+            },
             req_raw: self.request.clone(),
             resp_raw: self.response.clone(),
             note: self.note.clone(),
