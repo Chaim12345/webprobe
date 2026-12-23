@@ -2,6 +2,7 @@
 // to pub where siblings across the split need access.
 
 use super::*;
+use webprobe_scan_state::scan_run::Counting;
 use webprobe_support::diagnostics::{Field, Level};
 
 /// AuditDefaults.json misc_insertion_point_options.max_insertion_points_per_base_request
@@ -144,11 +145,8 @@ pub fn start_active_scan_collecting(
             port,
             https: entry.https,
         });
-    shared.scan.run().total.store(
-        planned_progress(&entry, points.len(), oob.len()),
-        Ordering::SeqCst,
-    );
-    shared.scan.run().done.store(0, Ordering::SeqCst);
+    let planned = planned_progress(&entry, points.len(), oob.len());
+    (shared.scan.run()).set_progress(Counting::Requests, 0, planned);
     // A parallel item worker's run shares its batch's stop token: clearing
     // it here could undo a Stop pressed while another item was starting.
     if shared.scan.run().parent.is_none() {
@@ -655,11 +653,9 @@ fn run_stored_stage_claimed_for(shared: &Arc<Shared>, collect_gen: u64) {
     let Some(guard) = webprobe_scan_state::scan_run::try_claim(&shared.scan) else {
         return;
     };
-    shared.scan.run().done.store(0, Ordering::SeqCst);
-    shared.scan.run().total.store(
-        shared.scan.run().stored.pairs().len() * 30 + shared.scan.run().stored.items().len(),
-        Ordering::SeqCst,
-    );
+    let run = shared.scan.run();
+    let planned = run.stored.pairs().len() * 30 + run.stored.items().len();
+    run.set_progress(Counting::Requests, 0, planned);
     let _tool = crate::net::tool_scope("Scanner");
     // scanner.audit_project_option_overrides: the audit's own timeouts,
     // carried to worker threads with the send context.
@@ -2045,8 +2041,8 @@ fn audit_items(
         let cut_short = std::sync::atomic::AtomicBool::new(false);
         // The workers' runs count their own item's requests; the batch's run
         // shows items done out of items, so its task card still moves.
-        parent.total.store(queue.lock().len(), Ordering::SeqCst);
-        parent.done.store(0, Ordering::SeqCst);
+        let items = queue.lock().len();
+        parent.set_progress(Counting::Items, 0, items);
         std::thread::scope(|scope| {
             for _ in 0..workers {
                 scope.spawn(|| {

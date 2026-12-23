@@ -378,7 +378,8 @@ const LIST_CACHE: &str = "currentlist.txt";
 /// Fetches an address: at most so many bytes, within so many seconds.
 type Get<'a> = &'a dyn Fn(&str, u64, u32) -> Result<Vec<u8>, StoreError>;
 /// Loads an extension into the host: its name, or why it did not load.
-type Start<'a> = &'a dyn Fn(&Arc<Shared>, crate::ext_store::Installed) -> Result<String, String>;
+type Start<'a> =
+    &'a dyn Fn(&Arc<Shared>, crate::ext_store::Installed) -> Result<String, StoreError>;
 
 /// Where the store's bytes come from and where its files go: curl and
 /// [`store_dir`], or a test's own.
@@ -743,7 +744,7 @@ struct Install<'a> {
     jython: &'a dyn Fn(&Shared) -> Result<PathBuf, StoreError>,
     start: Start<'a>,
     /// Save the extension list.
-    save: &'a dyn Fn(&Shared) -> Result<(), String>,
+    save: &'a dyn Fn(&Shared) -> Result<(), StoreError>,
 }
 
 /// Download `b`, load it and add it to the saved extension list, or put it
@@ -776,7 +777,7 @@ fn install(shared: &Arc<Shared>, b: &Bapp, with: &Install<'_>) -> Result<String,
             if let Some(old) = old {
                 put_back(shared, name, &source, old, with);
             }
-            return Err(StoreError(e));
+            return Err(e);
         }
     };
     if let Some(old) = &old {
@@ -947,10 +948,11 @@ pub fn install_in_background(
                 });
                 rx.recv()
                     .unwrap_or_else(|_| Err("the loader stopped".into()))
+                    .map_err(StoreError)
             },
             save: &|shared| {
                 crate::ext_store::save(&crate::ext_store::current(shared))
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| StoreError(e.to_string()))
             },
         };
         let result = install(&shared, &b, &with);
@@ -1386,7 +1388,10 @@ mod tests {
 
     /// Stands in for loading: the extension joins the host, except from a
     /// bundle that holds the word `broken`.
-    fn start(shared: &Arc<Shared>, item: crate::ext_store::Installed) -> Result<String, String> {
+    fn start(
+        shared: &Arc<Shared>,
+        item: crate::ext_store::Installed,
+    ) -> Result<String, StoreError> {
         let bytes = std::fs::read(&item.source).map_err(|e| e.to_string())?;
         if bytes.windows(6).any(|w| w == b"broken") {
             return Err("no entry class".into());

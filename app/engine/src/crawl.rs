@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use webprobe_scan_state::scan_run::Counting;
 
 use crate::net::{self, HistEntry, Shared};
 use webprobe_support::util;
@@ -2798,8 +2799,7 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
                 ],
             );
             let run = shared.scan.run();
-            run.done.store(pages, Ordering::SeqCst);
-            run.total.store(pages + queue.len(), Ordering::SeqCst);
+            run.set_progress(Counting::Pages, pages, pages + queue.len());
             live_update(&mut cdp, shared, "Loaded the page", (pages, queue.len()));
             if depth >= limits.max_depth {
                 continue;

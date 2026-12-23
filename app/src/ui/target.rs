@@ -320,16 +320,11 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         }
                         // #1428: each running task's own run, since tasks
                         // run side by side.
-                        (crate::tasks::TaskState::Running, None) => {
-                            let (done, total) =
-                                app.shared.scan.task_run(t.id).map_or((0, scan_total), |r| {
-                                    (
-                                        r.done.load(Ordering::SeqCst),
-                                        r.total.load(Ordering::SeqCst),
-                                    )
-                                });
-                            format!("Crawling and auditing: request {done} of {total}")
-                        }
+                        (crate::tasks::TaskState::Running, None) => (app
+                            .shared
+                            .scan
+                            .task_run(t.id))
+                        .map_or_else(|| "Crawling and auditing".into(), |r| r.progress_text()),
                         (s, Some(n)) => format!("{}: {} of {n} items", s.label(), t.done),
                         (s, None) => s.label().to_string(),
                     };

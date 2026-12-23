@@ -6,6 +6,7 @@
 //! (`WEBPROBE_FRAME_ROWS=100000` for a longer history).
 
 use super::*;
+use std::sync::mpsc::RecvTimeoutError;
 
 /// 60 frames a second.
 const BUDGET_MS: f64 = 1000.0 / 60.0;
@@ -540,19 +541,19 @@ fn frame_cost() {
         app.tab = tab;
         app.hist.proxy_sub = sub;
         settle(&mut app, &ctx);
-        let running = std::sync::atomic::AtomicBool::new(true);
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
         let shared = std::sync::Arc::clone(&app.shared);
         let mut runs: Vec<f64> = std::thread::scope(|scope| {
-            scope.spawn(|| {
+            scope.spawn(move || {
                 let like = shared.history.get(5).unwrap();
-                while running.load(std::sync::atomic::Ordering::Relaxed) {
+                let pause = std::time::Duration::from_millis(10);
+                while stopped.recv_timeout(pause) == Err(RecvTimeoutError::Timeout) {
                     for _ in 0..10 {
                         let mut row = like.clone();
                         row.id = shared.history.max_id() + 1;
                         row.path = format!("/live/{}", row.id);
                         shared.history.push(row);
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(10));
                 }
             });
             let start = std::time::Instant::now();
@@ -561,9 +562,9 @@ fn frame_cost() {
                 let (build, mesh, _) = frame(&mut app, &ctx);
                 runs.push(build + mesh);
                 let left = (BUDGET_MS - build - mesh).max(0.0);
-                std::thread::sleep(std::time::Duration::from_secs_f64(left / 1e3));
+                std::thread::park_timeout(std::time::Duration::from_secs_f64(left / 1e3));
             }
-            running.store(false, std::sync::atomic::Ordering::Relaxed);
+            drop(stop);
             runs
         });
         runs.sort_by(f64::total_cmp);
