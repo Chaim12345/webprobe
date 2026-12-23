@@ -8,7 +8,7 @@
 //! order and read again from there in the order of the items: with a million
 //! items, more than memory holds, that was a read from the disk for each.
 
-use super::filed::{look_up, rows_after};
+use super::filed::{Pass, look_up};
 use super::{BATCH_BYTES, BodyHash, Names, StoredRow, Inflater, par_map, par_map_all};
 use crate::project::DerivedFields;
 use std::collections::HashMap;
@@ -89,12 +89,12 @@ impl Known {
     /// Read every message of the file once.
     fn read(conn: &rusqlite::Connection) -> Result<Self, rusqlite::Error> {
         let mut known = Known::default();
-        let mut after = Vec::new();
+        let mut pass = Pass::over_all(conn, 1)?.pop();
         loop {
-            let rows = rows_after(conn, &after, BATCH_BYTES)?;
-            match rows.last() {
-                Some((last, _)) => after = last.to_vec(),
-                None => return Ok(known),
+            let rows = pass.as_mut().map(|pass| pass.next(conn, BATCH_BYTES));
+            let rows = rows.transpose()?.unwrap_or_default();
+            if rows.is_empty() {
+                return Ok(known);
             }
             let found = par_map(
                 rows,

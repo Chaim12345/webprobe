@@ -13,7 +13,9 @@
 //! 170,000 items. For more, and for memory (DL-6), there are two modes that
 //! use the database form only:
 //!
-//! - `-- N DIR build` writes the project, 50,000 items a save.
+//! - `-- N DIR build` writes the project, 50,000 items a save, in the newest
+//!   format. `-- N DIR build 3` writes it in format 3, which its saves keep, so
+//!   that `open` measures the same steps in both.
 //! - `-- N DIR open` opens it as the app does, searches the response bodies
 //!   and saves it again, with the time and the resident memory of each step.
 //!   Run it in a process of its own, with the cache dropped before it for a
@@ -431,8 +433,19 @@ fn step<T>(what: &str, run: impl FnOnce() -> T) -> T {
 }
 
 /// The `build` mode: see the top of the file.
-fn build_bench(n: u64, path: &Path) {
+fn build_bench(n: u64, path: &Path, format_3: bool) {
     let _ = std::fs::remove_file(path);
+    if format_3 {
+        // An empty file of that format stays one.
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE meta(key TEXT PRIMARY KEY, value BLOB NOT NULL);
+             INSERT INTO meta VALUES ('format', CAST('webprobe-project-db 3' AS BLOB));
+             CREATE TABLE body(hash BLOB PRIMARY KEY, codec INTEGER NOT NULL,
+                 raw_len INTEGER NOT NULL, data BLOB NOT NULL) WITHOUT ROWID;",
+        )
+        .unwrap();
+    }
     let start = Instant::now();
     let mut data = ProjectData::default();
     let mut at = 0;
@@ -443,7 +456,8 @@ fn build_bench(n: u64, path: &Path) {
         at = next;
     }
     println!(
-        "n={n} built in {:?}, file={:.1}MB",
+        "n={n} format {} built in {:?}, file={:.1}MB",
+        if format_3 { 3 } else { 4 },
         start.elapsed(),
         std::fs::metadata(path).unwrap().len() as f64 / 1e6
     );
@@ -603,7 +617,7 @@ fn main() {
         COUNTING.store(words.iter().any(|w| w == "heap"), Ordering::Relaxed);
         let path = Path::new(&dir).join("bench-large.wpdb");
         return match mode.as_str() {
-            "build" => build_bench(n, &path),
+            "build" => build_bench(n, &path, words.iter().any(|w| w == "3")),
             "open" => open_bench(n, &path, &words),
             _ => panic!("the modes are build and open, not {mode}"),
         };

@@ -1961,6 +1961,10 @@ fn restore_comparer_view(app: &mut App, view: &project::ProjectComparerView) {
     app.comparer.window = Some((a, b, view.bytes));
 }
 
+/// Said where a project's size and contents are shown, of a database of the
+/// format before this build's.
+pub const OLDER_LAYOUT: &str = "This file has the older layout: Save as under a new name ending in .wpdb writes the faster one.";
+
 pub fn project_controls(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.label(
@@ -1986,6 +1990,9 @@ pub fn project_controls(app: &mut App, ui: &mut Ui) {
     });
     if !app.proj.status.is_empty() {
         hint(ui, &app.proj.status);
+    }
+    if project::db::has_older_layout(std::path::Path::new(&app.proj.path)) {
+        hint(ui, OLDER_LAYOUT);
     }
     burp_options_json(app, ui);
 }

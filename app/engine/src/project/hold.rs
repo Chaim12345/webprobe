@@ -240,13 +240,18 @@ pub fn release_all() {
 mod tests {
     use super::*;
     use crate::net::{HistEntry, Shared};
+    use crate::project::db::formats::{Begin, format_3, in_both_formats, newest};
     use crate::project::{self, ProjectData};
+
+    in_both_formats!(a_project_is_held_while_its_messages_are_in_the_file);
 
     struct Dir(PathBuf);
 
     impl Dir {
         fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("wp-hold-{name}-{}", std::process::id()));
+            // Its own also for a test that runs twice at a time.
+            let own = rand::random::<u32>();
+            let dir = std::env::temp_dir().join(format!("wp-hold-{name}-{own:08x}"));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             Dir(dir)
@@ -277,9 +282,15 @@ mod tests {
     /// another process has.
     #[test]
     fn a_project_another_webprobe_has_open_is_read_and_not_saved_over() {
-        for name in ["p.wpdb", "p.json"] {
+        let kinds: [(&str, Begin); 3] = [
+            ("p.wpdb", newest),
+            ("p.wpdb", format_3),
+            ("p.json", newest),
+        ];
+        for (name, begin) in kinds {
             let dir = Dir::new(name);
             let path = dir.0.join(name);
+            begin(&path);
             project::save(&path, &captured(&with_items(1..=3))).unwrap();
             let first = File::create(lock_path(&key(&path))).unwrap();
             first.lock().unwrap();
@@ -329,10 +340,10 @@ mod tests {
 
     /// The other side: the lock is there for as long as the messages of the
     /// project are needed from its file.
-    #[test]
-    fn a_project_is_held_while_its_messages_are_in_the_file() {
+    fn a_project_is_held_while_its_messages_are_in_the_file(begin: Begin) {
         let dir = Dir::new("held");
         let path = dir.0.join("p.wpdb");
+        begin(&path);
         project::save(&path, &captured(&with_items(1..=3))).unwrap();
         let lock = lock_path(&key(&path));
         let session = Shared::in_memory();

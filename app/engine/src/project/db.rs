@@ -14,7 +14,7 @@
 //! project this process opened counts as one it saved: the first save after
 //! an open writes no more than any other.
 //!
-//! A history row does not hold its messages (format 3): each body is in the
+//! A history row does not hold its messages (since format 3): each body is in the
 //! `body` table once, under its SHA-256, deflated when that makes it smaller
 //! (ADR 0005, step 2.2), so the same response served a thousand times costs
 //! one copy.
@@ -59,7 +59,39 @@ const FORMAT_1: &str = "webprobe-project-db 1";
 const FORMAT_2: &str = "webprobe-project-db 2";
 /// Format 3 moves history's messages into the `body` table. A format 2
 /// build refuses it instead of opening every item without its messages.
-const FORMAT: &str = "webprobe-project-db 3";
+/// It is still read, and saved in place as it is.
+const FORMAT_3: &str = "webprobe-project-db 3";
+/// Format 4 keeps the messages in an ordinary table, with their hashes in an
+/// index beside it. In format 3 the hash is the table's key, so that looking
+/// one message up goes through whole other messages: SQLite reads a key that
+/// is in a long row with the row.
+const FORMAT: &str = "webprobe-project-db 4";
+const FORMAT_NAME: &str = "webprobe-project-db ";
+/// The newest format this build knows.
+const NEWEST_FORMAT: u32 = 4;
+
+/// The `body` table of format 4 and of format 3. The statements that use it
+/// are the same for both, but for a pass over all of it ([`filed::Pass`]).
+const BODY_TABLE: &str = "CREATE TABLE IF NOT EXISTS body(id INTEGER PRIMARY KEY,
+     hash BLOB NOT NULL UNIQUE, codec INTEGER NOT NULL, raw_len INTEGER NOT NULL,
+     data BLOB NOT NULL);";
+const BODY_TABLE_3: &str = "CREATE TABLE IF NOT EXISTS body(hash BLOB PRIMARY KEY,
+     codec INTEGER NOT NULL, raw_len INTEGER NOT NULL, data BLOB NOT NULL) WITHOUT ROWID;";
+
+/// The error for a file of a format that came after this build.
+fn refuse_newer(path: &Path, format: Option<&[u8]>) -> Result<(), ProjectError> {
+    let number = format
+        .and_then(|name| name.strip_prefix(FORMAT_NAME.as_bytes()))
+        .and_then(|number| std::str::from_utf8(number).ok()?.parse::<u32>().ok());
+    match number {
+        Some(format) if format > NEWEST_FORMAT => Err(ProjectError::NewerDatabase {
+            path: path.to_path_buf(),
+            format,
+            newest: NEWEST_FORMAT,
+        }),
+        _ => Ok(()),
+    }
+}
 
 /// A body stored as it is.
 const CODEC_STORED: i64 = 0;
@@ -619,7 +651,7 @@ impl Inflater {
     }
 }
 
-/// The history items of format 3 rows, with their messages. Each body is
+/// The history items of rows since format 3, with their messages. Each body is
 /// read once, and rows that name the same hash share one [`Body`]. The
 /// bodies are decompressed and checked on all cores, [`BATCH_BYTES`] at a
 /// time.
@@ -746,6 +778,15 @@ struct Written {
     blocks: Vec<IndexBlock>,
     /// Each section's row hashes, in order.
     sections: HashMap<&'static str, Vec<RowHash>>,
+    /// The file is of format 3.
+    older_layout: bool,
+}
+
+/// Whether the project at `path`, which this process opened or saved, is in the
+/// layout before this build's: it is kept as it is, and Save as writes the
+/// newer one. The file is not read for it.
+pub fn has_older_layout(path: &Path) -> bool {
+    written().lock().get(path).is_some_and(|w| w.older_layout)
 }
 
 /// A block of the stored index: its key, and how many items it lists.
@@ -997,7 +1038,9 @@ type Listed = (Vec<Chunk>, Vec<IndexBlock>);
 fn listed_in(conn: &rusqlite::Connection) -> Result<Option<Listed>, rusqlite::Error> {
     use rusqlite::OptionalExtension as _;
     let meta = |key: &str| meta_value(conn, key);
-    let known_form = meta("format").as_deref() == Some(FORMAT.as_bytes());
+    let format = meta("format");
+    let known_form = [FORMAT, FORMAT_3].map(|f| Some(f.as_bytes()));
+    let known_form = known_form.contains(&format.as_deref());
     let Some(blocks) = index_blocks(meta).filter(|_| known_form) else {
         return Ok(None);
     };
@@ -1487,6 +1530,15 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
             .map_err(&err)?;
     }
     let tx = conn.transaction().map_err(&err)?;
+    let format = meta_value(&tx, "format");
+    refuse_newer(path, format.as_deref())?;
+    let older_layout = format.as_deref() == Some(FORMAT_3.as_bytes());
+    let (format, body_table) = if older_layout {
+        (FORMAT_3, BODY_TABLE_3)
+    } else {
+        (FORMAT, BODY_TABLE)
+    };
+    tx.execute_batch(body_table).map_err(&err)?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value BLOB NOT NULL);
          CREATE TABLE IF NOT EXISTS history(key INTEGER PRIMARY KEY, row BLOB NOT NULL);
@@ -1495,8 +1547,6 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
              row BLOB NOT NULL, PRIMARY KEY(section, hash)) WITHOUT ROWID;
          CREATE TABLE IF NOT EXISTS section_order(section TEXT NOT NULL, seq INTEGER NOT NULL,
              hash BLOB NOT NULL, PRIMARY KEY(section, seq)) WITHOUT ROWID;
-         CREATE TABLE IF NOT EXISTS body(hash BLOB PRIMARY KEY, codec INTEGER NOT NULL,
-             raw_len INTEGER NOT NULL, data BLOB NOT NULL) WITHOUT ROWID;
          CREATE TABLE IF NOT EXISTS history_index(key INTEGER PRIMARY KEY, crc INTEGER NOT NULL,
              data BLOB NOT NULL);
          CREATE TABLE IF NOT EXISTS history_texts(key INTEGER PRIMARY KEY, crc INTEGER NOT NULL,
@@ -1684,7 +1734,7 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
         let mut meta = tx
             .prepare("INSERT OR REPLACE INTO meta(key, value) VALUES (?1, ?2)")
             .map_err(&err)?;
-        meta.execute(rusqlite::params!["format", FORMAT.as_bytes()])
+        meta.execute(rusqlite::params!["format", format.as_bytes()])
             .map_err(&err)?;
         meta.execute(rusqlite::params!["document", document])
             .map_err(&err)?;
@@ -1722,6 +1772,7 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
             order: keys,
             blocks,
             sections: section_hashes,
+            older_layout,
         },
     );
     Ok(())
@@ -1827,7 +1878,9 @@ fn read(path: &Path, for_session: bool) -> Result<ProjectData, ProjectError> {
         .map_err(&err)?;
     let meta = |key: &str| meta_value(&conn, key);
     let format = meta("format");
-    let with_bodies = format.as_deref() == Some(FORMAT.as_bytes());
+    refuse_newer(path, format.as_deref())?;
+    let older_layout = format.as_deref() == Some(FORMAT_3.as_bytes());
+    let with_bodies = older_layout || format.as_deref() == Some(FORMAT.as_bytes());
     let with_sections = with_bodies || format.as_deref() == Some(FORMAT_2.as_bytes());
     if !with_sections && format.as_deref() != Some(FORMAT_1.as_bytes()) {
         return Err(ProjectError::NotADatabase {
@@ -1929,6 +1982,7 @@ fn read(path: &Path, for_session: bool) -> Result<ProjectData, ProjectError> {
                     .unwrap_or_default(),
                 order,
                 sections,
+                older_layout,
             },
         );
         data.history.file = Some(path.into());
@@ -1936,9 +1990,125 @@ fn read(path: &Path, for_session: bool) -> Result<ProjectData, ProjectError> {
     Ok(data)
 }
 
+/// The formats a test can begin its file in: the tests of what an opened project
+/// does run in both that are saved.
+#[cfg(test)]
+pub(crate) mod formats {
+    use super::*;
+
+    /// Makes the file a test is about to save to.
+    pub(crate) type Begin = fn(&Path);
+
+    /// None: the save makes one of the newest format.
+    pub(crate) fn newest(_: &Path) {}
+
+    /// An empty one of format 3, which stays one.
+    pub(crate) fn format_3(path: &Path) {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute_batch(BODY_TABLE_3).unwrap();
+        conn.execute_batch("CREATE TABLE meta(key TEXT PRIMARY KEY, value BLOB NOT NULL)")
+            .unwrap();
+        let format = rusqlite::params![FORMAT_3.as_bytes()];
+        conn.execute("INSERT INTO meta VALUES ('format', ?1)", format)
+            .unwrap();
+    }
+
+    /// Run each test, a function of [`Begin`], in both.
+    macro_rules! in_both_formats {
+        ($($name:ident)*) => {$(
+            mod $name {
+                #[test]
+                fn in_the_newest_format() {
+                    super::$name($crate::project::db::formats::newest);
+                }
+                #[test]
+                fn in_format_3() {
+                    super::$name($crate::project::db::formats::format_3);
+                }
+            }
+        )*};
+    }
+    pub(crate) use in_both_formats;
+}
+
 #[cfg(test)]
 mod tests {
+    use super::formats::{Begin, in_both_formats};
     use super::*;
+
+    in_both_formats! {
+        a_save_writes_only_the_index_blocks_that_changed
+        an_index_is_used_only_with_the_save_it_belongs_to
+        a_project_opened_from_its_index_has_the_items_and_saves_only_what_changed
+        an_item_deleted_and_saved_can_still_be_put_back
+        a_session_saved_to_another_file_has_its_messages_in_both
+        a_damaged_message_is_reported_when_it_is_read_and_by_the_check
+        a_file_without_an_index_opens_with_the_same_rows
+        the_records_of_a_long_history_follow_its_rows
+        a_missing_or_damaged_body_is_an_error_that_names_the_item
+        a_shared_body_is_kept_until_the_last_row_that_names_it_goes
+    }
+
+    fn format_of(path: &Path) -> String {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        String::from_utf8(meta_value(&conn, "format").unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_format_3_file_stays_one_until_it_is_saved_under_another_name() {
+        let dir = TestDir::new();
+        let (path, copy) = (dir.0.join("p.wpdb"), dir.0.join("copy.wpdb"));
+        formats::format_3(&path);
+        let data = ProjectData {
+            history: items(5),
+            ..Default::default()
+        };
+        save(&path, &data, false).unwrap();
+        let session = opened(&path);
+        assert!(has_older_layout(&path));
+        session.update(2, |e| e.note = Some("n".into()));
+        session.push(entry(9, "").to_entry());
+        save_rows(&path, &session);
+        assert_eq!(format_of(&path), FORMAT_3);
+        save_rows(&copy, &session);
+        assert_eq!(format_of(&copy), FORMAT);
+        assert!(!has_older_layout(&copy) && has_older_layout(&path));
+        let items = [&path, &copy].map(|file| load(file).unwrap().history);
+        assert_eq!(items[0].len(), 6);
+        for (a, b) in items[0].iter().zip(&items[1]) {
+            assert_eq!((a.id, &a.request, &a.response), (b.id, &b.request, &b.response));
+            assert_eq!(a.note, b.note);
+        }
+    }
+
+    #[test]
+    fn a_file_of_a_later_format_is_refused_by_name() {
+        let dir = TestDir::new();
+        let path = dir.0.join("p.wpdb");
+        let data = ProjectData {
+            history: items(2),
+            ..Default::default()
+        };
+        save(&path, &data, false).unwrap();
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute(
+                "UPDATE meta SET value = ?1 WHERE key = 'format'",
+                [b"webprobe-project-db 5".as_slice()],
+            )
+            .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let refused = [
+            load(&path).err(),
+            open(&path).err(),
+            save(&path, &data, false).err(),
+        ];
+        for error in refused {
+            let error = error.expect("refused").to_string();
+            assert!(error.contains("format 5") && error.contains("up to 4"), "{error}");
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), before, "left as it is");
+    }
 
     fn entry(id: u64, note: &str) -> ProjectHistory {
         ProjectHistory {
@@ -2551,10 +2721,10 @@ mod tests {
         (1..=n).map(item).collect()
     }
 
-    #[test]
-    fn a_project_opened_from_its_index_has_the_items_and_saves_only_what_changed() {
+    fn a_project_opened_from_its_index_has_the_items_and_saves_only_what_changed(begin: Begin) {
         let dir = TestDir::new();
         let path = dir.0.join("p.wpdb");
+        begin(&path);
         let data = ProjectData {
             history: items(9),
             ..Default::default()
@@ -2596,10 +2766,10 @@ mod tests {
     }
 
     /// The save took the messages out of the file, and Undo needs them.
-    #[test]
-    fn an_item_deleted_and_saved_can_still_be_put_back() {
+    fn an_item_deleted_and_saved_can_still_be_put_back(begin: Begin) {
         let dir = TestDir::new();
         let path = dir.0.join("p.wpdb");
+        begin(&path);
         let data = ProjectData {
             history: items(5),
             ..Default::default()
@@ -2628,10 +2798,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_session_saved_to_another_file_has_its_messages_in_both() {
+    fn a_session_saved_to_another_file_has_its_messages_in_both(begin: Begin) {
         let dir = TestDir::new();
         let (path, copy) = (dir.0.join("p.wpdb"), dir.0.join("copy.wpdb"));
+        begin(&path);
         let data = ProjectData {
             history: items(5),
             ..Default::default()
@@ -2679,10 +2849,10 @@ mod tests {
 
     /// The project opens, and says which item is damaged when that is read, or
     /// when the check comes to it.
-    #[test]
-    fn a_damaged_message_is_reported_when_it_is_read_and_by_the_check() {
+    fn a_damaged_message_is_reported_when_it_is_read_and_by_the_check(begin: Begin) {
         let dir = TestDir::new();
         let path = dir.0.join("p.wpdb");
+        begin(&path);
         let data = ProjectData {
             history: items(5),
             ..Default::default()
@@ -2727,8 +2897,7 @@ mod tests {
     /// A file without an index, or with one of an earlier form: what tables show
     /// is worked out from its messages, which stay in the file, and is what
     /// the session showed that recorded them. The first save writes the index.
-    #[test]
-    fn a_file_without_an_index_opens_with_the_same_rows() {
+    fn a_file_without_an_index_opens_with_the_same_rows(begin: Begin) {
         use webprobe_support::hist::Listed as _;
         let dir = TestDir::new();
         let path = dir.0.join("p.wpdb");
@@ -2750,6 +2919,7 @@ mod tests {
             "DELETE FROM history_texts",
             "UPDATE history_texts SET data = zeroblob(length(data))",
         ] {
+            begin(&path);
             save_rows(&path, &before);
             let change_file = || {
                 let conn = rusqlite::Connection::open(&path).unwrap();
@@ -2781,10 +2951,10 @@ mod tests {
     /// The rows are there when a project is open, and the rest of its index
     /// follows; what asks for more sooner gets it, and a save leaves nothing
     /// out.
-    #[test]
-    fn the_records_of_a_long_history_follow_its_rows() {
+    fn the_records_of_a_long_history_follow_its_rows(begin: Begin) {
         let dir = TestDir::new();
         let path = dir.0.join("p.wpdb");
+        begin(&path);
         let n = 5 * index::ROWS as u64;
         let data = ProjectData {
             history: (1..=n).map(|i| entry(i, &format!("note {i}"))).collect(),
@@ -2925,10 +3095,10 @@ mod tests {
         lines
     }
 
-    #[test]
-    fn a_save_writes_only_the_index_blocks_that_changed() {
+    fn a_save_writes_only_the_index_blocks_that_changed(begin: Begin) {
         let dir = TestDir::new();
         let path = dir.0.join("p.wpdb");
+        begin(&path);
         let n = index::ROWS as u64;
         let mut data = ProjectData {
             history: (1..=3 * n + 10).map(|i| entry(i, "")).collect(),
@@ -2993,10 +3163,10 @@ mod tests {
         assert!(load(&path).unwrap().history[0].derived.is_none());
     }
 
-    #[test]
-    fn an_index_is_used_only_with_the_save_it_belongs_to() {
+    fn an_index_is_used_only_with_the_save_it_belongs_to(begin: Begin) {
         let dir = TestDir::new();
         let path = dir.0.join("p.wpdb");
+        begin(&path);
         let mut data = ProjectData {
             history: (1..=5).map(|i| entry(i, "")).collect(),
             ..Default::default()
@@ -3023,10 +3193,10 @@ mod tests {
         assert!(block_keys(&path).is_empty());
     }
 
-    #[test]
-    fn a_shared_body_is_kept_until_the_last_row_that_names_it_goes() {
+    fn a_shared_body_is_kept_until_the_last_row_that_names_it_goes(begin: Begin) {
         let dir = TestDir::new();
         let path = dir.0.join("p.wpdb");
+        begin(&path);
         let mut data = ProjectData {
             history: vec![entry(1, ""), entry(2, ""), entry(3, "")].into(),
             ..Default::default()
@@ -3120,8 +3290,7 @@ mod tests {
         assert_eq!(again.history[0].note.as_deref(), Some("kept"));
     }
 
-    #[test]
-    fn a_missing_or_damaged_body_is_an_error_that_names_the_item() {
+    fn a_missing_or_damaged_body_is_an_error_that_names_the_item(begin: Begin) {
         let dir = TestDir::new();
         let mut e = entry(42, "");
         e.response = Some(page().into());
@@ -3140,6 +3309,7 @@ mod tests {
         ];
         for (n, sql) in broken.iter().enumerate() {
             let path = dir.0.join(format!("{n}.wpdb"));
+            begin(&path);
             save(&path, &data, false).unwrap();
             rusqlite::Connection::open(&path)
                 .unwrap()

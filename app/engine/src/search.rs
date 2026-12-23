@@ -1016,8 +1016,14 @@ impl Drop for SearchJob {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::project::db::formats::{Begin, in_both_formats};
     use crate::net::WsEntry;
     use webprobe_support::issues::{ScanEvidence, ScanIssue};
+
+    in_both_formats! {
+        an_opened_project_is_searched_like_the_session_that_saved_it
+        reading_the_project_file_shows_progress_and_can_be_stopped
+    }
 
     fn entry(id: u64, host: &str, path: &str, req_body: &str, resp_body: &str) -> HistEntry {
         HistEntry {
@@ -1275,8 +1281,7 @@ mod tests {
 
     /// The messages of an opened project are read from its file, the first
     /// rows' one by one and the rest together; the hits are the same.
-    #[test]
-    fn an_opened_project_is_searched_like_the_session_that_saved_it() {
+    fn an_opened_project_is_searched_like_the_session_that_saved_it(begin: Begin) {
         let shared = Shared::in_memory();
         shared
             .history
@@ -1296,6 +1301,7 @@ mod tests {
             rand::random::<u64>()
         );
         let path = std::env::temp_dir().join(name);
+        begin(&path);
         crate::project::save(&path, &crate::project::capture_engine(&shared)).unwrap();
         let opened = Shared::in_memory();
         let data = crate::project::open(&path).unwrap();
@@ -1335,13 +1341,13 @@ mod tests {
 
     /// A search that reads the file says how far it is, and a stop is seen
     /// within what one worker reads at a time.
-    #[test]
-    fn reading_the_project_file_shows_progress_and_can_be_stopped() {
+    fn reading_the_project_file_shows_progress_and_can_be_stopped(begin: Begin) {
         let shared = Shared::in_memory();
         let rows = 1..=4000u64;
         shared.history.extend(rows.map(|id| entry(id, "a.example", "/n", "x=1", "hay")));
         let name = format!("wp-search-stop-{}-{:016x}.wpdb", std::process::id(), rand::random::<u64>());
         let path = std::env::temp_dir().join(name);
+        begin(&path);
         crate::project::save(&path, &crate::project::capture_engine(&shared)).unwrap();
         let data = crate::project::open(&path).unwrap();
         let ready = crate::project::prepare_history(&data);

@@ -67,6 +67,9 @@ pub struct Summary {
     pub issues: usize,
     pub repeater_tabs: usize,
     pub bytes: u64,
+    /// A database in the layout before this build's
+    /// ([`crate::project::db::has_older_layout`]).
+    pub older_layout: bool,
 }
 
 /// Why a project file did not pass [`check`].
@@ -115,6 +118,7 @@ pub fn checked_load(path: &Path) -> Result<(Summary, crate::project::ProjectData
         issues: data.issues.len(),
         repeater_tabs: data.repeaters.len(),
         bytes,
+        older_layout: crate::project::db::has_older_layout(path),
     };
     Ok((summary, data))
 }

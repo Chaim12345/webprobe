@@ -14,7 +14,9 @@ use super::{
     BodyHash, Inflater, PARTS, ProjectError, db_error, open_to_read, par_map_large,
 };
 use crate::project::hold::Hold;
+use rusqlite::types::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -197,26 +199,127 @@ pub(super) fn look_up(conn: &rusqlite::Connection, hash: &Hash) -> Result<Option
         .optional()
 }
 
-/// The rows after `after` in the order they are stored, about `bytes` of them.
-pub(super) fn rows_after(
-    conn: &rusqlite::Connection,
-    after: &[u8],
-    bytes: usize,
-) -> Result<Vec<Row>, rusqlite::Error> {
-    let mut all = conn.prepare_cached(
-        "SELECT hash, codec, raw_len, data FROM body WHERE hash > ?1 ORDER BY hash",
-    )?;
-    let mut found = all.query([after])?;
-    let (mut rows, mut held) = (Vec::new(), 0usize);
-    while held < bytes
-        && let Some(row) = found.next()?
-    {
-        let packed = packed_of(row, 1)?;
-        let raw = usize::try_from(packed.raw_len).unwrap_or(0);
-        held = held.saturating_add(raw.max(packed.data.len()));
-        rows.push((row.get(0)?, packed));
+/// A pass over messages of the file in the order they are stored, which is that
+/// of their numbers, or of their hashes in a file of format 3.
+pub(super) struct Pass {
+    sql: &'static str,
+    /// The key of the last message read, and the first one after the pass.
+    after: Value,
+    end: Value,
+    /// The keys there are to go through: from, and how many.
+    keys: (i64, i64),
+}
+
+impl Pass {
+    /// All messages, for `n` workers to go through a part each.
+    pub(super) fn over_all(
+        conn: &rusqlite::Connection,
+        n: usize,
+    ) -> Result<Vec<Self>, rusqlite::Error> {
+        let numbered = conn
+            .prepare("SELECT 1 FROM pragma_table_info('body') WHERE name = 'id'")?
+            .exists([])?;
+        // The first two bytes of a hash, which are spread evenly, or a number.
+        let all: i64 = if numbered {
+            conn.query_row("SELECT coalesce(max(id), 0) + 1 FROM body", [], |r| {
+                r.get(0)
+            })?
+        } else {
+            0x1_0000
+        };
+        let n = n.max(1) as i64;
+        let passes = (0..n).map(|part| {
+            // Not all * part first: numbers may be large.
+            let at = |part: i64| all / n * part + all % n * part / n;
+            let (from, to) = (at(part), at(part + 1));
+            let keys = (from, to - from);
+            if numbered {
+                Pass {
+                    sql: "SELECT id, hash, codec, raw_len, data FROM body
+                          WHERE id > ?1 AND id < ?2 ORDER BY id",
+                    after: Value::Integer(from - 1),
+                    // What a save adds meanwhile belongs to the last one.
+                    end: Value::Integer(if part + 1 == n { i64::MAX } else { to }),
+                    keys,
+                }
+            } else {
+                let start = |at: i64| match u16::try_from(at) {
+                    Ok(at) => at.to_be_bytes().to_vec(),
+                    // After every hash.
+                    Err(_) => vec![0xff; 33],
+                };
+                Pass {
+                    sql: "SELECT hash, hash, codec, raw_len, data FROM body
+                          WHERE hash > ?1 AND hash < ?2 ORDER BY hash",
+                    after: Value::Blob(start(from)),
+                    end: Value::Blob(start(to)),
+                    keys,
+                }
+            }
+        });
+        Ok(passes.collect())
     }
-    Ok(rows)
+
+    /// Give `take` the next messages (hash, codec, length and bytes) until it
+    /// has enough or there are no more; false in the second case.
+    fn go_on(
+        &mut self,
+        conn: &rusqlite::Connection,
+        mut take: impl FnMut(Hash, i64, i64, &[u8]) -> ControlFlow<()>,
+    ) -> Result<bool, rusqlite::Error> {
+        let mut some = conn.prepare_cached(self.sql)?;
+        let mut rows = some.query([&self.after, &self.end])?;
+        while let Some(row) = rows.next()? {
+            self.after = row.get(0)?;
+            // One that is not bytes is damaged, and found by its length.
+            let data = row.get_ref(4)?.as_blob().unwrap_or_default();
+            if take(row.get(1)?, row.get(2)?, row.get(3)?, data).is_break() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The next messages, about `bytes` of them; none at the end.
+    pub(super) fn next(
+        &mut self,
+        conn: &rusqlite::Connection,
+        bytes: usize,
+    ) -> Result<Vec<Row>, rusqlite::Error> {
+        let (mut rows, mut held) = (Vec::new(), 0usize);
+        self.go_on(conn, |hash, codec, raw_len, data| {
+            let raw = usize::try_from(raw_len).unwrap_or(0);
+            held = held.saturating_add(raw.max(data.len()));
+            let data = data.to_vec();
+            rows.push((
+                hash,
+                Packed {
+                    codec,
+                    raw_len,
+                    data,
+                },
+            ));
+            if held < bytes {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            }
+        })?;
+        Ok(rows)
+    }
+
+    /// What part of the pass is done, from 0 to 1.
+    fn done(&self) -> f64 {
+        let at = match &self.after {
+            Value::Integer(at) => *at,
+            Value::Blob(hash) => hash
+                .first_chunk()
+                .map_or(0, |start| u16::from_be_bytes(*start).into()),
+            _ => 0,
+        };
+        let done = at.saturating_sub(self.keys.0) as f64 / self.keys.1.max(1) as f64;
+        done.clamp(0.0, 1.0)
+    }
 }
 
 /// A connection for short reads, with little memory of its own.
@@ -399,12 +502,18 @@ impl ProjectFile {
     /// The next step of the check; false when it is done.
     fn check_some(&self, check: &mut Check) -> Result<bool, ProjectError> {
         if !check.read {
-            let rows = self.with(|conn| rows_after(conn, &check.after, CHECK_BYTES))?;
-            let Some((last, _)) = rows.last() else {
+            let pass = &mut check.pass;
+            let rows = self.with(|conn| {
+                if pass.is_none() {
+                    *pass = Pass::over_all(conn, 1)?.pop();
+                }
+                pass.as_mut()
+                    .map_or(Ok(Vec::new()), |pass| pass.next(conn, CHECK_BYTES))
+            })?;
+            if rows.is_empty() {
                 check.read = true;
                 return Ok(true);
-            };
-            check.after = last.to_vec();
+            }
             let mut inflater = Inflater::new();
             for (hash, packed) in rows {
                 if let Err(reason) = inflater.decode(packed, BodyHash(hash)) {
@@ -561,21 +670,22 @@ impl Bodies for ProjectFile {
             })
             .map(|(hash, _)| *hash)
             .collect();
-        // Each worker reads, unpacks and tests a range of its own: the hashes
-        // are spread evenly, and nobody waits for one that only reads.
+        // Each worker reads, unpacks and tests a part of its own, and nobody waits
+        // for one that only reads.
         let workers = std::thread::available_parallelism()
             .map_or(1, |n| n.get())
             .min(SEARCHERS);
-        let shares: Vec<AtomicUsize> = (0..workers).map(|_| AtomicUsize::new(0)).collect();
-        let search = |inflater: &mut Inflater, n: usize| {
-            let range = [n, n + 1].map(|n| n * 0x1_0000 / workers);
-            self.matching_in(range, inflater, test, stopped, &|share| {
-                shares[n].store(share, Ordering::SeqCst);
+        let passes = self.with(|conn| Pass::over_all(conn, workers)).ok()?;
+        let shares: Vec<AtomicUsize> = passes.iter().map(|_| AtomicUsize::new(0)).collect();
+        let search = |inflater: &mut Inflater, (n, pass): (usize, Pass)| {
+            self.matching_in(pass, inflater, test, stopped, &|share| {
+                shares[n].store((share * WHOLE as f64) as usize, Ordering::SeqCst);
                 let sum: usize = shares.iter().map(|s| s.load(Ordering::SeqCst)).sum();
-                progress(sum as f64 / (WHOLE * workers) as f64);
+                progress(sum as f64 / (WHOLE * shares.len()) as f64);
             })
         };
-        for found in par_map_large((0..workers).collect(), Inflater::new, search) {
+        let passes = passes.into_iter().enumerate().collect();
+        for found in par_map_large(passes, Inflater::new, search) {
             matching.extend(found?);
         }
         Some(matching)
@@ -584,66 +694,50 @@ impl Bodies for ProjectFile {
 
 /// How many workers a search of the file has at most, each with a connection.
 const SEARCHERS: usize = 8;
-/// The share of a range that is all of it.
+/// The share of a worker's part that is all of it.
 const WHOLE: usize = 1 << 16;
 
 impl ProjectFile {
-    /// The hashes of the messages `test` accepts whose hash starts (its first
-    /// two bytes) within `range`. `progress` is told how much of the range is
-    /// done, of [`WHOLE`].
+    /// The hashes of the messages of `pass` that `test` accepts.
     fn matching_in(
         &self,
-        [from, to]: [usize; 2],
+        mut pass: Pass,
         inflater: &mut Inflater,
         test: &(dyn Fn(&[u8]) -> bool + Sync),
         stopped: &(dyn Fn() -> bool + Sync),
-        progress: &dyn Fn(usize),
+        progress: &dyn Fn(f64),
     ) -> Option<Vec<Hash>> {
-        let start = |n: usize| match u16::try_from(n) {
-            Ok(n) => n.to_be_bytes().to_vec(),
-            // After every hash.
-            Err(_) => vec![0xff; 33],
-        };
-        let (mut after, end) = (start(from), start(to));
         let mut found = Vec::new();
         loop {
-            let last = self.with(|conn| {
-                let mut some = conn.prepare_cached(
-                    "SELECT hash, codec, raw_len, data FROM body
-                     WHERE hash > ?1 AND hash < ?2 ORDER BY hash",
-                )?;
-                let mut rows = some.query([&after, &end])?;
-                let (mut last, mut read) = (None, 0);
-                // A few megabytes at a time, for a save to come in between.
-                while read < SEARCH_BYTES
-                    && !stopped()
-                    && let Some(row) = rows.next()?
-                {
-                    let hash: Hash = row.get(0)?;
-                    last = Some(hash);
+            // A few megabytes at a time, for a save to come in between.
+            let mut read = 0;
+            let more = self.with(|conn| {
+                pass.go_on(conn, |hash, codec, raw_len, data| {
+                    if stopped() {
+                        return ControlFlow::Break(());
+                    }
+                    read += data.len();
                     // Not hashed: a damaged message is reported by who reads
                     // it, and by the check.
-                    let Ok(data) = row.get_ref(3)?.as_blob() else {
-                        continue;
-                    };
-                    read += data.len();
-                    let bytes = inflater.unpack(row.get(1)?, row.get(2)?, data);
+                    let bytes = inflater.unpack(codec, raw_len, data);
                     if bytes.is_ok_and(|bytes| test(&bytes)) {
                         found.push(hash);
                     }
-                }
-                Ok(last)
+                    if read < SEARCH_BYTES {
+                        ControlFlow::Continue(())
+                    } else {
+                        ControlFlow::Break(())
+                    }
+                })
             });
             if stopped() {
                 return None;
             }
-            let Some(last) = last.ok()? else {
-                progress(WHOLE);
+            if !more.ok()? {
+                progress(1.0);
                 return Some(found);
-            };
-            let at = usize::from(u16::from_be_bytes([last[0], last[1]]));
-            progress(at.saturating_sub(from) * WHOLE / (to - from));
-            after = last.to_vec();
+            }
+            progress(pass.done());
         }
     }
 }
@@ -653,8 +747,8 @@ impl ProjectFile {
 struct Check {
     /// Every message was read, and the items are looked at.
     read: bool,
-    /// The last message read.
-    after: Vec<u8>,
+    /// Where that is.
+    pass: Option<Pass>,
     damaged: HashMap<Hash, &'static str>,
     /// The blocks of items looked at.
     blocks: usize,

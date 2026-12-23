@@ -103,8 +103,8 @@ nothing to write. A JSON project still copies its messages when it is opened.
   for it with its messages left empty, and the hashes of its messages (the
   request, and when present the response, the original request and the
   original response).
-- `body`: one row per distinct message: `hash`, `codec`, `raw_len` and
-  `data`.
+- `body`: one row per distinct message: `id` (not in format 3), `hash`,
+  `codec`, `raw_len` and `data`.
 - `history_order`: the order of the items.
 - `history_index` and `history_texts`: what tables show of the items, in
   blocks of up to 1,024: the index (number, time, host, path, status, length,
@@ -168,7 +168,7 @@ for three seconds. The check ends when the project is closed. A message that
 cannot be read is never written to another file as an empty one: a JSON save
 fails and names it, and a database keeps its hash.
 
-A format 3 file without an index this build can use, because an earlier build
+A file of format 3 or 4 without an index this build can use, because an earlier build
 saved it or the index is damaged, opens the same way after one pass over its
 messages: what tables show of them is worked out, and they stay in the file. Its
 first save writes the index, so this happens once.
@@ -227,13 +227,22 @@ and so are the messages in the other lists.
 |---:|---|---|
 | 1 | one row per item, messages inside | inside `document` |
 | 2 | as format 1 | one row per element |
-| 3 | one row per item, messages in `body` | as format 2 |
+| 3 | one row per item, messages in `body`, whose key is the hash | as format 2 |
+| 4 | as format 3, with `body` an ordinary table and an index of the hashes | as format 2 |
 
-A file of format 1 or 2 still opens, and becomes format 3 the next time it
-is saved. The space the old rows used stays in the file for later saves; to
+A file of format 1 or 2 still opens, and becomes format 4 the next time it
+is saved. One of format 3 stays format 3, which is read and saved in place; Save
+as under a new name writes format 4, and the Project file window and the start
+window say so. Looking one message up in format 3 reads other messages on the
+way, because SQLite compares the hash inside each row it passes: with 120,000
+messages a lookup read three times as much and took five times as long as in
+format 4, and the file was a third larger.
+
+The space the old rows used stays in the file for later saves; to
 get a smaller file at once, use Save as under a new name. A build from before
-a format refuses such a file with "not a WebProbe project database" instead
-of opening it with data missing.
+a format refuses such a file instead of opening it with data missing. Since
+format 4 the refusal names the file's format and the newest one the build reads;
+before, it says "not a WebProbe project database".
 
 The rollback journal is used, not WAL, so a closed project is a single
 file that can be copied. A save is one transaction: a failed save leaves

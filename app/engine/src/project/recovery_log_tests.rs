@@ -1,11 +1,19 @@
 use super::*;
 use crate::project;
+use crate::project::db::formats::{Begin, format_3, in_both_formats, newest};
+
+in_both_formats! {
+    a_save_ends_the_log_before_it_and_a_clean_end_leaves_one_file
+    a_log_applied_to_an_index_is_in_the_save_that_deletes_it
+}
 
 struct Dir(PathBuf);
 
 impl Dir {
     fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("wp-recovery-{name}-{}", std::process::id()));
+        // Its own also for a test that runs twice at a time.
+        let own = rand::random::<u32>();
+        let dir = std::env::temp_dir().join(format!("wp-recovery-{name}-{own:08x}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         Dir(dir)
@@ -80,9 +88,15 @@ fn ids(data: &ProjectData) -> Vec<u64> {
 /// `stop` leaves what a killed process leaves: nothing is saved or deleted.
 #[test]
 fn a_killed_session_comes_back_as_it_was() {
-    for name in ["p.json", "p.wpdb"] {
+    let kinds: [(&str, Begin); 3] = [
+        ("p.json", newest),
+        ("p.wpdb", newest),
+        ("p.wpdb", format_3),
+    ];
+    for (name, begin) in kinds {
         let dir = Dir::new(name);
         let path = dir.0.join(name);
+        begin(&path);
         let shared = Shared::in_memory();
         shared.history.extend([row(1), row(2), row(3)]);
         project::save(&path, &capture(&shared)).unwrap();
@@ -127,10 +141,10 @@ fn a_killed_session_comes_back_as_it_was() {
     }
 }
 
-#[test]
-fn a_save_ends_the_log_before_it_and_a_clean_end_leaves_one_file() {
+fn a_save_ends_the_log_before_it_and_a_clean_end_leaves_one_file(begin: Begin) {
     let dir = Dir::new("save");
     let path = dir.0.join("p.wpdb");
+    begin(&path);
     let shared = Shared::in_memory();
     start(&shared, &path, Known::default()).unwrap();
     assert!(
@@ -303,10 +317,10 @@ fn a_new_connection_is_not_taken_for_one_in_the_file() {
 /// A save made with no log running deletes what an earlier session left,
 /// because that was loaded with the project. So it is of a project opened
 /// from its index too: the log's rows are in the session before any save.
-#[test]
-fn a_log_applied_to_an_index_is_in_the_save_that_deletes_it() {
+fn a_log_applied_to_an_index_is_in_the_save_that_deletes_it(begin: Begin) {
     let dir = Dir::new("unlogged");
     let path = dir.0.join("p.wpdb");
+    begin(&path);
     let killed = Shared::in_memory();
     crate::ext_calls::open_project_identity(&killed, "p.wpdb", None);
     let id = crate::ext_calls::project_id(&killed);

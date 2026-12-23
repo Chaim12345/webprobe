@@ -53,6 +53,15 @@ pub enum ProjectError {
     },
     #[error("{} is not a WebProbe project database", .path.display())]
     NotADatabase { path: PathBuf },
+    #[error(
+        "{} is a project database of format {format}, and this build reads formats up to {newest}: open it with a newer WebProbe",
+        .path.display()
+    )]
+    NewerDatabase {
+        path: PathBuf,
+        format: u32,
+        newest: u32,
+    },
     #[error("project database {}: history item {item}: its {part} body is missing", .path.display())]
     MissingBody {
         path: PathBuf,

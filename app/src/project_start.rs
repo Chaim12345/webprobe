@@ -747,8 +747,13 @@ pub fn new_project(app: &mut App, path: Option<&str>) -> Result<(), String> {
 type StartAction = Box<dyn FnOnce(&mut App) -> Result<(), String>>;
 
 fn summary_line(s: &project_files::Summary) -> String {
+    let layout = if s.older_layout {
+        format!(". {}", crate::project_io::OLDER_LAYOUT)
+    } else {
+        String::new()
+    };
     webprobe_core::util::plurals(format!(
-        "{} request(s), {} issue(s), {} Repeater tab(s); saved {}; {} KB",
+        "{} request(s), {} issue(s), {} Repeater tab(s); saved {}; {} KB{layout}",
         s.history,
         s.issues,
         s.repeater_tabs,
@@ -1306,6 +1311,22 @@ mod tests {
         );
         assert_eq!(snapshot_json(&mut behind), snapshot_json(&mut before));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_project_in_the_older_layout_says_so_where_it_is_described() {
+        let mut summary = project_files::Summary {
+            version: 2,
+            saved_at: 0,
+            history: 1,
+            issues: 0,
+            repeater_tabs: 0,
+            bytes: 2048,
+            older_layout: false,
+        };
+        assert!(summary_line(&summary).ends_with("2 KB"));
+        summary.older_layout = true;
+        assert!(summary_line(&summary).ends_with(crate::project_io::OLDER_LAYOUT));
     }
 
     /// #1694: "Restore the autosaved project" in the crash-recovery prompt
