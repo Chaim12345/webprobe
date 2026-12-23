@@ -78,8 +78,11 @@ final class Wire {
         t.start();
     }
 
-    static synchronized void send(String line) {
-        out.println(line);
+    static void send(String line) {
+        // One write for the line and its newline: println writes a long line
+        // in pieces of 8 KB, and WebProbe wakes for each.
+        byte[] frame = line.concat("\n").getBytes(StandardCharsets.UTF_8);
+        synchronized (Wire.class) { out.write(frame, 0, frame.length); }
     }
 
     /** Ask WebProbe to send `raw` to the service; the response bytes, or

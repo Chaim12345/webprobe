@@ -276,6 +276,50 @@ struct Router {
     closed: bool,
 }
 
+/// How many message handlers an extension has at each stage, as its bridge
+/// last said. The bridge's own lists decide; it tells every change and waits
+/// for the answer before a registration returns, so a handler registered when
+/// an exchange begins is counted here. None until the first word: then every
+/// message is sent.
+#[derive(Clone, Copy, Default)]
+struct HandlerCounts(Option<StageCounts>);
+
+#[derive(Clone, Copy)]
+struct StageCounts {
+    http: u64,
+    proxy_request: u64,
+    proxy_response: u64,
+}
+
+impl HandlerCounts {
+    /// From the bridge's `handlers` call. A count it does not give is not
+    /// known to be zero.
+    fn told(args: &serde_json::Value) -> Self {
+        let count = |key: &str| args[key].as_u64().unwrap_or(1);
+        HandlerCounts(Some(StageCounts {
+            http: count("http"),
+            proxy_request: count("proxyRequest"),
+            proxy_response: count("proxyResponse"),
+        }))
+    }
+
+    /// Whether a handler waits for a "request" or "response" at this stage
+    /// (`JavaSidecar::run` says which stages there are).
+    fn any(self, kind: &str, stage: Option<&str>) -> bool {
+        let Some(counts) = self.0 else { return true };
+        let proxy = if kind == "request" {
+            counts.proxy_request
+        } else {
+            counts.proxy_response
+        };
+        match stage {
+            Some("proxy") => proxy > 0,
+            Some("http") => counts.http > 0,
+            _ => proxy > 0 || counts.http > 0,
+        }
+    }
+}
+
 /// What a bridged extension may ask of WebProbe: `Http.sendRequest`
 /// (through WebProbe's sender, so upstream proxy and session settings
 /// apply) and `Logging.raise*Event` (the event log).
@@ -461,6 +505,7 @@ pub struct JavaSidecar {
     ui: Arc<Mutex<ExtUi>>,
     /// Latest extensionData() (saved with the project).
     data: Arc<Mutex<Option<serde_json::Value>>>,
+    handlers: Arc<Mutex<HandlerCounts>>,
 }
 
 /// Where extension preferences live when the caller names no folder:
@@ -616,6 +661,14 @@ fn push_line(errors: &Mutex<std::collections::VecDeque<String>>, line: String) {
         e.pop_front();
     }
     e.push_back(line);
+}
+
+/// Write a line and its newline in one piece. In two, the bridge could wake
+/// for the first and find no whole line.
+fn write_frame(to: &mut impl Write, mut line: String) -> std::io::Result<()> {
+    line.push('\n');
+    to.write_all(line.as_bytes())?;
+    to.flush()
 }
 
 /// Longest stderr line kept from an extension's JVM.
@@ -819,10 +872,7 @@ impl JavaSidecar {
         let (to_bridge, writer_rx) = std::sync::mpsc::channel::<String>();
         webprobe_support::util::spawn_contained("ext_host", move || {
             for line in writer_rx {
-                if writeln!(stdin, "{line}")
-                    .and_then(|_| stdin.flush())
-                    .is_err()
-                {
+                if write_frame(&mut stdin, line).is_err() {
                     break;
                 }
             }
@@ -833,12 +883,14 @@ impl JavaSidecar {
             ..Default::default()
         }));
         let data = Arc::new(Mutex::new(opts.data.clone()));
+        let handlers = Arc::new(Mutex::new(HandlerCounts::default()));
         let prefs_home = prefs_home.clone();
         let file_label = std::path::Path::new(ext_jar)
             .file_name()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default();
         {
+            let handlers = Arc::clone(&handlers);
             let (errors, back, ui, data, label, router) = (
                 Arc::clone(&errors),
                 to_bridge.clone(),
@@ -876,6 +928,13 @@ impl JavaSidecar {
                         // reply: nobody is listening (#713 q).
                         Some("abort") => {
                             sends.abort(msg["sid"].as_u64().unwrap_or(0));
+                        }
+                        // Answered here, so the count holds for whatever the
+                        // bridge writes next and for every later exchange.
+                        Some("call") if msg["op"] == "handlers" => {
+                            *handlers.lock() = HandlerCounts::told(&msg["args"]);
+                            let line = serde_json::json!({"type": "sent", "sid": msg["sid"], "result": true});
+                            let _ = back.send(line.to_string());
                         }
                         // The sockets an extension opens: taken here, in the
                         // order they were written, and never waited for.
@@ -991,6 +1050,7 @@ impl JavaSidecar {
             errors,
             ui,
             data,
+            handlers,
         };
         // Loading the jar and running initialize() may take a while; it must
         // not take forever (load_all waits for every extension in turn).
@@ -1212,6 +1272,15 @@ impl JavaSidecar {
         let (kind, stage) = call;
         if ann.message_id == 0 {
             ann.message_id = webprobe_support::ext::next_message_id();
+        }
+        // No handler would see it: the message is as it was, without a round
+        // trip (four for each exchange through the proxy, MX-5).
+        if !self.handlers.lock().any(kind, stage) {
+            // Nothing is sent that would find out.
+            if self.router.lock().closed {
+                self.mark_dead("stdout closed");
+            }
+            return ProxyAction::Continue;
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut line = serde_json::json!({
@@ -2047,8 +2116,30 @@ fn locale_is_unset() -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_line_to_the_bridge_is_one_write() {
+        struct Writes(Vec<Vec<u8>>);
+        impl Write for Writes {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.push(buf.to_vec());
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut pipe = Writes(Vec::new());
+        write_frame(&mut pipe, "{}".into()).unwrap();
+        write_frame(&mut pipe, "x".repeat(100_000)).unwrap();
+        assert_eq!(pipe.0.len(), 2);
+        assert_eq!(pipe.0[0], b"{}\n");
+        assert_eq!(pipe.0[1].len(), 100_001);
+    }
+
     /// What a proxied exchange costs with an extension loaded (MX-5).
     mod latency_tests;
+    /// Stages without a handler are not sent (MX-5).
+    mod stages_tests;
     use latency_tests::mono_ns;
 
     #[test]
@@ -7652,6 +7743,21 @@ mod tests {
             got.len(),
             diffs.join("\n")
         );
+    }
+
+    #[test]
+    fn montoya_stages_without_a_handler_cost_no_round_trip() {
+        stages_tests::stages_without_a_handler_cost_no_round_trip();
+    }
+
+    #[test]
+    fn montoya_a_registered_handler_is_never_left_out() {
+        stages_tests::a_registered_handler_is_never_left_out();
+    }
+
+    #[test]
+    fn montoya_an_idle_bridge_that_ended_is_reported() {
+        stages_tests::an_idle_bridge_that_ended_is_reported();
     }
 
     #[test]
