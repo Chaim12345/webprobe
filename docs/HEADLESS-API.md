@@ -719,35 +719,52 @@ Postman:
   parameter wherever it appears: the query string, a form body, or a JSON
   body at any depth. A line starting with `//` or `#` is off.
 - **Bulk headers.** `Name: value` lines, added to every request.
-- **Pre-request and post-response scripts**, in part of Postman's `pm`
-  API. The workspace's scripts run first, then the collection's, then the
-  folders', then the request's own, in definition order. A variable a
-  script sets reaches every request after it, so a login's post-response
-  script can hand its token on. The scripts understand:
-  - `pm.environment`, `pm.variables`, `pm.collectionVariables` and
-    `pm.globals`: `.get`, `.set`, `.unset`, `.has`, `.replaceIn`;
-  - the old `postman.setEnvironmentVariable` family;
-  - `pm.response.json()` (with `.a.b[0]` after it), `.text()`, `.code`,
-    `.status` and `.headers.get()`;
-  - `responseBody`;
-  - `pm.request.headers` `.add`, `.upsert`, `.remove` and `.get`;
-  - `const`, `let` and `var`, template strings, `+`, `===`, `&&`, `||`
-    and `? :`;
-  - `btoa`, `atob`, `encodeURIComponent`, `JSON.parse`, `JSON.stringify`,
-    `Date.now()`, `new Date().toISOString()`, `Math.*` and
-    `crypto.randomUUID()`.
+- **Pre-request and post-response scripts**, in JavaScript with Postman's
+  `pm` API. The collection's scripts run first, then the workspace's, then
+  the folders', then the request's own, in definition order. Each is a
+  program of its own. A variable a script sets reaches every request after
+  it, so a login's post-response script can hand its token on. Beside the
+  language itself, a script has:
+  - `pm.environment`, `pm.variables`, `pm.collectionVariables`,
+    `pm.globals` and `pm.iterationData`: `.get`, `.set`, `.unset`,
+    `.has`, `.replaceIn` and `.toObject`. They are one set of variables,
+    whichever name is used. An object is stored as JSON;
+  - the old `postman.setEnvironmentVariable` family, `responseBody`,
+    `responseCode`, `responseHeaders` and `tests["name"] = passed`;
+  - `pm.response`: `.json()`, `.text()`, `.code`, `.status`,
+    `.responseSize` and `.headers` (`.get`, `.has`, `.all`);
+  - `pm.request`: `.method`, `.url` (the path and query, with
+    `.getHost()`, `.getPath()` and `.getQueryString()`), `.body` (text,
+    also as `.body.raw`) and `.headers` (`.add`, `.upsert`, `.remove`,
+    `.get`, `.has`). Only the headers can be changed, and only before the
+    request is sent;
+  - `pm.crypto.hash(algorithm, text[, encoding])` and
+    `.hmac(algorithm, key, text[, encoding])` with md5 (hash only), sha1,
+    sha256, sha384 or sha512, as hex, base64 or base64url;
+    `pm.crypto.encode` and `.decode(text, encoding)`;
+    `pm.jwt.sign(claims, secret[, algorithm])` and `.decode(token)`;
+    `pm.uuid()`;
+  - the hashes, HMACs and encodings of `CryptoJS` (not its ciphers), also as
+    `require("crypto-js")`; `btoa`, `atob`, `crypto.randomUUID()`.
 
-  Not run: `pm.sendRequest`, `if`, loops and functions. A statement that
-  is not understood is skipped and named in the log.
-- **Tests.** `pm.test("name", function () { ... })`, or an arrow
-  function, runs, and its result goes to the log as `PASS`, `FAIL` (with
-  the assertion's message) or `NOT RUN` (a statement in it was not
-  understood). A summary line follows the results. The assertions
-  understood are:
-  - `pm.expect(x)` with chai's chain words, `.not` and `.and`, then
-    `.eql`/`.equal`, `.include`/`.contain`, `.above`, `.below`, `.least`,
-    `.most`, `.oneOf`, `.property`, `.a`/`.an`, `.lengthOf`, `.match`,
-    `.true`, `.false`, `.null`, `.exist`, `.ok` and `.empty`;
+  A script cannot reach a file, the network, a timer or a module. It is
+  stopped after 5 seconds, or when it needs more than 64 MiB of memory; it
+  can read a response body of up to 10 MiB. An error nothing in the script
+  catches ends it there. The log says why and at which line, and what the
+  script had done by then stands.
+- **Tests.** `pm.test("name", function () { ... })` runs, an `async`
+  function or one that takes `done` included, and its result goes to the log
+  as `PASS`, `FAIL` (with the message) or `NOT RUN` (it uses something
+  Postman has and WebProbe does not, such as `pm.cookies`, which the message
+  names). A summary line follows the results. The assertions are:
+  - `pm.expect(x[, message])` with chai's chain words, `.not`, `.nested`,
+    `.any` and `.all`, then `.eql`/`.equal` (both compare what is inside
+    arrays and objects), `.include`/`.contain`, `.above`, `.below`,
+    `.least`, `.most`, `.within`, `.closeTo`, `.oneOf`, `.property`,
+    `.keys`, `.members`, `.a`/`.an`, `.instanceof`, `.lengthOf`,
+    `.match`, `.string`, `.satisfy`, `.throw`, `.true`, `.false`,
+    `.null`, `.undefined`, `.exist`, `.ok`, `.finite`, `.NaN` and
+    `.empty`;
   - `pm.response.to.have.status(200 | "OK")`, `.header(name[, value])`,
     `.body(text)`, `.jsonBody([path[, value]])`, and
     `pm.response.to.be.ok`, `.success`, `.error`, `.clientError`,
@@ -756,10 +773,19 @@ Postman:
 
   With `--api-fail-on-test`, the run ends with exit code 5 when a test
   failed. It is checked after the reports are written, and before
-  `--fail-on`. `api_scan_start` returns the results under `tests`.
+  `--fail-on`. `collection run` always exits with 5 then.
+  `api_scan_start` returns the results under `tests`.
   `--junit FILE` writes the results as a second test suite,
   `webprobe-api-tests`, one case per test (failed tests fail, tests that
   did not run are skipped), after the `webprobe` suite of issues.
+
+  A run that exited 0 with an older version can now exit 5, although neither
+  the collection nor the server changed. An error inside a test, such as
+  `pm.response.json()` on an HTML page, used to count as `NOT RUN`, and a
+  post-response script that broke off was only a note in the log. Both hid
+  checks that never took place. They now count as failed, as they do in
+  Postman; a script that broke off is listed as the test
+  `post-response script`.
 - **Operations left out**, by name.
 
 | Option | What it does |

@@ -640,7 +640,7 @@ fn scripts(ui: &mut Ui, ws: &mut ApiWorkspace) {
     );
     hint(
         ui,
-        "Run before and after every request, in definition order, before the request's own Postman scripts. Postman's pm API in part: pm.environment / variables / collectionVariables get, set and unset; pm.response.json(), text(), code, headers.get(); pm.request.headers add, upsert and remove; template strings, btoa, encodeURIComponent, Date.now(). pm.test with pm.expect(...).to.eql / include / above / have.property and pm.response.to.have.status / header / be.ok / be.json run, and each result (PASS, FAIL, NOT RUN) is written to the event log. pm.sendRequest, if and loops are skipped and listed there too.",
+        "JavaScript, run before and after every request, in definition order, before the request's own Postman scripts. Postman's pm API: pm.environment / variables / collectionVariables, pm.response, pm.request.headers, pm.test and pm.expect, with pm.crypto and CryptoJS hashes for signing. A script is stopped after 5 seconds. Each test's result (PASS, FAIL, NOT RUN) and each script error is written to the event log.",
     );
 }
 

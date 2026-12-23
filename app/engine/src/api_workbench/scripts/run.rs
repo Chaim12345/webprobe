@@ -3,7 +3,7 @@
 
 use super::{
     Effect, NoSending, ScriptEngine, ScriptErr, ScriptInput, ScriptOutcome, ScriptPort,
-    ScriptReply, ScriptRequest, legacy::Legacy,
+    ScriptReply, ScriptRequest, quickjs::QuickJs,
 };
 use crate::api_workbench::Vars;
 use std::sync::Arc;
@@ -97,7 +97,7 @@ pub fn run_script(
         response,
         time,
     };
-    let out = run_on(Arc::new(Legacy), &WATCH, script, input, &mut NoSending);
+    let out = run_on(Arc::new(QuickJs), &WATCH, script, input, &mut NoSending);
     for effect in &out.effects {
         Effect::apply(effect, vars, request);
     }

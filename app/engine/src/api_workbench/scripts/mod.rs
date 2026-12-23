@@ -5,15 +5,20 @@
 //! copies of the variables, the request and the response. What it did comes
 //! back as a list of [`Effect`]s in a [`ScriptOutcome`], and the caller
 //! applies them. The engine that runs it stands behind [`ScriptEngine`], so
-//! nothing else knows which one it is. [`run_script`] runs a script on a
+//! nothing else knows which one it is: it is QuickJS (`quickjs.rs`), with
+//! the `pm` object of `prelude.js`. [`run_script`] runs a script on a
 //! thread of its own, with a deadline.
 
 #[cfg(test)]
 mod corpus;
-pub mod host;
+mod host;
 #[cfg(test)]
 mod host_tests;
+#[cfg(test)]
 mod legacy;
+mod quickjs;
+#[cfg(test)]
+mod quickjs_tests;
 mod run;
 #[cfg(test)]
 mod run_tests;

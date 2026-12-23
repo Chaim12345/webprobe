@@ -1,5 +1,8 @@
 //! Typical collection scripts and what each does: the variables, headers,
 //! tests and notes it leaves, one line each.
+//!
+//! `was` is what the first interpreter did. The JavaScript engine must do
+//! the same, unless `now` says otherwise and why.
 
 use super::*;
 
@@ -9,15 +12,17 @@ struct Case {
     before: bool,
     script: &'static str,
     was: &'static [&'static str],
+    /// What the engine does instead, and why that is right.
+    now: Option<(&'static [&'static str], &'static str)>,
 }
 
-const REQUEST: &[u8] =
+pub(super) const REQUEST: &[u8] =
     b"POST /x?q=1 HTTP/1.1\r\nHost: api.test\r\nX-Old: 1\r\nContent-Length: 2\r\n\r\nhi";
-const RESPONSE: &[u8] = b"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nX-Id: a7\r\n\r\n\
+pub(super) const RESPONSE: &[u8] = b"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nX-Id: a7\r\n\r\n\
 {\"id\":1,\"name\":\"bob\",\"tags\":[\"a\",\"b\"],\"nested\":{\"k\":\"v\"},\"none\":null,\"big\":12345678901234567890}";
 
 /// What a script did, one line for each thing.
-fn lines(out: ScriptOutcome) -> Vec<String> {
+pub(super) fn lines(out: ScriptOutcome) -> Vec<String> {
     let effects = out.effects.into_iter().map(|e| match e {
         Effect::SetVar { name, value } => format!("{name} = {value}"),
         Effect::UnsetVar { name } => format!("unset {name}"),
@@ -55,6 +60,18 @@ fn the_interpreter_leaves_what_is_recorded_for_each_script() {
     }
 }
 
+#[test]
+fn the_engine_does_the_same_except_where_the_table_says_why_not() {
+    for case in CASES {
+        let want = case.now.map_or(case.was, |(now, _)| now);
+        assert_eq!(run(&quickjs::QuickJs, case), want, "{}", case.name);
+        if let Some((now, why)) = case.now {
+            assert_ne!(now, case.was, "{}: not a difference", case.name);
+            assert!(!why.is_empty(), "{}", case.name);
+        }
+    }
+}
+
 const CASES: &[Case] = &[
     Case {
         name: "a login hands its token on",
@@ -62,6 +79,7 @@ const CASES: &[Case] = &[
         script: r#"const data = pm.response.json();
 pm.environment.set("token", data.name);"#,
         was: &["token = bob"],
+        now: None,
     },
     Case {
         name: "each way to set and unset a variable",
@@ -78,6 +96,7 @@ pm.environment.unset("a"); postman.clearGlobalVariable("b");"#,
             "unset a",
             "unset b",
         ],
+        now: None,
     },
     Case {
         name: "reading variables",
@@ -86,6 +105,7 @@ pm.environment.unset("a"); postman.clearGlobalVariable("b");"#,
 pm.variables.set("has", pm.environment.has("nope"));
 pm.variables.set("old", postman.getGlobalVariable("user"));"#,
         was: &["m = bob-bob/{{nope}}", "has = false", "old = bob"],
+        now: None,
     },
     Case {
         name: "editing headers",
@@ -104,12 +124,14 @@ pm.variables.set("seen", pm.request.headers.get("x-a"));"#,
             "drop header X-Old",
             "seen = 1",
         ],
+        now: None,
     },
     Case {
         name: "the parts of a request",
         before: true,
         script: r#"pm.variables.set("r", pm.request.method + " " + pm.request.url + " " + pm.request.body);"#,
         was: &["r = POST /x?q=1 hi"],
+        now: None,
     },
     Case {
         name: "the parts of a response",
@@ -126,6 +148,7 @@ pm.variables.set("t", pm.response.text().length);"#,
             "size = 96",
             "t = 96",
         ],
+        now: None,
     },
     Case {
         name: "the old response names",
@@ -134,6 +157,7 @@ pm.variables.set("t", pm.response.text().length);"#,
 pm.variables.set("code", responseCode.code);
 pm.variables.set("who", JSON.parse(responseBody).name);"#,
         was: &["n = 96", "code = 201", "who = bob"],
+        now: None,
     },
     Case {
         name: "text functions",
@@ -148,6 +172,7 @@ pm.variables.set("d", decodeURIComponent("a%20b"));"#,
             "e = a%20b%26c%2Fd%3D%C3%A9",
             "d = a b",
         ],
+        now: None,
     },
     Case {
         name: "sums, comparisons and choices",
@@ -164,6 +189,7 @@ pm.variables.set("t", 1 == "1" ? "same" : "other"); pm.variables.set("u", 1 !== 
             "t = same",
             "u = true",
         ],
+        now: None,
     },
     Case {
         name: "template strings",
@@ -171,6 +197,7 @@ pm.variables.set("t", 1 == "1" ? "same" : "other"); pm.variables.set("u", 1 !== 
         script: r#"const who = pm.environment.get("user");
 pm.variables.set("m", `hi ${who} ${1 + 1}`);"#,
         was: &["m = hi bob 2"],
+        now: None,
     },
     Case {
         name: "string methods",
@@ -184,6 +211,7 @@ pm.variables.set("f", "ab".toUpperCase());"#,
         was: &[
             "a = a,b", "b = 2", "c = a-bX", "d = true", "e = true", "f = AB",
         ],
+        now: None,
     },
     Case {
         name: "fields and indexes",
@@ -191,6 +219,7 @@ pm.variables.set("f", "ab".toUpperCase());"#,
         script: r#"const d = pm.response.json();
 pm.variables.set("i", d.tags[1] + d["name"] + d.nested.k);"#,
         was: &["i = bbobv"],
+        now: None,
     },
     Case {
         name: "a variable given a new value",
@@ -199,6 +228,7 @@ pm.variables.set("i", d.tags[1] + d["name"] + d.nested.k);"#,
 a = a + 1;
 pm.variables.set("a", a);"#,
         was: &["a = 2"],
+        now: None,
     },
     Case {
         name: "numbers",
@@ -206,6 +236,7 @@ pm.variables.set("a", a);"#,
         script: r#"pm.variables.set("a", Math.floor(2.7)); pm.variables.set("b", Math.ceil(2.1)); pm.variables.set("c", Math.round(2.5))
 pm.variables.set("d", Number("12.5")); pm.variables.set("e", parseInt("42")); pm.variables.set("f", String(7))"#,
         was: &["a = 2", "b = 3", "c = 3", "d = 12.5", "e = 42", "f = 7"],
+        now: None,
     },
     Case {
         name: "comments",
@@ -213,6 +244,7 @@ pm.variables.set("d", Number("12.5")); pm.variables.set("e", parseInt("42")); pm
         script: r#"// first
 /* a; b */ pm.variables.set("a", "x//y"); // last"#,
         was: &["a = x//y"],
+        now: None,
     },
     Case {
         name: "assertions on the response that hold",
@@ -225,6 +257,7 @@ pm.test("kind", () => {
 pm.test("header", () => { pm.response.to.have.header("x-id"); pm.response.to.have.header("X-Id", "a7"); });
 pm.test("body", () => { pm.response.to.have.jsonBody("nested.k", "v"); pm.response.to.have.jsonBody("tags.1", "b"); pm.response.to.have.jsonBody(); });"#,
         was: &["PASS status", "PASS kind", "PASS header", "PASS body"],
+        now: None,
     },
     Case {
         name: "assertions on values that hold",
@@ -248,6 +281,7 @@ pm.test("match", () => { pm.expect(d.name).to.match("^b.b$"); });"#,
             "PASS absent",
             "PASS match",
         ],
+        now: None,
     },
     Case {
         name: "the messages of assertions that fail",
@@ -276,6 +310,7 @@ pm.test("kind", () => { pm.response.to.be.notFound; });"#,
             r#"FAIL header: AssertionError: expected the response (201) to have header "Nope""#,
             "FAIL kind: AssertionError: expected the response (201) to be status 404",
         ],
+        now: None,
     },
     Case {
         name: "a failed test does not end the script",
@@ -286,6 +321,7 @@ pm.variables.set("after", 1);"#,
             "after = 1",
             "FAIL no: AssertionError: expected 1 to equal 2",
         ],
+        now: None,
     },
     Case {
         name: "the hint of the scan panel, before",
@@ -293,6 +329,7 @@ pm.variables.set("after", 1);"#,
         script: r#"pm.variables.set("ts", 5);
 pm.request.headers.add({key: "X-Sig", value: btoa(pm.environment.get("user"))});"#,
         was: &["ts = 5", "header X-Sig: Ym9i"],
+        now: None,
     },
     Case {
         name: "the hint of the scan panel, after",
@@ -301,12 +338,17 @@ pm.request.headers.add({key: "X-Sig", value: btoa(pm.environment.get("user"))});
 const data = pm.response.json();
 pm.environment.set("token", data.access_token);"#,
         was: &["token = "],
+        now: None,
     },
     Case {
         name: "a negated assertion that fails",
         before: false,
         script: r#"pm.test("not", () => { pm.expect(1).to.not.equal(1); });"#,
         was: &["FAIL not: AssertionError: expected not 1 to equal 1"],
+        now: Some((
+            &["FAIL not: AssertionError: expected 1 not to equal 1"],
+            "the message is easier to read",
+        )),
     },
     Case {
         name: "a failed assertion outside a test",
@@ -317,6 +359,13 @@ pm.variables.set("after", 1);"#,
             "after = 1",
             "FAIL pm.expect(pm.response.code).to.equal(200): AssertionError: expected 201 to equal 200",
         ],
+        now: Some((
+            &[
+                "FAIL pm.expect(pm.response.code).to.equal(200): AssertionError: expected 201 to equal 200",
+                "note: line 1: the script ended at this failed assertion",
+            ],
+            "an error nothing catches ends a script",
+        )),
     },
     Case {
         name: "an unknown name",
@@ -327,12 +376,20 @@ pm.variables.set("after", 1);"#,
             "after = 1",
             "note: skipped `missing.call()`: missing is not defined",
         ],
+        now: Some((
+            &["ended: line 1: ReferenceError: missing is not defined"],
+            "an error nothing catches ends a script",
+        )),
     },
     Case {
         name: "an unknown name in a test",
         before: false,
         script: r#"pm.test("p", () => { missing.call(); });"#,
         was: &["NOT RUN p: missing is not defined"],
+        now: Some((
+            &["FAIL p: ReferenceError: missing is not defined"],
+            "an error in a test fails it, as in Postman",
+        )),
     },
     Case {
         name: "an edit after the request was sent",
@@ -341,78 +398,111 @@ pm.variables.set("after", 1);"#,
         was: &[
             r#"note: skipped `pm.request.headers.add({key: "X-A", value: "1"})`: the request can only be changed before it is sent"#,
         ],
+        now: Some((
+            &[
+                "ended: line 1: Error: the request can only be changed before it is sent",
+            ],
+            "an error nothing catches ends a script",
+        )),
     },
     Case {
         name: "times before plus",
         before: true,
         script: r#"pm.variables.set("m", 1 + 2 * 3);"#,
         was: &["m = 9"],
+        now: Some((&["m = 7"], "JavaScript multiplies first")),
     },
     Case {
         name: "the branch not taken",
         before: false,
         script: r#"pm.response.code === 201 ? pm.variables.set("a", 1) : pm.variables.set("b", 1);"#,
         was: &["a = 1", "b = 1"],
+        now: Some((&["a = 1"], "JavaScript runs one branch")),
     },
     Case {
         name: "a missing variable in a text",
         before: true,
         script: r#"pm.variables.set("m", "x" + pm.environment.get("nope"));"#,
         was: &["m = x"],
+        now: Some((&["m = xundefined"], "JavaScript writes undefined out")),
     },
     Case {
         name: "a null in a text",
         before: false,
         script: r#"pm.variables.set("m", "x" + pm.response.json().none);"#,
         was: &["m = x"],
+        now: Some((&["m = xnull"], "JavaScript writes null out")),
     },
     Case {
         name: "a missing field is not null",
         before: false,
         script: r#"pm.test("n", () => { pm.expect(pm.response.json().missing).to.be.null; });"#,
         was: &["PASS n"],
+        now: Some((
+            &["FAIL n: AssertionError: expected undefined to be null"],
+            "undefined and null are two values",
+        )),
     },
     Case {
         name: "a null is not empty",
         before: true,
         script: r#"pm.test("n", () => { pm.expect(null).to.be.empty; });"#,
         was: &["PASS n"],
+        now: Some((
+            &["FAIL n: AssertionError: expected null to be empty"],
+            "a body without the list must not pass",
+        )),
     },
     Case {
         name: "an integer above 2^53",
         before: false,
         script: r#"pm.variables.set("m", pm.response.json().big);"#,
         was: &["m = 12345678901234567890"],
+        now: Some((
+            &["m = 12345678901234567000"],
+            "JavaScript numbers are doubles, in Postman too",
+        )),
     },
     Case {
         name: "the order of keys",
         before: true,
         script: r#"pm.variables.set("m", JSON.stringify({b: 1, a: 2}));"#,
         was: &[r#"m = {"a":2,"b":1}"#],
+        now: Some((
+            &[r#"m = {"b":1,"a":2}"#],
+            "JavaScript keeps the order they were written in",
+        )),
     },
     Case {
         name: "encodeURIComponent on @ and $",
         before: true,
         script: r#"pm.variables.set("m", encodeURIComponent("a@b$c"));"#,
         was: &["m = a@b$c"],
+        now: Some((&["m = a%40b%24c"], "JavaScript escapes them")),
     },
     Case {
         name: "btoa on a letter outside ASCII",
         before: true,
         script: r#"pm.variables.set("m", btoa("é"));"#,
         was: &["m = w6k="],
+        now: Some((
+            &["m = 6Q=="],
+            "btoa works on Latin-1; pm.crypto.encode works on UTF-8",
+        )),
     },
     Case {
         name: "parseInt on a number with a unit",
         before: true,
         script: r#"pm.variables.set("m", parseInt("12px"));"#,
         was: &["m = "],
+        now: Some((&["m = 12"], "JavaScript reads the leading digits")),
     },
     Case {
         name: "the old tests object",
         before: false,
         script: r#"tests["ok"] = pm.response.code === 201;"#,
         was: &[r#"NOT RUN tests["ok"] = pm.response.code === 201: not understood"#],
+        now: Some((&["PASS ok"], "it runs now")),
     },
     Case {
         name: "if",
@@ -421,18 +511,27 @@ pm.variables.set("after", 1);"#,
         was: &[
             r#"note: skipped `if (pm.response.code === 201) { pm.variables.set("a", 1); }`: if() is not defined"#,
         ],
+        now: Some((&["a = 1"], "it runs now")),
     },
     Case {
         name: "an assertion that is not offered",
         before: false,
         script: r#"pm.test("odd", () => { pm.response.to.have.jsonSchema({}); });"#,
         was: &["NOT RUN odd: the assertion pm.response.to.jsonSchema() is not supported"],
+        now: Some((
+            &["NOT RUN odd: the assertion .jsonSchema is not supported"],
+            "the wording",
+        )),
     },
     Case {
         name: "an assertion on a property found",
         before: true,
         script: r#"pm.test("p", () => { pm.expect({id: 1}).to.have.property("id").that.equals(1); });"#,
         was: &[r#"FAIL p: AssertionError: expected {"id":1} to equal 1"#],
+        now: Some((
+            &["PASS p"],
+            "what follows is about the property, as in Postman",
+        )),
     },
     Case {
         name: "a chain over two lines",
@@ -440,5 +539,6 @@ pm.variables.set("after", 1);"#,
         script: "pm.expect(1)
   .to.equal(1);",
         was: &["note: skipped `.to.equal(1)`: unexpected P('.')"],
+        now: Some((&[], "it runs now")),
     },
 ];
