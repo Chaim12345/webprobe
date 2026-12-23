@@ -8,9 +8,13 @@ use crate::dialog::WindowExt as _;
 /// it, which the editor's text and target may have moved on from.
 fn response_source(tab: &net::RepTab) -> Option<crate::render_tab::Source> {
     // Just sent, for all the tab knows: the newest recorded files fit it.
-    let from = |https, host: &str, port, request: &str| crate::render_tab::Source {
-        url: crate::render_tab::url_of(https, host, port, request.as_bytes()),
-        at: None,
+    // The request line is all that is read of the request, on every frame.
+    let from = |https, host: &str, port, request: &str| {
+        let path = request.split_whitespace().nth(1).unwrap_or("/");
+        crate::render_tab::Source {
+            url: crate::render_tab::url_of(https, host, port, path),
+            at: None,
+        }
     };
     if let Some(Some(source)) = tab.response_sources.get(tab.hist_pos) {
         let to = &source.service;

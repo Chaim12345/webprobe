@@ -122,6 +122,18 @@ impl PaneState {
     ) {
         self.page_from = if self.view == 3 { from() } else { None };
     }
+
+    /// Put a drawn page in the Render tab, for the message it shows.
+    #[cfg(test)]
+    pub(crate) fn set_page_drawn(&mut self, ctx: &egui::Context) {
+        let cache = self.cache.as_mut().expect("a message is shown");
+        cache.page.set_drawn(ctx);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn page_is_drawn(&self) -> bool {
+        self.cache.as_ref().is_some_and(|c| c.page.is_drawn())
+    }
 }
 
 /// A pane's view tabs, with the JWT one when the message holds a token.
@@ -800,6 +812,9 @@ pub(crate) struct ViewCache {
     render_galley: Option<(RenderParams, std::sync::Arc<egui::Galley>)>,
     /// The Render view's picture; `Some(None)` when it does not decode.
     render_image: Option<Option<egui::TextureHandle>>,
+    /// Where the body starts and the image it is, if any, for the Render
+    /// view: looked at once per message.
+    body: Option<(usize, Option<&'static str>)>,
     /// The Render view's drawing of a page (#1707).
     page: crate::render_tab::Slot,
     /// The message's JSON Web Tokens, looked for once.
@@ -929,10 +944,20 @@ impl ViewCache {
             render_hits: None,
             render_galley: None,
             render_image: None,
+            body: None,
             page: Default::default(),
             jwt: None,
             graphql: None,
         }
+    }
+
+    /// The body of `bytes`, this cache's message, and its image format.
+    fn body<'a>(&mut self, bytes: &'a [u8]) -> (&'a [u8], Option<&'static str>) {
+        let (at, kind) = *self.body.get_or_insert_with(|| {
+            let body = body_of(bytes);
+            (bytes.len() - body.len(), image_kind(body))
+        });
+        (&bytes[at.min(bytes.len())..], kind)
     }
 
     /// The tokens of the message, found when it is first shown.
@@ -2266,8 +2291,9 @@ pub fn message_pane_ex(
                 .show(ui, |ui| {
                     // The page's note comes first: a picture is drawn from
                     // the whole response, not from the preview.
-                    let picture = image_kind(body_of(bytes)).is_some();
-                    let page_note = if st.view == 3 && response && !picture {
+                    let render = st.view == 3 && response;
+                    let picture = render && cache.body(bytes).1.is_some();
+                    let page_note = if render && !picture {
                         let note = crate::render_tab::show(
                             ui,
                             id,
@@ -2315,8 +2341,8 @@ pub fn message_pane_ex(
                     }
                     3 if picture => {
                         // Burp's Render tab shows an image response as the picture.
-                        let body = body_of(bytes);
-                        let kind = image_kind(body).unwrap_or("image");
+                        let (body, kind) = cache.body(bytes);
+                        let kind = kind.unwrap_or("image");
                         // Decode once per message: the texture is kept with the
                         // pane's caches and freed with them (it used to stay in
                         // egui's memory, found by a checksum of the body taken

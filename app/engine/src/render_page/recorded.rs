@@ -104,7 +104,8 @@ fn hash(url: &str) -> u64 {
     hasher.finish()
 }
 
-fn url_of(e: &HistEntry) -> String {
+/// The address a recorded request was for, from what the row already says.
+pub fn url_of(e: &HistEntry) -> String {
     if e.path.starts_with("http://") || e.path.starts_with("https://") {
         return e.path.clone();
     }

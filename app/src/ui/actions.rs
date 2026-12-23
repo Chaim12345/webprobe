@@ -276,7 +276,9 @@ pub(crate) fn history_url(e: &net::HistEntry) -> String {
 /// Where a history item's response came from, for the Render tab.
 pub(crate) fn page_source(e: &net::HistEntry) -> crate::render_tab::Source {
     crate::render_tab::Source {
-        url: history_url(e),
+        // From the row's own columns: this is asked on every frame, and
+        // `history_url` parses the request.
+        url: webprobe_core::render_page::recorded::url_of(e),
         at: Some(e.ts),
     }
 }

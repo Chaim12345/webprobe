@@ -1508,13 +1508,10 @@ crate::table::copy_menu(ui);
                 app.log.resp_pane.stable = hist_resp.as_ref().and_then(|b| b.stored_identity());
                 app.log.resp_pane.for_page(|| match (&item, &row) {
                     (Some(e), _) => Some(page_source(e)),
-                    (None, Some(r)) => {
-                        let request = r.request.as_deref()?;
-                        Some(crate::render_tab::Source {
-                            url: crate::render_tab::url_of(r.https, &r.host, r.port, request),
-                            at: Some(r.ts),
-                        })
-                    }
+                    (None, Some(r)) => Some(crate::render_tab::Source {
+                        url: crate::render_tab::url_of(r.https, &r.host, r.port, &r.path),
+                        at: Some(r.ts),
+                    }),
                     (None, None) => None,
                 });
                 if row.as_ref().is_some_and(|r| r.truncated) {
