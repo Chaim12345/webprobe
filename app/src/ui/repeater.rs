@@ -877,9 +877,7 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
             resp: fr.response,
             error: fr.error,
             protocol: fr.protocol,
-            timing: None,
-            handled: None,
-            reusable: false,
+            ..net::Upstream::default()
         };
         let followed = fr.followed;
         // Expanded conversion tags: history keeps what was sent, the editor

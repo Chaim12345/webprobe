@@ -640,6 +640,9 @@ fn run(
     // The bounded read. Cancellation between reads keeps its certainty:
     // what arrived, arrived.
     let mut buf: Vec<u8> = Vec::new();
+    // "Remove 100 Continue headers" takes the interim heads off what is kept.
+    let keep = super::keeps_interim(shared);
+    let nonempty = |buf: &[u8]| nonempty(&buf[if keep { 0 } else { util::interim_len(buf) }..]);
     loop {
         if host.cancel.load(Ordering::SeqCst) {
             return finish(

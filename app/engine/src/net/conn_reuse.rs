@@ -169,7 +169,8 @@ pub fn try_h2c_upgrade<S: Read + Write + ResponseRead>(
 /// (complete, self-delimited or valid bodyless; UntilEof, truncation, error
 /// and head-only streaming reads all retire the connection).
 pub fn response_headers_allow_reuse(resp: &[u8]) -> bool {
-    let parts = util::parse_http(resp);
+    // An interim head says nothing about the connection.
+    let parts = util::parse_http(&resp[util::interim_len(resp)..]);
     if parts.first.starts_with("HTTP/1.0") {
         return util::get_header(&parts.headers, "Connection")
             .map(|v| v.to_ascii_lowercase().contains("keep-alive"))
@@ -371,7 +372,8 @@ pub fn send_inner(
     scanner_send_admission(shared)?;
     let mut conn = SendConn::for_send(&mut stream, ctx)
         .map_err(|e| format!("response timeout not applied: {e}"))?;
-    let (resp, reusable, timing) = exchange(&mut conn, &routed, sink)?;
+    let (resp, reusable, timing) =
+        exchange_keeping(&mut conn, &routed, sink, keeps_interim(shared))?;
     if keep_alive && reusable && response_headers_allow_reuse(&resp) {
         restore_read_timeout(&stream, ctx);
         shared.egress.pool.lock().put(key, stream);
@@ -541,12 +543,10 @@ pub fn send_tls_raw_with(
 pub(super) fn upstream_of<E: ToString>(sent: Result<Answered, E>) -> Upstream {
     match sent {
         Ok((resp, protocol, timing, reusable)) => Upstream {
-            resp: Some(resp),
-            error: None,
             protocol,
             timing,
-            handled: None,
             reusable,
+            ..Upstream::from_wire(resp)
         },
         Err(e) => Upstream {
             resp: None,
@@ -732,6 +732,7 @@ pub fn send_tls_inner(
         }
         #[cfg(test)]
         scanner_send_admission(shared)?;
+        conn.keep_interim(keeps_interim(shared));
         match conn.exchange(&h2req, sink.as_deref_mut()) {
             Ok(resp) => {
                 shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
@@ -833,6 +834,7 @@ pub fn send_tls_inner(
             h2req.connection = util::get_header(&parts.headers, "Connection");
         }
         let mut conn = webprobe_h2::h2::Conn::new(stream).on_stream_idle(stream_idle);
+        conn.keep_interim(keeps_interim(shared));
         #[cfg(test)]
         scanner_send_admission(shared)?;
         match conn.exchange(&h2req, sink.as_deref_mut()) {
@@ -859,6 +861,7 @@ pub fn send_tls_inner(
                         if force_h2 || tls.conn.alpn_protocol() == Some(b"h2".as_slice()) {
                             let mut retry_conn = webprobe_h2::h2::Conn::new(UpstreamConn::Tls(tls))
                                 .on_stream_idle(stream_idle);
+                            retry_conn.keep_interim(keeps_interim(shared));
                             #[cfg(test)]
                             scanner_send_admission(shared)?;
                             let r = retry_conn
@@ -891,16 +894,17 @@ pub fn send_tls_inner(
     scanner_send_admission(shared)?;
     let mut conn = SendConn::for_send(&mut stream, ctx)
         .map_err(|e| format!("response timeout not applied: {e}"))?;
-    let (result, reusable, timing) = exchange(&mut conn, &req, sink).map_err(|e| {
-        // A fresh connection that failed in the handshake may be a server
-        // too old for this connector (#1709): say where to list it.
-        let hint = if reused {
-            String::new()
-        } else {
-            super::legacy_tls::hint(&e, host)
-        };
-        format!("{e}{hint}")
-    })?;
+    let (result, reusable, timing) =
+        exchange_keeping(&mut conn, &req, sink, keeps_interim(shared)).map_err(|e| {
+            // A fresh connection that failed in the handshake may be a server
+            // too old for this connector (#1709): say where to list it.
+            let hint = if reused {
+                String::new()
+            } else {
+                super::legacy_tls::hint(&e.to_string(), host)
+            };
+            format!("{e}{hint}")
+        })?;
     if keep_alive && reusable && !custom_sni && response_headers_allow_reuse(&result) {
         restore_read_timeout(&stream, ctx);
         shared.egress.tls_pool.lock().put(key, stream);
@@ -959,14 +963,46 @@ pub fn exchange<S: Read + Write + ResponseRead>(
     req: &[u8],
     sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
 ) -> Result<(Vec<u8>, bool, Timing), String> {
+    exchange_keeping(stream, req, sink, false).map_err(String::from)
+}
+
+/// Why an exchange gave no response. The text is what the send reports.
+#[derive(Debug, thiserror::Error)]
+pub enum ExchangeError {
+    #[error("write: {0}")]
+    Write(std::io::Error),
+    #[error("{prefix}{0}", prefix = READ_ERROR_PREFIX)]
+    Read(std::io::Error),
+    #[cfg(test)]
+    #[error("budgeted transport incomplete: unmanaged stream exchange unsupported")]
+    Unmanaged,
+}
+
+/// Callers that carry a send's error as text keep working with `?`.
+impl From<ExchangeError> for String {
+    fn from(error: ExchangeError) -> String {
+        error.to_string()
+    }
+}
+
+/// [`exchange`], with the interim (1xx) heads that came before the response
+/// in front of it when `keep` is set ([`Upstream::from_wire`] takes them off
+/// again). The time to the first byte is the final head's, unless interim
+/// heads are not understood.
+pub fn exchange_keeping<S: Read + Write + ResponseRead>(
+    stream: &mut S,
+    req: &[u8],
+    sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
+    keep: bool,
+) -> Result<(Vec<u8>, bool, Timing), ExchangeError> {
     #[cfg(test)]
     if let Some(crate::scan_lifecycle::ExecutionContext::Budgeted(permit)) =
         crate::scan_lifecycle::captured()
     {
         permit.mark_incomplete();
-        return Err("budgeted transport incomplete: unmanaged stream exchange unsupported".into());
+        return Err(ExchangeError::Unmanaged);
     }
-    stream.write_all(req).map_err(|e| format!("write: {e}"))?;
+    stream.write_all(req).map_err(ExchangeError::Write)?;
     stream.flush().ok();
     // Burp's TimingData starts when the request has been sent.
     let sent_ms = webprobe_support::util::now_millis();
@@ -982,10 +1018,17 @@ pub fn exchange<S: Read + Write + ResponseRead>(
     let mut timed = FirstByte {
         inner: stream,
         first: None,
+        last: None,
     };
-    let (resp, reusable) =
-        webprobe_codec::codec::read_message(&mut timed, &mut buffer, &method, sink)
-            .map_err(|e| format!("{READ_ERROR_PREFIX}{e}"))?;
+    let mut interim = Vec::new();
+    let (resp, reusable) = webprobe_codec::codec::read_message_keeping(
+        &mut timed,
+        &mut buffer,
+        &method,
+        sink,
+        keep.then_some(&mut interim),
+    )
+    .map_err(ExchangeError::Read)?;
     let end = sent.elapsed();
     let reusable = reusable && buffer.is_empty();
     let timing = Timing {
@@ -993,7 +1036,7 @@ pub fn exchange<S: Read + Write + ResponseRead>(
         start_nanos: timed.first.map(|t| nanos(t.duration_since(sent))),
         end_nanos: Some(nanos(end)),
     };
-    Ok((resp, reusable, timing))
+    Ok((join_interim(interim, resp), reusable, timing))
 }
 
 use webprobe_support::hist::Timing;
@@ -1141,17 +1184,22 @@ fn nanos(d: std::time::Duration) -> u64 {
 }
 
 /// A response reader that notes when the first byte arrived (Burp's
-/// "time between request sent and start of response").
+/// "time between request sent and start of response"): the final
+/// response's, when interim ones are understood.
 struct FirstByte<'a, S> {
     inner: &'a mut S,
     first: Option<std::time::Instant>,
+    /// When the last bytes arrived.
+    last: Option<std::time::Instant>,
 }
 
 impl<S: Read> Read for FirstByte<'_, S> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let n = self.inner.read(buf)?;
-        if n > 0 && self.first.is_none() {
-            self.first = Some(std::time::Instant::now());
+        if n > 0 {
+            let now = std::time::Instant::now();
+            self.first.get_or_insert(now);
+            self.last = Some(now);
         }
         Ok(n)
     }
@@ -1169,6 +1217,11 @@ impl<S: ResponseRead> ResponseRead for FirstByte<'_, S> {
     }
     fn quick_ack(&self) {
         self.inner.quick_ack()
+    }
+    fn interim_passed(&mut self, more: bool) {
+        if util::understand_interim() {
+            self.first = self.last.filter(|_| more);
+        }
     }
 }
 
@@ -1262,9 +1315,9 @@ pub fn send_burst(
                         .unwrap_or_default()
                         .to_string();
                     let mut buffer = Vec::new();
-                    webprobe_codec::codec::read_message(&mut conn, &mut buffer, &method, None)
+                    read_kept(shared, &mut conn, &mut buffer, &method)
                         .ok()
-                        .map(|(resp, _)| resp)
+                        .and_then(|(resp, _)| Upstream::from_wire(resp).resp)
                         .filter(|resp| !resp.is_empty())
                 })
             })
@@ -1473,9 +1526,9 @@ pub fn send_pair(
         // A connection the server closed reads as an empty message: that
         // is no response, not an empty one (#1419; a server that answers
         // with Connection: close must not look desynced).
-        webprobe_codec::codec::read_message(&mut conn, &mut buffer, &method, None)
+        read_kept(shared, &mut conn, &mut buffer, &method)
             .ok()
-            .map(|(resp, _)| resp)
+            .and_then(|(resp, _)| Upstream::from_wire(resp).resp)
             .filter(|resp| !resp.is_empty())
     };
     let mut out = PairExchange {

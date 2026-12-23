@@ -13,7 +13,11 @@ use std::borrow::Cow;
 const SNIFF_BYTES: usize = 64 * 1024;
 
 fn head_end(raw: &[u8]) -> Option<usize> {
-    raw.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4)
+    let from = crate::util::final_head_offset(raw);
+    raw[from..]
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|i| from + i + 4)
 }
 
 /// The value after `charset=` in `text` (quotes and a trailing `;` dropped).

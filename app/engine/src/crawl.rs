@@ -3122,6 +3122,7 @@ pub fn replay_seen(shared: &Arc<Shared>, r: &SeenRequest) -> HistEntry {
             timing: None,
             handled: None,
             reusable: false,
+            interim: Vec::new(),
         },
         (head, body) => {
             let missing = match (head.is_some(), body.is_some()) {

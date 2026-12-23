@@ -24,6 +24,14 @@ pub struct ConnState {
     /// supports it", default on): with it off a send that does not ask for
     /// HTTP/2 itself offers only HTTP/1.1.
     pub http2: AtomicBool,
+    /// Burp's `http.status_100_responses.understand_100_continue_responses`
+    /// (default on), as set for this suite. What the parsers go by is
+    /// `util::understand_interim`; `scan_config::apply_http_options` sets
+    /// both.
+    pub understand_100_continue: AtomicBool,
+    /// Burp's `http.status_100_responses.remove_100_continue_responses`
+    /// (default off): interim heads are cut from what is stored and passed on.
+    pub remove_100_continue: AtomicBool,
     /// Monotonic counter of proxied messages, for the status bar's activity
     /// read (was `Shared::messages`; #1309).
     pub messages: AtomicUsize,
@@ -46,6 +54,8 @@ impl Default for ConnState {
             pool_hits: AtomicUsize::new(0),
             keep_alive: AtomicBool::new(false),
             http2: AtomicBool::new(true),
+            understand_100_continue: AtomicBool::new(true),
+            remove_100_continue: AtomicBool::new(false),
             messages: AtomicUsize::new(0),
             http3: AtomicBool::new(
                 std::env::var("WEBPROBE_H3")

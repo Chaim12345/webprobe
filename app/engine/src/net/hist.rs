@@ -251,11 +251,7 @@ pub fn record_entry_verbatim(
     let id = shared.ids.next_id.fetch_add(1, Ordering::SeqCst);
     let status = resp
         .as_ref()
-        .map(|r| {
-            util::parse_http(&r[..util::find_head_end(r).unwrap_or(r.len())])
-                .status
-                .clone()
-        })
+        .map(|r| util::parse_http(r).status)
         .unwrap_or_default();
     // Burp's history "Length" is the whole response, headers included
     // (live 2026.7.3: example.com shows 917 for a 513-byte body).

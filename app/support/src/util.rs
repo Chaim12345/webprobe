@@ -312,21 +312,74 @@ pub struct HttpParts {
     pub head_len: usize,
 }
 
+/// Burp's `http.status_100_responses.understand_100_continue_responses`, on
+/// by default. One per process, as the DNS and timeout settings are: every
+/// reader of a stored message goes through [`parse_http`], which has no
+/// settings to look at.
+static UNDERSTAND_INTERIM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Whether a response's interim heads are read past to the final one.
+pub fn understand_interim() -> bool {
+    UNDERSTAND_INTERIM.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Put "Understand 100 Continue responses" in force.
+pub fn set_understand_interim(on: bool) {
+    UNDERSTAND_INTERIM.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The length of the interim head `raw` starts with: a 1xx status other
+/// than 101, which is final (RFC 9110 15.2). Any other message is told apart
+/// by its first few bytes.
+fn interim_head(raw: &[u8]) -> Option<usize> {
+    let code = raw.strip_prefix(b"HTTP/1.")?.get(1..5)?;
+    let interim = code.starts_with(b" 1") && code[2..].iter().all(u8::is_ascii_digit);
+    if !interim || code == b" 101" {
+        return None;
+    }
+    find_head_end(raw)
+}
+
+/// Where the final head of a stored response starts: past the interim heads
+/// in front of it, 0 for nearly every message. An interim head with no
+/// further head behind it is all there is, and is not skipped.
+pub fn interim_len(raw: &[u8]) -> usize {
+    let mut at = 0;
+    while let Some(len) = interim_head(&raw[at..]) {
+        if !raw[at + len..].starts_with(b"HTTP/") {
+            break;
+        }
+        at += len;
+    }
+    at
+}
+
+/// Where the head the tools read starts: [`interim_len`], or 0 while
+/// "Understand 100 Continue responses" is off and the first head counts.
+pub fn final_head_offset(raw: &[u8]) -> usize {
+    if understand_interim() {
+        interim_len(raw)
+    } else {
+        0
+    }
+}
+
 /// Calls of [`parse_http`] in this process, counted in debug builds only
 /// (#1695): tests use it to show how often one exchange is parsed. Release
 /// builds have no counter.
 #[cfg(debug_assertions)]
 pub static PARSE_HTTP_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// The first line and the headers of a message. Interim heads in front of a
+/// response are read past (see [`final_head_offset`]); `head_len` counts
+/// them, so the body is `raw[head_len..]` either way.
 pub fn parse_http(raw: &[u8]) -> HttpParts {
     #[cfg(debug_assertions)]
     PARSE_HTTP_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut p = HttpParts::default();
-    let head_end = find_sub(raw, b"\r\n\r\n")
-        .map(|i| i + 4)
-        .unwrap_or_else(|| find_sub(raw, b"\n\n").map(|i| i + 2).unwrap_or(raw.len()));
-    p.head_len = head_end.min(raw.len());
-    let head = String::from_utf8_lossy(&raw[..p.head_len]);
+    let start = final_head_offset(raw);
+    p.head_len = find_head_end(&raw[start..]).map_or(raw.len(), |end| start + end);
+    let head = String::from_utf8_lossy(&raw[start..p.head_len]);
     let mut lines = head.lines();
     if let Some(first) = lines.next() {
         p.first = first.trim().to_string();
@@ -1680,6 +1733,41 @@ mod split_flag_values_tests {
             split_flag_values(s(&["--=x", "-a=b"])),
             s(&["--=x", "-a=b"])
         );
+    }
+}
+
+#[cfg(test)]
+mod interim_tests {
+    use super::*;
+
+    /// Only a 1xx head other than 101, with another head behind it, is
+    /// skipped; the body offset counts what was skipped.
+    #[test]
+    fn a_response_is_parsed_at_its_final_head() {
+        let page = "HTTP/1.1 200 OK\r\nA: 1\r\n\r\nbody";
+        let go_on = "HTTP/1.1 100 Continue\r\n\r\n";
+        let hints = "HTTP/1.1 103 Early Hints\r\nA: 0\r\n\r\n";
+        for heads in [
+            String::new(),
+            go_on.to_string(),
+            format!("{go_on}{hints}{go_on}"),
+        ] {
+            let raw = format!("{heads}{page}").into_bytes();
+            assert_eq!(interim_len(&raw), heads.len());
+            let p = parse_http(&raw);
+            assert_eq!(p.status, "200");
+            assert_eq!(p.headers, [("A".to_string(), "1".to_string())]);
+            assert_eq!(&raw[p.head_len..], b"body");
+        }
+        for whole in [
+            go_on.to_string(),
+            format!("{go_on}no head"),
+            format!("HTTP/1.1 101 Switching Protocols\r\n\r\n{page}"),
+            format!("GET / HTTP/1.1\r\n\r\n{page}"),
+            "HTTP/1.1 1".to_string(),
+        ] {
+            assert_eq!(interim_len(whole.as_bytes()), 0, "{whole}");
+        }
     }
 }
 

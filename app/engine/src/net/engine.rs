@@ -585,7 +585,7 @@ pub fn handle_conn(shared: Arc<Shared>, stream: TcpStream) {
 fn serve_plain(shared: Arc<Shared>, mut stream: TcpStream, mut pending: Vec<u8>, port: u16) {
     loop {
         discard_blank(&mut pending);
-        let req = match read_request_outcome(&mut stream, &mut pending, true) {
+        let req = match read_client_request(&mut stream, &mut pending) {
             Ok(ReadOutcome::Message(r)) => r,
             Ok(ReadOutcome::Ambiguous(why, b)) => {
                 refuse_ambiguous(&shared, &mut stream, &b, why, port, false);
@@ -873,7 +873,7 @@ fn serve_mitm_conn<S: ProxyIo>(
     let mut first_request = true;
     loop {
         discard_blank(&mut pending);
-        let req = match read_request_outcome(&mut tls, &mut pending, true) {
+        let req = match read_client_request(&mut tls, &mut pending) {
             Ok(ReadOutcome::Message(req)) => req,
             Ok(ReadOutcome::Eof) => return,
             Ok(ReadOutcome::Ambiguous(why, b)) => {
@@ -1017,6 +1017,10 @@ pub struct ProxySink<'a, W: Write> {
     url: String,
     settings: webprobe_support::streaming::StreamSettings,
     head: Option<Vec<u8>>,
+    /// The interim heads that came first, when they are kept, and whether
+    /// the client is given them (an HTTP/1.0 client knows none).
+    interim: Vec<u8>,
+    passes_interim: bool,
     tee: Option<webprobe_support::streaming::Tee>,
     wired: usize,
     complete: bool,
@@ -1034,12 +1038,14 @@ pub struct Streamed {
 }
 
 impl<'a, W: Write> ProxySink<'a, W> {
-    fn new(shared: &Shared, client: &'a mut W, url: &str) -> Self {
+    fn new(shared: &Shared, client: &'a mut W, url: &str, passes_interim: bool) -> Self {
         ProxySink {
             client,
             url: url.to_string(),
             settings: shared.streaming().lock().clone(),
             head: None,
+            interim: Vec::new(),
+            passes_interim,
             tee: None,
             wired: 0,
             complete: false,
@@ -1057,8 +1063,9 @@ impl<'a, W: Write> ProxySink<'a, W> {
                 (t.finish(), cut)
             }
             None => (
-                webprobe_support::body::Body::from(webprobe_support::streaming::unframed_head(
-                    &head,
+                webprobe_support::body::Body::from(super::join_interim(
+                    self.interim,
+                    webprobe_support::streaming::unframed_head(&head),
                 )),
                 false,
             ),
@@ -1085,15 +1092,22 @@ impl<'a, W: Write> ProxySink<'a, W> {
 }
 
 impl<W: Write> webprobe_support::streaming::ResponseSink for ProxySink<'_, W> {
+    fn interim(&mut self, heads: &[u8]) {
+        self.interim = heads.to_vec();
+    }
+
     fn head(&mut self, head: &[u8]) -> webprobe_support::streaming::BodyMode {
         if webprobe_support::streaming::decide(&self.url, head, &self.settings)
             == webprobe_support::streaming::Decision::Buffered
         {
+            // The send's result carries them for a buffered response.
+            self.interim.clear();
             return webprobe_support::streaming::BodyMode::Buffer;
         }
         self.head = Some(head.to_vec());
         if self.settings.store {
             let mut tee = webprobe_support::streaming::Tee::new();
+            tee.push(&self.interim);
             tee.push(&if self.settings.strip_chunked {
                 webprobe_support::streaming::unframed_head(head)
             } else {
@@ -1111,6 +1125,11 @@ impl<W: Write> webprobe_support::streaming::ResponseSink for ProxySink<'_, W> {
     fn wire(&mut self, bytes: &[u8]) -> std::io::Result<()> {
         if bytes.is_empty() {
             return Ok(());
+        }
+        if self.wired == 0 && self.passes_interim && !self.interim.is_empty() {
+            let sent = self.client.write_all(&self.interim);
+            self.client_gone = sent.is_err();
+            sent?;
         }
         self.wired += 1;
         // Without stripping, the stored copy is the body as it was framed.
@@ -1198,6 +1217,7 @@ fn request_keeps_alive(req: &[u8]) -> bool {
 /// A streamed response's head allows more requests after it: HTTP/1.1,
 /// self-delimited (not read-until-close), no `Connection: close`.
 fn stream_head_reusable(head: &[u8], method: &str) -> bool {
+    let head = &head[util::interim_len(head)..];
     let parts = util::parse_http(head);
     if !parts.first.starts_with("HTTP/1.1") {
         return false;
@@ -1575,7 +1595,9 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     }) + &path_of(&parts);
     // A streaming response (Burp's rule, `streaming::decide`) goes to the
     // client as it arrives, straight from the response reader.
-    let mut sink = ProxySink::new(shared, stream, &url);
+    let passes_interim = !parts.first.trim_end().ends_with("HTTP/1.0")
+        && !super::incoming_request_edits(shared).http10_to_client;
+    let mut sink = ProxySink::new(shared, stream, &url, passes_interim);
     // Proxy > Miscellaneous: HTTP/1.0 in requests to the server. Only the
     // bytes on the wire change; history and the hooks keep the request.
     let wire_req = if super::incoming_request_edits(shared).http10_to_server {
@@ -1606,6 +1628,10 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     // interception and nested sends cannot change it.
     let exchange_reusable = up.reusable;
     let up_timing = up.timing;
+    // Rules, hooks and interception work on the final response; the interim
+    // heads that are kept go in front of it again for the client and history.
+    let interim = up.interim;
+    let with_interim = |resp: Vec<u8>| super::join_interim(interim.clone(), resp);
     if let Some(done) = sink.finish() {
         let reusable = client_keeps
             && done.clean
@@ -1657,7 +1683,9 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             };
             // Rules, hooks and interception may edit what the client gets;
             // the incomplete record keeps the bytes as received.
-            let received = incomplete_note.is_some().then(|| resp.clone());
+            let received = incomplete_note
+                .is_some()
+                .then(|| with_interim(resp.clone()));
             // Proxy > Miscellaneous "Unpack gzip / deflate in responses":
             // a complete response is unpacked before anything reads it.
             let resp = if incomplete_note.is_none()
@@ -1721,7 +1749,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                 record(
                     shared,
                     &req_hist,
-                    Some(upstream),
+                    Some(with_interim(upstream)),
                     None,
                     default_port,
                     use_tls,
@@ -1756,7 +1784,10 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                 .nth(1)
                 .unwrap_or("")
                 .to_string();
-            let wrote = stream.write_all(&resp).is_ok() && stream.flush().is_ok();
+            let heads: &[u8] = if passes_interim { &interim } else { &[] };
+            let wrote = stream.write_all(heads).is_ok()
+                && stream.write_all(&resp).is_ok()
+                && stream.flush().is_ok();
             // The client connection stays open only when the upstream read
             // proved a complete self-delimited response (authoritative
             // outcome), the headers allow it, and the bytes actually sent
@@ -1796,14 +1827,14 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                 );
             } else {
                 let orig_resp = (resp != upstream).then(|| {
-                    webprobe_support::body::Body::from(webprobe_codec::codec::normalize_response(
-                        &upstream,
+                    webprobe_support::body::Body::from(with_interim(
+                        webprobe_codec::codec::normalize_response(&upstream),
                     ))
                 });
                 record(
                     shared,
                     &req_hist,
-                    Some(resp),
+                    Some(with_interim(resp)),
                     None,
                     default_port,
                     use_tls,

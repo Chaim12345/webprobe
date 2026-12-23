@@ -179,18 +179,14 @@ pub(crate) fn finish_item(
     match outcome {
         Ok((resp, arrival)) => {
             let up = Upstream {
-                resp: Some(resp.clone()),
-                error: None,
                 protocol,
-                timing: None,
-                handled: None,
-                reusable: false,
+                ..Upstream::from_wire(resp)
             };
             net::jar_response(shared, &ctx, &item.host, request, &up);
             net::session_after(shared, &ctx, (&item.host, item.port, item.https), request);
             net::log_tool_exchange(shared, &ctx, &item.host, item.port, item.https, &shown, &up);
             GroupResult {
-                response: Some(resp),
+                response: up.stored_response().map(|r| r.into_owned()),
                 error: None,
                 arrival,
                 sent: shown,

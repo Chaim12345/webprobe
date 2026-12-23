@@ -30,6 +30,8 @@ pub(crate) struct Server<'a> {
 
 /// The status and the `WWW-Authenticate` values of a response.
 fn asked(resp: &[u8]) -> (String, Vec<String>) {
+    // The login is answered on the final response, whatever came before it.
+    let resp = &resp[util::interim_len(resp)..];
     let end = util::find_head_end(resp).unwrap_or(resp.len());
     let parts = util::parse_http(&resp[..end]);
     let values = (parts.headers.iter())
@@ -178,7 +180,12 @@ pub(crate) fn send(
         let mut conn = SendConn::for_send(&mut stream, ctx).map_err(timeout)?;
         // As in the ordinary pools, a failure is this request's result: it
         // may have reached the server.
-        let (resp, reusable, timing) = exchange(&mut conn, &last, reborrow(&mut sink))?;
+        let (resp, reusable, timing) = exchange_keeping(
+            &mut conn,
+            &last,
+            reborrow(&mut sink),
+            keeps_interim(shared),
+        )?;
         if !wanted(&resp) || sink.as_ref().is_some_and(|s| s.streamed()) {
             shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
             put_back(stream, &resp, reusable);
@@ -193,7 +200,8 @@ pub(crate) fn send(
     let (hello, has_body) = without_body(&set_connection(&request, "keep-alive"));
     let negotiate = ntlm::negotiate_header().map_err(|e| e.to_string())?;
     let hello = with_authorization(&hello, &negotiate).ok_or("the request has no request line")?;
-    let (resp, open, timing) = exchange(&mut conn, &hello, None)?;
+    let (resp, open, timing) =
+        exchange_keeping(&mut conn, &hello, None, keeps_interim(shared))?;
     let (status, values) = asked(&resp);
     let answered = Ok((resp, PROTOCOL, Some(timing), false));
     let full = if status == "401" {
@@ -213,7 +221,12 @@ pub(crate) fn send(
     } else {
         return Err("the server closed the connection during the NTLM login".into());
     };
-    let (resp, reusable, timing) = exchange(&mut conn, &full, reborrow(&mut sink))?;
+    let (resp, reusable, timing) = exchange_keeping(
+        &mut conn,
+        &full,
+        reborrow(&mut sink),
+        keeps_interim(shared),
+    )?;
     super::tls_seen::record(shared, to.host, to.port, &stream);
     if wanted(&resp) {
         // The name or the password is wrong: say so once, with the server's

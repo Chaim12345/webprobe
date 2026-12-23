@@ -169,6 +169,11 @@ pub trait ResponseSink {
     /// The response head is in (after interim 1xx responses): how to read
     /// the body.
     fn head(&mut self, head: &[u8]) -> BodyMode;
+    /// The interim heads in front of the final one, before [`Self::head`],
+    /// when the send keeps them ("Remove 100 Continue headers" off).
+    fn interim(&mut self, heads: &[u8]) {
+        let _ = heads;
+    }
     /// Streaming: bytes for the client, head first, as they arrive. An error
     /// means the client is gone; reading stops and the upstream connection
     /// is closed.

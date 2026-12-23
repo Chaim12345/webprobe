@@ -232,6 +232,7 @@ pub(crate) fn tool_rows(shared: &Shared) -> Vec<LogEntry> {
 /// URL extension, else empty. Reads only the response head.
 pub fn response_mime(entry: &HistEntry) -> String {
     if let Some(resp) = &entry.resp_raw {
+        let resp = &resp[webprobe_support::util::final_head_offset(resp)..];
         let head_end = webprobe_support::util::find_head_end(resp).unwrap_or(resp.len());
         let head = String::from_utf8_lossy(&resp[..head_end]);
         for line in head.lines() {

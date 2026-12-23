@@ -305,12 +305,15 @@ impl Matcher {
 
 /// A message split where its head ends: (headers, body). A message with no
 /// blank line is all headers.
+/// Interim heads in front of a response count as its headers.
 pub fn split_message(raw: &[u8]) -> (&[u8], &[u8]) {
-    if let Some(i) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-        return (&raw[..i + 2], &raw[i + 4..]);
+    let from = webprobe_support::util::final_head_offset(raw);
+    let last = &raw[from..];
+    if let Some(i) = last.windows(4).position(|w| w == b"\r\n\r\n") {
+        return (&raw[..from + i + 2], &last[i + 4..]);
     }
-    if let Some(i) = raw.windows(2).position(|w| w == b"\n\n") {
-        return (&raw[..i + 1], &raw[i + 2..]);
+    if let Some(i) = last.windows(2).position(|w| w == b"\n\n") {
+        return (&raw[..from + i + 1], &last[i + 2..]);
     }
     (raw, &[])
 }
@@ -408,6 +411,7 @@ fn request_line(request: &[u8]) -> (String, String) {
 
 /// The status code of a raw response's first line.
 fn status_of(response: &[u8]) -> String {
+    let response = &response[webprobe_support::util::final_head_offset(response)..];
     let line = response.split(|b| *b == b'\n').next().unwrap_or_default();
     String::from_utf8_lossy(line)
         .split_whitespace()

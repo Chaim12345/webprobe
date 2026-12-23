@@ -587,6 +587,7 @@ pub struct Exchange<'a> {
 
 /// The header lines of a message, without the first line.
 fn headers(message: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    let message = &message[webprobe_support::util::final_head_offset(message)..];
     let end = find_head_end(message).unwrap_or(message.len());
     message[..end]
         .split(|b| *b == b'\n')
@@ -610,6 +611,7 @@ fn header<'a>(message: &'a [u8], name: &'a str) -> impl Iterator<Item = &'a [u8]
 
 /// The body as a reader sees it: chunking and content encoding removed.
 fn decoded_body(message: &[u8]) -> Vec<u8> {
+    let message = &message[webprobe_support::util::final_head_offset(message)..];
     let Some(end) = find_head_end(message) else {
         return Vec::new();
     };

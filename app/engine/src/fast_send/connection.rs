@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use webprobe_codec::codec::read_message;
 use webprobe_h2::h2;
 
 use crate::net::{
@@ -43,8 +42,11 @@ pub(super) struct Wire {
     /// Which of the run's connections this is, from 1.
     number: usize,
     deadline: Instant,
-    /// When the first byte since [`Wire::expect`] arrived.
+    /// When the first byte since [`Wire::expect`] arrived: the final
+    /// answer's, when interim ones are understood.
     first: Option<Instant>,
+    /// When the last bytes arrived.
+    last: Option<Instant>,
 }
 
 impl Wire {
@@ -98,6 +100,7 @@ impl Wire {
             number,
             deadline: Instant::now() + run.options.timeout,
             first: None,
+            last: None,
         };
         wire.handshake()?;
         Ok(wire)
@@ -165,7 +168,9 @@ impl Read for Wire {
                 Err(e) if is_wait(&e) => {}
                 Ok(n) => {
                     if n > 0 {
-                        self.first.get_or_insert_with(Instant::now);
+                        let now = Instant::now();
+                        self.first.get_or_insert(now);
+                        self.last = Some(now);
                     }
                     return Ok(n);
                 }
@@ -207,6 +212,11 @@ impl ResponseRead for Wire {
     }
     fn quick_ack(&self) {
         self.conn.quick_ack()
+    }
+    fn interim_passed(&mut self, more: bool) {
+        if webprobe_support::util::understand_interim() {
+            self.first = self.last.filter(|_| more);
+        }
     }
 }
 
@@ -345,7 +355,7 @@ fn pipeline(crew: &Crew, wire: &mut Wire, batch: Batch, number: usize) -> bool {
         }
         wire.expect();
         wire.quick_ack();
-        let outcome = match read_message(wire, &mut buffer, &request.method, None) {
+        let outcome = match net::read_kept(&crew.shared, wire, &mut buffer, &request.method) {
             Ok((response, reusable)) if !response.is_empty() => {
                 if !reusable || !net::response_headers_allow_reuse(&response) {
                     broken = Some(format!(
@@ -508,7 +518,7 @@ fn gate_http1(crew: &Crew, batch: Batch) {
                     Some(e) => Outcome::NoAnswer(format!("write: {e}; {UNKNOWN}")),
                     None => {
                         let mut buffer = Vec::new();
-                        match read_message(&mut wire, &mut buffer, &request.method, None) {
+                        match net::read_kept(&crew.shared, &mut wire, &mut buffer, &request.method) {
                             Ok((response, _)) if !response.is_empty() => Outcome::Answered {
                                 response,
                                 ms: millis(sent, wire.first.unwrap_or_else(Instant::now)),

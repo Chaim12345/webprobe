@@ -388,7 +388,9 @@ fn h2_exchange(shared: &Shared, item: &GroupItem, req: &[u8]) -> Result<Vec<u8>,
     };
     let h2req =
         crate::h2::request_from_raw(req, "https").ok_or("h2: request without Host header")?;
-    crate::h2::exchange(tls.as_mut(), &h2req, None)
+    let mut conn = crate::h2::Conn::new(&mut *tls);
+    conn.keep_interim(net::keeps_interim(shared));
+    conn.exchange(&h2req, None).map_err(|e| e.message())
 }
 
 /// Keep the group's socket poisoned after any exchange error or incomplete framing.
@@ -410,14 +412,15 @@ fn exchange_single(
         )
     });
     let c = c.as_mut().map_err(|e| e.to_string())?;
-    let (resp, reusable, _timing) = match net::exchange(c, wire, None) {
+    let keep = net::keeps_interim(shared);
+    let (resp, reusable, _timing) = match net::exchange_keeping(c, wire, None, keep) {
         Ok(response) => response,
         Err(error) => {
             // A partial write or response has an unknown outcome.
             // Drop the socket; neither this item nor later items may
             // be replayed or sent on a potentially desynchronized stream.
             *conn = Some(Err(ConnectError::Poisoned));
-            return Err(error);
+            return Err(error.to_string());
         }
     };
     if !reusable || !net::response_headers_allow_reuse(&resp) {
@@ -465,7 +468,9 @@ pub fn run_sequence(
                     false,
                     item.sni.as_deref(),
                 )?;
-                net::exchange(&mut c, &wire, None).map(|(r, _, _)| r)
+                net::exchange_keeping(&mut c, &wire, None, net::keeps_interim(shared))
+                    .map(|(r, _, _)| r)
+                    .map_err(String::from)
             }
         });
         let unknown = outcome.as_ref().err().is_some_and(|e| unknown_host(e));
@@ -558,9 +563,8 @@ pub fn run_parallel(
                         .unwrap_or_default()
                         .to_string();
                     let mut buffer = Vec::new();
-                    let (resp, _) =
-                        crate::codec::read_message(&mut conn, &mut buffer, &method, None)
-                            .map_err(|e| format!("read: {e}"))?;
+                    let (resp, _) = net::read_kept(shared, &mut conn, &mut buffer, &method)
+                        .map_err(|e| format!("read: {e}"))?;
                     Ok(resp)
                 })();
                 let at = {

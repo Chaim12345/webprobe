@@ -156,6 +156,9 @@ pub struct Upstream {
     /// left over (an h2 stream read to its end counts): the proxy may keep
     /// its client's connection open. False when unproven.
     pub reusable: bool,
+    /// The interim (1xx) heads that came before `resp`, when they are kept
+    /// (see `interim`). Empty for nearly every response.
+    pub interim: Vec<u8>,
 }
 
 impl Default for Upstream {
@@ -167,6 +170,7 @@ impl Default for Upstream {
             timing: None,
             handled: None,
             reusable: false,
+            interim: Vec::new(),
         }
     }
 }

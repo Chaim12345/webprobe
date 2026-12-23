@@ -735,7 +735,8 @@ pub fn send_following_with(
         return FollowResult {
             request,
             service: current,
-            response: Some(resp),
+            // Shown as it came, with the interim heads that are kept.
+            response: Some(net::join_interim(up.interim, resp)),
             error: None,
             protocol: up.protocol,
             followed,

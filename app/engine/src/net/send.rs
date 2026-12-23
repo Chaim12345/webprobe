@@ -219,12 +219,10 @@ pub fn send_from(
     }
     match r {
         Ok((resp, protocol, timing, reusable)) => Upstream {
-            resp: Some(resp),
-            error: None,
             protocol,
             timing,
-            handled: None,
             reusable,
+            ..Upstream::from_wire(resp)
         },
         Err(e) => Upstream {
             resp: None,

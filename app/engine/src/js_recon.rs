@@ -197,6 +197,7 @@ fn noise(v: &str) -> bool {
 
 /// The body of a raw response, if it is a script, HTML or JSON.
 fn readable_body(resp: &[u8]) -> Option<String> {
+    let resp = &resp[webprobe_support::util::final_head_offset(resp)..];
     let head_end = webprobe_support::util::find_head_end(resp).unwrap_or(resp.len());
     let head = String::from_utf8_lossy(&resp[..head_end]).to_ascii_lowercase();
     let ct = head

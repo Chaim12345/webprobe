@@ -370,6 +370,8 @@ pub fn log_tool_exchange(
     {
         return;
     }
+    let stored = up.stored_response();
+    let stored = stored.as_deref();
     let Some(tool) = ctx.tool else {
         // An extension's own send has no tool of the suite; it is still
         // traffic the log files are asked for.
@@ -383,7 +385,7 @@ pub fn log_tool_exchange(
                     port,
                     ip: "",
                     request,
-                    response: up.resp.as_deref(),
+                    response: stored,
                 },
             );
         }
@@ -415,7 +417,7 @@ pub fn log_tool_exchange(
             port,
             ip: "",
             request,
-            response: up.resp.as_deref(),
+            response: stored,
         },
     );
     let first = request.split(|b| *b == b'\n').next().unwrap_or_default();
@@ -436,7 +438,7 @@ pub fn log_tool_exchange(
                 .unwrap_or_default();
             (
                 status,
-                resp.len(),
+                stored.map_or(0, <[u8]>::len),
                 ct.split(';')
                     .next()
                     .unwrap_or_default()
@@ -482,7 +484,7 @@ pub fn log_tool_exchange(
             ..Default::default()
         },
         request,
-        up.resp.as_deref(),
+        stored,
     );
 }
 
@@ -533,7 +535,8 @@ fn add_to_history(
     }
     // A dropped connection reads as an empty response on plain HTTP: the
     // row then has no response, as a proxied exchange would.
-    let resp = up.resp.as_deref().filter(|r| !r.is_empty());
+    let stored = up.stored_response();
+    let resp = stored.as_deref().filter(|r| !r.is_empty());
     let mut e = HistEntry {
         id: shared.ids.next_id.fetch_add(1, Ordering::SeqCst),
         ts,

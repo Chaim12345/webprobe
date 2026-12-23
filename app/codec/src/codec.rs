@@ -389,7 +389,14 @@ fn zstd_decode(data: &[u8]) -> Option<Vec<u8>> {
 /// Build a clean, decoded view of a response: chunked payloads reassembled,
 /// content coding removed, `Content-Length` corrected, and the framing headers
 /// dropped so the body the editor shows is the body that was measured.
+/// Interim heads in front of the response stay as they are.
 pub fn normalize_response(raw: &[u8]) -> Vec<u8> {
+    let interim = util::interim_len(raw);
+    if interim > 0 {
+        let mut out = raw[..interim].to_vec();
+        out.extend(normalize_response(&raw[interim..]));
+        return out;
+    }
     let parts = util::parse_http(raw);
     if parts.head_len == 0 || parts.head_len >= raw.len() {
         return raw.to_vec();
@@ -456,7 +463,25 @@ pub fn read_message<R: std::io::Read + webprobe_support::io_traits::ResponseRead
     stream: &mut R,
     buffer: &mut Vec<u8>,
     method: &str,
+    sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
+) -> std::io::Result<(Vec<u8>, bool)> {
+    read_message_keeping(stream, buffer, method, sink, None)
+}
+
+/// Most bytes of interim heads kept with one response; a head past it is
+/// read and dropped, so a server that never stops sending them costs no
+/// memory.
+const MAX_INTERIM: usize = 64 * 1024;
+
+/// [`read_message`], with the interim heads it reads past put in `interim`
+/// as they came, when the caller wants them. A sink is given them too, just
+/// before the final head. They stay out when no final response follows.
+pub fn read_message_keeping<R: std::io::Read + webprobe_support::io_traits::ResponseRead>(
+    stream: &mut R,
+    buffer: &mut Vec<u8>,
+    method: &str,
     mut sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
+    mut interim: Option<&mut Vec<u8>>,
 ) -> std::io::Result<(Vec<u8>, bool)> {
     let read_more = |stream: &mut R, buffer: &mut Vec<u8>| -> std::io::Result<usize> {
         let mut chunk = [0u8; 16384];
@@ -483,6 +508,9 @@ pub fn read_message<R: std::io::Read + webprobe_support::io_traits::ResponseRead
             }
             searched = buffer.len();
             if read_more(stream, buffer)? == 0 {
+                if let Some(kept) = interim.filter(|_| !buffer.starts_with(b"HTTP/")) {
+                    kept.clear();
+                }
                 return Ok((std::mem::take(buffer), false));
             }
             if buffer.len() > MAX_BODY {
@@ -494,8 +522,24 @@ pub fn read_message<R: std::io::Read + webprobe_support::io_traits::ResponseRead
         };
         let code = status_code(&buffer[..head_end]);
         if (100..200).contains(&code) && code != 101 {
+            if let Some(kept) = interim.as_deref_mut()
+                && kept.len() + head_end <= MAX_INTERIM
+            {
+                kept.extend_from_slice(&buffer[..head_end]);
+            }
             buffer.drain(..head_end);
+            stream.interim_passed(!buffer.is_empty());
             continue;
+        }
+        if let Some(kept) = interim.as_deref_mut() {
+            if !buffer.starts_with(b"HTTP/") {
+                // What follows is no response head: nothing to put them
+                // in front of.
+                kept.clear();
+            }
+            if let Some(s) = sink.as_deref_mut().filter(|_| !kept.is_empty()) {
+                s.interim(kept);
+            }
         }
         if code == 101 {
             // Switching Protocols: the socket now speaks the upgraded
@@ -744,6 +788,7 @@ pub fn normalize_request(raw: &[u8]) -> Vec<u8> {
 /// True when the framing headers say the body ended cleanly (so the connection
 /// can carry another request).
 pub fn body_complete(raw: &[u8], method: &str) -> bool {
+    let raw = &raw[util::interim_len(raw)..];
     let parts = util::parse_http(raw);
     if parts.head_len == 0 || parts.head_len >= raw.len() {
         return true;
@@ -761,6 +806,7 @@ pub fn body_complete(raw: &[u8], method: &str) -> bool {
 /// (interim-only or empty). `None` for a complete message. The caller decides
 /// from the authoritative exchange outcome whether to ask at all.
 pub fn response_incompleteness(raw: &[u8], method: &str) -> Option<String> {
+    let raw = &raw[util::interim_len(raw)..];
     let parts = util::parse_http(raw);
     if parts.head_len == 0 || util::find_head_end(raw).is_none() {
         return Some(format!(
@@ -1226,6 +1272,45 @@ mod tests {
             encoded.len(),
             "oversized decode must fail instead of returning a truncated success"
         );
+    }
+
+    #[test]
+    fn interim_heads_are_kept_for_a_caller_that_asks() {
+        let read = |wire: &[u8]| {
+            let mut interim = Vec::new();
+            let (resp, _) = read_message_keeping(
+                &mut Script(std::io::Cursor::new(wire.to_vec())),
+                &mut Vec::new(),
+                "POST",
+                None,
+                Some(&mut interim),
+            )
+            .unwrap();
+            (interim, resp)
+        };
+        let heads = b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\n";
+        let last = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+        let whole = [&heads[..], last].concat();
+        assert_eq!(read(&whole), (heads.to_vec(), last.to_vec()));
+        // No final response: there is nothing to put them in front of.
+        assert_eq!(read(heads), (Vec::new(), Vec::new()));
+        let upgrade = b"HTTP/1.1 101 Switching Protocols\r\n\r\n";
+        assert_eq!(read(upgrade), (Vec::new(), upgrade.to_vec()));
+    }
+
+    /// The framing helpers work on the final response of a stored one.
+    #[test]
+    fn a_stored_response_is_framed_by_its_final_head() {
+        let heads = b"HTTP/1.1 100 Continue\r\n\r\n";
+        let chunked =
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n";
+        assert_eq!(
+            normalize_response(&[&heads[..], chunked].concat()),
+            [&heads[..], b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"].concat()
+        );
+        let cut = [&heads[..], b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nok"].concat();
+        assert!(!body_complete(&cut, "GET"));
+        assert!(response_incompleteness(&cut, "GET").is_some());
     }
 
     #[test]

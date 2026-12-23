@@ -29,6 +29,12 @@ pub trait ResponseRead: Read {
     /// Ask the kernel to acknowledge what arrives next at once, where it
     /// can ([`quick_ack`]). Nothing by default.
     fn quick_ack(&self) {}
+    /// An interim (1xx) head was read past. `more`: bytes that follow it
+    /// came in the same read. A reader that times the response starts again
+    /// here.
+    fn interim_passed(&mut self, more: bool) {
+        let _ = more;
+    }
 }
 
 /// Acknowledge incoming segments immediately for now (Linux `TCP_QUICKACK`;

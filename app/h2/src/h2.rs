@@ -310,7 +310,14 @@ struct StreamRx {
     /// gRPC's grpc-status travels here, so they stay trailers in the
     /// HTTP/1.1 form (a chunked body's trailer section), not head fields.
     trailers: Vec<(String, String)>,
+    /// Interim (1xx) responses in HTTP/1.1 form, while [`Conn::keep_interim`]
+    /// is on.
+    interim: Vec<u8>,
+    keep_interim: bool,
 }
+
+/// Most bytes of interim responses kept with one stream's response.
+const MAX_INTERIM: usize = 64 * 1024;
 
 impl StreamRx {
     fn new(stream_window: i64) -> Self {
@@ -328,6 +335,30 @@ impl StreamRx {
             client_gone: false,
             first_at: None,
             trailers: Vec::new(),
+            interim: Vec::new(),
+            keep_interim: false,
+        }
+    }
+
+    /// An interim response arrived: keep it when asked to, and let the final
+    /// one start the clock again when interim responses are understood.
+    /// 101 has no meaning in HTTP/2 (RFC 9113 8.6) and is not kept.
+    fn note_interim(&mut self, status: &str, headers: &[(String, String)]) {
+        if webprobe_support::util::understand_interim() {
+            self.first_at = None;
+        }
+        if !self.keep_interim || status == "101" {
+            return;
+        }
+        let mut head = format!("HTTP/1.1 {status}\r\n");
+        for (k, v) in headers {
+            if !is_connection_header(&k.to_ascii_lowercase()) {
+                head.push_str(&format!("{k}: {v}\r\n"));
+            }
+        }
+        head.push_str("\r\n");
+        if self.interim.len() + head.len() <= MAX_INTERIM {
+            self.interim.extend_from_slice(head.as_bytes());
         }
     }
 
@@ -359,6 +390,9 @@ impl StreamRx {
             return;
         };
         let head = self.head_h1("");
+        if !self.interim.is_empty() {
+            s.interim(&self.interim);
+        }
         let mode = s.head(&head);
         self.mode = Some(mode);
         match mode {
@@ -415,6 +449,7 @@ impl StreamRx {
         match status {
             Some(s) if s.len() == 3 && s.starts_with('1') => {
                 // Interim (1xx) response: its fields do not belong to the final one.
+                self.note_interim(&s, &headers);
                 Ok(())
             }
             Some(s) => {
@@ -570,6 +605,8 @@ pub struct Conn<S> {
     /// The last [`Conn::exchange`]'s timing: when its request went out and
     /// the nanoseconds to the response's first HEADERS and to its end.
     last_timing: Option<webprobe_support::hist::Timing>,
+    /// [`Conn::exchange`] returns interim responses in front of the final one.
+    keep_interim: bool,
 }
 
 impl<S: Read + Write> Conn<S> {
@@ -606,7 +643,14 @@ impl<S: Read + Write> Conn<S> {
             stream_idle: None,
             stream_idle_applied: false,
             last_timing: None,
+            keep_interim: false,
         }
+    }
+
+    /// Whether the next [`Conn::exchange`] returns the interim responses it
+    /// gets as HTTP/1.1 heads in front of the final response. Off at first.
+    pub fn keep_interim(&mut self, on: bool) {
+        self.keep_interim = on;
     }
 
     /// Give the socket back (pooling drops the h2 state with the TLS
@@ -922,6 +966,9 @@ impl<S: Read + Write> Conn<S> {
                 return Err(error);
             }
         };
+        if let Some(s) = self.streams.get_mut(&id) {
+            s.keep_interim = self.keep_interim;
+        }
         let body = if req.body.is_empty() {
             None
         } else {
@@ -930,7 +977,7 @@ impl<S: Read + Write> Conn<S> {
         let sent_ms = webprobe_support::util::now_millis();
         let sent = std::time::Instant::now();
         let outcome = self.pump(id, body, &mut sink);
-        let Some(srx) = self.streams.remove(&id) else {
+        let Some(mut srx) = self.streams.remove(&id) else {
             self.retired = true;
             return Err(StreamError::fatal("h2: stream state lost"));
         };
@@ -952,8 +999,13 @@ impl<S: Read + Write> Conn<S> {
                 s.end(false);
             }
         }
+        let mut interim = std::mem::take(&mut srx.interim);
         match srx.finish() {
-            Ok(response) => Ok(response),
+            Ok(response) if interim.is_empty() => Ok(response),
+            Ok(response) => {
+                interim.extend_from_slice(&response);
+                Ok(interim)
+            }
             Err(error) => {
                 self.retired = true;
                 Err(error)
@@ -1907,6 +1959,33 @@ mod tests {
         assert!(wire.contains("Transfer-Encoding: chunked\r\n\r\n9\r\ndata: 1\n\n\r\n9\r\ndata: 2\n\n\r\n0\r\n\r\n"), "{wire}");
         assert_eq!(rec.1, b"data: 1\n\ndata: 2\n\n");
         assert_eq!((rec.2, rec.3 >= 2), (Some(true), true));
+    }
+
+    /// Interim responses come as HEADERS of their own: returned in front of
+    /// the final one when asked for, dropped otherwise.
+    #[test]
+    fn interim_headers_are_returned_only_when_kept() {
+        for keep in [true, false] {
+            let mut enc = Encoder::new();
+            let early = enc.encode(vec![
+                (b":status".as_ref(), b"103".as_ref()),
+                (b"link".as_ref(), b"</a.css>".as_ref()),
+            ]);
+            let last = enc.encode(vec![(b":status".as_ref(), b"200".as_ref())]);
+            let frames: [(u8, u8, u32, &[u8]); 4] = [
+                (FRAME_SETTINGS, 0, 0, &[]),
+                (FRAME_HEADERS, FLAG_END_HEADERS, 1, &early),
+                (FRAME_HEADERS, FLAG_END_HEADERS, 1, &last),
+                (FRAME_DATA, FLAG_END_STREAM, 1, b"ok"),
+            ];
+            let mut conn = Conn::new(scripted(&frames));
+            conn.keep_interim(keep);
+            let resp = conn.exchange(&get_request(), None).unwrap();
+            let text = String::from_utf8_lossy(&resp).into_owned();
+            let head = "HTTP/1.1 103\r\nlink: </a.css>\r\n\r\n";
+            assert_eq!(text.starts_with(head), keep, "{text}");
+            assert!(text.ends_with("HTTP/1.1 200\r\nContent-Length: 2\r\n\r\nok"));
+        }
     }
 
     /// A streaming sink's idle limit reaches the socket's owner once, when

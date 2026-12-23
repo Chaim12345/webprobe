@@ -148,6 +148,8 @@ pub use webprobe_support::io_traits::*;
 
 mod conn_reuse;
 pub use conn_reuse::*;
+mod interim;
+pub use interim::*;
 
 mod api_auth;
 mod ntlm_auth;

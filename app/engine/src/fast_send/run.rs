@@ -453,8 +453,13 @@ impl Crew {
     pub(super) fn answer(&self, job: Job, request: Vec<u8>, outcome: Outcome, connection: usize) {
         let outcome = match outcome {
             Outcome::Answered { response, ms } => {
-                crate::resource_pool::pool_state(&self.shared).observe(&response);
-                let mut up = self.upstream(Some(response), None);
+                let mut up = Upstream {
+                    protocol: self.protocol(),
+                    ..Upstream::from_wire(response)
+                };
+                if let Some(response) = &up.resp {
+                    crate::resource_pool::pool_state(&self.shared).observe(response);
+                }
                 self.list(&request, &up);
                 Outcome::Answered {
                     response: up.resp.take().unwrap_or_default(),
@@ -462,7 +467,12 @@ impl Crew {
                 }
             }
             Outcome::NoAnswer(why) => {
-                self.list(&request, &self.upstream(None, Some(why.clone())));
+                let up = Upstream {
+                    error: Some(why.clone()),
+                    protocol: self.protocol(),
+                    ..Upstream::default()
+                };
+                self.list(&request, &up);
                 Outcome::NoAnswer(why)
             }
             refused => refused,
@@ -483,13 +493,8 @@ impl Crew {
         }
     }
 
-    fn upstream(&self, resp: Option<Vec<u8>>, error: Option<String>) -> Upstream {
-        Upstream {
-            resp,
-            error,
-            protocol: if self.run.http2 { "HTTP/2" } else { "HTTP/1.1" },
-            ..Upstream::default()
-        }
+    fn protocol(&self) -> &'static str {
+        if self.run.http2 { "HTTP/2" } else { "HTTP/1.1" }
     }
 
     fn list(&self, request: &[u8], up: &Upstream) {

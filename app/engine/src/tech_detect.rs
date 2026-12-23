@@ -213,6 +213,7 @@ const MAX_BODY: usize = 512 * 1024;
 
 /// What `resp` (a raw response) shows, tagged with `url`.
 pub fn detect(resp: &[u8], url: &str, into: &mut BTreeMap<String, Tech>) {
+    let resp = &resp[webprobe_support::util::final_head_offset(resp)..];
     let head_end = webprobe_support::util::find_head_end(resp).unwrap_or(resp.len());
     let head = String::from_utf8_lossy(&resp[..head_end]);
     let body_bytes = &resp[head_end..resp.len().min(head_end + MAX_BODY)];
