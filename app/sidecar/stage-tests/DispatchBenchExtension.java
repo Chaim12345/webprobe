@@ -5,7 +5,8 @@
 // bridged value object's accessor on the Java side only (no wire) and logs
 // the ns per call. With X-Stamp it returns System.nanoTime() (CLOCK_MONOTONIC on
 // Linux, the clock Rust's Instant reads) in the notes as it leaves the handler,
-// so the host splits the round trip into its two legs. A purpose-built test
+// so the host splits the round trip into its two legs. With X-Edit it adds a
+// header, so the whole message goes back. A purpose-built test
 // extension, not BApp evidence.
 import burp.api.montoya.BurpExtension;
 import burp.api.montoya.MontoyaApi;
@@ -32,6 +33,7 @@ public class DispatchBenchExtension implements BurpExtension {
                     long ns = System.nanoTime() - t0;
                     api.logging().logToError("m0 baseline: " + n + " calls, " + (ns / n) + " ns/call (sink " + sink + ")");
                 }
+                if (req.hasHeader("X-Edit")) return RequestToBeSentAction.continueWith(req.withAddedHeader("X-Edited", "1"));
                 if (req.hasHeader("X-Stamp")) {
                     return RequestToBeSentAction.continueWith(req, req.annotations().withNotes(String.valueOf(System.nanoTime())));
                 }

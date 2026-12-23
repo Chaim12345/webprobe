@@ -214,7 +214,9 @@ fn m0_dispatch_in_traffic() {
 }
 
 /// Where one round trip goes, by the bridge's own time stamps: a request with
-/// `size` bytes of body to the HTTP handler of the bench extension.
+/// `size` bytes of body to the HTTP handler of the bench extension. An
+/// unchanged message is answered in a few bytes; only the edited one makes the
+/// reply as long as the message.
 fn legs(shared: &Arc<crate::net::Shared>) -> String {
     let mut table = String::from(
         "| round trip p50 | host to line read | parse | to the lane | handler and reply | reply to host |\n|---|---|---|---|---|---|\n",
@@ -230,9 +232,14 @@ fn legs(shared: &Arc<crate::net::Shared>) -> String {
         v.sort_by(f64::total_cmp);
         v.get(v.len() / 2).copied().unwrap_or(f64::NAN)
     };
-    for (case, size) in [("empty body", 0usize), ("4 KB", 4096), ("100 KB", 102_400)] {
+    for (case, size, extra) in [
+        ("empty body", 0usize, ""),
+        ("4 KB", 4096, ""),
+        ("100 KB", 102_400, ""),
+        ("100 KB, edited by the handler", 102_400, "X-Edit: 1\r\n"),
+    ] {
         let raw = format!(
-            "POST /m0 HTTP/1.1\r\nHost: qa.test\r\nContent-Length: {size}\r\n\r\n{}",
+            "POST /m0 HTTP/1.1\r\nHost: qa.test\r\n{extra}Content-Length: {size}\r\n\r\n{}",
             "x".repeat(size)
         );
         let mut parts: [Vec<f64>; 5] = Default::default();
@@ -246,6 +253,7 @@ fn legs(shared: &Arc<crate::net::Shared>) -> String {
             });
             let reply = sc.exchange(line, HOOK_TIMEOUT).expect("the bridge answers");
             let back = Instant::now();
+            assert_eq!(reply["raw"].is_string(), !extra.is_empty(), "{case}");
             if i < 1000 {
                 continue;
             }
