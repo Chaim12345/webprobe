@@ -1626,6 +1626,9 @@ pub struct SaveTimes {
     /// How long the rollback journal was before the commit: a copy of every
     /// page of the file that the save changes.
     pub journal_bytes: u64,
+    /// For a backup, before the rest: copying the project's file, and waiting
+    /// until the disk has the copy.
+    pub copied: Option<(Duration, Duration)>,
 }
 
 static LAST_SAVE: Mutex<Option<SaveTimes>> = Mutex::new(None);
@@ -2045,12 +2048,14 @@ pub fn save_over_copy(
         _ => {}
     }
     let known = from.and_then(|from| Some((from, written().lock().get(from).cloned()?)));
+    let mut copied = None;
     if let Some((from, known)) = known {
         match copy(from, to, &known.generation) {
-            Ok(true) => {
+            Ok(Some(times)) => {
+                copied = Some(times);
                 written().lock().insert(to.to_path_buf(), known);
             }
-            Ok(false) => {}
+            Ok(None) => {}
             Err(error) => {
                 tracing::debug!(target: "webprobe", event_code = "project.copy.failed", %error, "The project could not be copied, its backup is written from the start");
                 let _ = webprobe_support::files::remove(to);
@@ -2058,6 +2063,9 @@ pub fn save_over_copy(
         }
     }
     let saved = save(to, data, false);
+    if let Some(times) = LAST_SAVE.lock().as_mut().filter(|_| saved.is_ok()) {
+        times.copied = copied;
+    }
     // The file is given another name now.
     written().lock().remove(to);
     saved
@@ -2065,13 +2073,19 @@ pub fn save_over_copy(
 
 /// Copy the database `from` to the new file `to`: one state of it, with SQLite's
 /// own means. (Closing any other handle on `from` would take the locks of this
-/// process off it.) False, and no copy, when `from` is not of `generation`.
-fn copy(from: &Path, to: &Path, generation: &str) -> Result<bool, Box<dyn std::error::Error>> {
+/// process off it.) None, and no copy, when `from` is not of `generation`; else
+/// how long the copy took, and the disk after it.
+fn copy(
+    from: &Path,
+    to: &Path,
+    generation: &str,
+) -> Result<Option<(Duration, Duration)>, Box<dyn std::error::Error>> {
+    let mut clock = Instant::now();
     let mut source = open_to_read(from)?;
     // The state that is looked at is the one that is copied.
     let source = source.transaction()?;
     if meta_value(&source, "generation")?.as_deref() != Some(generation.as_bytes()) {
-        return Ok(false);
+        return Ok(None);
     }
     // Traffic, cookies and findings: private before there is any of it.
     let mut options = std::fs::OpenOptions::new();
@@ -2093,11 +2107,12 @@ fn copy(from: &Path, to: &Path, generation: &str) -> Result<bool, Box<dyn std::e
     }
     drop(copying);
     target.close().map_err(|(_, error)| error)?;
+    let copied = lap(&mut clock);
     std::fs::OpenOptions::new()
         .write(true)
         .open(to)?
         .sync_all()?;
-    Ok(true)
+    Ok(Some((copied, lap(&mut clock))))
 }
 
 /// Read the database at `path`, every message of it.
@@ -4119,7 +4134,11 @@ mod tests {
                     .query_row(short, [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
                     .unwrap();
                 // Five items, each with a request and a response.
-                assert_eq!((items, sum, data.len()), (5, crc(&data), 10 * 4), "{harm:?}");
+                assert_eq!(
+                    (items, sum, data.len()),
+                    (5, crc(&data), 10 * 4),
+                    "{harm:?}"
+                );
                 assert!(data.ends_with(&short_name(&BodyHash::of(&page()).0)));
             }
         }
