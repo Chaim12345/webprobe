@@ -2730,7 +2730,8 @@ fn scan_urls(mut args: Vec<String>) {
         ))
     );
     // Roadmap F-24: with --baseline, compare against that project's stored
-    // issues by the engine's merge key (name, host, path, pervasive id).
+    // issues by the engine's merge key (name, host, path, pervasive id) and
+    // the place an active check found them at.
     let baseline_diff =
         baseline_file
             .as_deref()

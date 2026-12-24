@@ -421,8 +421,13 @@ impl ReportIssue {
 /// `Some(Some(port))` for an explicit port, `Some(None)` for a Host header
 /// without one (the scheme's default), `None` when there is no evidence or
 /// no Host header for the issue's host.
-fn evidence_port(i: &ScanIssue) -> Option<Option<u16>> {
-    let req = &i.evidence.first()?.request;
+pub(crate) fn evidence_port(i: &ScanIssue) -> Option<Option<u16>> {
+    request_port(&i.evidence.first()?.request, &i.host)
+}
+
+/// The port the Host header of `req` names for `host`, as [`evidence_port`]
+/// gives it.
+pub(crate) fn request_port(req: &[u8], host: &str) -> Option<Option<u16>> {
     let head_end = req
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
@@ -444,7 +449,7 @@ fn evidence_port(i: &ScanIssue) -> Option<Option<u16>> {
     };
     h.trim_start_matches('[')
         .trim_end_matches(']')
-        .eq_ignore_ascii_case(i.host.trim_start_matches('[').trim_end_matches(']'))
+        .eq_ignore_ascii_case(host.trim_start_matches('[').trim_end_matches(']'))
         .then_some(port)
 }
 
@@ -548,7 +553,12 @@ pub fn build_report_issues(
                 origin,
                 ip: ev.map(|e| e.ip.clone()).unwrap_or_default(),
                 path: i.path.clone(),
-                location: i.path.clone(),
+                // As Burp writes it: `/search [q parameter]`.
+                location: if i.insertion_point.is_empty() {
+                    i.path.clone()
+                } else {
+                    format!("{} [{}]", i.path, i.insertion_point)
+                },
                 severity: severity_index(&i.sev),
                 confidence: confidence_index(&i.confidence),
                 false_positive: i.false_positive,
