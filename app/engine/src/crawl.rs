@@ -4512,17 +4512,20 @@ fn dom_probe_with_binary(
     // proxy is only ever reached by traffic that bypasses interception
     // (speculative preconnect/prefetch, background services): it has no
     // route out. DNS is likewise confined to the target host.
-    let dead_proxy = std::net::TcpListener::bind("127.0.0.1:0")
-        .map_err(|e| DomProbeError::Port(e.to_string()))?
-        .local_addr()
-        .map_err(|e| DomProbeError::Port(e.to_string()))?
-        .port();
+    // Kept until the browser has ended, so that nobody else gets the port.
+    let dead_proxy = webprobe_support::io_traits::DeadPort::reserve()
+        .map_err(|e| DomProbeError::Port(e.to_string()))?;
     let mut cmd = std::process::Command::new(&bin);
     webprobe_support::child_env::restore(&mut cmd);
     cmd.args(webprobe_support::browser_sandbox::args_for(
         std::path::Path::new(&bin),
     ));
-    cmd.args(dom_probe_args(dead_proxy, &target_host, dport, &profile));
+    cmd.args(dom_probe_args(
+        dead_proxy.port(),
+        &target_host,
+        dport,
+        &profile,
+    ));
     let browser = DrivenBrowser::start(cmd, profile)
         .map_err(|e| DomProbeError::BrowserStart(e.to_string()))?;
     let result = (|| {
