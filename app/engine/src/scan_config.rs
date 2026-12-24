@@ -1824,6 +1824,16 @@ pub fn apply_http_options(shared: &crate::net::Shared, http: &crate::burp_config
     set_keep_alive(shared, http.keep_alive);
 }
 
+/// Put only the HTTP options that options files name in force (#1869).
+pub fn apply_named_http_options(
+    shared: &crate::net::Shared,
+    named: &crate::burp_config::NamedHttpOptions,
+) {
+    let mut http = http_options(shared);
+    named.set(&mut http);
+    apply_http_options(shared, &http);
+}
+
 /// `http.http1.enable_keep_alive` in force on `shared`: whether a send
 /// with no reuse choice of its own keeps its HTTP/1 connection open.
 pub fn keep_alive(shared: &crate::net::Shared) -> bool {

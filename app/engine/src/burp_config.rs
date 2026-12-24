@@ -392,13 +392,6 @@ impl NamedHttpOptions {
             http.keep_alive = on;
         }
     }
-
-    /// Put the named settings in force on `shared`.
-    pub fn apply(&self, shared: &Shared) {
-        let mut http = crate::scan_config::http_options(shared);
-        self.set(&mut http);
-        crate::scan_config::apply_http_options(shared, &http);
-    }
 }
 
 /// Burp's `repeater.follow_redirections` values. Only `"never"` is
@@ -5319,11 +5312,11 @@ mod keep_alive_setting_tests {
         crate::scan_config::apply_http_options(&shared, &before);
         let mut named = NamedHttpOptions::default();
         named.read(&json!({"proxy": {}}));
-        named.apply(&shared);
+        crate::scan_config::apply_named_http_options(&shared, &named);
         assert_eq!(crate::scan_config::http_options(&shared), before);
         named.read(&json!({"http": {"http2": {"enable_http2": true}}}));
         named.read(&json!({"project_options": {"http": {"http1": {"enable_keep_alive": "x"}}}}));
-        named.apply(&shared);
+        crate::scan_config::apply_named_http_options(&shared, &named);
         let now = crate::scan_config::http_options(&shared);
         assert!(now.http2_enabled && now.keep_alive, "{now:?}");
         // The later file wins.

@@ -507,7 +507,7 @@ fn apply_run_config(
     add_config_certs(shared, config.client_certs);
     add_client_certs(shared, client_certs);
     print_client_cert_notes(shared, project_certs);
-    config.http.apply(shared);
+    webprobe_core::scan_config::apply_named_http_options(shared, &config.http);
     apply_config_message_options(shared, flags);
     // A --config-file's target.scope replaces the project's scope.
     if let Some(scope) = config.scope {

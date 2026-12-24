@@ -1184,7 +1184,7 @@ fn main() {
         if let Err(e) = listener.apply(&shared) {
             eprintln!("--config-file: proxy listeners: {e}");
         }
-        config_http.apply(&shared);
+        webprobe_core::scan_config::apply_named_http_options(&shared, &config_http);
         if let Some(scope) = config_scope.clone() {
             *shared.scope.lock() = scope;
         }

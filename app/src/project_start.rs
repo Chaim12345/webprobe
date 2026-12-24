@@ -208,7 +208,7 @@ impl StartupOverrides {
     /// (the headless commands do the same). Nothing after it was applied.
     pub fn apply(&self, app: &mut App) -> Result<(), String> {
         use webprobe_core::net;
-        self.http.apply(&app.shared);
+        webprobe_core::scan_config::apply_named_http_options(&app.shared, &self.http);
         if let Some(scope) = self.scope.clone() {
             *app.shared.scope.lock() = scope;
         }

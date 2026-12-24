@@ -3715,7 +3715,7 @@ fn listener_restart_keeps_history() {
 /// first listener or another; then the project's own port opens.
 #[test]
 fn held_listeners_open_when_they_are_let_go() {
-    let shared = Shared::new();
+    let shared = Shared::in_memory();
     let (early, main, extra) = (free_port(), free_port(), free_port());
     shared.listen.held.store(true, Ordering::SeqCst);
     shared.listen.proxy_port.store(early, Ordering::SeqCst);
