@@ -271,7 +271,13 @@ impl ToolJob {
             format!("Finding subdomains of {domain} (asks Cert Spotter and crt.sh)"),
             format!("Subdomains | {domain}"),
             "Answer",
-            move |stop| match sd::run_on(shared, &d, &sd::SubdomainConfig::default(), stop) {
+            move |stop| match sd::run_on(
+                shared.clone(),
+                &d,
+                &sd::SubdomainConfig::default(),
+                &|url: &str| shared.scope.lock().permits(url),
+                stop,
+            ) {
                 Ok(run) => {
                     let mut rows: Rows = run
                         .found
@@ -285,7 +291,10 @@ impl ToolJob {
                                     s.status
                                         .map(|x| x.to_string())
                                         .unwrap_or_else(|| "-".into()),
-                                    s.title.clone().unwrap_or_default(),
+                                    s.not_probed.map_or_else(
+                                        || s.title.clone().unwrap_or_default(),
+                                        |why| format!("not probed: {why}")
+                                    ),
                                     s.addresses.join(", ")
                                 ),
                             )
@@ -317,7 +326,8 @@ impl ToolJob {
                     discover: true,
                     ..Default::default()
                 };
-                match rc::run_on(shared, &u, &cfg, &|_| true, stop) {
+                let allowed = rc::named_by_the_user(shared.clone(), &u);
+                match rc::run_on(shared, &u, &cfg, &allowed, stop) {
                     Ok(r) => {
                         let mut rows: Rows = Vec::new();
                         for h in &r.hosts {
@@ -355,9 +365,23 @@ impl ToolJob {
                             for c in &h.content {
                                 rows.push((h.url.clone(), format!("Content: {c}")));
                             }
+                            if h.scripts_out_of_scope > 0 {
+                                rows.push((
+                                    h.url.clone(),
+                                    format!(
+                                        "Scripts not read, out of scope: {}",
+                                        h.scripts_out_of_scope
+                                    ),
+                                ));
+                            }
                         }
                         if rows.is_empty() {
-                            rows.push((u.clone(), "No answer from the site.".into()));
+                            let why = if r.out_of_scope > 0 {
+                                "The site is excluded from scope; nothing was sent."
+                            } else {
+                                "No answer from the site."
+                            };
+                            rows.push((u.clone(), why.into()));
                         }
                         rows
                     }

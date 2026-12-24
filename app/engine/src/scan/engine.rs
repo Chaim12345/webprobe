@@ -1218,6 +1218,10 @@ fn missing_scripts(
         let Some(path) = same_origin_path(&src, e.https, &host_header, &e.path) else {
             continue;
         };
+        let scheme = if e.https { "https" } else { "http" };
+        if crate::crawl::excluded(shared, &format!("{scheme}://{host_header}{path}")) {
+            continue;
+        }
         if !seen.insert((e.host.clone(), e.port, path.clone())) {
             continue;
         }
@@ -1419,6 +1423,15 @@ fn crawl_run(
     while next < starts.len() {
         let url = &starts[next].clone();
         next += 1;
+        if crate::crawl::excluded(shared, url) {
+            shared.event(
+                Level::Warn,
+                "crawl.seed.excluded",
+                "Start URL is excluded from scope; it was not requested",
+                &[],
+            );
+            continue;
+        }
         // A start URL is not fetched again when an earlier one already did
         // what it would do: see `seed_is_covered`.
         if seed_location(url)
@@ -1668,8 +1681,18 @@ fn discovered_content_items(
         if shared.scan.run().stop.load(Ordering::SeqCst) {
             break;
         }
-        let found =
-            crate::recon::quick_discover(shared.clone(), &origin, DISCOVER_CONTENT_MAX_REQUESTS);
+        // The probes run on threads that do not carry the task: its own
+        // exclusions are taken along.
+        let limits = crate::scan_config::run_config(shared).lock().crawl.clone();
+        let suite = crate::discovery::not_excluded(shared.clone());
+        let run = shared.scan.run();
+        let found = crate::recon::quick_discover(
+            shared.clone(),
+            &origin,
+            DISCOVER_CONTENT_MAX_REQUESTS,
+            Arc::new(move |url: &str| !limits.excluded(url) && suite(url)),
+            &run.stop.flag(),
+        );
         shared.event(
             Level::Info,
             "crawl.discover.finished",

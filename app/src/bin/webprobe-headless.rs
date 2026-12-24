@@ -3037,9 +3037,10 @@ fn subdomains_cmd(mut args: Vec<String>) {
     apply_config_message_options(&shared, &flags);
     let start = Instant::now();
     match sd::run_on(
-        shared,
+        shared.clone(),
         &args[0],
         &cfg,
+        &|url: &str| shared.scope.lock().permits(url),
         &std::sync::atomic::AtomicBool::new(false),
     ) {
         Ok(done) => {
@@ -3058,6 +3059,7 @@ fn subdomains_cmd(mut args: Vec<String>) {
                         s.url
                             .as_ref()
                             .map(|u| format!("{u} [{}]", s.status.unwrap_or(0)))
+                            .or_else(|| s.not_probed.map(|why| format!("not probed: {why}")))
                             .unwrap_or_default(),
                         s.title
                             .as_ref()
@@ -3120,11 +3122,12 @@ fn recon_cmd(mut args: Vec<String>) {
     apply_config_message_options(&shared, &flags);
     add_client_certs(&shared, certs);
     let start = Instant::now();
+    let allowed = rc::named_by_the_user(shared.clone(), &args[0]);
     let r = rc::run_on(
         shared,
         &args[0],
         &cfg,
-        &|_| true,
+        &allowed,
         &std::sync::atomic::AtomicBool::new(false),
     )
     .unwrap_or_else(|e| {
@@ -3168,9 +3171,14 @@ fn recon_cmd(mut args: Vec<String>) {
     eprintln!(
         "{}",
         webprobe_core::util::plurals(format!(
-            "webprobe-headless: recon: {} subdomain(s), {} live site(s) examined{}, in {:.1}s",
+            "webprobe-headless: recon: {} subdomain(s), {} live site(s) examined{}{}, in {:.1}s",
             r.subdomains.len(),
             r.hosts.len(),
+            if r.out_of_scope > 0 {
+                format!(" ({} out of scope, not asked)", r.out_of_scope)
+            } else {
+                String::new()
+            },
             if r.over_limit > 0 {
                 format!(" ({} more over --max-hosts)", r.over_limit)
             } else {

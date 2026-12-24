@@ -185,6 +185,7 @@ impl<'a> Coordinator<'a> {
             intents: &self.intents,
             touched: &mut self.touched,
             intent,
+            no_origins: false,
         }
     }
 }

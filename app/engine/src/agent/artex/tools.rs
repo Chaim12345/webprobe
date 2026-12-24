@@ -63,6 +63,35 @@ pub struct ToolCtx<'a> {
     pub intents: &'a MemoryIntentLog,
     pub touched: &'a mut BTreeSet<u64>,
     pub intent: Option<u64>,
+    /// The caller gave no origins, so `scope` is empty because nothing was asked
+    /// for, not because nothing is allowed.
+    pub no_origins: bool,
+}
+
+impl ToolCtx<'_> {
+    /// Whether this call may send to `url`: its origins name it, and the Target
+    /// scope permits it. Origins narrow the project's scope; they do not widen it.
+    pub fn allows(&self, url: &str) -> bool {
+        self.scope.in_scope_or_unscoped(url) && self.shared.scope.lock().permits(url)
+    }
+
+    /// [`allows`](Self::allows) for work that goes on after the call has ended.
+    pub fn allowance(&self) -> crate::discovery::Allowed {
+        let (origins, shared) = (self.scope.clone(), self.shared.clone());
+        Arc::new(move |url: &str| {
+            origins.in_scope_or_unscoped(url) && shared.scope.lock().permits(url)
+        })
+    }
+
+    /// Why a scan or a crawl of `url` may not start. Without origins the Target
+    /// scope alone decides, as for a scan started from the window.
+    pub fn refuses_task(&self, url: &str) -> Option<String> {
+        if !self.shared.scope.lock().permits(url) {
+            return Some(format!("{url} is out of scope (the Target scope)"));
+        }
+        (!self.no_origins && !self.scope.in_scope_or_unscoped(url))
+            .then(|| format!("{url} is out of scope (the call's origins)"))
+    }
 }
 
 fn schema(properties: serde_json::Value, required: &[&str]) -> serde_json::Value {

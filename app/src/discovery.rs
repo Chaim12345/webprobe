@@ -176,7 +176,11 @@ fn start_from_ui(app: &mut crate::App) {
     let d = &mut app.eng.discovery;
     cfg.file_words = files;
     cfg.dir_words = dirs;
-    let send = sender_for(app.shared.clone(), https, host, port);
+    let send = scoped_sender(
+        app.shared.clone(),
+        (https, host, port, authority.clone()),
+        not_excluded(app.shared.clone()),
+    );
     d.status = format!(
         "Started on {origin}{} ({})",
         cfg.start_dir,

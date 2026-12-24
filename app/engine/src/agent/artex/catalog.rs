@@ -81,6 +81,7 @@ pub fn call(
         intents: &intents,
         touched: &mut touched,
         intent: None,
+        no_origins: origins.is_empty(),
     };
     let outcome = tools::execute(
         &mut ctx,

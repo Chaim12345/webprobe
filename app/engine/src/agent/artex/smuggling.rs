@@ -85,7 +85,7 @@ pub fn run(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         Err(refused) => return refused,
     };
     let url = target.url();
-    if !ctx.scope.in_scope_or_unscoped(&url) {
+    if !ctx.allows(&url) {
         return ToolOutcome::err(format!("{url} is out of scope"));
     }
     let flag = |key: &str| args.get(key).and_then(Value::as_bool).unwrap_or(true);

@@ -82,6 +82,19 @@ pub fn send_request(
     let in_scope = ctx.scope.has_includes()
         && ctx.scope.in_scope_exchange(https, &host, port, &path)
         && ctx.scope.include_names_port(https, &host, port, &path);
+    // The origins of a task narrow the project's scope; they do not widen it.
+    let permitted = (shared.scope.lock()).permits_exchange(https, &host, port, &path);
+    if in_scope && !permitted {
+        return ToolResult {
+            result: "denied:out_of_scope".into(),
+            context: format!(
+                "{}://{host}:{port}{path} is outside the Target scope",
+                if https { "https" } else { "http" }
+            ),
+            history: vec![],
+            sends: None,
+        };
+    }
     if !in_scope {
         return ToolResult {
             result: "denied:out_of_scope".into(),

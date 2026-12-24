@@ -465,7 +465,7 @@ pub fn js_crawl(
         {
             break;
         }
-        if !seen.insert(url.clone()) {
+        if !seen.insert(url.clone()) || !crate::crawl::may_visit(shared, &url) {
             continue;
         }
         let dom = match engine.render_dom(&url, proxy_port, Some(&ca_file)) {

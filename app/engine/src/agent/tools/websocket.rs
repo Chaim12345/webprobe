@@ -168,7 +168,8 @@ pub fn websocket_send(
     // The rails' scope gate, as for agent.send_one.
     let in_scope = ctx.scope.has_includes()
         && ctx.scope.in_scope_exchange(https, host, port, path)
-        && ctx.scope.include_names_port(https, host, port, path);
+        && ctx.scope.include_names_port(https, host, port, path)
+        && (shared.scope.lock()).permits_exchange(https, host, port, path);
     if !in_scope {
         return ToolResult {
             result: "denied:out_of_scope".into(),

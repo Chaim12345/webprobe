@@ -43,7 +43,11 @@ Two things to know:
   `repeater_send`, `intruder_attack`, `exchange_read`, `history_list`,
   `history_search` and `scanner_passive` only touch hosts inside the
   `origins` of the call, and with no origins they touch nothing. This is
-  the guard rail the built-in agent runs under. `history_rows` and
+  the guard rail the built-in agent runs under. Every tool that sends also
+  keeps to the project's Target scope: origins narrow it, they do not widen
+  it, and an excluded URL is never requested. `scan_start` and `crawl_start`
+  may be called without origins; the Target scope alone then decides, and
+  with no scope set they start on any URL. `history_rows` and
   `history_read` are not bounded by it: they read what was captured and
   send nothing.
 - **`history_search` is the Search tool's engine.** `q` alone is a

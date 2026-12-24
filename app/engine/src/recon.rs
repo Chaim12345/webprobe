@@ -58,6 +58,8 @@ pub struct HostReport {
     pub content: Vec<String>,
     /// Responses read for this site.
     pub responses: usize,
+    /// Scripts the page names that were not fetched: out of scope.
+    pub scripts_out_of_scope: usize,
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize)]
@@ -66,7 +68,7 @@ pub struct ReconReport {
     pub subdomains: Vec<Subdomain>,
     pub sources: Vec<String>,
     pub hosts: Vec<HostReport>,
-    /// Live sites left out because the scope rejected them.
+    /// Sites left out because the scope rejected them; nothing was sent to them.
     pub out_of_scope: usize,
     /// Live sites left out because of `max_hosts`.
     pub over_limit: usize,
@@ -85,9 +87,17 @@ impl std::fmt::Display for ReconError {
 pub type Fetch<'a> = dyn Fn(&str) -> Option<Vec<u8>> + Sync + 'a;
 /// Content discovery on an origin; returns "status path" lines.
 pub type Discover<'a> = dyn Fn(&str) -> Vec<String> + Sync + 'a;
+/// Whether a URL may be requested.
+pub type InScope<'a> = dyn Fn(&str) -> bool + Sync + 'a;
 
-/// Look at one live site: fingerprint the page, read it and its scripts.
-pub fn analyse_host(url: &str, cfg: &ReconConfig, fetch: &Fetch<'_>) -> HostReport {
+/// Look at one live site: fingerprint the page, read it and those of its
+/// scripts that are in scope.
+pub fn analyse_host(
+    url: &str,
+    cfg: &ReconConfig,
+    fetch: &Fetch<'_>,
+    in_scope: &InScope<'_>,
+) -> HostReport {
     let mut rep = HostReport {
         url: url.to_string(),
         ..Default::default()
@@ -105,6 +115,9 @@ pub fn analyse_host(url: &str, cfg: &ReconConfig, fetch: &Fetch<'_>) -> HostRepo
     scripts.sort();
     scripts.dedup();
     let origin = origin_of(url);
+    let found = scripts.len();
+    scripts.retain(|s| in_scope(s));
+    rep.scripts_out_of_scope = found - scripts.len();
     for s in scripts.into_iter().take(cfg.max_scripts) {
         if let Some(r) = fetch(&s) {
             rep.responses += 1;
@@ -141,16 +154,15 @@ fn is_url(target: &str) -> bool {
     target.contains("://")
 }
 
-/// Run the pipeline. `in_scope` filters live sites before any request
-/// beyond enumeration and probing; `discover` is used when
-/// `cfg.discover` is on.
+/// Run the pipeline. Nothing is sent to a URL `in_scope` refuses; `discover` is
+/// used when `cfg.discover` is on.
 pub fn run(
     target: &str,
     cfg: &ReconConfig,
     sub_cfg: &SubdomainConfig,
     fetch: &Fetch<'_>,
     discover: &Discover<'_>,
-    in_scope: &(dyn Fn(&str) -> bool + Sync),
+    in_scope: &InScope<'_>,
     stop: &AtomicBool,
 ) -> Result<ReconReport, ReconError> {
     let target = target.trim();
@@ -163,19 +175,28 @@ pub fn run(
     };
     let mut live: Vec<String> = Vec::new();
     if is_url(target) {
-        live.push(target.to_string());
+        if in_scope(target) {
+            live.push(target.to_string());
+        } else {
+            report.out_of_scope = 1;
+        }
     } else if cfg.subdomains {
         let mut sc = sub_cfg.clone();
         sc.resolve = true;
         sc.probe = true;
-        let done =
-            subdomains::run(target, &sc, fetch, stop).map_err(|e| ReconError(e.to_string()))?;
+        let done = subdomains::run(target, &sc, fetch, in_scope, stop)
+            .map_err(|e| ReconError(e.to_string()))?;
         live.extend(done.found.iter().filter_map(|s| s.url.clone()));
+        report.out_of_scope = (done.found.iter())
+            .filter(|s| s.not_probed.is_some())
+            .count();
         report.subdomains = done.found;
         report.sources = done.sources;
     } else {
-        for scheme in ["https", "http"] {
-            let u = format!("{scheme}://{}/", target.trim_end_matches('/'));
+        let urls =
+            ["https", "http"].map(|scheme| format!("{scheme}://{}/", target.trim_end_matches('/')));
+        report.out_of_scope = usize::from(!urls.iter().any(|u| in_scope(u)));
+        for u in urls.into_iter().filter(|u| in_scope(u)) {
             if fetch(&u).is_some() {
                 live.push(u);
                 break;
@@ -184,9 +205,6 @@ pub fn run(
     }
     live.sort();
     live.dedup();
-    let before = live.len();
-    live.retain(|u| in_scope(u));
-    report.out_of_scope = before - live.len();
     if live.len() > cfg.max_hosts {
         report.over_limit = live.len() - cfg.max_hosts;
         live.truncate(cfg.max_hosts);
@@ -204,7 +222,7 @@ pub fn run(
                     }
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(url) = live.get(i) else { break };
-                    let mut rep = analyse_host(url, cfg, fetch);
+                    let mut rep = analyse_host(url, cfg, fetch, in_scope);
                     if cfg.discover && rep.status.is_some() && !stop.load(Ordering::Relaxed) {
                         rep.content = discover(&origin_of(url));
                     }
@@ -219,11 +237,14 @@ pub fn run(
 
 /// A quick content pass on `origin`: the heads of the bundled lists, which
 /// are ordered by how common a name is, two levels deep, at most
-/// `max_requests` requests (0: no cap).
+/// `max_requests` requests (0: no cap). Only what `allowed` admits is
+/// requested, and `stop` ends the pass.
 pub fn quick_discover(
     shared: std::sync::Arc<crate::net::Shared>,
     origin: &str,
     max_requests: usize,
+    allowed: crate::discovery::Allowed,
+    stop: &AtomicBool,
 ) -> Vec<crate::discovery::Found> {
     let (mut files, mut dirs, _) = crate::discovery::default_words();
     files.truncate(QUICK_FILES);
@@ -236,9 +257,23 @@ pub fn quick_discover(
         max_requests,
         ..Default::default()
     };
-    crate::discovery::run_to_end(shared, origin, dc, |_| {})
+    crate::discovery::run_until(shared, origin, dc, allowed, stop, |_| {})
         .map(|f| f.found)
         .unwrap_or_default()
+}
+
+/// The scope of recon a person starts on `target`: the site they named, and
+/// beyond it what the Target scope permits. What the scope excludes is left out
+/// everywhere.
+pub fn named_by_the_user(
+    shared: std::sync::Arc<crate::net::Shared>,
+    target: &str,
+) -> crate::discovery::Allowed {
+    let named = origin_of(target.trim());
+    std::sync::Arc::new(move |url: &str| {
+        let scope = shared.scope.lock();
+        scope.permits(url) || (origin_of(url) == named && !scope.excludes(url))
+    })
 }
 
 /// [`run`] over the engine's upstream stack.
@@ -246,7 +281,7 @@ pub fn run_on(
     shared: std::sync::Arc<crate::net::Shared>,
     target: &str,
     cfg: &ReconConfig,
-    in_scope: &(dyn Fn(&str) -> bool + Sync),
+    in_scope: &crate::discovery::Allowed,
     stop: &AtomicBool,
 ) -> Result<ReconReport, ReconError> {
     let sh = shared.clone();
@@ -258,7 +293,7 @@ pub fn run_on(
     };
     let max = cfg.discover_max_requests;
     let discover = move |origin: &str| -> Vec<String> {
-        quick_discover(shared.clone(), origin, max)
+        quick_discover(shared.clone(), origin, max, in_scope.clone(), stop)
             .iter()
             .map(|x| format!("{} {}", x.status, x.path))
             .collect()
@@ -269,7 +304,7 @@ pub fn run_on(
         &SubdomainConfig::default(),
         &fetch,
         &discover,
-        in_scope,
+        in_scope.as_ref(),
         stop,
     )
 }
@@ -294,7 +329,8 @@ mod tests {
 
     #[test]
     fn a_site_is_fingerprinted_and_its_scripts_read() {
-        let r = analyse_host("http://a.test/", &ReconConfig::default(), &site);
+        let cfg = ReconConfig::default();
+        let r = analyse_host("http://a.test/", &cfg, &site, &|_| true);
         assert_eq!(r.status, Some(200));
         assert_eq!(r.title.as_deref(), Some("Shop"));
         assert_eq!(r.responses, 2);
@@ -313,6 +349,37 @@ mod tests {
             "{:?}",
             r.secrets
         );
+    }
+
+    /// #1853: a script on a host outside the scope is counted, not fetched.
+    #[test]
+    fn a_script_out_of_scope_is_not_fetched() {
+        let asked = webprobe_support::sync::Mutex::new(Vec::new());
+        let fetch = |url: &str| {
+            asked.lock().push(url.to_string());
+            Some(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<script src=\"http://cdn.test/a.js\"></script><script src=\"/b.js\"></script>"
+                    .to_vec(),
+            )
+        };
+        let in_scope = |url: &str| url.starts_with("http://a.test/");
+        let r = analyse_host("http://a.test/", &ReconConfig::default(), &fetch, &in_scope);
+        assert_eq!(r.scripts_out_of_scope, 1);
+        assert_eq!(*asked.lock(), ["http://a.test/", "http://a.test/b.js"]);
+    }
+
+    /// A person may look at a site they name; the rest follows the scope.
+    #[test]
+    fn recon_by_hand_reaches_the_named_site_and_the_scope() {
+        let shared = crate::net::Shared::in_memory();
+        shared.scope.lock().add_url("http://in.test/", true);
+        shared
+            .scope
+            .lock()
+            .add_url("http://named.test/admin", false);
+        let allowed = named_by_the_user(shared, "http://named.test/");
+        assert!(allowed("http://named.test/x") && allowed("http://in.test/x"));
+        assert!(!allowed("http://named.test/admin/x") && !allowed("http://cdn.test/a.js"));
     }
 
     #[test]

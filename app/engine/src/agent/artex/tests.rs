@@ -92,6 +92,7 @@ fn tool_ctx<'a>(
         intents,
         touched,
         intent: None,
+        no_origins: false,
     }
 }
 
@@ -2076,4 +2077,153 @@ fn logger_tools_take_expressions_rules_and_the_export_switch() {
     assert!(ok && off["on"] == false, "{off}");
     let (ok, _) = call("logger_export_set", serde_json::json!({"on": true}));
     assert!(!ok, "a path is needed");
+}
+
+/// Tools that send, but to no target of the call: the listener, the Collaborator
+/// server, and work whose target was checked when it was made or captured.
+const NO_TARGET: [&str; 5] = [
+    "proxy_start",
+    "collaborator_payload",
+    "collaborator_interactions",
+    "scan_resume",
+    "intercept_release",
+];
+
+/// #1841: every tool that sends refuses a target the call's origins leave out,
+/// and one the Target scope leaves out though the call names it. A new tool has
+/// to be added here.
+#[test]
+fn every_sending_tool_keeps_to_the_scope() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let decoy = format!("http://127.0.0.1:{port}/");
+    let allowed = "http://127.0.0.1:1/".to_string();
+    let raw = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    let postman = json!({
+        "info": {"name": "c", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+        "variable": [{"key": "v", "value": "1"}],
+        "item": [{"name": "r", "request": {"method": "GET", "url": format!("{decoy}?v={{{{v}}}}")}}],
+    })
+    .to_string();
+
+    let run = |origins: &[String], rule: Option<(&str, bool)>| {
+        let shared = Shared::in_memory();
+        if let Some((url, include)) = rule {
+            shared.scope.lock().add_url(url, include);
+        }
+        shared.history.push(crate::net::HistEntry {
+            id: 1,
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port,
+            path: "/".into(),
+            req_raw: raw.clone().into_bytes().into(),
+            resp_raw: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec().into()),
+            ..Default::default()
+        });
+        let call = |name: &str, args: serde_json::Value| {
+            super::catalog::call(&shared, 1, "test", "goal", origins, name, args)
+        };
+        let content = |out: serde_json::Value| -> serde_json::Value {
+            serde_json::from_str(out["content"].as_str().unwrap()).unwrap()
+        };
+        let made = content(call(
+            "api_collection_import",
+            json!({"format": "postman", "text": postman}),
+        ));
+        let collection = made["id"].clone();
+        let tree = content(call("api_collection_get", json!({"id": collection})));
+        let request = tree["items"][0]["id"].clone();
+        let service = json!({"https": false, "host": "127.0.0.1", "port": port, "request": raw});
+        let cases = [
+            ("send_one", service.clone()),
+            ("repeater_send", service),
+            (
+                "intruder_attack",
+                json!({"https": false, "host": "127.0.0.1", "port": port, "payloads": ["a"],
+                       "request": raw.replace("GET /", "GET /\u{a7}x\u{a7}")}),
+            ),
+            (
+                "websocket_send",
+                json!({"https": false, "host": "127.0.0.1", "port": port, "messages": ["a"]}),
+            ),
+            ("fast_send_start", json!({"target": decoy, "request": raw})),
+            ("authz_run", json!({"items": [1]})),
+            ("smuggling_probe", json!({"url": decoy})),
+            ("graphql_operations", json!({"url": decoy})),
+            (
+                "graphql_build_request",
+                json!({"url": decoy, "save": "scan"}),
+            ),
+            ("scan_start", json!({"urls": [decoy]})),
+            ("scan_start", json!({"history_ids": [1]})),
+            ("crawl_start", json!({"urls": [decoy]})),
+            ("api_scan_start", json!({"definition": postman})),
+            ("discover_content", json!({"url": decoy, "words": ["a"]})),
+            ("discover_params", json!({"url": decoy, "words": ["a"]})),
+            (
+                "discover_vhosts",
+                json!({"url": decoy, "words": ["a"], "domain": "a.test"}),
+            ),
+            (
+                "scan_ports",
+                json!({"target": "127.0.0.1", "ports": port.to_string()}),
+            ),
+            ("identify_technologies", json!({"urls": [decoy]})),
+            ("js_recon", json!({"urls": [decoy]})),
+            (
+                "fuzz",
+                json!({"url": format!("{decoy}FUZZ"), "words": ["a"]}),
+            ),
+            ("bypass_forbidden", json!({"url": decoy})),
+            // Refused before the certificate logs are asked.
+            (
+                "enumerate_subdomains",
+                json!({"domain": format!("127.0.0.1:{port}")}),
+            ),
+            ("recon", json!({"target": decoy})),
+            (
+                "api_request_send",
+                json!({"collection": collection, "request": request}),
+            ),
+            (
+                "api_stream_run",
+                json!({"collection": collection, "request": request, "wait_ms": 1}),
+            ),
+            ("collection_run", json!({"collection": collection})),
+            ("collection_scan", json!({"collection": collection})),
+            ("collection_authz", json!({"collection": collection})),
+            (
+                "collection_fuzz",
+                json!({"collection": collection, "request": request, "variable": "v", "payloads": ["a"]}),
+            ),
+        ];
+        for spec in super::catalog::specs() {
+            let sends = spec.hints.is_some_and(|h| h.open_world);
+            let known = NO_TARGET.contains(&spec.name.as_str())
+                || cases.iter().any(|(name, _)| *name == spec.name);
+            assert!(!sends || known, "{} has no scope test", spec.name);
+        }
+        for (name, args) in cases {
+            let out = call(name, args);
+            let asked = listener.accept().is_ok();
+            assert!(!asked, "{name} reached the target ({rule:?}): {out}");
+        }
+        assert!(shared.tasks.lock().is_empty(), "a task was queued");
+    };
+    let named = std::slice::from_ref(&decoy);
+    run(std::slice::from_ref(&allowed), None);
+    run(named, Some((&allowed, true)));
+    run(named, Some((&decoy, false)));
+
+    // Without origins a scan follows the Target scope alone.
+    let shared = Shared::in_memory();
+    shared.scope.lock().add_url(&allowed, true);
+    let start = |url: &str| {
+        let args = json!({"urls": [url]});
+        super::catalog::call(&shared, 1, "test", "goal", &[], "crawl_start", args)
+    };
+    assert_eq!(start(&decoy)["ok"], false);
+    assert_eq!(start(&allowed)["ok"], true);
 }

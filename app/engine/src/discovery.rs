@@ -1139,6 +1139,34 @@ pub fn sender_for(shared: Arc<crate::net::Shared>, https: bool, host: String, po
     })
 }
 
+/// Whether a URL may be requested.
+pub type Allowed = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// [`Allowed`] for a run a person starts: all but what the Target scope excludes.
+pub fn not_excluded(shared: Arc<crate::net::Shared>) -> Allowed {
+    Arc::new(move |url: &str| !shared.scope.lock().excludes(url))
+}
+
+/// [`sender_for`] that sends only what `allowed` admits. A word list has names
+/// such as `logout` and `delete`, which a tester may have excluded (#1794).
+pub fn scoped_sender(
+    shared: Arc<crate::net::Shared>,
+    (https, host, port, authority): (bool, String, u16, String),
+    allowed: Allowed,
+) -> Sender {
+    let send = sender_for(shared, https, host, port);
+    let origin = format!("{}://{authority}", if https { "https" } else { "http" });
+    Arc::new(move |req: &[u8]| {
+        let line = req.split(|b| *b == b'\r' || *b == b'\n').next();
+        let line = String::from_utf8_lossy(line.unwrap_or_default());
+        let url = format!("{origin}{}", line.split(' ').nth(1).unwrap_or("/"));
+        if !allowed(&url) {
+            return Err(SendFailed(format!("{url} is out of scope")));
+        }
+        send(req)
+    })
+}
+
 /// The words of Burp's short file and directory lists (or SecLists'
 /// raft-medium lists), with a line saying where each came from.
 pub fn default_words() -> (Vec<String>, Vec<String>, String) {
@@ -1158,20 +1186,42 @@ pub struct Finished {
 }
 
 /// Run discovery on `origin` (`scheme://host[:port]`) to the end, for the
-/// command line and the agent API. `on_found` sees each result once, in
-/// the order found; the results, the requests sent and any stop
-/// reason are returned.
+/// command line. `on_found` sees each result once, in the order found; the
+/// results, the requests sent and any stop reason are returned.
 pub fn run_to_end(
     shared: Arc<crate::net::Shared>,
     origin: &str,
     cfg: DiscoveryConfig,
+    on_found: impl FnMut(&Found),
+) -> Result<Finished, NotAnOrigin> {
+    let allowed = not_excluded(shared.clone());
+    run_until(
+        shared,
+        origin,
+        cfg,
+        allowed,
+        &AtomicBool::new(false),
+        on_found,
+    )
+}
+
+/// [`run_to_end`] that requests only what `allowed` admits and ends early when
+/// `stop` is set.
+pub fn run_until(
+    shared: Arc<crate::net::Shared>,
+    origin: &str,
+    cfg: DiscoveryConfig,
+    allowed: Allowed,
+    stop: &AtomicBool,
     mut on_found: impl FnMut(&Found),
 ) -> Result<Finished, NotAnOrigin> {
-    let (https, host, port, authority) =
-        parse_origin(origin).ok_or_else(|| NotAnOrigin(origin.to_string()))?;
-    let prog = start(cfg, authority, sender_for(shared, https, host, port));
+    let site = parse_origin(origin).ok_or_else(|| NotAnOrigin(origin.to_string()))?;
+    let prog = start(cfg, site.3.clone(), scoped_sender(shared, site, allowed));
     let mut seen = 0;
     loop {
+        if stop.load(Ordering::SeqCst) {
+            prog.stop.store(true, Ordering::SeqCst);
+        }
         let done = prog.done.load(Ordering::SeqCst);
         {
             let found = prog.found.lock();

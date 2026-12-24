@@ -285,7 +285,26 @@ fn send(shared: &Shared, o: &Origin, raw: Vec<u8>) -> Option<Vec<u8>> {
     up.resp
 }
 
+/// Whether the login may not request `path`: the scan or the Target scope
+/// excludes it.
+fn left_out(shared: &Shared, o: &Origin, path: &str) -> bool {
+    let scheme = if o.https { "https" } else { "http" };
+    let out = crate::crawl::excluded(shared, &format!("{scheme}://{}{path}", o.authority));
+    if out {
+        shared.event(
+            webprobe_support::diagnostics::Level::Warn,
+            "crawl.login.excluded",
+            "Application login: a page of the login is excluded from scope; it was not requested",
+            &[],
+        );
+    }
+    out
+}
+
 fn get(shared: &Shared, o: &Origin, path: &str) -> Option<Vec<u8>> {
+    if left_out(shared, o, path) {
+        return None;
+    }
     send(
         shared,
         o,
@@ -426,6 +445,9 @@ pub fn log_in(shared: &Arc<Shared>, start_url: &str, creds: &LoginCredentials) -
         return None;
     };
     let action = resolve(&page_path, &form.action);
+    if left_out(shared, &o, &action) {
+        return None;
+    }
     let body = form_encode(&form.fields);
     let raw = if form.post {
         format!(

@@ -881,6 +881,34 @@ impl ScopeRules {
         !self.narrows() || self.in_scope(url)
     }
 
+    /// Whether a tool that works on its own (a crawl, recon, an agent's call) may
+    /// send to `url`: no exclude rule matches it and, once there is an include
+    /// rule, one does. An exclude-only scope leaves everything else open.
+    pub fn permits(&self, url: &str) -> bool {
+        !self.excludes(url) && (!self.has_includes() || self.in_scope(url))
+    }
+
+    /// [`permits`](Self::permits) for a request about to go to this service.
+    pub fn permits_exchange(&self, https: bool, host: &str, port: u16, path: &str) -> bool {
+        let parts = UrlParts::recorded(https, host, port, path);
+        let excluded = if self.advanced_mode {
+            (self.advanced_compiled.iter()).any(|r| !r.include && r.is_match(&parts))
+        } else {
+            let url = Subject::recorded(parts, true);
+            (self.compiled.iter()).any(|r| !r.include && r.matcher.is_match(&url))
+        };
+        !excluded && (!self.has_includes() || self.in_scope_exchange(https, host, port, path))
+    }
+
+    /// An enabled exclude rule exists in the list that decides.
+    pub fn has_excludes(&self) -> bool {
+        if self.advanced_mode {
+            self.advanced_compiled.iter().any(|r| !r.include)
+        } else {
+            self.compiled.iter().any(|r| !r.include)
+        }
+    }
+
     /// The simple scope list, for the API/MCP/CLI surfaces.
     pub fn entries(&self) -> &[ScopeRule] {
         &self.rules
@@ -1197,6 +1225,24 @@ mod tests {
             !advanced.excludes("http://c.test/"),
             "the other list decides"
         );
+    }
+
+    /// A tool that works on its own: an exclude-only scope leaves the rest open,
+    /// in either mode.
+    #[test]
+    fn permits_is_open_until_there_is_an_include() {
+        for advanced in [false, true] {
+            let mut scope = ScopeRules::with_advanced(vec![], vec![], advanced);
+            assert!(!scope.has_excludes() && scope.permits("http://a.test/x"));
+            scope.add_url("http://a.test/admin", false);
+            assert!(scope.has_excludes() && scope.permits("http://b.test/"));
+            assert!(scope.permits("http://a.test/x") && !scope.permits("http://a.test/admin/x"));
+            assert!(!scope.permits_exchange(false, "a.test", 80, "/admin/x"));
+            scope.add_url("http://a.test/", true);
+            assert!(scope.permits("http://a.test/x") && !scope.permits("http://b.test/"));
+            assert!(scope.permits_exchange(false, "a.test", 80, "/x"));
+            assert!(!scope.permits_exchange(false, "a.test", 81, "/x"));
+        }
     }
 
     #[test]

@@ -552,14 +552,12 @@ fn api_scan_start(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let allowed = |host: &String| {
         ["https", "http"]
             .iter()
-            .any(|s| ctx.scope.in_scope_or_unscoped(&format!("{s}://{host}/")))
+            .any(|s| ctx.allows(&format!("{s}://{host}/")))
     };
     if let Some(host) = ws.script_hosts.iter().find(|h| !allowed(h)) {
         return ToolOutcome::err(format!("the script host {host} is out of scope"));
     }
-    if let Some(op) = crate::api_workbench::enabled(&ops, &ws)
-        .find(|o| !ctx.scope.in_scope_or_unscoped(&op_url(o)))
-    {
+    if let Some(op) = crate::api_workbench::enabled(&ops, &ws).find(|o| !ctx.allows(&op_url(o))) {
         return ToolOutcome::err(format!("{} ({}) is out of scope", op.name, op_url(op)));
     }
     let mut log = Vec::new();
@@ -669,12 +667,24 @@ fn scan_start(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let name = as_str(args.get("name")).unwrap_or("api scan");
     let history_ids = id_list(args.get("history_ids"));
     let urls = string_list(args.get("urls"));
+    if let Some(refused) = urls.iter().find_map(|url| ctx.refuses_task(url)) {
+        return ToolOutcome::err(refused);
+    }
     let kind = if !history_ids.is_empty() {
         let mut entries = Vec::with_capacity(history_ids.len());
         for id in history_ids {
             let Some(entry) = ctx.shared.history.get(id) else {
                 return ToolOutcome::err(format!("history id {id} does not exist"));
             };
+            let scheme = if entry.https { "https" } else { "http" };
+            let host = match entry.host.contains(':') && !entry.host.starts_with('[') {
+                true => format!("[{}]", entry.host),
+                false => entry.host.clone(),
+            };
+            let url = format!("{scheme}://{host}:{}{}", entry.port, entry.path);
+            if let Some(refused) = ctx.refuses_task(&url) {
+                return ToolOutcome::err(format!("history id {id}: {refused}"));
+            }
             entries.push(entry);
         }
         TaskKind::Audit(entries)
@@ -699,6 +709,9 @@ fn crawl_start(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     if urls.is_empty() {
         return ToolOutcome::err("crawl_start needs urls".into());
     }
+    if let Some(refused) = urls.iter().find_map(|url| ctx.refuses_task(url)) {
+        return ToolOutcome::err(refused);
+    }
     let name = as_str(args.get("name")).unwrap_or("api crawl");
     let id = tasks::enqueue(ctx.shared, name, TaskKind::Crawl { urls });
     ToolOutcome::ok(json!({"task_id": id, "name": name, "kind": "crawl"}).to_string())
@@ -709,7 +722,7 @@ fn discover_content(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let Some(url) = as_str(args.get("url")) else {
         return ToolOutcome::err("discover_content needs url".into());
     };
-    if !ctx.scope.in_scope_or_unscoped(url) {
+    if !ctx.allows(url) {
         return ToolOutcome::err(format!("{url} is out of scope"));
     }
     let Some((scheme, rest)) = url.split_once("://") else {
@@ -760,7 +773,11 @@ fn discover_content(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let prog = discovery::start(
         cfg,
         authority.to_string(),
-        discovery::sender_for(ctx.shared.clone(), https, host.clone(), port),
+        discovery::scoped_sender(
+            ctx.shared.clone(),
+            (https, host.clone(), port, authority.to_string()),
+            ctx.allowance(),
+        ),
     );
     while !prog.done.load(std::sync::atomic::Ordering::SeqCst) {
         if ctx.cancel.load(std::sync::atomic::Ordering::Relaxed) {
@@ -813,7 +830,7 @@ fn discover_params(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         return ToolOutcome::err("discover_params needs url or history_id".into());
     };
     let url = format!("{origin}{}", crate::param_issues::request_path(&base));
-    if !ctx.scope.in_scope_or_unscoped(&url) {
+    if !ctx.allows(&url) {
         return ToolOutcome::err(format!("{url} is out of scope"));
     }
     let location = match as_str(args.get("location")) {
@@ -948,7 +965,7 @@ fn scan_ports(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     cfg.ports.retain(|p| {
         ["http", "https"]
             .iter()
-            .any(|s| ctx.scope.in_scope_or_unscoped(&format!("{s}://{h}:{p}/")))
+            .any(|s| ctx.allows(&format!("{s}://{h}:{p}/")))
     });
     if cfg.ports.is_empty() {
         return ToolOutcome::err(format!("{host} is out of scope"));
@@ -983,7 +1000,7 @@ fn discover_vhosts(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let Some(url) = as_str(args.get("url")) else {
         return ToolOutcome::err("discover_vhosts needs url".into());
     };
-    if !ctx.scope.in_scope_or_unscoped(url) {
+    if !ctx.allows(url) {
         return ToolOutcome::err(format!("{url} is out of scope"));
     }
     let mut words = string_list(args.get("words"));
@@ -1022,7 +1039,7 @@ fn identify_technologies(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let found = if !urls.is_empty() {
         let mut pages = Vec::new();
         for url in &urls {
-            if !ctx.scope.in_scope_or_unscoped(url) {
+            if !ctx.allows(url) {
                 return ToolOutcome::err(format!("{url} is out of scope"));
             }
             let Some((origin, req)) = crate::param_discovery::request_for_url(url) else {
@@ -1064,7 +1081,7 @@ fn js_recon(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             if seen.len() >= 200 || !seen.insert(url.clone()) {
                 continue;
             }
-            if !ctx.scope.in_scope_or_unscoped(&url) {
+            if !ctx.allows(&url) {
                 if urls.contains(&url) {
                     return ToolOutcome::err(format!("{url} is out of scope"));
                 }
@@ -1101,10 +1118,7 @@ fn fuzz(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let Some(url) = as_str(args.get("url")) else {
         return ToolOutcome::err("fuzz needs url".into());
     };
-    if !ctx
-        .scope
-        .in_scope_or_unscoped(&url.replace(fz::KEYWORD, "x"))
-    {
+    if !ctx.allows(&url.replace(fz::KEYWORD, "x")) {
         return ToolOutcome::err(format!("{url} is out of scope"));
     }
     let words = string_list(args.get("words"));
@@ -1163,7 +1177,7 @@ fn bypass_forbidden(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let Some(url) = as_str(args.get("url")) else {
         return ToolOutcome::err("bypass_forbidden needs url".into());
     };
-    if !ctx.scope.in_scope_or_unscoped(url) {
+    if !ctx.allows(url) {
         return ToolOutcome::err(format!("{url} is out of scope"));
     }
     let extra: Vec<(String, String)> = string_list(args.get("headers"))
@@ -1191,11 +1205,7 @@ fn enumerate_subdomains(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let Some(domain) = as_str(args.get("domain")) else {
         return ToolOutcome::err("enumerate_subdomains needs domain".into());
     };
-    if !ctx
-        .scope
-        .in_scope_or_unscoped(&format!("https://{domain}/"))
-        && !ctx.scope.in_scope_or_unscoped(&format!("http://{domain}/"))
-    {
+    if !ctx.allows(&format!("https://{domain}/")) && !ctx.allows(&format!("http://{domain}/")) {
         return ToolOutcome::err(format!("{domain} is out of scope"));
     }
     let cfg = SubdomainConfig {
@@ -1203,29 +1213,18 @@ fn enumerate_subdomains(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         probe: args.get("probe").and_then(Value::as_bool).unwrap_or(true),
         ..Default::default()
     };
-    match sd::run_on(ctx.shared.clone(), domain, &cfg, ctx.cancel) {
-        Ok(done) => {
-            // Probes only report names whose site is in scope.
-            let found: Vec<_> = done
-                .found
-                .into_iter()
-                .map(|mut s| {
-                    if s.url
-                        .as_deref()
-                        .is_some_and(|u| !ctx.scope.in_scope_or_unscoped(u))
-                    {
-                        s.url = None;
-                        s.status = None;
-                        s.title = None;
-                    }
-                    s
-                })
-                .collect();
-            ToolOutcome::ok(
-                json!({"domain": done.domain, "subdomains": found, "sources": done.sources})
-                    .to_string(),
-            )
-        }
+    let allowed = ctx.allowance();
+    match sd::run_on(
+        ctx.shared.clone(),
+        domain,
+        &cfg,
+        allowed.as_ref(),
+        ctx.cancel,
+    ) {
+        Ok(done) => ToolOutcome::ok(
+            json!({"domain": done.domain, "subdomains": done.found, "sources": done.sources})
+                .to_string(),
+        ),
         Err(e) => ToolOutcome::err(e.0),
     }
 }
@@ -1240,11 +1239,7 @@ fn recon(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     } else {
         format!("https://{target}/")
     };
-    if !ctx.scope.in_scope_or_unscoped(&probe)
-        && !ctx
-            .scope
-            .in_scope_or_unscoped(&probe.replacen("https://", "http://", 1))
-    {
+    if !ctx.allows(&probe) && !ctx.allows(&probe.replacen("https://", "http://", 1)) {
         return ToolOutcome::err(format!("{target} is out of scope"));
     }
     let d = ReconConfig::default();
@@ -1266,22 +1261,14 @@ fn recon(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         discover_max_requests: num("discover_max_requests", d.discover_max_requests),
         ..d
     };
-    let scope = &ctx.scope;
-    let in_scope = |u: &str| scope.in_scope_or_unscoped(u);
-    match rc::run_on(ctx.shared.clone(), target, &cfg, &in_scope, ctx.cancel) {
-        Ok(mut r) => {
-            for s in &mut r.subdomains {
-                if s.url
-                    .as_deref()
-                    .is_some_and(|u| !scope.in_scope_or_unscoped(u))
-                {
-                    s.url = None;
-                    s.status = None;
-                    s.title = None;
-                }
-            }
-            ToolOutcome::ok(serde_json::to_string(&r).unwrap_or_default())
-        }
+    match rc::run_on(
+        ctx.shared.clone(),
+        target,
+        &cfg,
+        &ctx.allowance(),
+        ctx.cancel,
+    ) {
+        Ok(r) => ToolOutcome::ok(serde_json::to_string(&r).unwrap_or_default()),
         Err(e) => ToolOutcome::err(e.0),
     }
 }

@@ -114,6 +114,9 @@ fn load(ctx: &ToolCtx<'_>, args: &Value) -> Result<(Schema, Option<Endpoint>), T
         ));
     }
     let endpoint = named.ok_or("give history_id, schema, path or url")?;
+    if !ctx.allows(&endpoint.url()) {
+        return Err(failed(GraphqlError::OutOfScope(endpoint.url())));
+    }
     let (_, response) =
         graphql::fetch_introspection(ctx.shared, ctx.scope, &endpoint).map_err(failed)?;
     Ok((
@@ -201,7 +204,7 @@ fn build(ctx: &ToolCtx<'_>, args: &Value) -> ToolReply {
         }
         Some("scan") => {
             let url = endpoint.url();
-            if !ctx.scope.in_scope_or_unscoped(&url) {
+            if !ctx.allows(&url) {
                 return Err(failed(GraphqlError::OutOfScope(url)));
             }
             let entries = built

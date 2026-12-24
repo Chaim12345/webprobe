@@ -587,7 +587,10 @@ fn names_target(ctx: &ToolCtx<'_>, https: bool, host: &str, port: u16, path: &st
         rules.in_scope_exchange(https, host, port, path)
             && rules.include_names_port(https, host, port, path)
     };
-    ctx.scope.has_includes() && names(ctx.scope) && (!live.has_includes() || names(&live))
+    ctx.scope.has_includes()
+        && names(ctx.scope)
+        && live.permits_exchange(https, host, port, path)
+        && (!live.has_includes() || names(&live))
 }
 
 fn send(ctx: &ToolCtx<'_>, args: &Value) -> ToolOutcome {

@@ -138,8 +138,8 @@ fn run(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             .and_then(Value::as_u64)
             .map_or(DEFAULT_MAX_REQUESTS, |n| n as usize),
     };
-    let (scope, cancel, deadline) = (ctx.scope, ctx.cancel, ctx.deadline);
-    let allowed = |url: &str| scope.in_scope_or_unscoped(url);
+    let (cancel, deadline) = (ctx.cancel, ctx.deadline);
+    let allowed = |url: &str| ctx.allows(url);
     let stop = || cancel.load(Ordering::SeqCst) || Instant::now() >= deadline;
     let done = match authz::run(ctx.shared, &items, options, &allowed, &stop) {
         Ok(done) => done,

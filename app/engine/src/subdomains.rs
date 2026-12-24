@@ -25,7 +25,13 @@ pub struct Subdomain {
     pub url: Option<String>,
     pub status: Option<u16>,
     pub title: Option<String>,
+    /// Why nothing was sent to a name that resolves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_probed: Option<&'static str>,
 }
+
+/// [`Subdomain::not_probed`] of a name neither of whose URLs may be requested.
+pub const OUT_OF_SCOPE: &str = "out of scope";
 
 #[derive(Clone, Debug)]
 pub struct SubdomainRun {
@@ -205,11 +211,13 @@ fn status_of(resp: &[u8]) -> u16 {
 }
 
 /// Enumerate `domain`'s subdomains. `fetch` sends a GET for a URL and
-/// returns the raw response (or None).
+/// returns the raw response (or None). A name is probed only at the URLs
+/// `allowed` admits; the certificate logs are asked in any case.
 pub fn run(
     domain: &str,
     cfg: &SubdomainConfig,
     fetch: &Fetch<'_>,
+    allowed: &(dyn Fn(&str) -> bool + Sync),
     stop: &AtomicBool,
 ) -> Result<SubdomainRun, SubdomainError> {
     let domain = domain
@@ -226,7 +234,7 @@ pub fn run(
         if e.is_empty() {
             continue;
         }
-        names.insert(if e.ends_with(&domain) {
+        names.insert(if e == domain || e.ends_with(&format!(".{domain}")) {
             e
         } else {
             format!("{e}.{domain}")
@@ -251,6 +259,7 @@ pub fn run(
                         url: None,
                         status: None,
                         title: None,
+                        not_probed: None,
                     };
                     if cfg.resolve || cfg.probe {
                         let mut addrs: Vec<String> = (name.as_str(), 0)
@@ -262,8 +271,14 @@ pub fn run(
                         sub.addresses = addrs;
                     }
                     if cfg.probe && !sub.addresses.is_empty() {
-                        for scheme in ["https", "http"] {
-                            let url = format!("{scheme}://{name}/");
+                        let urls = ["https", "http"].map(|scheme| format!("{scheme}://{name}/"));
+                        if !urls.iter().any(|url| allowed(url)) {
+                            sub.not_probed = Some(OUT_OF_SCOPE);
+                        }
+                        for url in urls.into_iter().filter(|url| allowed(url)) {
+                            if stop.load(Ordering::Relaxed) {
+                                break;
+                            }
                             if let Some(resp) = fetch(&url) {
                                 let st = status_of(&resp);
                                 if st != 0 {
@@ -294,6 +309,7 @@ pub fn run_on(
     shared: std::sync::Arc<crate::net::Shared>,
     domain: &str,
     cfg: &SubdomainConfig,
+    allowed: &(dyn Fn(&str) -> bool + Sync),
     stop: &AtomicBool,
 ) -> Result<SubdomainRun, SubdomainError> {
     let fetch = move |url: &str| -> Option<Vec<u8>> {
@@ -303,7 +319,7 @@ pub fn run_on(
         let (https, host, port, _) = crate::discovery::parse_origin(&origin)?;
         crate::discovery::sender_for(shared.clone(), https, host, port)(&req).ok()
     };
-    run(domain, cfg, &fetch, stop)
+    run(domain, cfg, &fetch, allowed, stop)
 }
 
 #[cfg(test)]
@@ -359,12 +375,44 @@ mod tests {
             extra: vec!["dev".into()],
             ..Default::default()
         };
-        let got = run("corp.test", &cfg, &fetch, &AtomicBool::new(false)).unwrap();
+        let stop = AtomicBool::new(false);
+        let got = run("corp.test", &cfg, &fetch, &|_| true, &stop).unwrap();
         let names: Vec<&str> = got.found.iter().map(|s| s.name.as_str()).collect();
         assert!(names.contains(&"h99.corp.test") && names.contains(&"localhost.corp.test"));
         assert!(names.contains(&"mail.corp.test") && names.contains(&"dev.corp.test"));
         assert!(names.contains(&"corp.test"));
         assert_eq!(got.sources, vec!["certspotter: 102", "crt.sh: 2"]);
-        assert!(run("10.0.0.1", &cfg, &fetch, &AtomicBool::new(false)).is_err());
+        assert!(run("10.0.0.1", &cfg, &fetch, &|_| true, &stop).is_err());
+    }
+
+    /// #1853: a name outside the scope is listed, and nothing is sent to it.
+    #[test]
+    fn a_name_out_of_scope_is_not_probed() {
+        let asked = webprobe_support::sync::Mutex::new(Vec::new());
+        let fetch = |url: &str| -> Option<Vec<u8>> {
+            asked.lock().push(url.to_string());
+            Some(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec())
+        };
+        let cfg = SubdomainConfig {
+            // Under the "domain" 0.0.1 these are addresses, which resolve
+            // without a name server.
+            extra: vec!["127".into(), "126".into(), "x0.0.1".into()],
+            ..Default::default()
+        };
+        let allowed = |url: &str| url == "http://127.0.0.1/";
+        let stop = AtomicBool::new(false);
+        let got = run("0.0.1", &cfg, &fetch, &allowed, &stop).unwrap();
+        let sent: Vec<String> = (asked.lock().iter())
+            .filter(|url| url.ends_with(".1/"))
+            .cloned()
+            .collect();
+        assert_eq!(sent, ["http://127.0.0.1/"]);
+        let named = |name: &str| got.found.iter().find(|s| s.name == name).unwrap();
+        assert_eq!(named("127.0.0.1").url.as_deref(), Some("http://127.0.0.1/"));
+        assert_eq!(named("127.0.0.1").not_probed, None);
+        assert_eq!(named("126.0.0.1").url, None);
+        assert_eq!(named("126.0.0.1").not_probed, Some(OUT_OF_SCOPE));
+        // The end of a word is not enough to be a name under the domain.
+        named("x0.0.1.0.0.1");
     }
 }

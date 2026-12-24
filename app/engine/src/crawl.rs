@@ -206,12 +206,22 @@ fn fetch_raw(
     e
 }
 
-/// Whether the scan's detailed scope excludes `url` (#1027).
+/// Whether `url` is left out of this scan: by the scan's detailed scope (#1027)
+/// or by an exclude rule of the Target scope (#1794). Read at each request, so an
+/// exclusion added while the scan runs counts from then on.
 pub fn excluded(shared: &Shared, url: &str) -> bool {
-    crate::scan_config::run_config(shared)
+    let by_scan = crate::scan_config::run_config(shared)
         .lock()
         .crawl
-        .excluded(url)
+        .excluded(url);
+    by_scan || shared.scope.lock().excludes(url)
+}
+
+/// Whether a crawl may go to `url`: not [`excluded`], and not a link that would
+/// end the session the crawl has at that site. Every crawl engine asks this.
+pub fn may_visit(shared: &Shared, url: &str) -> bool {
+    !excluded(shared, url)
+        && !(crate::crawl_login::ends_session(url) && !start_cookies(shared, url).is_empty())
 }
 
 /// "Audit selected items": just the URL itself.
@@ -408,13 +418,13 @@ pub fn crawl_expanding_in(
     let started = std::time::Instant::now();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut queue: VecDeque<(String, usize)> = VecDeque::new();
+    let url_of = |p: &str| format!("{}://{authority}{p}", if https { "https" } else { "http" });
     let push = |p: String,
                 d: usize,
                 seen: &mut BTreeSet<String>,
                 queue: &mut VecDeque<(String, usize)>| {
         // #1027: an excluded location is never queued, so never requested.
-        let url = format!("{}://{authority}{p}", if https { "https" } else { "http" });
-        if limits.excluded(&url) {
+        if !may_visit(shared, &url_of(&p)) {
             return;
         }
         if seen.len() < limits.max_locations && seen.insert(limits.crawl_key(&p)) {
@@ -433,12 +443,7 @@ pub fn crawl_expanding_in(
     .into_iter()
     .filter(|(_, on)| *on)
     .map(|(p, _)| p)
-    .filter(|p| {
-        !limits.excluded(&format!(
-            "{}://{authority}{p}",
-            if https { "https" } else { "http" }
-        ))
-    })
+    .filter(|p| may_visit(shared, &url_of(p)))
     .collect();
     for extra in extras {
         let e = fetch(
@@ -492,11 +497,7 @@ pub fn crawl_expanding_in(
     // when the answer is what the file should be.
     if first_of_origin && limits.extended_links {
         for (path, ct_word) in crate::crawl_extended::KNOWN_FILES {
-            let url = format!(
-                "{}://{authority}{path}",
-                if https { "https" } else { "http" }
-            );
-            if limits.excluded(&url) || !seen.insert(limits.crawl_key(path)) {
+            if !may_visit(shared, &url_of(path)) || !seen.insert(limits.crawl_key(path)) {
                 continue;
             }
             let e = fetch(
@@ -537,6 +538,10 @@ pub fn crawl_expanding_in(
         if shared.scan.run().stop.load(Ordering::SeqCst) || limits.exhausted(started, out.len()) {
             complete = false;
             break;
+        }
+        // Excluded since it was queued.
+        if excluded(shared, &url_of(&path)) {
+            continue;
         }
         let id = location_id("GET", https, &host, port, &path);
         let depth_left = limits.max_depth.saturating_sub(depth);
@@ -961,10 +966,9 @@ mod tests {
         assert!(!without.iter().any(|(p, _)| p == "/found"), "{without:?}");
     }
 
-    /// #1027: a scan with an excluded path does not request it, whether the
-    /// path is linked from a page, listed in robots.txt, or is a start URL.
-    #[test]
-    fn an_excluded_path_is_never_requested() {
+    /// `/` links to /admin/delete, /ok and /Logout, and robots.txt names
+    /// /admin/hidden. Returns the port and the paths it was asked for.
+    fn site_with_paths_to_avoid() -> (u16, Arc<webprobe_support::sync::Mutex<Vec<String>>>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -991,6 +995,39 @@ mod tests {
                 let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
             }
         });
+        (port, paths)
+    }
+
+    /// #1794: the crawl keeps to the Target scope's exclusions, and in a session
+    /// it does not follow a link that signs out.
+    #[test]
+    fn a_crawl_keeps_to_the_target_scope_and_to_its_session() {
+        for signed_in in [false, true] {
+            let (port, paths) = site_with_paths_to_avoid();
+            let start = format!("http://127.0.0.1:{port}/");
+            let shared = Shared::in_memory();
+            shared
+                .scope
+                .lock()
+                .add_url(&format!("http://127.0.0.1:{port}/admin"), false);
+            if signed_in {
+                crate::crawl_login::seed(&shared, "127.0.0.1", "sid=1");
+            }
+            let _ = crawl_expanding(&shared, &start);
+            assert!(crawl_single(&shared, &format!("{start}admin/x")).is_empty());
+            let seen = paths.lock().clone();
+            assert!(seen.iter().any(|p| p == "/ok"), "{seen:?}");
+            assert!(!seen.iter().any(|p| p.starts_with("/admin")), "{seen:?}");
+            let left = seen.iter().any(|p| p == "/Logout");
+            assert_eq!(left, !signed_in, "{seen:?}");
+        }
+    }
+
+    /// #1027: a scan with an excluded path does not request it, whether the
+    /// path is linked from a page, listed in robots.txt, or is a start URL.
+    #[test]
+    fn an_excluded_path_is_never_requested() {
+        let (port, paths) = site_with_paths_to_avoid();
         let shared = Shared::in_memory();
         {
             let cfg_slot = crate::scan_config::shared_config(&shared);
@@ -1506,20 +1543,23 @@ struct Cdp {
     mark: usize,
 }
 
-/// The requests a signed-in browser crawl may send (#1665). It clicks
-/// controls and submits forms with the tester's session, so every request is
-/// held at the network layer first: a URL the target scope or the scan's own
-/// exclusions leave out is not sent, nor one that would end the session.
+/// The requests a browser crawl may send (#1665), when it is signed in or the
+/// Target scope excludes something. It clicks controls and submits forms, so every
+/// request is held at the network layer first: a URL the target scope or the scan's
+/// own exclusions leave out is not sent, nor one that would end the session.
 struct Gate {
     shared: Arc<Shared>,
+    /// The crawl starts with the tester's session.
+    signed_in: bool,
     /// The requests refused so far, "METHOD URL".
     refused: BTreeSet<String>,
 }
 
 impl Gate {
-    fn new(shared: &Arc<Shared>) -> Gate {
+    fn new(shared: &Arc<Shared>, signed_in: bool) -> Gate {
         Gate {
             shared: shared.clone(),
+            signed_in,
             refused: BTreeSet::new(),
         }
     }
@@ -1543,9 +1583,7 @@ impl Gate {
     }
 
     fn refuses(&self, url: &str) -> bool {
-        excluded(&self.shared, url)
-            || crate::crawl_login::ends_session(url)
-            || self.shared.scope.lock().excludes(url)
+        excluded(&self.shared, url) || (self.signed_in && crate::crawl_login::ends_session(url))
     }
 }
 
@@ -2640,19 +2678,30 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
                 serde_json::json!({ "urls": blocked }),
             )?;
         }
-        // The crawl's session (#1665). The gate comes first: without it the
-        // crawl stays signed out.
+        // The gate comes first: without it the crawl stays signed out, and a
+        // site with something excluded is not crawled by the browser (#1794).
         let cookies = start_cookies(shared, start_url);
-        let mut signed_in = false;
-        if !cookies.is_empty() {
-            cdp.gate = Some(Gate::new(shared));
-            signed_in = cdp
+        let excludes = shared.scope.lock().has_excludes();
+        let mut gated = false;
+        if excludes || !cookies.is_empty() {
+            cdp.gate = Some(Gate::new(shared, !cookies.is_empty()));
+            gated = cdp
                 .call(
                     "Fetch.enable",
                     serde_json::json!({"patterns": [{"urlPattern": "*"}]}),
                 )
-                .and_then(|_| cdp.call("Network.setCookies", set_cookies_params(&origin, &cookies)))
                 .is_ok();
+            if excludes && !gated {
+                return Err("the browser cannot hold back the URLs the scope excludes".into());
+            }
+        }
+        // The crawl's session (#1665).
+        let mut signed_in = false;
+        if !cookies.is_empty() {
+            signed_in = gated
+                && cdp
+                    .call("Network.setCookies", set_cookies_params(&origin, &cookies))
+                    .is_ok();
             let (level, name, message) = if signed_in {
                 (
                     webprobe_support::diagnostics::Level::Info,
