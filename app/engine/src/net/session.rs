@@ -248,6 +248,11 @@ pub fn expand_placeholders(shared: &Shared, value: &str) -> String {
         .get_or_insert::<MacroLastResponse>()
         .lock()
         .clone();
+    expand_from(&last, value)
+}
+
+/// [`expand_placeholders`] from one macro response.
+fn expand_from(last: &crate::macros::Answer, value: &str) -> String {
     let mut out = String::new();
     let mut rest = value;
     while let Some(open) = rest.find('{') {
@@ -356,6 +361,11 @@ fn rule_applies(
 /// * check session: send the request as it stands and look for the rule's
 ///   expression in the response; when that shows the session is invalid,
 ///   run the named macro (a login) and update the request's cookies
+///
+/// A `{name}` in a value is filled from the macro that ran for this request,
+/// if one did: requests of other threads run the same macros meanwhile, and
+/// each must send the token it was given. Otherwise from the last macro run
+/// for any request.
 pub fn apply_session_rules_for(
     shared: &Shared,
     ctx: &SendContext,
@@ -380,6 +390,12 @@ pub fn apply_session_rules_for(
             rule.cookies.admits(name)
         })
     };
+    // What the last macro run for this request answered.
+    let own = std::cell::RefCell::new(None::<crate::macros::Answer>);
+    let fill = |value: &str| match own.borrow().as_ref() {
+        Some(answer) => expand_from(answer, value),
+        None => expand_placeholders(shared, value),
+    };
     // Run the rule's macro and update the request from what it left.
     let after_macro = |rule: &SessionRule, out: &[u8]| {
         let last = (!rule.value.is_empty())
@@ -395,7 +411,11 @@ pub fn apply_session_rules_for(
                 }
             }
         }
-        (out, last.is_some())
+        let ran = last.is_some();
+        if ran {
+            *own.borrow_mut() = last;
+        }
+        (out, ran)
     };
     for rule in rules {
         if !rule_applies(shared, &rule, tool, (&host, port, https), &out) {
@@ -403,7 +423,7 @@ pub fn apply_session_rules_for(
         }
         match rule.action.as_str() {
             "set header" => {
-                let filled = expand_placeholders(shared, &rule.value);
+                let filled = fill(&rule.value);
                 if let Some((name, value)) = filled.split_once(':') {
                     out = webprobe_support::util::replace_or_add_header(
                         &out,
@@ -418,7 +438,7 @@ pub fn apply_session_rules_for(
                 }
             }
             "set cookie" => {
-                let filled = expand_placeholders(shared, &rule.value);
+                let filled = fill(&rule.value);
                 if let Some((name, value)) = filled.split_once('=') {
                     out = set_request_cookie(&out, name.trim(), value.trim());
                     shared.log(&format!(
@@ -429,7 +449,7 @@ pub fn apply_session_rules_for(
                 }
             }
             "set parameter" => {
-                let filled = expand_placeholders(shared, &rule.value);
+                let filled = fill(&rule.value);
                 if let Some((name, value)) = filled.split_once('=') {
                     out = crate::macros::substitute_param(&out, name.trim(), value.trim());
                     shared.log(&format!(
