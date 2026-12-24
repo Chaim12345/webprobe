@@ -1303,6 +1303,22 @@ pub fn stopped_extensions(shared: &Shared) -> Vec<String> {
     texts.clone()
 }
 
+/// How long an extension's request waits for the extension to be listed. That
+/// takes a moment after its `initialize()` has returned, but one that waits
+/// there for a request from another thread is not listed before.
+const LISTING_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Wait until the extension that calls through `link` is listed, for
+/// [`LISTING_WAIT`] at most.
+fn wait_until_listed(shared: &Shared, link: &std::sync::Weak<crate::ext_host::HostLink>) {
+    let until = std::time::Instant::now() + LISTING_WAIT;
+    while !crate::ext_host::is_listed(shared, link.as_ptr().addr())
+        && std::time::Instant::now() < until
+    {
+        crate::tasks::wait_for_change(shared, std::time::Duration::from_millis(20));
+    }
+}
+
 /// The host link to a running WebProbe for a sidecar or helper process:
 /// sends with net::send_raw / send_tls_raw, events to the event log, engine
 /// calls to dispatch. Holds the engine weakly (the engine owns its
@@ -1316,9 +1332,17 @@ pub fn host_link(shared: &std::sync::Arc<Shared>) -> std::sync::Arc<crate::ext_h
         std::sync::Arc::downgrade(shared),
     );
     std::sync::Arc::new_cyclic(|this| crate::ext_host::HostLink {
-        send: Box::new(move |svc, req, opts| {
-            let shared = a.upgrade().ok_or("WebProbe is shutting down")?;
-            send_with_opts_timed(&shared, svc, req, opts).map_err(|e| e.to_string())
+        send: Box::new({
+            let this = this.clone();
+            let started = std::sync::atomic::AtomicBool::new(false);
+            move |svc, req, opts| {
+                let shared = a.upgrade().ok_or("WebProbe is shutting down")?;
+                if opts.is_some_and(|o| o.for_own_handler) && !started.load(Ordering::Relaxed) {
+                    wait_until_listed(&shared, &this);
+                    started.store(true, Ordering::Relaxed);
+                }
+                send_with_opts_timed(&shared, svc, req, opts).map_err(|e| e.to_string())
+            }
         }),
         event: Box::new(move |level, msg| {
             if let Some(shared) = b.upgrade() {

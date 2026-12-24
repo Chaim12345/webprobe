@@ -437,6 +437,11 @@ impl HandlerCounts {
         }))
     }
 
+    /// Whether the extension is known to have an HTTP handler.
+    fn has_http(self) -> bool {
+        self.0.is_some_and(|counts| counts.http > 0)
+    }
+
     /// Whether a handler waits for a "request" or "response" at this stage
     /// (`JavaSidecar::run` says which stages there are).
     fn any(self, kind: &str, stage: Option<&str>) -> bool {
@@ -490,6 +495,9 @@ pub struct SendOpts {
     pub sni: Option<String>,
     pub timeout_ms: Option<u64>,
     pub redirect: Option<RedirectMode>,
+    /// The extension has an HTTP handler, which is called once the extension
+    /// is listed: a request it sends while it starts waits for that (#1995).
+    pub for_own_handler: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -537,6 +545,7 @@ impl SendOpts {
             sni: msg["sni"].as_str().map(str::to_string),
             timeout_ms: msg["responseTimeoutMs"].as_u64(),
             redirect,
+            for_own_handler: false,
         }
     }
 }
@@ -1220,7 +1229,9 @@ impl JavaSidecar {
                     let caller = msg["for"].as_u64().and_then(|id| lanes.called(id));
                     match msg.get("type").and_then(|t| t.as_str()) {
                         Some("send") => {
-                            serve_send(&sends, &msg, link.clone(), back.clone(), caller)
+                            let own_handler = handlers.lock().has_http() && !life.was_asked();
+                            let msg = (&msg, own_handler);
+                            serve_send(&sends, msg, link.clone(), back.clone(), caller)
                         }
                         // {"type":"abort","sid":K}: the bridge stopped
                         // waiting for this sid's answer (its 120 s wire wait
@@ -2068,10 +2079,11 @@ fn serve_call(
 
 /// Answer one `Http.sendRequest` from the bridge off the reader thread (the
 /// extension may be waiting inside a handler), on the extension's bounded
-/// send pool: past its limit a send waits for a slot (#710).
+/// send pool: past its limit a send waits for a slot (#710). `own_handler`:
+/// the extension has an HTTP handler and is not being unloaded.
 fn serve_send(
     sends: &crate::ext_send_pool::SendPool,
-    msg: &serde_json::Value,
+    (msg, own_handler): (&serde_json::Value, bool),
     link: Option<Arc<HostLink>>,
     back: BridgeLink,
     caller: Option<Caller>,
@@ -2086,7 +2098,12 @@ fn serve_send(
         .as_str()
         .and_then(|r| webprobe_support::util::b64_decode(r).ok())
         .unwrap_or_default();
-    let send_opts = SendOpts::from_wire(msg);
+    let send_opts = SendOpts {
+        // One that initialize() itself sends cannot wait: the extension is
+        // listed after that has returned.
+        for_own_handler: own_handler && msg["initializing"] != true,
+        ..SendOpts::from_wire(msg)
+    };
     let refused = back.clone();
     let accepted = sends.submit_sid(sid, move |expired| {
         // To the end: the handler waits until the answer is written.
@@ -8925,6 +8942,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// #1995: a request an extension sends from a thread of its own while it
+    /// starts goes through its HTTP handler, as in Burp. One that
+    /// `initialize` itself sends does not wait for that.
+    #[test]
+    fn an_early_request_of_an_extension_goes_through_its_own_handler() {
+        let Some(dir) = stage_extension("EarlySendExtension") else {
+            skip_without_java();
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let link = crate::ext_calls::host_link(&shared);
+        let sc = JavaSidecar::spawn_with(dir.to_str().unwrap(), Some(link)).expect("loads");
+        // As when the thread that starts extensions gets no time to go on.
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let sc = listed(&shared, sc);
+        let said = |text: &str| sc.errors().iter().any(|l| l.contains(text));
+        eventually_for(60, || said("early end").then_some(()));
+        assert!(said("handled /from-thread"), "{:#?}", sc.errors());
+        assert!(said("initialize waited false"), "{:#?}", sc.errors());
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// #1991: an extension is listed once its `initialize` has returned. An audit
     /// it starts before that waits for it, and runs its checks.
     #[test]
@@ -10246,7 +10286,7 @@ mod send_panic_reply_tests {
         let (tx, rx) = BridgeLink::to_channel();
         let msg =
             serde_json::json!({"sid": 7, "host": "h", "port": 80, "secure": false, "raw": ""});
-        serve_send(&pool, &msg, Some(link), tx, None);
+        serve_send(&pool, (&msg, false), Some(link), tx, None);
         let reply = rx
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("the bridge gets a reply");

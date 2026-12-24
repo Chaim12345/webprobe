@@ -188,7 +188,7 @@ final class Wire {
         CompletableFuture<Map<String, Object>> f = new CompletableFuture<>();
         PENDING.put(sid, f);
         if (gone) f.completeExceptionally(new java.io.EOFException("WebProbe is gone"));
-        String extra = handled();
+        String extra = handled() + (Thread.currentThread().getName().equals("main") ? ",\"initializing\":true" : ""); // which runs initialize()
         if (httpMode != null) extra += ",\"httpMode\":" + Json.esc(httpMode);
         if (sni != null) extra += ",\"sni\":" + Json.esc(sni);
         if (timeoutMs != null) extra += ",\"responseTimeoutMs\":" + timeoutMs;
