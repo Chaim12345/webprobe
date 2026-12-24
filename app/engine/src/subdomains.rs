@@ -111,6 +111,10 @@ pub fn names_in(text: &str, domain: &str) -> BTreeSet<String> {
     out
 }
 
+/// How many pages of Cert Spotter's list are read, and the entries of one.
+const SPOTTER_PAGES: usize = 10;
+const SPOTTER_PAGE: usize = 100;
+
 type Fetch<'a> = dyn Fn(&str) -> Option<Vec<u8>> + Sync + 'a;
 
 /// Names from Cert Spotter (paged) and crt.sh. `fetch` gets a URL and
@@ -122,7 +126,8 @@ pub fn passive(domain: &str, fetch: &Fetch<'_>) -> (BTreeSet<String>, Vec<String
     let mut after: Option<String> = None;
     let mut spotter = BTreeSet::new();
     let mut answered = false;
-    for _ in 0..10 {
+    let mut cut = String::new();
+    for page in 1..=SPOTTER_PAGES {
         let mut url = format!(
             "https://api.certspotter.com/v1/issuances?domain={domain}&include_subdomains=true&expand=dns_names"
         );
@@ -151,12 +156,16 @@ pub fn passive(domain: &str, fetch: &Fetch<'_>) -> (BTreeSet<String>, Vec<String
             .last()
             .and_then(|i| i["id"].as_str())
             .map(str::to_string);
-        if items.len() < 100 || after.is_none() {
+        if items.len() < SPOTTER_PAGE || after.is_none() {
             break;
+        }
+        if page == SPOTTER_PAGES {
+            let read = SPOTTER_PAGES * SPOTTER_PAGE;
+            cut = format!(" (only the first {read} certificates were read)");
         }
     }
     if answered {
-        notes.push(format!("certspotter: {}", spotter.len()));
+        notes.push(format!("certspotter: {}{cut}", spotter.len()));
     } else {
         notes.push("certspotter: no answer".into());
     }
@@ -327,6 +336,31 @@ mod tests {
         assert_eq!(
             title_of(b"<html><TITLE> My  App </title>"),
             Some("My App".into())
+        );
+    }
+
+    /// #1862: a domain with more certificates than are read says so.
+    #[test]
+    fn a_list_cut_short_is_named_as_one() {
+        let sources = |pages: usize| {
+            let asked = AtomicUsize::new(0);
+            let fetch = |url: &str| -> Option<Vec<u8>> {
+                if !url.contains("certspotter") {
+                    return None;
+                }
+                let page = asked.fetch_add(1, Ordering::SeqCst);
+                let count = if page < pages { 100 } else { 0 };
+                let items: Vec<String> = (page * 100..page * 100 + count)
+                    .map(|i| format!(r#"{{"id":"{i}","dns_names":["h{i}.corp.test"]}}"#))
+                    .collect();
+                Some(format!("HTTP/1.1 200 OK\r\n\r\n[{}]", items.join(",")).into_bytes())
+            };
+            passive("corp.test", &fetch).1.swap_remove(0)
+        };
+        assert_eq!(sources(9), "certspotter: 900");
+        assert_eq!(
+            sources(30),
+            "certspotter: 1000 (only the first 1000 certificates were read)"
         );
     }
 
