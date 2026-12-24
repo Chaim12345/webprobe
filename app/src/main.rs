@@ -1538,6 +1538,9 @@ fn main() {
         webprobe_core::tasks::set_pause_on_open(&app.shared, true);
         webprobe_core::tasks::set_task_execution_paused(&app.shared, true);
     }
+    if let Some(problem) = app.shared.mitm.problem() {
+        feedback::toast(feedback::Level::Error, problem.to_string());
+    }
     // WEBPROBE_TOAST=<text> raises a notification at start (scripted runs
     // and screenshots, like WEBPROBE_TAB).
     if let Ok(text) = std::env::var("WEBPROBE_TOAST")
