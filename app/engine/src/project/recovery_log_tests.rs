@@ -75,6 +75,9 @@ fn capture(shared: &Shared) -> ProjectData {
 /// Save the session, as the callers do.
 fn save(shared: &Shared, path: &Path) {
     let mark = mark(shared, path);
+    if let Some(mark) = &mark {
+        mark.written().wait();
+    }
     project::save(path, &capture(shared)).unwrap();
     if let Some(mark) = mark {
         mark.saved();
@@ -189,6 +192,50 @@ fn a_log_older_than_the_save_changes_nothing() {
     let back = project::load(&path).unwrap();
     assert_eq!((ids(&back), back.recovered), (vec![1, 3], 0));
     assert_eq!(back.history[0].note.as_deref(), Some("a"));
+}
+
+/// #2003: an old file that cannot be deleted keeps the ones after it, or the
+/// next load would put its rows over the newer ones of the project.
+#[test]
+fn a_log_file_that_cannot_be_deleted_keeps_the_ones_after_it() {
+    let dir = Dir::new("stuck");
+    let path = dir.0.join("p.json");
+    // Not a file, so deleting it as one fails everywhere.
+    let stuck = dir.0.join(".p.json.recovery-1");
+    std::fs::create_dir(&stuck).unwrap();
+    let shared = Shared::in_memory();
+    start(&shared, &path, Known::default()).unwrap();
+    shared.history.push(row(1));
+    save(&shared, &path);
+    shared.history.update(1, |e| e.note = Some("new".into()));
+    save(&shared, &path);
+    stop(&shared);
+    let log = |n: u64| format!(".p.json.recovery-{n}");
+    assert_eq!(dir.names(), [log(1), log(2), log(3), "p.json".into()]);
+    let back = project::load(&path).unwrap();
+    assert_eq!(back.history[0].note.as_deref(), Some("new"));
+
+    std::fs::remove_dir(&stuck).unwrap();
+    delete(&path, u64::MAX, &crate::ext_calls::project_id(&shared));
+    assert_eq!(dir.names(), ["p.json"]);
+}
+
+/// #2003: a save that waited for its mark is not newer than the log.
+#[test]
+fn the_log_is_written_up_to_a_mark_that_was_waited_for() {
+    let dir = Dir::new("written");
+    let path = dir.0.join("p.json");
+    let shared = Shared::in_memory();
+    start(&shared, &path, Known::default()).unwrap();
+    for id in 1..=20 {
+        shared.history.push(row(id));
+        mark(&shared, &path).unwrap().written().wait();
+        assert_eq!(files(&path).last().map(|(n, _)| *n), Some(id));
+    }
+    // A log that has ended keeps nobody waiting.
+    let late = mark(&shared, &path).unwrap();
+    stop(&shared);
+    late.written().wait();
 }
 
 #[test]

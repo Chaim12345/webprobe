@@ -1372,15 +1372,15 @@ mod tests {
         );
         assert!(delayed.len() >= 3);
         // The gaps are measured where the requests arrive, and one that
-        // arrives late makes the next gap shorter. Their sum does not have
-        // that error.
+        // arrives late makes the next gap shorter. Their sum has only the
+        // error of the first, which can be a whole interval.
         let millis = std::time::Duration::from_millis;
         let mut sorted = delayed.clone();
         sorted.sort();
         assert!(sorted[sorted.len() / 2] >= millis(120), "{delayed:?}");
         let sum: std::time::Duration = delayed.iter().sum();
         assert!(
-            sum + millis(75) >= millis(150) * u32::try_from(delayed.len()).unwrap(),
+            sum + millis(150) >= millis(150) * u32::try_from(delayed.len()).unwrap(),
             "{delayed:?}"
         );
         let backed = gaps("429 Too Many Requests", Default::default());

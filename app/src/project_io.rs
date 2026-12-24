@@ -879,6 +879,12 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
         return Err(text);
     }
     let mark = project::recovery_log::mark(&app.shared, std::path::Path::new(&target));
+    let written = mark.as_ref().map(project::recovery_log::Mark::written);
+    let wait_for_log = move || {
+        if let Some(written) = written {
+            written.wait();
+        }
+    };
     let logged = {
         let shared = app.shared.clone();
         let file = std::path::PathBuf::from(&target);
@@ -895,7 +901,10 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
         let reported = target.clone();
         project::save_made_in_background(
             std::path::PathBuf::from(&target),
-            Box::new(move || recorded.put_into(data)),
+            Box::new(move || {
+                wait_for_log();
+                recorded.put_into(data)
+            }),
             Box::new(move |result| {
                 logged(&result);
                 save_results()
@@ -911,6 +920,7 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
     // UI already blocked in wait_for_saves until the write finished, so the
     // blocking window is unchanged; only the thread the write runs on moves.
     project::wait_for_saves();
+    wait_for_log();
     let path = std::path::PathBuf::from(&target);
     let result =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| project::save(&path, &data)))
