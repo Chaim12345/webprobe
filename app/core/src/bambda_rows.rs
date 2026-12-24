@@ -52,7 +52,7 @@ pub fn history_row(entry: &HistEntry) -> Option<Exchange> {
     let request = entry.req_raw.to_vec();
     let response = entry.resp_raw.as_ref().map(|b| b.to_vec());
     let size = request.len() + response.as_ref().map_or(0, Vec::len) + entry.host.len();
-    fits(size).then_some(Exchange {
+    fits(size).then(|| Exchange {
         id: entry.id,
         host: entry.host.clone(),
         port: entry.port,
@@ -191,7 +191,7 @@ fn websocket_row(entry: &WsEntry, service: Option<(bool, u16)>) -> Option<Exchan
     // longer known (an old project) leaves the host as written.
     let (host, port) = crate::net::split_h_p(&entry.host, 443);
     let (secure, port) = service.unwrap_or((port != 80, port));
-    fits(size).then(|| Exchange {
+    fits(size).then_some(Exchange {
         id: entry.id,
         host,
         port,
