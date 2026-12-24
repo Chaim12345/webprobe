@@ -4,7 +4,9 @@
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::io::Read;
 use std::io::Write;
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// A body without length information is bounded by the open-ended
@@ -62,29 +64,46 @@ pub fn keep_alive(socket: &TcpStream) {
         .set_tcp_keepalive(&socket2::TcpKeepalive::new().with_time(KEEP_ALIVE_AFTER));
 }
 
-/// A loopback port that refuses every connection, and that no other program
-/// gets while this is kept: bound, but not listened on.
+/// A loopback port that closes every connection at once, and that no other
+/// program gets while this is kept. It listens: a port that is only bound
+/// refuses connections on Linux and Windows, but macOS lets them time out.
 pub struct DeadPort {
     port: u16,
-    _socket: socket2::Socket,
+    ended: Arc<AtomicBool>,
 }
 
 impl DeadPort {
     pub fn reserve() -> std::io::Result<Self> {
-        let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None)?;
-        let any = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0));
-        socket.bind(&any.into())?;
-        let bound = socket.local_addr()?.as_socket().ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::AddrNotAvailable, "no loopback port")
-        })?;
-        Ok(DeadPort {
-            port: bound.port(),
-            _socket: socket,
-        })
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+        let port = listener.local_addr()?.port();
+        let ended = Arc::new(AtomicBool::new(false));
+        let end = Arc::clone(&ended);
+        crate::util::spawn_contained("dead_port", move || {
+            for connection in listener.incoming() {
+                if end.load(Ordering::Acquire) {
+                    break;
+                }
+                match connection {
+                    Ok(connection) => drop(connection),
+                    // Out of file handles, say: not a busy loop.
+                    Err(_) => std::thread::sleep(Duration::from_millis(50)),
+                }
+            }
+        });
+        Ok(DeadPort { port, ended })
     }
 
     pub fn port(&self) -> u16 {
         self.port
+    }
+}
+
+impl Drop for DeadPort {
+    fn drop(&mut self) {
+        self.ended.store(true, Ordering::Release);
+        // Wakes the thread, which then lets go of the port.
+        let at = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, self.port));
+        let _ = TcpStream::connect_timeout(&at, Duration::from_secs(1));
     }
 }
 
@@ -343,14 +362,22 @@ impl<S: ProxyIo> ProxyIo for Preloaded<S> {
 mod tests {
     use super::*;
     use std::io::Write;
-    use std::net::{Shutdown, TcpListener};
+    use std::net::Shutdown;
 
     #[test]
-    fn a_dead_port_refuses_and_stays_taken() {
+    fn a_dead_port_answers_nothing_and_stays_taken() {
         let dead = DeadPort::reserve().expect("a port");
         let at = ("127.0.0.1", dead.port());
-        let refused = TcpStream::connect(at).expect_err("nothing listens");
-        assert_eq!(refused.kind(), std::io::ErrorKind::ConnectionRefused);
+        for _ in 0..3 {
+            // Where the close is quicker than the call, connecting fails.
+            if let Ok(mut connection) = TcpStream::connect(at) {
+                let limit = Duration::from_secs(10);
+                connection.set_read_timeout(Some(limit)).unwrap();
+                let start = std::time::Instant::now();
+                assert!(!matches!(connection.read(&mut [0; 8]), Ok(1..)));
+                assert!(start.elapsed() < limit, "it was not closed");
+            }
+        }
         assert!(TcpListener::bind(at).is_err(), "another program got it");
     }
 

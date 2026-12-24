@@ -4583,7 +4583,7 @@ fn dom_probe_with_binary(
         .port();
     let profile = driven_browser::profile(driven_browser::Kind::DomProbe, dport);
     // Egress blockade: every Chromium network stack connection must
-    // cross a loopback port nothing listens on. Fetch interception
+    // cross a loopback port that closes each at once. Fetch interception
     // answers real page requests through the scanner transport, so the
     // proxy is only ever reached by traffic that bypasses interception
     // (speculative preconnect/prefetch, background services): it has no
