@@ -3910,10 +3910,11 @@ fn a_request_for_the_proxys_own_address_does_not_go_round() {
             t.join().unwrap();
             let text = String::from_utf8_lossy(&response);
             assert!(text.starts_with("HTTP/1.1 200"), "{host}: {text}");
+            // The error page writes its spaces as entities.
             let page = if web_interface {
                 "WebProbe proxy"
             } else {
-                "No response received"
+                "No&#32;response&#32;received"
             };
             assert!(text.contains(page), "{host}: {text}");
         }

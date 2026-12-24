@@ -868,7 +868,7 @@ mod tests {
         assert_eq!(path_segments("//a//b/"), ["a/", "b/"]);
 
         let shared = Shared::in_memory();
-        shared.history.push(entry(1, &path, "200"));
+        shared.history.push(entry(2, &path, "200"));
         let mut c = anew(&shared, &SiteFilter::default(), &|_| true);
         c.mark(&[("a.test".into(), path, 0)], "1", &|_| true);
         let (mut levels, mut node) = (0, c.tree.values().next().unwrap());
