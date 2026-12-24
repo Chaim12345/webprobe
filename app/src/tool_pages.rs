@@ -16,6 +16,7 @@ use crate::App;
 use crate::repeater_ops::TabView;
 use crate::theme;
 use crate::ui_prefs::{self, InterceptAtStart, NewIntruderTab, ScopeLogging, ToolPrefs};
+use crate::widgets::settled;
 
 fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(8.0);
@@ -314,27 +315,27 @@ pub(crate) fn browser_user_options() -> BrowserUserOptions {
     }
 }
 
-fn folder_field(ui: &mut Ui, id: &str, label: &str, chosen: &mut String, fallback: &str) {
+fn folder_field(
+    ui: &mut Ui,
+    id: &str,
+    label: &str,
+    chosen: &str,
+    fallback: &str,
+    put: fn(&mut ToolPrefs, String),
+) {
     dim(ui, label);
     let hint = beside_prefs(fallback).display().to_string();
-    let resp = crate::file_chooser::path_field(
-        ui,
-        id,
-        chosen,
-        &hint,
-        420.0,
-        crate::file_chooser::Mode::Open,
-    );
-    if resp.changed() {
+    let field = |ui: &mut Ui, folder: &mut String| {
+        let mode = crate::file_chooser::Mode::Open;
+        crate::file_chooser::path_field(ui, id, folder, &hint, 420.0, mode);
+    };
+    settled(ui, id, &chosen.to_string(), field, move |chosen| {
         // Choosing one of a folder's files selects the folder.
         let path = std::path::Path::new(chosen.trim());
-        if path.is_file() {
-            *chosen = path
-                .parent()
-                .map(|d| d.to_string_lossy().into_owned())
-                .unwrap_or_default();
-        }
-    }
+        let folder = path.parent().filter(|_| path.is_file());
+        let folder = folder.map(|d| d.to_string_lossy().into_owned());
+        ui_prefs::update(|p| put(&mut p.tools, folder.unwrap_or(chosen)));
+    });
 }
 
 /// Settings > Tools > Embedded browser.
@@ -348,8 +349,9 @@ pub(crate) fn browser_settings(app: &mut App, ui: &mut Ui) {
                 ui,
                 "browser_data_folder",
                 "Browser data folder (we recommend using a dedicated folder)",
-                &mut p.browser_data_folder,
+                &p.browser_data_folder,
                 "browser-data",
+                |p, folder| p.browser_data_folder = folder,
             );
         });
     });
@@ -377,8 +379,9 @@ pub(crate) fn browser_settings(app: &mut App, ui: &mut Ui) {
                 ui,
                 "browser_log_folder",
                 "Log folder",
-                &mut p.browser_log_folder,
+                &p.browser_log_folder,
                 "browser-logs",
+                |p, folder| p.browser_log_folder = folder,
             );
         });
     });

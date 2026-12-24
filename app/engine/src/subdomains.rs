@@ -25,6 +25,8 @@ pub struct Subdomain {
     pub url: Option<String>,
     pub status: Option<u16>,
     pub title: Option<String>,
+    /// Not probed over HTTP: none of its URLs is in scope.
+    pub out_of_scope: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -111,6 +113,10 @@ pub fn names_in(text: &str, domain: &str) -> BTreeSet<String> {
     out
 }
 
+/// How many pages of Cert Spotter's list are read, and the entries of one.
+const SPOTTER_PAGES: usize = 10;
+const SPOTTER_PAGE: usize = 100;
+
 type Fetch<'a> = dyn Fn(&str) -> Option<Vec<u8>> + Sync + 'a;
 
 /// Names from Cert Spotter (paged) and crt.sh. `fetch` gets a URL and
@@ -122,7 +128,8 @@ pub fn passive(domain: &str, fetch: &Fetch<'_>) -> (BTreeSet<String>, Vec<String
     let mut after: Option<String> = None;
     let mut spotter = BTreeSet::new();
     let mut answered = false;
-    for _ in 0..10 {
+    let mut cut = String::new();
+    for page in 1..=SPOTTER_PAGES {
         let mut url = format!(
             "https://api.certspotter.com/v1/issuances?domain={domain}&include_subdomains=true&expand=dns_names"
         );
@@ -151,12 +158,16 @@ pub fn passive(domain: &str, fetch: &Fetch<'_>) -> (BTreeSet<String>, Vec<String
             .last()
             .and_then(|i| i["id"].as_str())
             .map(str::to_string);
-        if items.len() < 100 || after.is_none() {
+        if items.len() < SPOTTER_PAGE || after.is_none() {
             break;
+        }
+        if page == SPOTTER_PAGES {
+            let read = SPOTTER_PAGES * SPOTTER_PAGE;
+            cut = format!(" (only the first {read} certificates were read)");
         }
     }
     if answered {
-        notes.push(format!("certspotter: {}", spotter.len()));
+        notes.push(format!("certspotter: {}{cut}", spotter.len()));
     } else {
         notes.push("certspotter: no answer".into());
     }
@@ -204,12 +215,35 @@ fn status_of(resp: &[u8]) -> u16 {
         .unwrap_or(0)
 }
 
+/// Whether a request may go to a URL.
+pub type InScope<'a> = dyn Fn(&str) -> bool + Sync + 'a;
+
 /// Enumerate `domain`'s subdomains. `fetch` sends a GET for a URL and
-/// returns the raw response (or None).
+/// returns the raw response (or None). A name is probed only at the URLs
+/// `in_scope` allows (#1853); the certificate logs are asked either way.
 pub fn run(
     domain: &str,
     cfg: &SubdomainConfig,
     fetch: &Fetch<'_>,
+    in_scope: &InScope<'_>,
+    stop: &AtomicBool,
+) -> Result<SubdomainRun, SubdomainError> {
+    let system = |name: &str| -> Vec<String> {
+        (name, 0)
+            .to_socket_addrs()
+            .map(|it| it.map(|a| a.ip().to_string()).collect())
+            .unwrap_or_default()
+    };
+    run_with(domain, cfg, fetch, in_scope, &system, stop)
+}
+
+/// [`run`] with the addresses of a name from `resolve`.
+fn run_with(
+    domain: &str,
+    cfg: &SubdomainConfig,
+    fetch: &Fetch<'_>,
+    in_scope: &InScope<'_>,
+    resolve: &(dyn Fn(&str) -> Vec<String> + Sync),
     stop: &AtomicBool,
 ) -> Result<SubdomainRun, SubdomainError> {
     let domain = domain
@@ -226,7 +260,9 @@ pub fn run(
         if e.is_empty() {
             continue;
         }
-        names.insert(if e.ends_with(&domain) {
+        let of_domain =
+            e == domain || (e.strip_suffix(&domain)).is_some_and(|label| label.ends_with('.'));
+        names.insert(if of_domain {
             e
         } else {
             format!("{e}.{domain}")
@@ -251,19 +287,24 @@ pub fn run(
                         url: None,
                         status: None,
                         title: None,
+                        out_of_scope: false,
                     };
                     if cfg.resolve || cfg.probe {
-                        let mut addrs: Vec<String> = (name.as_str(), 0)
-                            .to_socket_addrs()
-                            .map(|it| it.map(|a| a.ip().to_string()).collect())
-                            .unwrap_or_default();
+                        let mut addrs = resolve(name);
                         addrs.sort();
                         addrs.dedup();
                         sub.addresses = addrs;
                     }
                     if cfg.probe && !sub.addresses.is_empty() {
-                        for scheme in ["https", "http"] {
-                            let url = format!("{scheme}://{name}/");
+                        let urls: Vec<String> = (["https", "http"].iter())
+                            .map(|scheme| format!("{scheme}://{name}/"))
+                            .filter(|url| in_scope(url))
+                            .collect();
+                        sub.out_of_scope = urls.is_empty();
+                        for url in urls {
+                            if stop.load(Ordering::Relaxed) {
+                                break;
+                            }
                             if let Some(resp) = fetch(&url) {
                                 let st = status_of(&resp);
                                 if st != 0 {
@@ -294,6 +335,7 @@ pub fn run_on(
     shared: std::sync::Arc<crate::net::Shared>,
     domain: &str,
     cfg: &SubdomainConfig,
+    in_scope: &InScope<'_>,
     stop: &AtomicBool,
 ) -> Result<SubdomainRun, SubdomainError> {
     let fetch = move |url: &str| -> Option<Vec<u8>> {
@@ -303,7 +345,7 @@ pub fn run_on(
         let (https, host, port, _) = crate::discovery::parse_origin(&origin)?;
         crate::discovery::sender_for(shared.clone(), https, host, port)(&req).ok()
     };
-    run(domain, cfg, &fetch, stop)
+    run(domain, cfg, &fetch, in_scope, stop)
 }
 
 #[cfg(test)]
@@ -327,6 +369,31 @@ mod tests {
         assert_eq!(
             title_of(b"<html><TITLE> My  App </title>"),
             Some("My App".into())
+        );
+    }
+
+    /// #1862: a domain with more certificates than are read says so.
+    #[test]
+    fn a_list_cut_short_is_named_as_one() {
+        let sources = |pages: usize| {
+            let asked = AtomicUsize::new(0);
+            let fetch = |url: &str| -> Option<Vec<u8>> {
+                if !url.contains("certspotter") {
+                    return None;
+                }
+                let page = asked.fetch_add(1, Ordering::SeqCst);
+                let count = if page < pages { 100 } else { 0 };
+                let items: Vec<String> = (page * 100..page * 100 + count)
+                    .map(|i| format!(r#"{{"id":"{i}","dns_names":["h{i}.corp.test"]}}"#))
+                    .collect();
+                Some(format!("HTTP/1.1 200 OK\r\n\r\n[{}]", items.join(",")).into_bytes())
+            };
+            passive("corp.test", &fetch).1.swap_remove(0)
+        };
+        assert_eq!(sources(9), "certspotter: 900");
+        assert_eq!(
+            sources(30),
+            "certspotter: 1000 (only the first 1000 certificates were read)"
         );
     }
 
@@ -359,12 +426,49 @@ mod tests {
             extra: vec!["dev".into()],
             ..Default::default()
         };
-        let got = run("corp.test", &cfg, &fetch, &AtomicBool::new(false)).unwrap();
+        let got = run(
+            "corp.test",
+            &cfg,
+            &fetch,
+            &|_| true,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         let names: Vec<&str> = got.found.iter().map(|s| s.name.as_str()).collect();
         assert!(names.contains(&"h99.corp.test") && names.contains(&"localhost.corp.test"));
         assert!(names.contains(&"mail.corp.test") && names.contains(&"dev.corp.test"));
         assert!(names.contains(&"corp.test"));
         assert_eq!(got.sources, vec!["certspotter: 102", "crt.sh: 2"]);
-        assert!(run("10.0.0.1", &cfg, &fetch, &AtomicBool::new(false)).is_err());
+        assert!(run("10.0.0.1", &cfg, &fetch, &|_| true, &AtomicBool::new(false)).is_err());
+    }
+
+    /// #1853: a name out of scope is listed and gets no request.
+    #[test]
+    fn names_out_of_scope_are_not_probed() {
+        let asked = webprobe_support::sync::Mutex::new(Vec::new());
+        let fetch = |url: &str| -> Option<Vec<u8>> {
+            asked.lock().push(url.to_string());
+            (!url.contains("/v1/") && !url.contains("crt.sh"))
+                .then(|| b"HTTP/1.1 200 OK\r\n\r\n<title>x</title>".to_vec())
+        };
+        let cfg = SubdomainConfig {
+            extra: vec!["in".into(), "out".into(), "notcorp.test".into()],
+            ..Default::default()
+        };
+        let in_scope = |url: &str| url.starts_with("http://in.corp.test");
+        let resolve = |_: &str| vec!["192.0.2.1".to_string()];
+        let stop = AtomicBool::new(false);
+        let got = run_with("corp.test", &cfg, &fetch, &in_scope, &resolve, &stop).unwrap();
+        let probes: Vec<String> = (asked.into_inner().into_iter())
+            .filter(|url| url.contains("corp.test/"))
+            .collect();
+        assert_eq!(probes, ["http://in.corp.test/"]);
+        let of = |name: &str| got.found.iter().find(|s| s.name == name).unwrap();
+        assert!(!of("in.corp.test").out_of_scope);
+        assert_eq!(of("in.corp.test").status, Some(200));
+        assert!(of("out.corp.test").out_of_scope && of("corp.test").out_of_scope);
+        // A word that only ends in the same letters is no name of the domain.
+        assert!(got.found.iter().all(|s| s.name != "notcorp.test"));
+        of("notcorp.test.corp.test");
     }
 }

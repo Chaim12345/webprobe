@@ -7,6 +7,7 @@
 use super::passive_checks::{PassiveCtx, attr, forms, page_url, resolve};
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
+use webprobe_support::util::NextAt;
 
 pub const CH_SESSION_TOKEN_URL: CheckDef = CheckDef {
     id: "passive.session-token-in-url",
@@ -1117,6 +1118,10 @@ fn find_from(b: &[u8], needle: &[u8], from: usize, to: usize) -> Option<usize> {
 pub fn code_blocks(b: &[u8]) -> (usize, u32) {
     let end = b.len();
     let (mut found, mut flags) = (0, 0u32);
+    let mut php_close = NextAt::new(|from| find_from(b, b"?>", from, end));
+    let mut asp_close = NextAt::new(|from| find_from(b, b"%>", from, end));
+    let mut tag_close = NextAt::new(|from| find_from(b, b">", from, end));
+    let mut letter = NextAt::new(|from| (from..end).find(|&k| b[k].is_ascii_alphabetic()));
     let mut i = 0;
     while i < end {
         let Some(lt) = b[i..end].iter().position(|&c| c == b'<').map(|x| i + x) else {
@@ -1145,22 +1150,16 @@ pub fn code_blocks(b: &[u8]) -> (usize, u32) {
         }
         // Zgph.Zk: the closing `?>`, `%>` or `>`.
         let close = match kind {
-            1 => find_from(b, b"?>", i + 3, end).map(|x| x + 2),
-            2 | 8 => find_from(b, b"%>", i + 3, end).map(|x| x + 2),
-            _ => b[(i + 5).min(end)..end]
-                .iter()
-                .position(|&c| c == b'>')
-                .map(|x| i + 5 + x + 1),
+            1 => php_close.at(i + 3).map(|x| x + 2),
+            2 | 8 => asp_close.at(i + 3).map(|x| x + 2),
+            _ => tag_close.at(i + 5).map(|x| x + 1),
         };
         let Some(close) = close else {
             i += 1;
             continue;
         };
         // Zgph.Zx: a letter somewhere from the 5th byte on.
-        if !b[(i + 4).min(close)..close]
-            .iter()
-            .any(|c| c.is_ascii_alphabetic())
-        {
+        if letter.at(i + 4).is_none_or(|x| x >= close) {
             i += 1;
             continue;
         }

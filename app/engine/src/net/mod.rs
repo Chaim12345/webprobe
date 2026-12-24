@@ -24,6 +24,8 @@ thread_local! {
     /// A scan or crawl task's own (connect, normal) timeouts in ms
     /// (`*_project_option_overrides`), part of the send context too.
     static TASK_TIMEOUTS: std::cell::Cell<(Option<u64>, Option<u64>)> = const { std::cell::Cell::new((None, None)) };
+    /// The request this thread audits, part of the send context too.
+    static AUDITED: std::cell::RefCell<Option<Audited>> = const { std::cell::RefCell::new(None) };
     /// Scanner requests this thread sent, and those that got no response
     /// (a timeout or a connection failure): how an audit check tells it
     /// failed (`scanner.error_handling`).
@@ -66,6 +68,52 @@ impl TaskTimeouts {
 impl Drop for TaskTimeouts {
     fn drop(&mut self) {
         TASK_TIMEOUTS.with(|t| t.set(self.before));
+    }
+}
+
+/// The request an audit started from (#1806). What a check changed in it is
+/// the check's payload, or a cookie it left out on purpose: the cookie jar
+/// and the session rules update the rest.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Audited(Arc<Vec<u8>>);
+
+impl Audited {
+    /// Cookie `name` of `request` is as the audit found it.
+    fn left_cookie(&self, request: &[u8], name: &str) -> bool {
+        let values = |raw: &[u8]| -> Vec<String> {
+            let header = util::get_header(&util::parse_http(raw).headers, "Cookie");
+            (header.unwrap_or_default().split(';'))
+                .filter_map(|c| c.split_once('='))
+                .filter(|(n, _)| n.trim() == name)
+                .map(|(_, v)| v.trim().to_string())
+                .collect()
+        };
+        values(request) == values(&self.0)
+    }
+
+    /// Parameter `name` of `request` is as the audit found it.
+    fn left_param(&self, request: &[u8], name: &str) -> bool {
+        crate::macros::param_location(request, name) == crate::macros::param_location(&self.0, name)
+    }
+}
+
+/// While alive, this thread's Scanner sends belong to an audit of `request`;
+/// [`SendContext::capture`] carries that to the threads the audit starts.
+pub fn audit_of(request: &[u8]) -> AuditScope {
+    enter_audit(Some(Audited(Arc::new(request.to_vec()))))
+}
+
+fn enter_audit(audited: Option<Audited>) -> AuditScope {
+    AuditScope(AUDITED.with(|a| a.replace(audited)))
+}
+
+/// Puts back what the thread audited before when dropped.
+pub struct AuditScope(Option<Audited>);
+
+impl Drop for AuditScope {
+    fn drop(&mut self) {
+        let previous = self.0.take();
+        AUDITED.with(|a| *a.borrow_mut() = previous);
     }
 }
 
@@ -153,6 +201,7 @@ pub mod interim;
 mod api_auth;
 mod ntlm_auth;
 pub mod platform_auth;
+mod proxy_ntlm;
 pub use api_auth::{AuthRefresher, add_api_session, clear_api_sessions};
 mod log_store;
 mod tool_hooks;
@@ -185,6 +234,8 @@ mod ws;
 pub use ws::*;
 mod ws_client;
 pub use ws_client::*;
+mod service_client;
+pub use service_client::{ServiceError, ask_service};
 mod conn_state;
 mod egress_state;
 mod id_counters;

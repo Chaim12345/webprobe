@@ -4,10 +4,11 @@
 
 use super::exec::IoError;
 use super::exec::{
-    Collaborator, Context, Exchange, ExecError, RequestData, ResponseData, apply_mod,
-    eval_condition, resolve_value,
+    Collaborator, Context, Exchange, ExecError, MAX_REQUESTS_PER_RUN, RequestData, ResponseData,
+    apply_mod, eval_condition, resolve_value,
 };
 use super::{Definition, GivenMode, InsertionPointKind, Stmt, Value};
+use webprobe_support::issues::ScanEvidence;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Issue {
@@ -16,7 +17,13 @@ pub struct Issue {
     pub confidence: String,
     pub detail: String,
     pub remediation: String,
+    /// What the check sent before it reported this, and got back: the latest
+    /// exchange first. Empty when it sent nothing.
+    pub evidence: Vec<ScanEvidence>,
 }
+
+/// The most exchanges kept with one issue.
+const MAX_EVIDENCE: usize = 5;
 
 /// An insertion point the check runs against.
 #[derive(Debug, Clone, PartialEq)]
@@ -27,39 +34,88 @@ pub struct InsertionPoint {
     pub base_value: String,
 }
 
+/// What a sent request got back.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reply {
+    pub response: ResponseData,
+    /// The exchange as it was on the wire, to keep with an issue; a
+    /// transport whose issues are not kept leaves it out.
+    pub evidence: Option<ScanEvidence>,
+}
+
 /// Sends a built request and returns the response.
 pub trait Transport {
-    fn send(&self, req: &RequestData) -> Result<ResponseData, IoError>;
+    fn send(&self, req: &RequestData) -> Result<Reply, IoError>;
 }
 
 impl<F> Transport for F
 where
-    F: Fn(&RequestData) -> Result<ResponseData, IoError>,
+    F: Fn(&RequestData) -> Result<Reply, IoError>,
 {
-    fn send(&self, req: &RequestData) -> Result<ResponseData, IoError> {
+    fn send(&self, req: &RequestData) -> Result<Reply, IoError> {
         self(req)
     }
 }
 
+/// A run that did not get through every `run for each` value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunError {
+    /// What the check had reported nevertheless.
+    pub issues: Vec<Issue>,
+    /// What stopped each failed value, in order; at least one.
+    pub errors: Vec<ExecError>,
+}
+
+impl RunError {
+    /// Whether running the check again later may get further.
+    pub fn can_pass(&self) -> bool {
+        self.errors.iter().any(ExecError::can_pass)
+    }
+}
+
+impl std::fmt::Display for RunError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(first) = self.errors.first() {
+            write!(f, "{first}")?;
+        }
+        match self.errors.len() {
+            0 | 1 => Ok(()),
+            n => write!(f, "; {} more `run for each` value(s) failed", n - 1),
+        }
+    }
+}
+
+impl std::error::Error for RunError {}
+
+/// After this many values in a row whose request got no answer the target is
+/// taken to be gone: each further value would wait for its own timeout.
+const MAX_UNANSWERED: usize = 5;
+
 fn err<T>(msg: impl Into<String>) -> Result<T, ExecError> {
-    Err(ExecError(msg.into()))
+    Err(ExecError::Check(msg.into()))
 }
 
 /// Run a definition once per `run for each` value tuple against the base
 /// exchange. `base` is the request/response pair Burp calls `base`; for
-/// passive checks it is the audited pair.
+/// passive checks it is the audited pair. A value whose request fails does
+/// not keep the next one from running.
 pub fn run_definition(
     def: &Definition,
     base: &Exchange,
     ip: Option<&InsertionPoint>,
     transport: &dyn Transport,
     collaborator: Option<Box<dyn Collaborator>>,
-) -> Result<Vec<Issue>, ExecError> {
+) -> Result<Vec<Issue>, RunError> {
     // Expand run-for-each: each declared variable contributes its value list;
     // multiple variables iterate as a cartesian product (Burp re-runs the
     // whole check per combination).
-    let tuples = expand_tuples(def)?;
+    let tuples = expand_tuples(def).map_err(|e| RunError {
+        issues: Vec::new(),
+        errors: vec![e],
+    })?;
     let mut issues = Vec::new();
+    let mut errors = Vec::new();
+    let mut unanswered = 0;
     let mut collab = collaborator;
     for tuple in tuples {
         let mut cx = Context::new(base.clone());
@@ -67,18 +123,77 @@ pub fn run_definition(
             cx.insertion_point_base_value = Some(ip.base_value.clone());
         }
         cx.collaborator = collab.take();
-        for (name, value) in &tuple {
-            let v = resolve_value(&mut cx, value)?;
-            cx.vars.insert(name.clone(), v);
-        }
-        for decl in &def.define {
-            let v = resolve_value(&mut cx, &decl.values[0])?;
-            cx.vars.insert(decl.name.clone(), v);
-        }
-        exec_block(def, &mut cx, base, ip, transport, &mut issues, &def.body)?;
+        let ran = run_value(def, &mut cx, base, ip, transport, &mut issues, &tuple);
         collab = cx.collaborator.take();
+        match ran {
+            Ok(()) => unanswered = 0,
+            Err(e) => {
+                let go_on = match &e {
+                    ExecError::Io(IoError::NoResponse(_) | IoError::Other(_)) => {
+                        unanswered += 1;
+                        unanswered < MAX_UNANSWERED
+                    }
+                    ExecError::Io(IoError::Refused(_)) => true,
+                    // Not this value's: every other one would end the same.
+                    ExecError::Io(IoError::Stopped | IoError::NoCollaborator(_))
+                    | ExecError::Check(_) => false,
+                };
+                errors.push(e);
+                if !go_on {
+                    break;
+                }
+            }
+        }
     }
-    Ok(issues)
+    if errors.is_empty() {
+        Ok(issues)
+    } else {
+        Err(RunError { issues, errors })
+    }
+}
+
+/// One `run for each` value: its variables, then the check's body.
+fn run_value(
+    def: &Definition,
+    cx: &mut Context,
+    base: &Exchange,
+    ip: Option<&InsertionPoint>,
+    transport: &dyn Transport,
+    issues: &mut Vec<Issue>,
+    values: &[(String, Value)],
+) -> Result<(), ExecError> {
+    for (name, value) in values {
+        let v = resolve_value(cx, value)?;
+        cx.vars.insert(name.clone(), v);
+    }
+    for decl in &def.define {
+        let v = resolve_value(cx, &decl.values[0])?;
+        cx.vars.insert(decl.name.clone(), v);
+    }
+    exec_block(def, cx, base, ip, transport, issues, &def.body)?;
+    Ok(())
+}
+
+/// Send one of the check's requests and record the exchange.
+fn send(
+    cx: &mut Context,
+    transport: &dyn Transport,
+    name: Option<&str>,
+    request: RequestData,
+) -> Result<(), ExecError> {
+    cx.requests_sent += 1;
+    if cx.requests_sent > MAX_REQUESTS_PER_RUN {
+        return err(format!(
+            "definition sent more than {MAX_REQUESTS_PER_RUN} requests in one run"
+        ));
+    }
+    let Reply { response, evidence } = transport.send(&request)?;
+    if let Some(evidence) = evidence {
+        cx.evidence.insert(0, evidence);
+        cx.evidence.truncate(MAX_EVIDENCE);
+    }
+    cx.record(name, Exchange { request, response });
+    Ok(())
 }
 
 /// Defensive ceiling on `run for each` expansion (not a documented Burp
@@ -90,7 +205,7 @@ fn expand_tuples(def: &Definition) -> Result<Vec<Vec<(String, Value)>>, ExecErro
     let mut tuples: Vec<Vec<(String, Value)>> = vec![Vec::new()];
     for decl in &def.run_for_each {
         if tuples.len().saturating_mul(decl.values.len().max(1)) > MAX_RUN_FOR_EACH {
-            return Err(ExecError(format!(
+            return Err(ExecError::Check(format!(
                 "`run for each` expands past {MAX_RUN_FOR_EACH} combinations"
             )));
         }
@@ -136,25 +251,12 @@ fn exec_block(
                         req
                     }
                 };
-                cx.requests_sent += 1;
-                if cx.requests_sent > super::exec::MAX_REQUESTS_PER_RUN {
-                    return Err(ExecError(format!(
-                        "definition sent more than {} requests in one run",
-                        super::exec::MAX_REQUESTS_PER_RUN
-                    )));
-                }
-                let resp = transport.send(&req).map_err(|e| ExecError(e.to_string()))?;
-                cx.record(
-                    name.as_deref(),
-                    Exchange {
-                        request: req,
-                        response: resp,
-                    },
-                );
+                send(cx, transport, name.as_deref(), req)?;
             }
             Stmt::SendPayload { name, ops, .. } => {
-                let ip = ip
-                    .ok_or_else(|| ExecError("`send payload` without an insertion point".into()))?;
+                let ip = ip.ok_or_else(|| {
+                    ExecError::Check("`send payload` without an insertion point".into())
+                })?;
                 // Burp builds one payload set per `send payload`: appending
                 // ops accumulate onto the running value and a replacing op
                 // resets it, so earlier ops are not lost when several appear
@@ -166,7 +268,7 @@ fn exec_block(
                         ModModeShim::Append => format!("{cur}{payload}"),
                         ModModeShim::Replace => payload,
                         ModModeShim::Remove => {
-                            return Err(ExecError(
+                            return Err(ExecError::Check(
                                 "`removing` is not valid in `send payload`".into(),
                             ));
                         }
@@ -174,21 +276,7 @@ fn exec_block(
                 }
                 let mut req = base.request.clone();
                 apply_payload(&mut req, ip, &cur)?;
-                cx.requests_sent += 1;
-                if cx.requests_sent > super::exec::MAX_REQUESTS_PER_RUN {
-                    return Err(ExecError(format!(
-                        "definition sent more than {} requests in one run",
-                        super::exec::MAX_REQUESTS_PER_RUN
-                    )));
-                }
-                let resp = transport.send(&req).map_err(|e| ExecError(e.to_string()))?;
-                cx.record(
-                    name.as_deref(),
-                    Exchange {
-                        request: req,
-                        response: resp,
-                    },
-                );
+                send(cx, transport, name.as_deref(), req)?;
             }
             Stmt::ReportIssue {
                 and_continue,
@@ -210,6 +298,7 @@ fn exec_block(
                         Some(v) => resolve_value(cx, v)?,
                         None => String::new(),
                     },
+                    evidence: cx.evidence.clone(),
                 });
                 if !and_continue {
                     return Ok(true);
@@ -245,7 +334,7 @@ fn parse_raw_request(text: &str, base: &RequestData) -> Result<RequestData, Exec
     let mut lines = head.lines();
     let start = lines
         .next()
-        .ok_or_else(|| ExecError("empty raw request".into()))?;
+        .ok_or_else(|| ExecError::Check("empty raw request".into()))?;
     let mut parts = start.split_whitespace();
     let method = parts.next().unwrap_or("").to_string();
     let target = parts.next().unwrap_or("").to_string();
@@ -362,7 +451,7 @@ fn apply_payload(
             }
         }
         InsertionPointKind::Any => {
-            return Err(ExecError(
+            return Err(ExecError::Check(
                 "`send payload` needs a concrete insertion-point kind".into(),
             ));
         }
@@ -513,9 +602,12 @@ mod tests {
         responder: Box<dyn Fn(&RequestData) -> ResponseData + Send>,
     }
     impl Transport for Lab {
-        fn send(&self, req: &RequestData) -> Result<ResponseData, IoError> {
+        fn send(&self, req: &RequestData) -> Result<Reply, IoError> {
             self.sent.lock().push(req.clone());
-            Ok((self.responder)(req))
+            Ok(Reply {
+                response: (self.responder)(req),
+                evidence: None,
+            })
         }
     }
 
@@ -899,5 +991,75 @@ mod tests {
         assert_eq!(issues.len(), 1, "issues: {issues:?}");
         assert_eq!(issues[0].name, "Path-level");
         assert!(issues[0].detail.contains("/page.bak"));
+    }
+
+    /// Runs a check that sends `GET` for each value of `probe` and reports
+    /// each answer, against a transport that fails as `fail` says.
+    fn run_values(
+        values: &[&str],
+        fail: impl Fn(&str) -> Option<IoError>,
+    ) -> (Vec<String>, Result<Vec<Issue>, RunError>) {
+        let list = values
+            .iter()
+            .map(|v| format!("\"{v}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let def = parse(&format!(
+            "metadata:\n    language: v2-beta\n    name: \"t\"\nrun for each:\n    probe = {list}\ngiven host then\n    send request:\n        path: {{probe}}\n    report issue:\n        name: {{probe}}\n        severity: info\n        confidence: firm\n"
+        ))
+        .unwrap_or_else(|e| panic!("{e:?}"));
+        let sent = Mutex::new(Vec::new());
+        let transport = |req: &RequestData| -> Result<Reply, IoError> {
+            let path = req.url.trim_start_matches("http://lab.local").to_string();
+            sent.lock().push(path.clone());
+            match fail(&path) {
+                Some(e) => Err(e),
+                None => Ok(Reply {
+                    response: ok200(req),
+                    evidence: None,
+                }),
+            }
+        };
+        let ran = run_definition(
+            &def,
+            &base("http://lab.local/", "", 200),
+            None,
+            &transport,
+            None,
+        );
+        (sent.into_inner(), ran)
+    }
+
+    #[test]
+    fn a_failed_value_does_not_stop_the_others() {
+        let (sent, ran) = run_values(&["/1", "/2", "/3", "/4"], |p| match p {
+            "/2" => Some(IoError::NoResponse("no response".into())),
+            "/3" => Some(IoError::Refused("out of scope".into())),
+            _ => None,
+        });
+        let e = ran.unwrap_err();
+        assert_eq!(sent, ["/1", "/2", "/3", "/4"]);
+        let names: Vec<&str> = e.issues.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(names, ["/1", "/4"]);
+        assert_eq!(
+            e.to_string(),
+            "no response; 1 more `run for each` value(s) failed"
+        );
+        assert!(e.can_pass());
+    }
+
+    #[test]
+    fn a_target_that_is_gone_or_a_stopped_scan_ends_the_run() {
+        let values = ["/1", "/2", "/3", "/4", "/5", "/6", "/7"];
+        let (sent, ran) = run_values(&values, |_| Some(IoError::NoResponse("gone".into())));
+        assert_eq!(sent.len(), MAX_UNANSWERED);
+        assert_eq!(ran.unwrap_err().errors.len(), MAX_UNANSWERED);
+
+        let (sent, ran) = run_values(&values, |p| (p == "/2").then_some(IoError::Stopped));
+        assert_eq!(sent, ["/1", "/2"]);
+        assert_eq!(ran.unwrap_err().issues.len(), 1);
+
+        let (_, ran) = run_values(&["/1"], |_| Some(IoError::Refused("no".into())));
+        assert!(!ran.unwrap_err().can_pass(), "out of scope stays so");
     }
 }

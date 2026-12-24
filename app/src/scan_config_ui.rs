@@ -4,6 +4,7 @@
 
 use crate::theme;
 use eframe::egui::{self, RichText, Ui};
+use webprobe_core::scan::KB_ISSUE_TYPES;
 
 /// The scan configuration editor (crawl limits, issues reported, insertion
 /// point types, audit checks), used by Settings > Scanner and by the
@@ -398,6 +399,53 @@ fn error_handling_editor(ui: &mut Ui, c: &mut crate::scan_config::ScanConfig, sa
     }
 }
 
+/// The issue types of an individual selection, with a filter: every known
+/// type when only selected ones are reported, else the ones it lists.
+fn individual_issues(
+    ui: &mut Ui,
+    selected: &mut std::collections::BTreeMap<u32, bool>,
+    every_type: bool,
+) {
+    let id = ui.make_persistent_id("issues_filter");
+    let mut filter: String = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    let edit = egui::TextEdit::singleline(&mut filter).hint_text("Filter issue types");
+    if ui.add(edit.desired_width(260.0)).changed() {
+        ui.data_mut(|d| d.insert_temp(id, filter.clone()));
+    }
+    let wanted = filter.trim().to_lowercase();
+    let name_of = |id: u32| {
+        webprobe_core::scan_library::issue_type_name(id)
+            .map_or_else(|| format!("0x{id:08x}"), str::to_string)
+    };
+    let mut ids: std::collections::BTreeSet<u32> = selected.keys().copied().collect();
+    if every_type {
+        ids.extend(KB_ISSUE_TYPES.iter().map(|(_, id)| *id as u32));
+    }
+    let mut types: Vec<(String, u32)> = (ids.into_iter())
+        .map(|id| (name_of(id), id))
+        .filter(|(name, _)| name.to_lowercase().contains(&wanted))
+        .collect();
+    types.sort();
+    let row = ui.spacing().interact_size.y;
+    egui::ScrollArea::vertical()
+        .id_salt("issues_selected")
+        .max_height(180.0)
+        .show_rows(ui, row, types.len(), |ui, rows| {
+            for (name, id) in &types[rows] {
+                let mut on = selected.get(id).copied().unwrap_or(false);
+                let missing = webprobe_core::scan::checks_for_issue_type(*id).is_empty();
+                let label = if missing {
+                    format!("{name} (no WebProbe check: kept, not applied)")
+                } else {
+                    name.clone()
+                };
+                if ui.checkbox(&mut on, label).changed() {
+                    selected.insert(*id, on);
+                }
+            }
+        });
+}
+
 /// Burp's "Issues reported": the scan types, or an individual selection of
 /// issue types (shown with each type's switch; the list itself comes from
 /// a library configuration).
@@ -437,7 +485,7 @@ fn issues_reported_editor(ui: &mut Ui, config: &mut crate::scan_config::ScanConf
                 .color(theme::ink()),
             );
         }
-        if sel.is_empty() && f.only_selected {
+        if f.only_selected && !sel.values().any(|on| *on) {
             ui.label(
                 RichText::new(
                     "No issue types selected: an audit with this selection reports nothing.",
@@ -446,22 +494,7 @@ fn issues_reported_editor(ui: &mut Ui, config: &mut crate::scan_config::ScanConf
                 .color(crate::theme::warn()),
             );
         }
-        egui::ScrollArea::vertical()
-            .id_salt("issues_selected")
-            .max_height(180.0)
-            .show(ui, |ui| {
-                for (id, on) in sel.iter_mut() {
-                    let name = webprobe_core::scan_library::issue_type_name(*id)
-                        .map_or_else(|| format!("0x{id:08x}"), str::to_string);
-                    let missing = webprobe_core::scan::checks_for_issue_type(*id).is_empty();
-                    let label = if missing {
-                        format!("{name} (no WebProbe check: kept, not applied)")
-                    } else {
-                        name
-                    };
-                    ui.checkbox(on, label);
-                }
-            });
+        individual_issues(ui, sel, f.only_selected);
     } else {
         ui.horizontal_wrapped(|ui| {
             for (bit, label) in [
@@ -542,5 +575,43 @@ mod tests {
             crate::scan_config::ScanConfig::default(),
             "showing changes nothing"
         );
+    }
+
+    /// #1872: an individual selection starts empty and offers every type.
+    #[test]
+    fn an_individual_selection_lists_every_issue_type() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let mut selected = Default::default();
+        let mut shown = |filter: &str, every_type: bool| {
+            let mut found: Vec<String> = Vec::new();
+            for _ in 0..2 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let out = ctx.run_ui(raw, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        let id = ui.make_persistent_id("issues_filter");
+                        ui.data_mut(|d| d.insert_temp(id, filter.to_string()));
+                        individual_issues(ui, &mut selected, every_type);
+                    });
+                });
+                found.clear();
+                for cs in &out.shapes {
+                    if let egui::epaint::Shape::Text(t) = &cs.shape {
+                        found.push(t.galley.text().to_string());
+                    }
+                }
+                out.drop_without_applying_deltas();
+            }
+            found
+        };
+        let found = shown("sql INJ", true);
+        assert!(found.iter().any(|t| t == "SQL injection"), "{found:?}");
+        assert!(!found.iter().any(|t| t.contains("ViewState")), "{found:?}");
+        let found = shown("", false);
+        assert!(!found.iter().any(|t| t == "SQL injection"), "{found:?}");
+        assert!(selected.is_empty(), "showing changes nothing");
     }
 }

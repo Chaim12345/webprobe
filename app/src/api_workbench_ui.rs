@@ -5,7 +5,7 @@
 //! `webprobe-headless scan --api-workspace FILE`.
 
 use crate::theme;
-use crate::widgets::{RowAct, RowMenu};
+use crate::widgets::{RowAct, RowMenu, typed};
 use egui::{RichText, Ui};
 use webprobe_core::api_workbench::{self, ApiAuth, ApiVar, ApiWorkspace};
 
@@ -567,41 +567,38 @@ fn session_refresh(ui: &mut Ui, r: &mut webprobe_core::api_workbench::SessionRef
         .num_columns(2)
         .show(ui, |ui| {
             ui.label("Login operations");
-            let mut names = r.operations.join(", ");
-            if ui
-                .add_sized(
-                    [360.0, 20.0],
-                    egui::TextEdit::singleline(&mut names)
-                        .hint_text("automatic: those whose script sets the token"),
-                )
-                .changed()
-            {
-                r.operations = names
-                    .split(',')
-                    .map(|n| n.trim().to_string())
-                    .filter(|n| !n.is_empty())
-                    .collect();
-            }
+            let id = ui.make_persistent_id("api_login_operations");
+            let read = |text: &str| {
+                let names = text.split(',').map(str::trim).filter(|n| !n.is_empty());
+                Some(names.map(str::to_string).collect())
+            };
+            typed(
+                ui,
+                id,
+                &mut r.operations,
+                |n| n.join(", "),
+                read,
+                |ui, text| {
+                    let edit = egui::TextEdit::singleline(text)
+                        .hint_text("automatic: those whose script sets the token");
+                    ui.add_sized([360.0, 20.0], edit)
+                },
+            );
             ui.end_row();
             ui.label("Expired when the status is");
-            let mut statuses = r
-                .on_status
-                .iter()
-                .map(u16::to_string)
-                .collect::<Vec<_>>()
-                .join(", ");
-            if ui
-                .add_sized(
-                    [160.0, 20.0],
-                    egui::TextEdit::singleline(&mut statuses).hint_text("401"),
-                )
-                .changed()
-            {
-                r.on_status = statuses
-                    .split(',')
-                    .filter_map(|n| n.trim().parse().ok())
-                    .collect();
-            }
+            let id = ui.make_persistent_id("api_expired_status");
+            let show = |codes: &Vec<u16>| {
+                let codes: Vec<String> = codes.iter().map(u16::to_string).collect();
+                codes.join(", ")
+            };
+            let read = |text: &str| {
+                let codes = text.split(',').filter_map(|n| n.trim().parse().ok());
+                Some(codes.collect::<Vec<u16>>())
+            };
+            typed(ui, id, &mut r.on_status, show, read, |ui, text| {
+                let edit = egui::TextEdit::singleline(text).hint_text("401");
+                ui.add_sized([160.0, 20.0], edit)
+            });
             ui.end_row();
             ui.label("Also refresh every (seconds)");
             ui.add(egui::DragValue::new(&mut r.every_secs).range(0..=86_400));

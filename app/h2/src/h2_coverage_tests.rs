@@ -236,6 +236,26 @@ fn hpack_verbatim_request_keeps_hop_headers_and_crlf_values() {
     assert_eq!(decoded, expected);
 }
 
+/// A verbatim value goes on the wire byte for byte, whatever is in it, before
+/// and after the server's settings are known (two encoders).
+#[test]
+fn a_verbatim_value_keeps_every_byte() {
+    let every: Vec<u8> = (0..=255).collect();
+    let mut req = request();
+    req.verbatim = true;
+    req.headers = vec![("X-Every".into(), every.clone())];
+    for settings_seen in [false, true] {
+        let mut conn = Conn::new(Cursor::new(Vec::new()));
+        conn.settings_seen = settings_seen;
+        let block = conn.encode_headers(&req);
+        let sent = Decoder::new().decode(&block).unwrap();
+        assert!(
+            sent.contains(&(b"x-every".to_vec(), every.clone())),
+            "settings seen: {settings_seen}"
+        );
+    }
+}
+
 /// NX-13 (H2.CL): a declared length goes out once, whatever the body is, and
 /// the DATA frames still carry the body alone, END_STREAM on the last.
 #[test]

@@ -1,0 +1,255 @@
+//! #1834: the extra checks for in-band SSRF, NoSQL injection and
+//! cross-site WebSocket hijacking against harmless servers that used to be
+//! reported, each beside vulnerable ones that must still be.
+
+use super::*;
+use std::io::{Read, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// A loopback server that answers each connection's one request (its whole
+/// text) with what `answer` returns, then waits for the client to close.
+fn serve(answer: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static) -> u16 {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let answer = Arc::new(answer);
+    std::thread::spawn(move || {
+        for mut s in l.incoming().flatten() {
+            let answer = answer.clone();
+            std::thread::spawn(move || {
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    raw.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&raw);
+                    let whole = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+                        let length = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("Content-Length: "))
+                            .and_then(|v| v.parse().ok())
+                            .unwrap_or(0);
+                        body.len() >= length
+                    });
+                    if n == 0 || whole {
+                        break;
+                    }
+                }
+                let _ = s.write_all(&answer(&String::from_utf8_lossy(&raw)));
+                let _ = s.read(&mut buf);
+            });
+        }
+    });
+    port
+}
+
+fn page(status: &str, body: &str) -> Vec<u8> {
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
+}
+
+/// The scan context for `req`, with its original response and extra checks on.
+fn context(port: u16, req: &str) -> ScanCtx {
+    let shared = Arc::new(crate::net::Shared::in_memory());
+    shared.scan_cfg.extra_checks.store(true, Ordering::SeqCst);
+    let mut cx = timing_gate_tests::ctx(&shared, port);
+    cx.req = req.replace("HOST", &cx.host_hdr);
+    cx.parts = util::parse_http(cx.req.as_bytes());
+    cx.entry.path = req.split(' ').nth(1).unwrap().to_string();
+    cx
+}
+
+/// The names of the insertion points `check` reports on `req`.
+fn points_reported(check: &dyn PointCheck, port: u16, req: &str) -> Vec<String> {
+    let mut cx = context(port, req);
+    cx.baseline = Arc::new(Baseline {
+        resp: cx.send(cx.req.as_bytes()),
+        raw: Vec::new(),
+        body: String::new(),
+        elapsed_ms: 0,
+    });
+    let points = audit_points(&cx.req, &Default::default());
+    let mut found = Vec::new();
+    for (idx, ip) in points.iter().enumerate() {
+        if check.applies_to(ip) {
+            let mut run = PointRun {
+                idx,
+                ip,
+                sqli_reported: false,
+                cmd_reported: false,
+            };
+            let before = cx.shared.issues.lock().len();
+            check.run(&cx, &mut ScanState::default(), &mut run);
+            if cx.shared.issues.lock().len() > before {
+                found.push(ip.name.clone());
+            }
+        }
+    }
+    found
+}
+
+const ABOUT: &str = "GET /?page=about HTTP/1.1\r\nHost: HOST\r\n\r\n";
+const HOME: &str = "<h1>Home</h1>\n<p>Welcome to the example shop, open all day.</p>";
+const ROBOTS: &str = "User-agent: *\nDisallow: /private-area\n";
+
+/// `/?page=X`: `about` is a page of its own, a URL is what `on_url` gives
+/// for it, and any other request gets the home page, or `/robots.txt` when
+/// the site has one.
+fn site(robots: bool, on_url: fn(&str) -> Vec<u8>) -> u16 {
+    serve(move |req| {
+        let path = req.split(' ').nth(1).unwrap_or("/");
+        let value = util::url_decode(path.split_once("page=").map_or("", |(_, v)| v));
+        if value == "about" {
+            page("200 OK", "<h1>About us</h1>")
+        } else if value.starts_with("http") {
+            on_url(&value)
+        } else if path != "/robots.txt" {
+            page("200 OK", HOME)
+        } else if robots {
+            page("200 OK", ROBOTS)
+        } else {
+            page("404 Not Found", "none")
+        }
+    })
+}
+
+#[test]
+fn a_page_shown_for_any_unknown_value_is_not_ssrf() {
+    let port = site(false, |_| page("200 OK", HOME));
+    assert!(points_reported(&SsrfInBand, port, ABOUT).is_empty());
+}
+
+#[test]
+fn a_page_the_server_fetched_is_ssrf() {
+    let port = site(false, |url| {
+        if url.contains("127.0.0.1") {
+            page("200 OK", HOME)
+        } else {
+            page("502 Bad Gateway", "could not fetch")
+        }
+    });
+    assert_eq!(points_reported(&SsrfInBand, port, ABOUT), ["page"]);
+    // A fetcher that shows the home page when a fetch fails.
+    let port = site(true, |url| {
+        if url.contains("127.0.0.1") {
+            page("200 OK", ROBOTS)
+        } else {
+            page("200 OK", HOME)
+        }
+    });
+    assert_eq!(points_reported(&SsrfInBand, port, ABOUT), ["page"]);
+}
+
+const LOGIN: &str = "POST /login HTTP/1.1\r\nHost: HOST\r\nContent-Type: application/json\r\nContent-Length: 34\r\n\r\n{\"username\":\"alice\",\"password\":\"x\"}";
+
+fn json_points(answer: impl Fn(&str) -> Vec<u8> + Send + Sync + 'static) -> Vec<String> {
+    let req = LOGIN.replace(
+        "Content-Length: 34",
+        &format!(
+            "Content-Length: {}",
+            LOGIN.split("\r\n\r\n").nth(1).unwrap().len()
+        ),
+    );
+    points_reported(&NoSqlInjection, serve(answer), &req)
+}
+
+#[test]
+fn json_answers_that_change_by_themselves_are_not_nosql_injection() {
+    let found = json_points(|_| {
+        let id = util::rnd_id(12);
+        page(
+            "401 Unauthorized",
+            &format!(r#"{{"error":"invalid credentials","requestId":"{id}"}}"#),
+        )
+    });
+    assert!(found.is_empty(), "random id: {found:?}");
+    // Two servers behind a balancer that takes them in turn.
+    let turn = AtomicUsize::new(0);
+    let found = json_points(move |_| {
+        let server = turn.fetch_add(1, Ordering::SeqCst) % 2;
+        page(
+            "401 Unauthorized",
+            &format!(r#"{{"error":"invalid credentials","server":{server}}}"#),
+        )
+    });
+    assert!(found.is_empty(), "balancer: {found:?}");
+}
+
+#[test]
+fn a_json_operator_that_reaches_the_query_is_nosql_injection() {
+    // A login it bypasses, and a search that lists everything.
+    let found = json_points(|req| {
+        if req.contains(r#""password":{"$ne""#) {
+            page("200 OK", r#"{"profile":"alice"}"#)
+        } else {
+            page("401 Unauthorized", r#"{"error":"invalid credentials"}"#)
+        }
+    });
+    assert_eq!(found, ["password"]);
+    // The same with an id of its own in every answer.
+    let found = json_points(|req| {
+        let id = util::rnd_id(12);
+        let rows = if req.contains(r#""username":{"$ne""#) {
+            r#""count":2,"rows":["bob","carol"]"#
+        } else {
+            r#""count":0,"rows":[]"#
+        };
+        page("200 OK", &format!(r#"{{{rows},"requestId":"{id}"}}"#))
+    });
+    assert_eq!(found, ["username"]);
+}
+
+const SOCKET: &str = "GET /ws HTTP/1.1\r\nHost: HOST\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: abc\r\nSec-WebSocket-Version: 13\r\nCookie: session=alice\r\n\r\n";
+
+/// Whether a socket whose first message is `greeting(signed_in)` is
+/// reported; None refuses the handshake.
+fn socket_reported(greeting: impl Fn(bool) -> Option<String> + Send + Sync + 'static) -> bool {
+    let port = serve(
+        move |req| match greeting(req.contains("Cookie: session=alice")) {
+            None => page("403 Forbidden", "sign in first"),
+            Some(text) => {
+                let mut out = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n".to_vec();
+                out.extend_from_slice(&crate::net::ws_frame(0x81, text.as_bytes(), false));
+                out
+            }
+        },
+    );
+    let cx = context(port, SOCKET);
+    CrossSiteWebSocketHijacking.run(&cx);
+    !cx.shared.issues.lock().is_empty()
+}
+
+#[test]
+fn a_public_socket_whose_greeting_changes_by_itself_is_not_hijackable() {
+    // Socket.IO's open packet.
+    assert!(!socket_reported(|_| {
+        let id = util::rnd_id(20);
+        Some(format!(r#"0{{"sid":"{id}","pingInterval":25000}}"#))
+    }));
+    // A clock that moves on between the second and the third connection.
+    let opened = AtomicUsize::new(0);
+    assert!(!socket_reported(move |_| {
+        let time = opened.fetch_add(1, Ordering::SeqCst) / 2;
+        Some(format!(r#"{{"serverTime":{time}}}"#))
+    }));
+}
+
+#[test]
+fn a_socket_that_depends_on_the_cookies_is_hijackable() {
+    assert!(socket_reported(|signed_in| {
+        Some(if signed_in { "hello alice" } else { "sign in" }.to_string())
+    }));
+    // The user's own data beside an id that is new each time.
+    assert!(socket_reported(|signed_in| {
+        let user = if signed_in { r#""alice""# } else { "null" };
+        let id = util::rnd_id(20);
+        Some(format!(r#"{{"user":{user},"nonce":"{id}"}}"#))
+    }));
+    // Nothing to compare, but refused without the cookies.
+    assert!(socket_reported(|signed_in| {
+        signed_in.then(|| util::rnd_id(20))
+    }));
+}

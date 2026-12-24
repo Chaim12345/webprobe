@@ -2,6 +2,7 @@
 // promoted to pub(crate) where siblings across the split need access.
 
 use super::*;
+use crate::repeater_ops::Service;
 
 /// Run one command from the hotkey table. Ids are Burp's own
 /// (`burp.Zmcg.ZB()`), so a shortcut can be traced back to the reference build.
@@ -257,20 +258,24 @@ pub(crate) fn run_active_scan_on(app: &mut App, e: &net::HistEntry) {
 }
 
 /// The absolute URL of a history entry, the way the "Copy URL" menu item
-/// puts it on the clipboard.
+/// puts it on the clipboard: where the request was sent, which its Host
+/// header need not say (#1870).
 pub(crate) fn history_url(e: &net::HistEntry) -> String {
     let parts = util::parse_http(&e.req_raw);
-    if parts.path.starts_with("http://") || parts.path.starts_with("https://") {
-        return parts.path.clone();
+    match Service::of_tab(&e.host, e.port, e.https) {
+        Some(service) => format!(
+            "{}{}",
+            service.origin(),
+            crate::repeater_ops::request_path(&parts.path)
+        ),
+        // An item that does not say where it went.
+        None if parts.path.starts_with("http") => parts.path,
+        None => {
+            let host = util::get_header(&parts.headers, "Host").unwrap_or_default();
+            let scheme = if e.https { "https" } else { "http" };
+            format!("{scheme}://{host}{}", parts.path)
+        }
     }
-    let host = util::get_header(&parts.headers, "Host")
-        .unwrap_or_else(|| format!("{}:{}", e.host, e.port));
-    format!(
-        "{}://{}{}",
-        if e.https { "https" } else { "http" },
-        host,
-        parts.path
-    )
 }
 
 /// Where a history item's response came from, for the Render tab.
@@ -343,16 +348,29 @@ fn current_repeater_exchange(app: &App) -> Option<(String, String)> {
 }
 
 pub(crate) fn repeater_tab_to_intruder(app: &mut App) {
-    let Some((req, https, _, _)) = current_repeater(app) else {
+    let Some((req, https, host, port)) = current_repeater(app) else {
         return;
     };
     if req.trim().is_empty() {
         feedback::toast(feedback::Level::Warn, "The Repeater tab has no request");
         return;
     }
+    request_to_intruder(app, req, &host, port, https);
+}
+
+/// Fill an Intruder tab with a request that went to `host`:`port`. The
+/// attack goes to the same place and sends the same Host header, also when
+/// the two differ (#1870): the user then decides about "Update Host header
+/// to match target".
+fn request_to_intruder(app: &mut App, req: String, host: &str, port: u16, https: bool) {
+    // #663: a new tab unless the current one is still empty, as in Burp.
     app.intr.tab_for_send(None);
     app.intr.req = req;
     app.intr.https = https;
+    app.intr.target = Service::of_tab(host, port, https)
+        .map(|service| service.origin())
+        .unwrap_or_default();
+    app.intr.keep_other_host_header();
     app.tab = Tab::Intruder;
 }
 
@@ -387,11 +405,8 @@ pub fn send_history_to_intruder(app: &mut App) {
 }
 
 pub(crate) fn send_entry_to_intruder(app: &mut App, e: &net::HistEntry) {
-    // #663: a new tab unless the current one is still empty, as in Burp.
-    app.intr.tab_for_send(None);
-    app.intr.req = request_for_tools(&e.req_raw);
-    app.intr.https = e.https;
-    app.tab = Tab::Intruder;
+    let req = request_for_tools(&e.req_raw);
+    request_to_intruder(app, req, &e.host, e.port, e.https);
 }
 
 /// The API tab's "Fuzz a variable": `e`'s request already carries the

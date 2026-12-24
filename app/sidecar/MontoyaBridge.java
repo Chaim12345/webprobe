@@ -122,7 +122,7 @@ public class MontoyaBridge {
                 case "--data": {
                     String text = java.nio.file.Files.readString(java.nio.file.Path.of(args[++i]), StandardCharsets.UTF_8);
                     @SuppressWarnings("unchecked")
-                    Map<String, Object> data = (Map<String, Object>) Wire.Json.parse(text);
+                    Map<String, Object> data = (Map<String, Object>) Wire.Json.parseExact(text);
                     Persist.fromJson(Persist.ROOT, data);
                     break;
                 }
@@ -203,6 +203,7 @@ public class MontoyaBridge {
             String type = Wire.str(msg, "type", "");
             if (type.equals("shutdown")) break;
             if (type.equals("show")) { Ui.show(); continue; }
+            if (type.equals("project-opened")) { Engine.projectOpened(); continue; }
             if (type.equals("restore")) {
                 @SuppressWarnings("unchecked")
                 Map<String, Object> data = (Map<String, Object>) msg.get("data");

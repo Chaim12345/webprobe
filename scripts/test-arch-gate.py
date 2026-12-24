@@ -178,6 +178,11 @@ with open(os.path.join(app, "core/src/b.rs"), "w") as fh:
 check("rows and snapshots of other things are not", gate(app).returncode == 0)
 
 with open(os.path.join(app, "core/src/b.rs"), "w") as fh:
+    fh.write("pub struct B;\nfn f() { std::fs::rename(a, b); }\n#[cfg(test)]\nmod tests { fn g() { std::fs::remove_file(a); } }\n")
+check("a file moved without the helper is counted, a test's is not",
+      "WORSE   direct_file_moves: 0 -> 1" in gate(app).stdout)
+
+with open(os.path.join(app, "core/src/b.rs"), "w") as fh:
     fh.write("use crate::{a::A};\npub struct B;\n")
 r = gate(app)
 check("a new cycle fails", r.returncode == 1 and "module cycle grew or is new: core:a, core:b" in r.stdout)

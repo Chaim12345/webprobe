@@ -47,9 +47,11 @@ fn der_of(input: &[u8]) -> Vec<u8> {
     input.to_vec()
 }
 
-/// Check that `cert_der` is a CA certificate and `key_pkcs8` its private key.
-fn check_ca_pair(cert_der: &[u8], key_pkcs8: &[u8]) -> Result<(Vec<u8>, KeyPair), String> {
-    let (_, cert) = x509_parser::parse_x509_certificate(cert_der)
+/// Check that `cert` is a CA certificate and `key` its private key (PEM or
+/// DER; PKCS#8 key), without writing either anywhere.
+pub fn check_ca_pair(cert: &[u8], key: &[u8]) -> Result<(Vec<u8>, KeyPair), String> {
+    let (cert_der, key_pkcs8) = (der_of(cert), Zeroizing::new(der_of(key)));
+    let (_, cert) = x509_parser::parse_x509_certificate(&cert_der)
         .map_err(|e| format!("not an X.509 certificate: {e}"))?;
     let is_ca = cert
         .basic_constraints()
@@ -61,12 +63,13 @@ fn check_ca_pair(cert_der: &[u8], key_pkcs8: &[u8]) -> Result<(Vec<u8>, KeyPair)
             "the certificate is not a CA certificate (basicConstraints CA:TRUE missing)".into(),
         );
     }
-    let key =
-        KeyPair::try_from(key_pkcs8).map_err(|e| format!("private key (PKCS#8 expected): {e}"))?;
+    let key = KeyPair::try_from(key_pkcs8.as_slice())
+        .map_err(|e| format!("private key (PKCS#8 expected): {e}"))?;
     if key.public_key_der() != cert.public_key().raw {
         return Err("the private key does not belong to the certificate".into());
     }
-    Ok((cert_der.to_vec(), key))
+    drop(cert);
+    Ok((cert_der, key))
 }
 
 /// Import a CA certificate and its private key (PEM or DER; PKCS#8 key),
@@ -104,7 +107,7 @@ pub fn import_ca(
     }
     if let Err(e) = write_private(dir, &file, saved.as_bytes()) {
         if let Some(backup) = kept {
-            let _ = std::fs::remove_file(backup);
+            let _ = crate::files::remove(&backup);
         }
         return Err(format!("{}: {e}", file.display()));
     }
@@ -185,18 +188,13 @@ struct CaSeed {
     not_after: i64,
 }
 
-/// Where the CA is kept: $WEBPROBE_CA_DIR, else $XDG_CONFIG_HOME/webprobe or
-/// ~/.config/webprobe.
+/// Where the CA is kept: $WEBPROBE_CA_DIR, else with the settings
+/// ([`crate::paths::config_dir`]).
 pub fn default_ca_dir() -> Option<std::path::PathBuf> {
     if let Some(d) = std::env::var_os("WEBPROBE_CA_DIR") {
         return Some(d.into());
     }
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
-        })?;
-    Some(base.join("webprobe"))
+    crate::paths::config_dir()
 }
 
 /// "Regenerate CA certificate": set the stored CA aside (renamed, not
@@ -209,7 +207,8 @@ pub fn retire_ca(dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
         return Err(format!("No stored CA at {}", file.display()));
     }
     let backup = retired_name(dir);
-    std::fs::rename(&file, &backup).map_err(|e| format!("Could not set the CA aside: {e}"))?;
+    crate::files::replace(&file, &backup)
+        .map_err(|e| format!("Could not set the CA aside: {e}"))?;
     Ok(backup)
 }
 
@@ -229,38 +228,15 @@ fn lock_ca(dir: &std::path::Path) -> std::io::Result<std::fs::File> {
     Ok(file)
 }
 
-/// Write a private key via a fresh, exclusive, owner-only temporary file.
-/// A stale `ca.tmp`, including a symlink, is never opened or truncated.
+/// Write a private key through a fresh, exclusive, owner-only temporary file.
+/// A stale one, including a symlink, is never opened or truncated.
 fn write_private(
     dir: &std::path::Path,
     file: &std::path::Path,
     bytes: &[u8],
 ) -> std::io::Result<()> {
-    use std::io::Write;
     std::fs::create_dir_all(dir)?;
-    let mut random = [0u8; 16];
-    rand::rngs::OsRng.fill_bytes(&mut random);
-    let suffix: String = random.iter().map(|b| format!("{b:02x}")).collect();
-    let tmp = dir.join(format!(".ca-{}-{suffix}.tmp", std::process::id()));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut f = options.open(&tmp)?;
-    let result = f.write_all(bytes).and_then(|()| f.sync_all());
-    drop(f);
-    if let Err(e) = result {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    if let Err(e) = std::fs::rename(&tmp, file) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    Ok(())
+    crate::files::write_private_atomic(file, bytes)
 }
 
 /// Per-host TLS configurations kept in memory at most.

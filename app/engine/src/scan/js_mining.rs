@@ -184,12 +184,12 @@ fn find_secrets(text: &str, deadline: Option<Instant>) -> Vec<Found<'_>> {
 }
 
 /// `raw` with every occurrence of each of `values` starred out, keeping the
-/// first and last four bytes of the longer ones and the length of all.
+/// ends [`js_recon::mask`] shows and the length of all.
 fn redact(raw: &[u8], values: &BTreeSet<&str>) -> Vec<u8> {
     let mut out = raw.to_vec();
     for value in values {
         let v = value.as_bytes();
-        let keep = if v.len() > 10 { 4 } else { 0 };
+        let keep = js_recon::shown_ends(v.len());
         let mut from = 0;
         while let Some(at) = find(raw, v, from) {
             out[at + keep..at + v.len() - keep].fill(b'*');

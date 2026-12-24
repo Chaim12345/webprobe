@@ -88,10 +88,11 @@ const DIRECTIVES: [&str; 30] = [
 ];
 /// burp.Zupz.ZY: directives that take no value.
 const NO_VALUE: [&str; 2] = ["upgrade-insecure-requests", "block-all-mixed-content"];
-/// burp.Zupz.ZR: directives that may have no value.
-const MAY_BE_EMPTY: [&str; 1] = ["sandbox"];
-/// burp.Zupz.ZT.
-const SANDBOX: [&str; 11] = [
+/// burp.Zupz.ZR: directives that may have no value. Not Burp's:
+/// `trusted-types`, which then allows no policy.
+const MAY_BE_EMPTY: [&str; 2] = ["sandbox", "trusted-types"];
+/// burp.Zupz.ZT, then the tokens browsers know that Burp's set lacks.
+const SANDBOX: [&str; 15] = [
     "allow-presentation",
     "allow-downloads",
     "allow-top-navigations",
@@ -103,6 +104,10 @@ const SANDBOX: [&str; 11] = [
     "allow-forms",
     "allow-popups-to-escape-sandbox",
     "allow-pointer-lock",
+    "allow-top-navigation",
+    "allow-top-navigation-by-user-activation",
+    "allow-top-navigation-to-custom-protocols",
+    "allow-storage-access-by-user-activation",
 ];
 
 /// The policies of one response (burp.Zupz).
@@ -167,6 +172,27 @@ fn scheme_source(t: &str) -> bool {
             "tel:",
         ]
         .contains(&t.as_str())
+}
+
+/// A value of a directive that takes no sources: a policy name
+/// (`trusted-types`), a media type (`plugin-types`) or a kind of element
+/// (`require-sri-for`). Burp's model reads these as sources and calls every
+/// one of them illegal.
+fn own_value(directive: &str, t: &str) -> bool {
+    let all = |s: &str, more: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || more.contains(c))
+    };
+    let token = |s: &str| all(s, "!#$%&'*+-.^_`|~");
+    match directive {
+        "trusted-types" => all(t, "-#=_/@.%"),
+        "plugin-types" => t
+            .split_once('/')
+            .is_some_and(|(kind, sub)| token(kind) && token(sub)),
+        "require-sri-for" => ["script", "style"].contains(&t),
+        _ => false,
+    }
 }
 
 /// java.net.URI's acceptance, approximated: no whitespace or characters
@@ -361,8 +387,12 @@ impl Csp {
             "strict-dynamic",
             "report-sample",
         ]
-        .contains(&t);
+        .contains(&t)
+            || (name == "trusted-types" && t == "allow-duplicates");
         if should_quote(self, keyword) || scheme_source(t) || host_source(t) {
+            return;
+        }
+        if !keyword && !quoted && own_value(name, t) {
             return;
         }
         let nonce = t.starts_with("nonce-");
@@ -841,6 +871,45 @@ mod tests {
             &parsed("report-to bad endpoint,x"),
             "invalid value"
         ));
+    }
+
+    /// #1862: values that are not source lists have a grammar of their own.
+    #[test]
+    fn directives_with_their_own_values_are_not_malformed() {
+        let mut wrong = Vec::new();
+        for ok in [
+            "trusted-types",
+            "trusted-types 'none'",
+            "trusted-types *",
+            "trusted-types default dompurify goog#html Next.js_1 @scope/pkg%=- 'allow-duplicates'",
+            "plugin-types application/pdf application/x-java-applet image/svg+xml",
+            "require-sri-for script style",
+            "sandbox allow-top-navigation allow-top-navigation-by-user-activation allow-top-navigation-to-custom-protocols allow-storage-access-by-user-activation",
+        ] {
+            wrong.extend(parsed(ok).errors);
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        for bad in [
+            "trusted-types na!me",
+            "trusted-types 'dompurify'",
+            "trusted-types allow-duplicates",
+            "trusted-types none",
+            "plugin-types",
+            "plugin-types pdf",
+            "plugin-types application/",
+            "plugin-types 'application/pdf'",
+            "require-sri-for",
+            "require-sri-for image",
+            "require-sri-for 'script'",
+            "sandbox allow-top",
+            // Another directive's values stay wrong in a source list.
+            "script-src dompurify",
+            "script-src application/pdf",
+            "script-src script",
+            "script-src 'allow-duplicates'",
+        ] {
+            assert!(!parsed(bad).errors.is_empty(), "{bad}");
+        }
     }
 
     #[test]

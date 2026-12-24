@@ -224,10 +224,10 @@ fn h2_te_probes_carry_the_transfer_encoding_header_or_a_crlf_value() {
     let (name, value) = crlf
         .headers
         .iter()
-        .find(|(_, v)| v.contains('\r'))
+        .find(|(_, v)| v.contains(&b'\r'))
         .expect("a CRLF header");
     assert!(name.starts_with("x-"));
-    assert_eq!(value, "x\r\nTransfer-Encoding: chunked");
+    assert_eq!(value, b"x\r\nTransfer-Encoding: chunked");
     // Evidence text shows the CRLF escaped, on one line.
     let text = h2_text(&crlf);
     assert!(
@@ -527,6 +527,26 @@ fn same_parsing_backend() -> u16 {
 /// NX-13: whatever the request, an H2.CL probe never sends a byte past the
 /// length it declares, so nothing can be left over for another user's
 /// request, and only the attack's length is wrong.
+/// The probes' HTTP/2 headers carry the bytes of the request they are made
+/// from, odd ones too: only what a probe is about differs.
+#[test]
+fn h2_probes_keep_the_bytes_of_header_values() {
+    let odd = "a\u{e9}\u{1}\u{b}\u{7f}\tb";
+    let req = format!("POST /a HTTP/1.1\r\nHost: h\r\nX-Odd: {odd}\r\n\r\nq=1");
+    let has_it = |r: &H2Request| {
+        let mut headers = r.headers.iter();
+        headers.any(|(k, v)| k == "X-Odd" && v == odd.as_bytes())
+    };
+    for technique in H2_TECHNIQUES {
+        let c = control(&req, Technique::NoModification);
+        assert!(has_it(&h2_request(&c, technique).unwrap()), "{technique:?}");
+    }
+    let r = h2_cl_requests(&req).unwrap();
+    for sent in [&r.control, &r.attack, &r.truthful] {
+        assert!(has_it(sent));
+    }
+}
+
 #[test]
 fn h2_cl_requests_never_send_more_than_they_declare() {
     for req in [

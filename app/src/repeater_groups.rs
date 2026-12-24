@@ -640,7 +640,7 @@ pub fn send(app: &mut crate::App, group: u64, mode: GroupMode) {
                     t.response_sources.push(None);
                     let entry = net::RepHistoryEntry {
                         request: String::from_utf8_lossy(&r.sent).into_owned(),
-                        response: t.response.clone(),
+                        response: net::RepHistoryEntry::kept(t.response.as_deref()),
                         status: t.result_line.clone(),
                         // The group's own wire bytes: another entry with
                         // the same lossy text must not take them over.

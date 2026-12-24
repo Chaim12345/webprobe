@@ -665,9 +665,8 @@ mod tests {
             ),
             (
                 include_str!("project_start.rs"),
-                &["project_start", "team_export"],
+                &["project_start", "project_save_as", "team_export"],
             ),
-            (include_str!("project_io.rs"), &["project_save_as"]),
             (
                 include_str!("bambda_ui.rs"),
                 &["bambda_import", "bambda_export"],

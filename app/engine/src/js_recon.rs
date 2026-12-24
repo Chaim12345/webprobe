@@ -113,14 +113,21 @@ fn endpoint_re() -> &'static regex::Regex {
     &RE
 }
 
+/// How much of each end of a secret of `len` is shown: up to four, and
+/// never more than two fifths of it in all.
+pub(crate) fn shown_ends(len: usize) -> usize {
+    if len > 10 { (len / 5).min(4) } else { 0 }
+}
+
 pub(crate) fn mask(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
-    if chars.len() <= 10 {
-        return "*".repeat(chars.len());
-    }
-    let head: String = chars[..4].iter().collect();
-    let tail: String = chars[chars.len() - 4..].iter().collect();
-    format!("{head}{}{tail}", "*".repeat((chars.len() - 8).min(24)))
+    let ends = shown_ends(chars.len());
+    let head: String = chars[..ends].iter().collect();
+    let tail: String = chars[chars.len() - ends..].iter().collect();
+    format!(
+        "{head}{}{tail}",
+        "*".repeat((chars.len() - 2 * ends).min(24))
+    )
 }
 
 /// One secret a rule matched in a text, unmasked.
@@ -147,6 +154,10 @@ pub(crate) fn secret_hits(text: &str, deadline: Option<std::time::Instant>) -> V
             let Some(m) = c.get(1).or_else(|| c.get(0)) else {
                 continue;
             };
+            // Anthropic's keys begin like OpenAI's and have their own rule.
+            if kind == "OpenAI API key" && m.as_str().starts_with("sk-ant-") {
+                continue;
+            }
             // Placeholders are not secrets.
             let low = m.as_str().to_ascii_lowercase();
             if [
@@ -407,6 +418,38 @@ mod tests {
                 && aws.masked.contains('*')
                 && !aws.masked.contains("SFODNN")
         );
+    }
+
+    /// #1862: both providers' keys begin with `sk-`. The keys are put
+    /// together here, so no file holds one.
+    #[test]
+    fn an_anthropic_key_is_not_also_an_openai_key() {
+        let kinds = |key: String| -> Vec<String> {
+            let mut c = Collector::default();
+            c.add(&js(&format!("use('{key}')")), "https://h/app.js");
+            c.finish().secrets.into_iter().map(|s| s.kind).collect()
+        };
+        let tail = "a1B2".repeat(12);
+        assert_eq!(
+            kinds(["sk", "ant", "api03", &tail].join("-")),
+            ["Anthropic API key"]
+        );
+        assert_eq!(kinds(["sk", "proj", &tail].join("-")), ["OpenAI API key"]);
+        assert_eq!(kinds(["sk", &tail].join("-")), ["OpenAI API key"]);
+    }
+
+    /// #1862: a short secret keeps most of its characters hidden.
+    #[test]
+    fn a_masked_secret_hides_more_than_it_shows() {
+        for len in 1..=64 {
+            let secret: String = ('a'..='z').cycle().take(len).collect();
+            let hidden = mask(&secret).matches('*').count();
+            assert!(hidden * 2 > len.min(40), "{len}: {}", mask(&secret));
+        }
+        let twelve: String = ('a'..='l').collect();
+        assert_eq!(mask(&twelve), "ab********kl");
+        let twenty: String = ('a'..='t').collect();
+        assert_eq!(mask(&twenty), "abcd************qrst");
     }
 
     #[test]

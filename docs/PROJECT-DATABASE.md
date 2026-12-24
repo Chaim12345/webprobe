@@ -164,6 +164,13 @@ nothing to write. A JSON project still copies its messages when it is opened.
   ones nothing names any more, and appends to the order (or rewrites it when
   elements moved).
 
+- `unreadable`: only in a file of which something could not be read (see
+  Opening): `source` (the table it was in), `key` (its key there), `item`
+  (the number of its history item, when known), `reason`, `found` (when, Unix
+  seconds), `codec` and `raw_len` of a message, and `data`, its bytes as they
+  were. Builds that do not know the table ignore it and leave it in place, so
+  the format number is the same.
+
 Settings and small tool state are in `document` and are rewritten on every
 save.
 
@@ -213,6 +220,24 @@ A file of format 3 or 4 without an index this build can use, because an earlier 
 saved it or the index is damaged, opens the same way after one pass over its
 messages: what tables show of them is worked out, and they stay in the file. Its
 first save writes the index, so this happens once.
+
+When the index has to be worked out or the project is read whole (below), a
+history row that cannot be read does not keep the project closed (#1838). The
+item is left out of the session, and the user is told. Its row goes to the
+table `unreadable` with the first save, byte for byte, and so do the messages
+that no readable item names, since they may be its own. Of a row that is gone,
+its number and place are kept. In a project read whole, a message that is
+missing or damaged is empty in the session and kept in the same way; one that
+the file does not have is kept by its hash. A save to another file, JSON too,
+takes all of it along. The Project file window counts what is kept, exports it
+to a SQLite file with this one table, and removes it.
+
+Two cases lose these entries:
+
+- An older build drops them when it saves the project to another file, or saves
+  a JSON project again. When it saves a `.wpdb` in place, they stay.
+- A backup of in-scope items only leaves them out: whether something that cannot
+  be read is in scope cannot be known. The project itself keeps them.
 
 A project is read whole instead, with every message checked and copied to the
 temporary files, when:

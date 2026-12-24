@@ -11,34 +11,60 @@ fn asks_close(req: &[u8]) -> bool {
         .is_some_and(|v| v.to_ascii_lowercase().contains("close"))
 }
 
-/// Apply or replace a connection header without dropping the body.
-pub fn set_connection(req: &[u8], value: &str) -> Vec<u8> {
-    let parts = util::parse_http(req);
-    let head_end = parts.head_len;
-    let head = String::from_utf8_lossy(&req[..head_end]);
-    let mut out = String::with_capacity(req.len() + 32);
-    let mut first = true;
-    for line in head.lines() {
-        if line.trim().is_empty() {
+/// Set `close` or `keep-alive` in the `Connection` header and leave every
+/// other byte of the message as it is.
+///
+/// Other names the header lists stay: they ask a front end to drop those
+/// headers, and that is something to test. `Upgrade` and `HTTP2-Settings`
+/// go, since this connection does not follow an upgrade.
+pub fn set_connection(message: &[u8], value: &str) -> Vec<u8> {
+    const NAME: &str = "Connection";
+    let head = util::RawHead::of(message);
+    let ours = |token: &[u8]| token.eq_ignore_ascii_case(value.as_bytes());
+    let replaced = |token: &[u8]| {
+        ["close", "keep-alive", "upgrade", "http2-settings"]
+            .iter()
+            .any(|name| token.eq_ignore_ascii_case(name.as_bytes()))
+    };
+    let mut set = false;
+    let mut fields: Vec<std::borrow::Cow<'_, [u8]>> = Vec::with_capacity(head.fields.len() + 1);
+    for field in &head.fields {
+        if !util::field_is(field, NAME) {
+            fields.push((*field).into());
             continue;
         }
-        if line.to_ascii_lowercase().starts_with("connection:") {
-            if first {
-                out.push_str(&format!("Connection: {value}\r\n"));
-                first = false;
-            }
+        let (name, listed) = field.split_at(NAME.len() + 1);
+        let listed: Vec<&[u8]> = listed
+            .split(|b| *b == b',')
+            .map(<[u8]>::trim_ascii)
+            .filter(|token| !token.is_empty())
+            .collect();
+        let mut tokens: Vec<&[u8]> = listed.iter().copied().filter(|t| !replaced(t)).collect();
+        let first = !std::mem::replace(&mut set, true);
+        let unchanged = if first {
+            tokens.len() + 1 == listed.len() && listed.iter().any(|t| ours(t))
+        } else {
+            tokens.len() == listed.len()
+        };
+        if unchanged {
+            fields.push((*field).into());
             continue;
         }
-        out.push_str(line);
-        out.push_str("\r\n");
+        if first {
+            tokens.insert(0, value.as_bytes());
+        }
+        if !tokens.is_empty() {
+            fields.push(
+                [name, b" ", tokens.join(&b", "[..]).as_slice()]
+                    .concat()
+                    .into(),
+            );
+        }
     }
-    if first {
-        out.push_str(&format!("Connection: {value}\r\n"));
+    if !set {
+        fields.push(format!("{NAME}: {value}").into_bytes().into());
     }
-    out.push_str("\r\n");
-    let mut bytes = out.into_bytes();
-    bytes.extend_from_slice(&req[head_end..]);
-    bytes
+    head.with_fields(fields)
 }
 
 /// Attempt an HTTP/1.1 → h2c upgrade (RFC 7540 §3.2) on a direct plain
@@ -114,7 +140,13 @@ pub fn try_h2c_upgrade<S: Read + Write + ResponseRead>(
     }
     // The server declined (or ignored) the upgrade: read the rest of the
     // HTTP/1.1 message per its framing and return it unchanged.
-    let kind = webprobe_codec::codec::response_body_kind(&head, &parts.method);
+    let mut kind = webprobe_codec::codec::response_body_kind(&head, &parts.method);
+    if kind == webprobe_codec::codec::BodyKind::UntilEof
+        && let Some(n) = webprobe_codec::codec::shortest_length(&head)
+    {
+        // Lengths that differ: no waiting for the close.
+        kind = webprobe_codec::codec::BodyKind::Length(n);
+    }
     let mut msg = head;
     let head_len = util::find_head_end(&msg).unwrap_or(msg.len());
     match kind {
@@ -259,7 +291,7 @@ pub fn send_inner(
     host: &str,
     port: u16,
     req: &[u8],
-    sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
+    mut sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
 ) -> Result<Answered, String> {
     #[cfg(test)]
     scanner_send_admission(shared)?;
@@ -276,6 +308,11 @@ pub fn send_inner(
     }
     let config = shared.upstream_for(host);
     let req = util::origin_form(req);
+    // A proxy known to want NTLM: no request goes there without a login.
+    if super::proxy_ntlm::known(shared, &config) {
+        return super::proxy_ntlm::send(shared, ctx, &config, (host, port), &req, sink)
+            .map_err(|e| e.to_string());
+    }
     let routed = webprobe_upstream::upstream::absolute_form_request(&config, &req, host, port);
     let keep_alive = ctx_choice(ctx)
         .and_then(|c| c.reuse.h1)
@@ -376,7 +413,11 @@ pub fn send_inner(
         interim,
         reusable,
         timing,
-    } = exchange_noting(&mut conn, &routed, sink)?;
+    } = exchange_noting(&mut conn, &routed, super::ntlm_auth::reborrow(&mut sink))?;
+    if super::proxy_ntlm::wanted(&config, &resp) && !sink.as_ref().is_some_and(|s| s.streamed()) {
+        return super::proxy_ntlm::send(shared, ctx, &config, (host, port), &req, sink)
+            .map_err(|e| e.to_string());
+    }
     if keep_alive && reusable && response_headers_allow_reuse(&resp) {
         restore_read_timeout(&stream, ctx);
         shared.egress.pool.lock().put(key, stream);
@@ -598,6 +639,18 @@ fn stream_idle(stream: &mut UpstreamConn, ms: u64) {
     let _ = stream.set_read_timeout_ms(ms);
 }
 
+/// Log the response headers that HTTP/1 could not carry: the message shows
+/// them escaped, and a server that sends them may let others split responses.
+fn report_odd_headers(shared: &Shared, host: &str, conn: &mut webprobe_h2::h2::Conn<UpstreamConn>) {
+    let names = conn.take_odd_headers();
+    if !names.is_empty() {
+        shared.log(&format!(
+            "The HTTP/2 response from {host} has a line end or a NUL in the header {}; it is shown escaped",
+            names.join(", ")
+        ));
+    }
+}
+
 /// Before an HTTP/2 connection that streamed goes back to the pool: the
 /// pool's normal read timeout again.
 fn restore_after_stream(conn: &mut webprobe_h2::h2::Conn<UpstreamConn>, ctx: &SendContext) {
@@ -715,16 +768,11 @@ pub fn send_tls_inner(
     // A pooled HTTP/2 connection answers on its next odd stream. Pooling is
     // off entirely when keep-alive is disabled or the sender pinned HTTP/1;
     // a dead socket, a GOAWAY connection or a retired connection is dropped.
-    let mut h2conn = if keep_h2 && want_h2 != Some(false) && !custom_sni && !force_h2 {
+    let h2conn = if keep_h2 && want_h2 != Some(false) && !custom_sni && !force_h2 {
         shared.egress.h2_pool.lock().remove(&h2key)
     } else {
         None
     };
-    if let Some(c) = h2conn.as_mut()
-        && (!c.idle() || !c.get_mut().writable())
-    {
-        h2conn = None;
-    }
     if let Some(mut conn) = h2conn {
         conn.get_mut().apply_caller_timeouts(ctx.task_timeouts);
         // The connection is out of the pool, so this is the only send on it:
@@ -741,6 +789,7 @@ pub fn send_tls_inner(
         match conn.exchange(&h2req, sink.as_deref_mut()) {
             Ok(resp) => {
                 shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
+                report_odd_headers(shared, host, &mut conn);
                 let timing = conn.last_timing();
                 if keep_h2 && conn.idle() {
                     restore_after_stream(&mut conn, ctx);
@@ -843,6 +892,7 @@ pub fn send_tls_inner(
         scanner_send_admission(shared)?;
         match conn.exchange(&h2req, sink.as_deref_mut()) {
             Ok(resp) => {
+                report_odd_headers(shared, host, &mut conn);
                 let timing = conn.last_timing();
                 // Pool the connection for the next request to this origin.
                 if keep_h2 && !custom_sni && !force_h2 && conn.idle() {
@@ -870,6 +920,7 @@ pub fn send_tls_inner(
                             let r = retry_conn
                                 .exchange(&h2req, sink.as_deref_mut())
                                 .map(|resp| (resp, retry_conn.last_timing()));
+                            report_odd_headers(shared, host, &mut retry_conn);
                             if r.is_ok() && keep_h2 && !custom_sni && !force_h2 && retry_conn.idle()
                             {
                                 restore_after_stream(&mut retry_conn, ctx);

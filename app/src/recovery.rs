@@ -82,7 +82,7 @@ pub fn write_marker(path: &Path, m: Marker) -> std::io::Result<()> {
 /// Remove the marker if it is ours (a second instance may have replaced it).
 pub fn remove_marker(path: &Path, pid: u32) {
     if read_marker(path).map(|m| m.pid == pid).unwrap_or(false) {
-        let _ = std::fs::remove_file(path);
+        let _ = webprobe_core::files::remove(path);
     }
 }
 

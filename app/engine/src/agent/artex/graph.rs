@@ -63,6 +63,9 @@ pub struct Node {
     pub yields: Vec<u64>,
     pub confidence: Option<String>,
     pub evidence: Option<String>,
+    /// A finding's: high, medium, low or info.
+    #[serde(default)]
+    pub severity: Option<String>,
     pub priority: u8,
 }
 
@@ -155,6 +158,7 @@ impl Graph {
                 yields: Vec::new(),
                 confidence: None,
                 evidence: None,
+                severity: None,
                 priority,
             },
         );
@@ -222,6 +226,7 @@ impl Graph {
         &mut self,
         intent: u64,
         title: impl Into<String>,
+        severity: Option<String>,
         detail: impl Into<String>,
         evidence: impl Into<String>,
     ) -> u64 {
@@ -235,6 +240,7 @@ impl Graph {
         );
         if let Some(node) = self.nodes.get_mut(&id) {
             node.evidence = Some(evidence.into());
+            node.severity = severity;
         }
         self.add_edge(intent, id, EdgeKind::Yields);
         if let Some(parent) = self.nodes.get_mut(&intent) {

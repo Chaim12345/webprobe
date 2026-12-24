@@ -669,6 +669,87 @@ fn resolved(path: &str) -> std::path::PathBuf {
     }
 }
 
+/// `path` names the file the session belongs to, whatever its spelling.
+pub(crate) fn is_open_project(app: &App, path: &str) -> bool {
+    let open = &app.proj.path;
+    !path.is_empty()
+        && !open.is_empty()
+        && (resolved(path) == resolved(open)
+            || same_inode(std::path::Path::new(path), std::path::Path::new(open)))
+}
+
+/// The "Project file" box with Save and Restore.
+pub fn project_file_box(app: &mut App, ui: &mut Ui) {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Project file")
+                .size(12.0)
+                .color(theme::ink_faint()),
+        );
+        let mut typed = (app.proj.path_draft.clone()).unwrap_or_else(|| app.proj.path.clone());
+        let field = crate::file_chooser::path_field(
+            ui,
+            "project_save_as",
+            &mut typed,
+            "/path/to/project.json",
+            360.0,
+            crate::file_chooser::Mode::Save,
+        );
+        if field.changed() {
+            app.proj.path_draft = (typed != app.proj.path).then(|| typed.clone());
+        }
+        if ui.button("Save project").clicked() {
+            save_project_at(app, ui.ctx(), &typed);
+        }
+        if ui.button("Restore project").clicked() {
+            restore_project_from(app, &typed);
+        }
+    });
+}
+
+/// "Save project" with `path` in the box. Another file than the session's
+/// becomes the session's once the save has succeeded; one that exists is
+/// only replaced by a second click (#1865).
+pub(crate) fn save_project_at(app: &mut App, ctx: &egui::Context, path: &str) {
+    if is_open_project(app, path) {
+        app.proj.path_draft = None;
+        let _ = crate::project_io::save_project(app, false);
+        return;
+    }
+    if path.trim().is_empty() {
+        say_failed(app, "Type a path to save the project to".into());
+        return;
+    }
+    if !crate::export_guard::may_write(ctx, "project_save", path) {
+        return;
+    }
+    let before = std::mem::replace(&mut app.proj.path, path.to_string());
+    if crate::project_io::save_project(app, false).is_ok() {
+        app.proj.path_draft = None;
+        // This file holds the session, whatever was wrong with the last.
+        app.proj.load_failed = false;
+    } else {
+        app.proj.path = before;
+    }
+}
+
+/// "Restore project" with `path` in the box: the session's own file is read
+/// again, any other is opened as Project > Open does, which saves the
+/// session to its own file first and leaves all as it is when `path` cannot
+/// be read.
+pub(crate) fn restore_project_from(app: &mut App, path: &str) {
+    if is_open_project(app, path) {
+        crate::project_io::restore_project(app, false);
+    } else if let Err(e) = open(app, path) {
+        say_failed(app, format!("restore failed: {e}"));
+    }
+}
+
+fn say_failed(app: &mut App, what: String) {
+    app.proj.status = what.clone();
+    feedback::toast(Level::Error, what);
+}
+
 /// Start an empty project saved at `path` (or a temporary one when `None`).
 /// The destination is checked and the current session saved before anything
 /// is replaced; a refused path or a failed save leaves the running session
@@ -1582,8 +1663,10 @@ mod tests {
                 app.shared.issues.lock()[0].false_positive = true;
             }),
             ("Repeater edit of the same length", |app| {
+                // The first tab is the empty one of a new session.
                 let mut tabs = app.shared.repeaters.lock();
-                tabs[0].request = tabs[0].request.replace("GET", "PUT");
+                let tab = tabs.iter_mut().find(|t| t.id == 79).unwrap();
+                tab.request = tab.request.replace("GET", "PUT");
             }),
             ("Repeater name", |app| {
                 app.shared.repeaters.lock()[0].name = "login".into();

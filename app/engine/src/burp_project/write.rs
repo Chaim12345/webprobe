@@ -506,7 +506,7 @@ struct Temporary(PathBuf);
 
 impl Drop for Temporary {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = webprobe_support::files::remove(&self.0);
     }
 }
 
@@ -704,7 +704,7 @@ pub fn export_content<'a>(
     (record.length, record.next_free) = (target.length, target.next_free);
     drop(target);
 
-    place(&temporary.0, out).map_err(|e| {
+    webprobe_support::files::place(&temporary.0, out).map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
             exists()
         } else {
@@ -734,25 +734,6 @@ pub fn export_content<'a>(
     report.origin = origin.cloned().unwrap_or_default();
     report.origin.add_copy(record);
     Ok(report)
-}
-
-/// Give the finished file its name without replacing a file that appeared
-/// meanwhile: `AlreadyExists` then.
-fn place(temporary: &Path, out: &Path) -> std::io::Result<()> {
-    match std::fs::hard_link(temporary, out) {
-        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
-            // A file system without links: claim the name with an empty file
-            // of our own, which the rename then replaces.
-            std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(out)?;
-            std::fs::rename(temporary, out).inspect_err(|_| {
-                let _ = std::fs::remove_file(out);
-            })
-        }
-        done => done,
-    }
 }
 
 /// The length a file of `length` bytes grows to so that `end` fits: doubled,

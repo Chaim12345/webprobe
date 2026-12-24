@@ -119,12 +119,14 @@
 //!         Run a saved collection, or a Postman or OpenAPI FILE, in order,
 //!         with its scripts. --env names a project environment or a Postman
 //!         environment file; --data is CSV (a header line names the
-//!         variables) or a JSON array of objects. Each script may run for 5
-//!         seconds unless --script-timeout says otherwise. What a script
-//!         sends (pm.sendRequest) goes to the project's scope, or without
-//!         one to the collection's own hosts and each --script-host; the
-//!         rest is refused and reported. Exits 5 when a test
-//!         failed or a request got no response, 1 on an error.
+//!         variables) or a JSON array of objects, of 10000 rows at most: a
+//!         longer file, or more --iterations, is refused. Each script may
+//!         run for 5 seconds unless --script-timeout says otherwise. What a
+//!         script sends (pm.sendRequest) goes to the project's scope, or
+//!         without one to the collection's own hosts and each --script-host;
+//!         the rest is refused and reported. Exits 5 when a test
+//!         failed or a request got no response, 1 on an error, and 8 when
+//!         the run reached its limit of 10000 requests and left some out.
 //!
 //!     webprobe-headless fast (-u URL [-X METHOD] [-H 'Name: value']... [-d DATA] | --request FILE [--https])
 //!                           [-w FILE]... [--repeat N] [--gate N] [--connections N] [--pipeline N]
@@ -275,9 +277,42 @@ fn scan_leftover_problem(args: &[String], no_other_input: bool) -> Option<String
     (no_other_input && args.is_empty()).then(|| "no URL to scan".into())
 }
 
+/// The commands that take the options of a `--config-file`.
+const CONFIG_FILE_COMMANDS: [&str; 16] = [
+    "proxy",
+    "scan",
+    "discover",
+    "params",
+    "authz",
+    "collection",
+    "ports",
+    "vhosts",
+    "tech",
+    "jsrecon",
+    "fuzz",
+    "fast",
+    "bypass",
+    "smuggling",
+    "subdomains",
+    "recon",
+];
+
 /// Burp puts its flags before the command word; accept that order too by
-/// rotating `proxy` / `scan` to the front.
+/// rotating the command to the front.
 fn burp_command_first(args: &mut Vec<String>) {
+    // The flags of `take_burp_flags`, then the command.
+    let mut at = 0;
+    while let Some(a) = args.get(at) {
+        at += match a.as_str() {
+            "--config-file" | "--user-config-file" => 2,
+            "--unpause-spider-and-scanner" | "--keep-alive" => 1,
+            _ => break,
+        };
+    }
+    if (args.get(at)).is_some_and(|a| CONFIG_FILE_COMMANDS.contains(&a.as_str())) {
+        args[..=at].rotate_right(1);
+        return;
+    }
     if !matches!(
         args.first().map(String::as_str),
         Some("proxy" | "scan" | "decode" | "--version" | "--help")
@@ -736,6 +771,10 @@ fn load_extensions_or_exit(
 /// its result is incomplete. docs/HEADLESS-CI.md lists the codes.
 const EXIT_WITHOUT_EXTENSION: i32 = 6;
 
+/// The exit code of a collection run that ended before its last request, but
+/// for `--bail`: its result is incomplete. docs/HEADLESS-CI.md lists the codes.
+const EXIT_ENDED_EARLY: i32 = 8;
+
 /// The end of a run names the extensions that stopped in it: what they would
 /// have found or changed meanwhile is not in the result.
 fn report_stopped_extensions(shared: &net::Shared) {
@@ -991,6 +1030,9 @@ fn collection_source(
                 }
             }
             .map(|c| {
+                for note in &c.import_notes {
+                    eprintln!("{what}: {note}");
+                }
                 // Given ids, as a saved collection's requests have.
                 let mut own = api_client::ProjectApiClient::default();
                 api_client::add_collection(&mut own, c);
@@ -1184,6 +1226,13 @@ fn collection_cmd(mut args: Vec<String>) {
             t.requests, t.errors, t.skipped, t.passed, t.failed, t.not_run
         ))
     );
+    if let Some(why) = &report.stopped {
+        eprintln!("webprobe-headless: collection run: {why}");
+    }
+    // Before the code for a failed test, which says that the run completed.
+    if report.ended_early().is_some() {
+        std::process::exit(EXIT_ENDED_EARLY);
+    }
     if report.failed() {
         std::process::exit(5);
     }
@@ -2023,6 +2072,9 @@ fn proxy(mut args: Vec<String>) {
         let _ = woken.recv_timeout(Duration::from_millis(200));
         while woken.try_recv().is_ok() {}
     }
+    // A scan started over the REST API is not waited for; its browser does
+    // not stay behind (#1829).
+    webprobe_core::driven_browser::end_all();
     if let Some(pump) = collab_pump {
         // One last poll and match before the issues are listed and saved.
         pump.finish(Duration::from_secs(2));
@@ -2605,6 +2657,7 @@ fn scan_urls(mut args: Vec<String>) {
     }
     let pump = pick_collaborator(collaborator, &collab_args, opened.as_ref())
         .map(|choice| start_collaborator(&shared, &choice, collab_timing(opened.as_ref())));
+    let signals = ScanSignals::watch(&shared);
     let started = Instant::now();
     let mut sent = Vec::new();
     for (path, raw) in request_files.iter().zip(&requests) {
@@ -2641,6 +2694,14 @@ fn scan_urls(mut args: Vec<String>) {
         webprobe_core::api_workbench::session::install(&shared, ops, ws, &run, &mut |line| {
             eprintln!("{file}: {line}")
         });
+        if run.entries.iter().all(|e| e.resp_raw.is_none())
+            && webprobe_core::api_workbench::enabled(ops, ws)
+                .next()
+                .is_some()
+        {
+            eprintln!("{file}: no answer to any of its operations, so the scan ends here");
+            std::process::exit(1);
+        }
         api_tests_failed += run.failed();
         api_test_cases.extend(run.tests.iter().map(|t| {
             use webprobe_core::api_workbench::TestOutcome;
@@ -2728,8 +2789,12 @@ fn scan_urls(mut args: Vec<String>) {
         bambda_check(&shared, &check, &seen);
     }
     if let Some(pump) = pump {
-        eprintln!("waiting {collaborator_wait} s for Collaborator interactions");
-        pump.finish(Duration::from_secs(collaborator_wait));
+        let wait = match signals.stopped_by() {
+            Some(_) => collaborator_wait.min(2),
+            None => collaborator_wait,
+        };
+        eprintln!("waiting {wait} s for Collaborator interactions");
+        pump.finish(Duration::from_secs(wait));
     }
     let issues = shared.issues.lock().clone();
     let found = issues_found_this_run(&issues, opened.as_ref());
@@ -2857,6 +2922,11 @@ fn scan_urls(mut args: Vec<String>) {
     if failed {
         std::process::exit(1);
     }
+    // A scan that was stopped has no verdict: it ends as the signal would
+    // have ended it, whatever the checks below would say.
+    if let Some(sig) = signals.stopped_by() {
+        std::process::exit(128 + sig);
+    }
     // Without this a wrong address passes for a clean scan (#1868).
     if !answered {
         eprintln!("webprobe-headless: no target gave a response, so the scan tested nothing");
@@ -2898,6 +2968,60 @@ fn scan_urls(mut args: Vec<String>) {
         }
     }
     end_run(&shared, 0);
+}
+
+/// Ends a scan on Ctrl+C or SIGTERM (`docker stop`, a CI time limit): the
+/// scan stops as Cancel does in the desktop app, so its browser is closed
+/// (#1829) and what was found is still printed, saved and reported. A second
+/// signal ends the program at once.
+struct ScanSignals {
+    /// Each signal, and whether it has come.
+    seen: [(i32, Arc<std::sync::atomic::AtomicBool>); 2],
+    /// Dropped with this: the thread that acts on them ends.
+    _over: std::sync::mpsc::Sender<()>,
+}
+
+impl ScanSignals {
+    fn watch(shared: &Arc<net::Shared>) -> ScanSignals {
+        use signal_hook::{consts, flag};
+        use std::sync::mpsc::RecvTimeoutError;
+        let seen = [consts::SIGINT, consts::SIGTERM].map(|sig| (sig, Arc::default()));
+        for (sig, now) in &seen {
+            // Registered first, so it acts from the second signal on.
+            for (_, before) in &seen {
+                let _ = flag::register_conditional_shutdown(*sig, 128 + *sig, Arc::clone(before));
+            }
+            let _ = flag::register(*sig, Arc::clone(now));
+        }
+        let (_over, over) = std::sync::mpsc::channel();
+        let signals = ScanSignals { seen, _over };
+        let (seen, shared) = (signals.seen.clone(), shared.clone());
+        webprobe_core::util::spawn_contained("scan-signals", move || {
+            let mut said = false;
+            while over.recv_timeout(Duration::from_millis(100)) == Err(RecvTimeoutError::Timeout) {
+                if !seen.iter().any(|(_, seen)| seen.load(Ordering::SeqCst)) {
+                    continue;
+                }
+                if !said {
+                    eprintln!("stopping the scan; signal again to end at once");
+                    said = true;
+                }
+                // Again and again: a scan that is about to start clears the
+                // stop of an earlier one.
+                shared.scan.default_run().stop.store(true, Ordering::SeqCst);
+                net::abort_scanner_sends(&shared);
+            }
+        });
+        signals
+    }
+
+    /// The signal that stopped the scan, if one did.
+    fn stopped_by(&self) -> Option<i32> {
+        self.seen
+            .iter()
+            .find(|(_, seen)| seen.load(Ordering::SeqCst))
+            .map(|(sig, _)| *sig)
+    }
 }
 
 /// #985: the operations `decode` accepts, one per line.
@@ -3044,11 +3168,13 @@ fn subdomains_cmd(mut args: Vec<String>) {
     }
     let shared = net::Shared::new();
     configure(&shared, &flags, Vec::new(), None);
+    let scope = shared.scope.lock().clone();
     let start = Instant::now();
     match sd::run_on(
         shared,
         &args[0],
         &cfg,
+        &|url| scope.admits_found(url),
         &std::sync::atomic::AtomicBool::new(false),
     ) {
         Ok(done) => {
@@ -3068,10 +3194,13 @@ fn subdomains_cmd(mut args: Vec<String>) {
                             .as_ref()
                             .map(|u| format!("{u} [{}]", s.status.unwrap_or(0)))
                             .unwrap_or_default(),
-                        s.title
-                            .as_ref()
-                            .map(|t| format!(" {t}"))
-                            .unwrap_or_default()
+                        if s.out_of_scope {
+                            "not probed: out of scope".to_string()
+                        } else {
+                            (s.title.as_ref())
+                                .map(|t| format!(" {t}"))
+                                .unwrap_or_default()
+                        }
                     );
                 }
             }
@@ -3127,12 +3256,13 @@ fn recon_cmd(mut args: Vec<String>) {
     }
     let shared = net::Shared::new();
     configure(&shared, &flags, certs, None);
+    let scope = shared.scope.lock().clone();
     let start = Instant::now();
     let r = rc::run_on(
         shared,
         &args[0],
         &cfg,
-        &|_| true,
+        &|url| scope.admits_found(url),
         &std::sync::atomic::AtomicBool::new(false),
     )
     .unwrap_or_else(|e| {
@@ -3171,14 +3301,25 @@ fn recon_cmd(mut args: Vec<String>) {
             for c in &h.content {
                 println!("   content  {c}");
             }
+            if h.scripts_out_of_scope > 0 {
+                println!(
+                    "   scripts not read, out of scope: {}",
+                    h.scripts_out_of_scope
+                );
+            }
         }
     }
     eprintln!(
         "{}",
         webprobe_core::util::plurals(format!(
-            "webprobe-headless: recon: {} subdomain(s), {} live site(s) examined{}, in {:.1}s",
+            "webprobe-headless: recon: {} subdomain(s), {} live site(s) examined{}{}, in {:.1}s",
             r.subdomains.len(),
             r.hosts.len(),
+            if r.out_of_scope > 0 {
+                format!(" ({} not probed: out of scope)", r.out_of_scope)
+            } else {
+                String::new()
+            },
             if r.over_limit > 0 {
                 format!(" ({} more over --max-hosts)", r.over_limit)
             } else {
@@ -4383,7 +4524,8 @@ fn discover_cmd(mut args: Vec<String>) {
         export_ca(&shared, &dir);
     }
     let start = Instant::now();
-    let result = webprobe_core::discovery::run_to_end(shared.clone(), &origin, cfg, |f| {
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let result = webprobe_core::discovery::run_to_end(shared.clone(), &origin, cfg, &never, |f| {
         let url = format!("{origin}{}", f.path);
         if json {
             println!(
@@ -5300,6 +5442,11 @@ mod tests {
         let mut args = strings(&["--unpause-spider-and-scanner", "proxy"]);
         burp_command_first(&mut args);
         assert_eq!(args, ["proxy", "--unpause-spider-and-scanner"]);
+        // every command that takes a config file, and a word of its own that
+        // is a command's name stays where it is
+        let mut args = strings(&["--config-file", "o.json", "fuzz", "-w", "scan"]);
+        burp_command_first(&mut args);
+        assert_eq!(args, ["fuzz", "--config-file", "o.json", "-w", "scan"]);
         // no command word: untouched
         let mut args = strings(&["--config-file", "scan"]);
         burp_command_first(&mut args);

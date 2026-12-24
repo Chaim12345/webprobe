@@ -56,6 +56,7 @@ texts.
 | 5 | The run completed and an API test failed (`--api-fail-on-test`, or a collection run). |
 | 6 | The run was to have an extension and ended without it: it did not load, or it stopped and did not come back. The result is incomplete. |
 | 7 | No target of the scan gave a response, so nothing was tested: a wrong address, a service that did not start, or an upstream proxy that is down. |
+| 8 | A collection run ended before its last request, at its limit of 10000 requests. The result is incomplete. |
 
 An extension that stops is started again once in a run. When it then stays,
 the run keeps its normal code, and standard error says what happened. Code 6
@@ -69,6 +70,18 @@ still under way at the end of the run is.
 When only some targets gave no response, each is named on standard error
 ("nothing was tested at ...") and the code is that of the rest. Code 6 goes
 before 7 too.
+
+The extensions of a run have 60 seconds in all to load, or what
+`--extension-timeout SECONDS` says. The first use of Java in a data directory
+is not part of that: WebProbe compiles its bridge then, and downloads a JDK if
+`WEBPROBE_FETCH_JAVA=1` allows it. That may take ten minutes.
+
+Code 8 goes before 5 too: the failed tests of such a run are still printed, and
+the JUnit file has a `collection run` suite whose one case is an error that
+says why the run ended. A run that `--bail` stops at the first failure ends
+with 5, and that case is skipped, not an error. A collection run takes at most
+10000 iterations: a longer data file, or more `--iterations`, is refused with
+code 1 before anything is sent.
 
 The threshold check runs last, after the project file and every report
 are written, so a breached run still uploads its artifacts.
@@ -109,3 +122,8 @@ jobs:
 
 The step fails with exit code 4 when the scan finds an issue at or above
 `fail-on`; the SARIF and JUnit artifacts are uploaded first.
+
+A scan that gets Ctrl+C or SIGTERM (`docker stop`, a job's time limit) stops,
+closes its browser, writes what it found so far to `--project` and the
+reports, and exits with 128 plus the signal's number (130 or 143). A second
+signal ends it at once.

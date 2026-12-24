@@ -548,6 +548,59 @@ fn raw(input: &[u8], handler_calls: Arc<AtomicUsize>, block: bool) -> Vec<Frame>
     frames
 }
 
+/// #1802: a client that allows a window of 10 MB, as browsers do, gets a
+/// large response whole, and a small one is answered while it downloads.
+#[test]
+fn large_bodies_reach_a_client_with_a_large_window() {
+    const WINDOW: u32 = 10 * 1024 * 1024;
+    fn body(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i / 7 % 251) as u8).collect()
+    }
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = l.accept().unwrap();
+        s.set_nonblocking(true).unwrap();
+        let handler: crate::h2_server::Handler = Arc::new(|req, mut out| {
+            let path = crate::util::parse_http(&req).path;
+            let body = body(path.trim_start_matches('/').parse().unwrap());
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+            let _ = out.write_all(&[head.as_bytes(), &body].concat());
+        });
+        crate::h2_server::serve(&mut s, handler);
+    });
+    let s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    let mut c = Client::new(s);
+    // SETTINGS_INITIAL_WINDOW_SIZE, then the connection's own window.
+    let mut initial = 4u16.to_be_bytes().to_vec();
+    initial.extend_from_slice(&WINDOW.to_be_bytes());
+    c.send(SETTINGS, 0, 0, &initial);
+    c.send(WINDOW_UPDATE, 0, 0, &WINDOW.to_be_bytes());
+    let mib = 1 << 20;
+    for (id, len) in [(1, 5 * mib), (3, 20 * mib), (5, 60 * mib)] {
+        c.request(id, "GET", &format!("/{len}"), "localhost", None);
+        let r = c.responses(&[id], |_, _| {});
+        assert_eq!(r[0].0, "200");
+        assert!(r[0].1 == body(len), "{len}: got {}", r[0].1.len());
+    }
+    // Two at once: the small one ends first.
+    c.request(7, "GET", &format!("/{}", 40 * mib), "localhost", None);
+    c.request(9, "GET", "/3", "localhost", None);
+    let (mut large, mut at_small) = (0, None);
+    let r = c.responses(&[7, 9], |id, data| {
+        if id == 7 {
+            large += data.len();
+        } else {
+            at_small.get_or_insert(large);
+        }
+    });
+    assert_eq!((r[0].1.len(), r[1].1.len()), (40 * mib, 3));
+    assert!(at_small.unwrap() < 40 * mib, "{at_small:?}");
+    drop(c);
+    server.join().unwrap();
+}
+
 fn frame(ty: u8, flags: u8, stream: u32, payload: &[u8]) -> Vec<u8> {
     let mut v = Vec::new();
     write_frame(&mut v, ty, flags, stream, payload).unwrap();

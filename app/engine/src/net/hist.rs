@@ -145,8 +145,17 @@ pub fn record(
     // History shows the decoded message: chunked bodies reassembled and
     // content coding removed (MECHANICS.md A-01/A-02). The bytes forwarded to
     // the server or client are untouched.
-    let resp = resp
-        .map(|r| webprobe_support::body::Body::from(webprobe_codec::codec::normalize_response(&r)));
+    let mut note = note;
+    let resp = resp.map(|r| {
+        let (shown, part) = webprobe_codec::codec::normalize_response_noting(&r);
+        if let Some(part) = part {
+            note = Some(match note.take() {
+                Some(n) if !n.is_empty() => format!("{n}; {part}"),
+                _ => part.to_string(),
+            });
+        }
+        webprobe_support::body::Body::from(shown)
+    });
     record_entry(
         shared,
         req,
@@ -454,6 +463,54 @@ crate::net::tool_slot!(
     pub BrowserRequestsSlot(webprobe_support::sync::Mutex<BrowserRequests>)
 );
 
+/// How many links to stored messages stay answerable.
+const BROWSER_LINKS_KEPT: usize = 200;
+
+crate::net::tool_slot!(
+    /// The links given out by [`browser_link`], oldest first: the random
+    /// name and the path of the stored message.
+    BrowserLinks(Mutex<std::collections::VecDeque<(String, String)>>)
+);
+
+/// A URL at which the proxy answers `path` (see [`browser_item_response`]).
+/// Its name is random: every page the browser opens through the proxy can
+/// ask for `http://webprobe`, so a history id must not be enough.
+pub fn browser_link(shared: &Shared, path: &str) -> String {
+    let name = format!("{:032x}", rand::random::<u128>());
+    let kind = path.trim_start_matches('/').split('/').next();
+    let url = format!("http://webprobe/{}/{name}", kind.unwrap_or("show"));
+    let slot: BrowserLinks = shared.tool_state.get_or_insert();
+    let mut links = slot.lock();
+    if links.len() >= BROWSER_LINKS_KEPT {
+        links.pop_front();
+    }
+    links.push_back((name, path.to_string()));
+    url
+}
+
+/// The answer to a link made by [`browser_link`]; None for any other path.
+pub fn browser_link_response(shared: &Shared, path: &str) -> Option<Vec<u8>> {
+    let (kind, name) = path.trim_start_matches('/').split_once('/')?;
+    let slot: BrowserLinks = shared.tool_state.get_or_insert();
+    let stored = slot
+        .lock()
+        .iter()
+        .find(|(n, p)| n == name && p.trim_start_matches('/').split('/').next() == Some(kind))
+        .map(|(_, p)| p.clone())?;
+    browser_item_response(shared, &stored)
+}
+
+/// `message` with `line` as its first header.
+fn with_first_header(message: &[u8], line: &str) -> Vec<u8> {
+    let at = util::find_sub(message, b"\r\n").map_or(message.len(), |i| i + 2);
+    let mut out = Vec::with_capacity(message.len() + line.len() + 2);
+    out.extend_from_slice(&message[..at]);
+    out.extend_from_slice(line.as_bytes());
+    out.extend_from_slice(b"\r\n");
+    out.extend_from_slice(&message[at..]);
+    out
+}
+
 /// Keep `entry` for the browser; the returned id is the `<id>` of
 /// `/repeat/tool/<id>`.
 pub fn offer_browser_request(shared: &Shared, entry: HistEntry) -> u64 {
@@ -543,18 +600,7 @@ pub fn apply_repeat_session(
     let without = util::remove_header(req, "Cookie");
     Some(match session.cookie {
         None => without,
-        Some(cookie) => {
-            // After the request line: header order does not matter here.
-            let line_end = without
-                .windows(2)
-                .position(|w| w == b"\r\n")
-                .map_or(without.len(), |i| i + 2);
-            let mut out = Vec::with_capacity(without.len() + cookie.len() + 10);
-            out.extend_from_slice(&without[..line_end]);
-            out.extend_from_slice(format!("Cookie: {cookie}\r\n").as_bytes());
-            out.extend_from_slice(&without[line_end..]);
-            out
-        }
+        Some(cookie) => with_first_header(&without, &format!("Cookie: {cookie}")),
     })
 }
 
@@ -567,6 +613,8 @@ pub fn apply_repeat_session(
 /// then makes is sent with the stored item's cookies, not the browser's
 /// ([`apply_repeat_session`]); without it the browser's own cookies go
 /// ("In current session").
+///
+/// The browser never asks by these ids: it gets a [`browser_link`].
 pub fn browser_item_response(shared: &Shared, path: &str) -> Option<Vec<u8>> {
     let original_session = path
         .split_once('?')
@@ -587,11 +635,12 @@ pub fn browser_item_response(shared: &Shared, path: &str) -> Option<Vec<u8>> {
     };
     if kind == "show" {
         let resp = e.resp_raw.clone()?;
-        return Some(
-            String::from_utf8_lossy(&set_connection(&resp, "close"))
-                .into_owned()
-                .into_bytes(),
-        );
+        // Its scripts run, but in an origin of their own: all stored
+        // responses share this host.
+        return Some(with_first_header(
+            &set_connection(&resp, "close"),
+            "Content-Security-Policy: sandbox allow-scripts allow-forms allow-modals allow-popups",
+        ));
     }
     let scheme = if e.https { "https" } else { "http" };
     let default = if e.https { 443 } else { 80 };
@@ -623,7 +672,7 @@ pub fn browser_item_response(shared: &Shared, path: &str) -> Option<Vec<u8>> {
         });
     }
     if e.method.eq_ignore_ascii_case("GET") {
-        return Some(format!("HTTP/1.1 302 Found\r\nLocation: {url}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes());
+        return Some(format!("HTTP/1.1 302 Found\r\nLocation: {url}\r\nReferrer-Policy: no-referrer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes());
     }
     let parts = util::parse_http(&e.req_raw);
     let body =
@@ -647,7 +696,7 @@ pub fn browser_item_response(shared: &Shared, path: &str) -> Option<Vec<u8>> {
         esc(&e.method),
         esc(&url)
     );
-    Some(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}", html.len()).into_bytes())
+    Some(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nReferrer-Policy: no-referrer\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}", html.len()).into_bytes())
 }
 
 /// Extension annotations on a history entry: the notes become (or join)

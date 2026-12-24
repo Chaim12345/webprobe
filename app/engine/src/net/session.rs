@@ -152,6 +152,18 @@ pub struct MacroStepResult {
     pub captured: Vec<(String, String)>,
 }
 
+/// #1855: say which parameters go out with their old value, because the
+/// response they are read from has none for them.
+fn warn_unfilled<'a>(shared: &Shared, who: &str, names: impl Iterator<Item = &'a str>) {
+    let names: Vec<&str> = names.collect();
+    if !names.is_empty() {
+        shared.log(&format!(
+            "{who} could not find a value for {} in the response: the old one was sent",
+            names.join(", ")
+        ));
+    }
+}
+
 /// Run the steps of a macro text in order (see `macros.rs` for the format).
 /// Each request goes to the host in its Host header (TLS for an `https` step
 /// or port 443), has its derived parameters filled from a prior response and
@@ -248,6 +260,11 @@ pub fn expand_placeholders(shared: &Shared, value: &str) -> String {
         .get_or_insert::<MacroLastResponse>()
         .lock()
         .clone();
+    expand_from(&last, value)
+}
+
+/// [`expand_placeholders`] from one macro response.
+fn expand_from(last: &crate::macros::Answer, value: &str) -> String {
     let mut out = String::new();
     let mut rest = value;
     while let Some(open) = rest.find('{') {
@@ -255,10 +272,7 @@ pub fn expand_placeholders(shared: &Shared, value: &str) -> String {
         match rest[open..].find('}') {
             Some(close) => {
                 let name = &rest[open + 1..open + close];
-                match (!name.is_empty() && !last.response.is_empty())
-                    .then(|| last.value(name))
-                    .flatten()
-                {
+                match (!name.is_empty()).then(|| last.value(name)).flatten() {
                     Some(v) => out.push_str(&v),
                     None => out.push_str(&rest[open..=open + close]),
                 }
@@ -284,11 +298,16 @@ pub fn run_macro(shared: &Shared, name: &str) -> Option<crate::macros::Answer> {
         .iter()
         .find(|m| m.name == name)
         .map(|m| m.request.clone())?;
-    let last = run_macro_text(shared, &text).pop()?;
-    Some(crate::macros::Answer {
-        response: last.response?,
-        captured: last.captured,
-    })
+    let mut results = run_macro_text(shared, &text);
+    for (at, (step, result)) in crate::macros::parse(&text).iter().zip(&results).enumerate() {
+        let missing = (step.derive.iter().map(|(name, _)| name.as_str()))
+            .filter(|name| !result.derived.iter().any(|(n, _)| n == name));
+        warn_unfilled(shared, &format!("Macro {name}, step {}", at + 1), missing);
+    }
+    let last = results.pop()?;
+    let mut answer = crate::macros::Answer::from(last.response?.as_slice());
+    answer.captured = last.captured;
+    Some(answer)
 }
 
 /// Apply the proxy's session rules to a request before it is sent upstream.
@@ -296,6 +315,7 @@ pub fn apply_session_rules(
     shared: &Shared,
     req: &[u8],
     default_port: u16,
+    https: bool,
 ) -> Result<Vec<u8>, String> {
     apply_session_rules_for(
         shared,
@@ -303,7 +323,7 @@ pub fn apply_session_rules(
         "Proxy",
         req,
         default_port,
-        default_port == 443,
+        https,
     )
 }
 
@@ -355,6 +375,11 @@ fn rule_applies(
 /// * check session: send the request as it stands and look for the rule's
 ///   expression in the response; when that shows the session is invalid,
 ///   run the named macro (a login) and update the request's cookies
+///
+/// A `{name}` in a value is filled from the macro that ran for this request,
+/// if one did: requests of other threads run the same macros meanwhile, and
+/// each must send the token it was given. Otherwise from the last macro run
+/// for any request.
 pub fn apply_session_rules_for(
     shared: &Shared,
     ctx: &SendContext,
@@ -376,8 +401,14 @@ pub fn apply_session_rules_for(
     let from_jar = |rule: &SessionRule, out: &[u8]| {
         let jar = shared.session.cookie_jar.lock();
         jar.apply_some(out, &host, https, util::now_secs(), |name| {
-            rule.cookies.admits(name)
+            rule.cookies.admits(name) && ctx.sets_cookie(out, name)
         })
+    };
+    // What the last macro run for this request answered.
+    let own = std::cell::RefCell::new(None::<crate::macros::Answer>);
+    let fill = |value: &str| match own.borrow().as_ref() {
+        Some(answer) => expand_from(answer, value),
+        None => expand_placeholders(shared, value),
     };
     // Run the rule's macro and update the request from what it left.
     let after_macro = |rule: &SessionRule, out: &[u8]| {
@@ -386,15 +417,29 @@ pub fn apply_session_rules_for(
             .flatten();
         let mut out = from_jar(rule, out);
         if let Some(last) = &last {
+            let mut unfilled = Vec::new();
             for name in crate::macros::param_names(&out) {
-                if rule.params.admits(&name)
-                    && let Some(value) = last.value(&name)
-                {
-                    out = crate::macros::substitute_param(&out, &name, &value);
+                if !rule.params.admits(&name) || !ctx.sets_param(&out, &name) {
+                    continue;
+                }
+                match last.value(&name) {
+                    Some(value) => {
+                        out = crate::macros::substitute_param(&out, &name, &value);
+                    }
+                    None => unfilled.push(name),
                 }
             }
+            // A rule for every parameter there may be is not about each one.
+            if rule.params.only {
+                let who = format!("Session rule '{}'", rule.name);
+                warn_unfilled(shared, &who, unfilled.iter().map(String::as_str));
+            }
         }
-        (out, last.is_some())
+        let ran = last.is_some();
+        if ran {
+            *own.borrow_mut() = last;
+        }
+        (out, ran)
     };
     for rule in rules {
         if !rule_applies(shared, &rule, tool, (&host, port, https), &out) {
@@ -402,7 +447,7 @@ pub fn apply_session_rules_for(
         }
         match rule.action.as_str() {
             "set header" => {
-                let filled = expand_placeholders(shared, &rule.value);
+                let filled = fill(&rule.value);
                 if let Some((name, value)) = filled.split_once(':') {
                     out = webprobe_support::util::replace_or_add_header(
                         &out,
@@ -417,8 +462,10 @@ pub fn apply_session_rules_for(
                 }
             }
             "set cookie" => {
-                let filled = expand_placeholders(shared, &rule.value);
-                if let Some((name, value)) = filled.split_once('=') {
+                let filled = fill(&rule.value);
+                if let Some((name, value)) = filled.split_once('=')
+                    && ctx.sets_cookie(&out, name.trim())
+                {
                     out = set_request_cookie(&out, name.trim(), value.trim());
                     shared.log(&format!(
                         "Session rule '{}' set cookie {}",
@@ -428,8 +475,10 @@ pub fn apply_session_rules_for(
                 }
             }
             "set parameter" => {
-                let filled = expand_placeholders(shared, &rule.value);
-                if let Some((name, value)) = filled.split_once('=') {
+                let filled = fill(&rule.value);
+                if let Some((name, value)) = filled.split_once('=')
+                    && ctx.sets_param(&out, name.trim())
+                {
                     out = crate::macros::substitute_param(&out, name.trim(), value.trim());
                     shared.log(&format!(
                         "Session rule '{}' set parameter {}",
@@ -439,7 +488,9 @@ pub fn apply_session_rules_for(
                 }
             }
             "use cookie" => {
-                if let Some(value) = latest_cookie(shared, rule.value.trim()) {
+                if ctx.sets_cookie(&out, rule.value.trim())
+                    && let Some(value) = latest_cookie(shared, rule.value.trim())
+                {
                     out = append_cookie(&out, rule.value.trim(), &value);
                     shared.log(&format!(
                         "Session rule '{}' reused cookie {}",
@@ -513,7 +564,7 @@ pub fn apply_session_rules_for(
                     );
                 }
                 let found = !rule.check.is_empty()
-                    && String::from_utf8_lossy(&resp)
+                    && String::from_utf8_lossy(&crate::macros::plain(&resp))
                         .to_ascii_lowercase()
                         .contains(&rule.check.to_ascii_lowercase());
                 let invalid = found == rule.check_invalid_on_match;

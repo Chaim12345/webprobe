@@ -191,7 +191,7 @@ final class Persist {
                 case "delete": s.delete(kind, (String) a[0]); return null;
                 default: {
                     Set<String> ks = s.keys(kind);
-                    if (s == ROOT && kind.equals("ChildObject")) ks.remove(PANELS_KEY);
+                    if (s == ROOT && kind.equals("ChildObject")) ks.removeAll(Set.of(PANELS_KEY, COLLABORATOR_KEY));
                     return ks;
                 }
             }
@@ -500,12 +500,30 @@ final class Persist {
     static final String PANELS_KEY = "\u0000settingsPanels";
 
     static Store projectSettings(String panel) {
+        return child(child(ROOT, PANELS_KEY), panel);
+    }
+
+    /** What the extension's Collaborator clients need after a reload or a
+     *  restart (#1856), under a child-object key extensionData() does not
+     *  list either: a child for each client's secret key, with the custom
+     *  data ("" for none) of each payload id, and the server's address. */
+    static final String COLLABORATOR_KEY = "\u0000collaborator";
+
+    static Store collaborator() { return child(ROOT, COLLABORATOR_KEY); }
+
+    /** What {@link #collaborator} has under `key`, or null. Unlike it, a
+     *  look adds nothing to the project. */
+    static Object savedCollaborator(String kind, String key) {
+        return ROOT.get("ChildObject", COLLABORATOR_KEY) instanceof Store s ? s.get(kind, key) : null;
+    }
+
+    /** The child object under `key`, made when it is not there. */
+    static Store child(Store parent, String key) {
         synchronized (LOCK) {
-            Store all = ROOT.get("ChildObject", PANELS_KEY) instanceof Store s ? s : null;
-            if (all == null) { all = new Store(); ROOT.put("ChildObject", PANELS_KEY, all); }
-            Store mine = all.get("ChildObject", panel) instanceof Store s ? s : null;
-            if (mine == null) { mine = new Store(); all.put("ChildObject", panel, mine); }
-            return mine;
+            if (parent.get("ChildObject", key) instanceof Store s) return s;
+            Store made = new Store();
+            parent.put("ChildObject", key, made);
+            return made;
         }
     }
 
@@ -523,7 +541,7 @@ final class Persist {
             if (Files.isRegularFile(own)) {
                 try {
                     @SuppressWarnings("unchecked")
-                    Map<String, Object> json = (Map<String, Object>) Wire.Json.parse(Files.readString(own, StandardCharsets.UTF_8));
+                    Map<String, Object> json = (Map<String, Object>) Wire.Json.parseExact(Files.readString(own, StandardCharsets.UTF_8));
                     fromJson(s, json);
                 } catch (Exception e) {
                     Logs.error("[bridge] could not read settings " + own + ": " + e);
@@ -547,7 +565,7 @@ final class Persist {
         if (file != null && Files.isRegularFile(file)) {
             try {
                 @SuppressWarnings("unchecked")
-                Map<String, Object> json = (Map<String, Object>) Wire.Json.parse(Files.readString(file, StandardCharsets.UTF_8));
+                Map<String, Object> json = (Map<String, Object>) Wire.Json.parseExact(Files.readString(file, StandardCharsets.UTF_8));
                 fromJson(s, json);
             } catch (Exception e) {
                 Logs.error("[bridge] could not read preferences " + file + ": " + e);

@@ -158,6 +158,28 @@ pub struct Lookup {
     system: bool,
 }
 
+/// The data directory of a process without a home. The temp directory is
+/// shared on Unix, so one that another user made or can write to is not used.
+fn temporary_data_dir() -> PathBuf {
+    let temp = std::env::temp_dir();
+    if cfg!(not(unix)) {
+        return temp.join("webprobe");
+    }
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let usual = temp.join("webprobe-data");
+        if crate::util::private_dir(&usual).is_ok() {
+            return usual;
+        }
+        let own = temp.join(format!("webprobe-data-{}", crate::util::rnd_id(16)));
+        if let Err(e) = crate::util::private_dir(&own) {
+            tracing::error!("no data directory: {}: {e}", own.display());
+        }
+        own
+    })
+    .clone()
+}
+
 impl Lookup {
     /// The real environment and system locations.
     pub fn process() -> Lookup {
@@ -191,21 +213,37 @@ impl Lookup {
         self.var("HOME")
     }
 
-    /// `~/.config/webprobe` (or `$XDG_CONFIG_HOME/webprobe`).
+    /// Where settings are kept: `$XDG_CONFIG_HOME/webprobe`, else
+    /// `~/.config/webprobe`, else on Windows `%APPDATA%\\webprobe`.
     pub fn config_dir(&self) -> Option<PathBuf> {
+        self.config_dir_on(cfg!(windows))
+    }
+
+    fn config_dir_on(&self, windows: bool) -> Option<PathBuf> {
         self.var("XDG_CONFIG_HOME")
             .or_else(|| self.home().map(|h| h.join(".config")))
+            .or_else(|| self.var("APPDATA").filter(|_| windows))
             .map(|d| d.join("webprobe"))
     }
 
     /// Where WebProbe writes out its own embedded files: `$WEBPROBE_DATA_DIR`,
     /// else `$XDG_DATA_HOME/webprobe`, else `~/.local/share/webprobe`, else
-    /// the temp directory.
+    /// on Windows `%LOCALAPPDATA%\\webprobe\\data`, else a directory of this
+    /// user's own in the temp directory: code that WebProbe runs is kept
+    /// there.
     pub fn data_dir(&self) -> PathBuf {
+        self.data_dir_on(cfg!(windows))
+    }
+
+    fn data_dir_on(&self, windows: bool) -> PathBuf {
         self.var("WEBPROBE_DATA_DIR")
             .or_else(|| self.var("XDG_DATA_HOME").map(|d| d.join("webprobe")))
             .or_else(|| self.home().map(|h| h.join(".local/share/webprobe")))
-            .unwrap_or_else(|| std::env::temp_dir().join("webprobe"))
+            .or_else(|| {
+                let local = self.var("LOCALAPPDATA").filter(|_| windows);
+                local.map(|d| d.join("webprobe").join("data"))
+            })
+            .unwrap_or_else(temporary_data_dir)
     }
 
     /// Where jars fetched from Maven Central are kept (the maven module).
@@ -463,6 +501,39 @@ impl Lookup {
         v
     }
 
+    /// Where the installers of Chrome, Chromium and Edge put them on `os`
+    /// (`std::env::consts::OS`), for systems whose `PATH` does not name them.
+    fn installed_browsers(&self, os: &str) -> Vec<PathBuf> {
+        let (roots, names): (Vec<PathBuf>, &[&str]) = match os {
+            "windows" => (
+                ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
+                    .iter()
+                    .filter_map(|name| self.var(name))
+                    .collect(),
+                &[
+                    "Google/Chrome/Application/chrome.exe",
+                    "Chromium/Application/chrome.exe",
+                    "Microsoft/Edge/Application/msedge.exe",
+                ],
+            ),
+            "macos" => (
+                std::iter::once(PathBuf::from("/Applications"))
+                    .chain(self.home().map(|h| h.join("Applications")))
+                    .collect(),
+                &[
+                    "Google Chrome.app/Contents/MacOS/Google Chrome",
+                    "Chromium.app/Contents/MacOS/Chromium",
+                    "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+                ],
+            ),
+            _ => return Vec::new(),
+        };
+        // Every place of one browser before the next browser.
+        (names.iter())
+            .flat_map(|name| roots.iter().map(move |root| root.join(name)))
+            .collect()
+    }
+
     /// Chromium/Chrome binaries for the crawler and headless pages:
     /// `$WEBPROBE_CHROMIUM`, the usual system locations, then Burp's bundled one.
     pub fn chromium_candidates(&self) -> Vec<PathBuf> {
@@ -477,10 +548,12 @@ impl Lookup {
                 .iter()
                 .map(PathBuf::from),
             );
+            v.extend(self.installed_browsers(std::env::consts::OS));
         }
+        let chrome = format!("chrome{}", std::env::consts::EXE_SUFFIX);
         for root in self.burp_browser_roots() {
             if let Ok(rd) = std::fs::read_dir(&root) {
-                v.extend(rd.flatten().map(|d| d.path().join("chrome")));
+                v.extend(rd.flatten().map(|d| d.path().join(&chrome)));
             }
         }
         v
@@ -631,7 +704,7 @@ impl Lookup {
         // Only a complete directory is renamed into place, so a compile
         // killed half-way never leaves a `classes-<key>` that looks usable.
         // Another WebProbe may have put the same classes in place first.
-        if std::fs::rename(&tmp, &out).is_err() {
+        if crate::files::replace(&tmp, &out).is_err() {
             let _ = std::fs::remove_dir_all(&tmp);
             if !out.join("MontoyaBridge.class").is_file() {
                 return Err("could not store the compiled Montoya bridge".into());
@@ -735,6 +808,14 @@ pub fn montoya_jar() -> Result<PathBuf, Missing> {
 /// [`Lookup::burp_browser_roots`] in the process environment.
 pub fn burp_browser_roots() -> Vec<PathBuf> {
     Lookup::process().burp_browser_roots()
+}
+
+/// The browsers installed in this system's usual folder for programs
+/// (Windows and macOS).
+pub fn installed_browsers() -> Vec<PathBuf> {
+    let mut found = Lookup::process().installed_browsers(std::env::consts::OS);
+    found.retain(|p| p.is_file());
+    found
 }
 
 /// [`Lookup::chromium`] in the process environment.
@@ -949,7 +1030,7 @@ fn write_out(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = path.with_extension(format!("tmp{}-{n}", std::process::id()));
     std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
+    crate::files::replace(&tmp, path)
 }
 
 #[cfg(test)]
@@ -990,6 +1071,44 @@ mod tests {
         assert!(payload_list(&dir, "../etc").is_err());
         assert!(payload_list(&dir, "missing").is_err());
         assert!(payload_list(&dir, "").is_err());
+    }
+
+    /// #1791: Windows sets neither `HOME` nor `XDG_CONFIG_HOME`.
+    #[test]
+    fn windows_has_folders_of_its_own() {
+        let dir = |d: &str| PathBuf::from(d);
+        let vars = [
+            ("APPDATA", dir("roaming")),
+            ("LOCALAPPDATA", dir("local")),
+            ("ProgramFiles", dir("programs")),
+        ];
+        let lk = Lookup::with_vars(vars.clone());
+        assert_eq!(
+            lk.config_dir_on(true),
+            Some(dir("roaming").join("webprobe"))
+        );
+        assert_eq!(
+            lk.data_dir_on(true),
+            dir("local").join("webprobe").join("data")
+        );
+        assert_eq!(lk.config_dir_on(false), None);
+        assert_eq!(lk.data_dir_on(false), temporary_data_dir());
+        // Settings saved under a home folder stay in use.
+        let home = Lookup::with_vars(vars.into_iter().chain([("HOME", dir("home"))]));
+        assert_eq!(home.config_dir_on(true), home.config_dir_on(false));
+
+        let chrome = "Google/Chrome/Application/chrome.exe";
+        let found = lk.installed_browsers("windows");
+        assert_eq!(
+            found[..2],
+            [dir("programs").join(chrome), dir("local").join(chrome)]
+        );
+        assert!(found.last().unwrap().ends_with("msedge.exe"));
+        assert_eq!(
+            home.installed_browsers("macos")[0],
+            dir("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+        );
+        assert!(lk.installed_browsers("linux").is_empty());
     }
 
     /// Every resource resolves from an override directory, and with

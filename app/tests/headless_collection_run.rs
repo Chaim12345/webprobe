@@ -63,6 +63,47 @@ fn a_passing_collection_exits_zero() {
     assert!(xml.contains("failures=\"0\""), "{xml}");
 }
 
+/// Nothing is sent: the scope holds another host.
+#[test]
+fn a_run_cut_at_its_limit_exits_8_and_says_so() {
+    let dir = std::env::temp_dir().join(format!(
+        "webprobe-collection-run-{}-limit",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("collection.json");
+    let scope = dir.join("scope.txt");
+    let junit = dir.join("junit.xml");
+    let request = |name: &str| {
+        serde_json::json!({
+            "name": name,
+            "request": {"method": "GET", "url": "http://127.0.0.1:9/a"},
+        })
+    };
+    let doc = serde_json::json!({
+        "info": {"name": "c", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+        "item": [request("a"), request("b")],
+    });
+    std::fs::write(&file, doc.to_string()).unwrap();
+    std::fs::write(&scope, "https://api.test/\n").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_webprobe-headless"))
+        .args(["collection", "run"])
+        .arg(&file)
+        .args(["--iterations", "5001", "--scope-urls"])
+        .arg(&scope)
+        .arg("--junit")
+        .arg(&junit)
+        .env("WEBPROBE_DATA_DIR", dir.join("data"))
+        .output()
+        .unwrap();
+    let xml = std::fs::read_to_string(&junit).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&dir);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(8), "{err}");
+    assert!(err.contains("limit of 10000 requests"), "{err}");
+    assert!(xml.contains("<error message=\"the run ended"));
+}
+
 #[test]
 fn a_failing_test_exits_nonzero() {
     let (code, xml) = run("503 Service Unavailable");

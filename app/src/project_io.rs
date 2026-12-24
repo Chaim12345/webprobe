@@ -5,12 +5,11 @@ use crate::intruder_ui::{attack_name, attack_of};
 
 use std::sync::atomic::Ordering;
 
-use eframe::egui::{self, RichText, Ui};
+use eframe::egui::{self, Ui};
 
 use crate::App;
 use crate::net;
 use crate::project;
-use crate::theme;
 use crate::tools::{burp_options_json, hint};
 use webprobe_core::history::Prepared;
 
@@ -78,7 +77,6 @@ pub fn keep_recovery_log(app: &mut App) {
     }
     if !crate::autosave_enabled()
         || app.proj.path.is_empty()
-        || app.proj.path_edited
         || app.proj.chooser.open
         || app.proj.load_failed
         || app.proj.restoring_at_start()
@@ -127,9 +125,6 @@ fn report_save_result(
     match result {
         Ok(()) => {
             app.proj.status = format!("saved {target}");
-            if app.proj.path == target {
-                app.proj.path_edited = false;
-            }
             // Issue #571: say it every time keys went into the file. #698 f:
             // the written snapshot decides, not the live opt-in toggle.
             if keys_written {
@@ -829,6 +824,7 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
         ca_fingerprint: Some(app.shared.mitm.ca_fingerprint()),
         api_client: (*webprobe_core::api_client::current(&app.shared)).clone(),
         burp_origin: webprobe_core::burp_project::origin(&app.shared),
+        kept: project::kept::of(&app.shared).to_vec(),
         jwt_keys: (*webprobe_core::jwt_keys::current(&app.shared)).clone(),
         authz: (*webprobe_core::authz::current(&app.shared)).clone(),
         ..project::ProjectData::default()
@@ -1049,7 +1045,7 @@ pub(crate) fn apply_project_with(
         // The log is the outgoing session's; `keep_recovery_log` starts one
         // for this project.
         project::recovery_log::stop(&app.shared);
-        app.proj.path_edited = false;
+        app.proj.path_draft = None;
         app.proj.restored = project::recovery_log::Known::of(data);
         if let Some(text) = project::recovery_log::notice(data) {
             app.shared.log(&text);
@@ -1168,7 +1164,9 @@ pub(crate) fn apply_project_with(
                     .map(|h| {
                         std::sync::Arc::new(net::RepHistoryEntry {
                             request: h.request.clone(),
-                            response: h.response_bytes(),
+                            response: net::RepHistoryEntry::kept(
+                                h.response_bytes().as_deref(),
+                            ),
                             status: h.status.clone(),
                             request_body: h.request_body(),
                         })
@@ -1208,6 +1206,7 @@ pub(crate) fn apply_project_with(
             .collect();
         webprobe_core::api_client::replace(&app.shared, data.api_client.clone());
         webprobe_core::burp_project::set_origin(&app.shared, data.burp_origin.clone());
+        project::kept::replace(&app.shared, data.kept.clone());
         webprobe_core::jwt_keys::replace(&app.shared, data.jwt_keys.clone());
         webprobe_core::authz::replace(&app.shared, data.authz.clone());
         // Cross-response passive state belongs to the project it was built in.
@@ -1968,34 +1967,13 @@ fn restore_comparer_view(app: &mut App, view: &project::ProjectComparerView) {
 pub const OLDER_LAYOUT: &str = "This file has the older layout: Save as under a new name ending in .wpdb writes the faster one.";
 
 pub fn project_controls(app: &mut App, ui: &mut Ui) {
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new("Project file")
-                .size(12.0)
-                .color(theme::ink_faint()),
-        );
-        let field = crate::file_chooser::path_field(
-            ui,
-            "project_save_as",
-            &mut app.proj.path,
-            "/path/to/project.json",
-            360.0,
-            crate::file_chooser::Mode::Save,
-        );
-        app.proj.path_edited |= field.changed();
-        if ui.button("Save project").clicked() {
-            let _ = save_project(app, false);
-        }
-        if ui.button("Restore project").clicked() {
-            restore_project(app, false);
-        }
-    });
     if !app.proj.status.is_empty() {
         hint(ui, &app.proj.status);
     }
     if project::db::has_older_layout(std::path::Path::new(&app.proj.path)) {
         hint(ui, OLDER_LAYOUT);
     }
+    crate::kept_ui::controls(app, ui);
     burp_options_json(app, ui);
 }
 

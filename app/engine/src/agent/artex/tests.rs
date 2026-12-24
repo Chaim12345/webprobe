@@ -2077,3 +2077,76 @@ fn logger_tools_take_expressions_rules_and_the_export_switch() {
     let (ok, _) = call("logger_export_set", serde_json::json!({"on": true}));
     assert!(!ok, "a path is needed");
 }
+
+/// #1841: a scan or crawl starts only where the project's Target scope and
+/// the call's origins allow it, from URLs and from history rows.
+#[test]
+fn scans_and_crawls_start_only_in_scope() {
+    let shared = Shared::in_memory();
+    for (id, host) in [(1, "in.test"), (2, "out.test")] {
+        shared.history.push(crate::net::HistEntry {
+            id,
+            method: "GET".into(),
+            host: host.into(),
+            port: 80,
+            path: "/x".into(),
+            req_raw: format!("GET /x HTTP/1.1\r\nHost: {host}\r\n\r\n")
+                .into_bytes()
+                .into(),
+            ..Default::default()
+        });
+    }
+    let start = |tool: &str, origins: &[&str], args: serde_json::Value| {
+        let origins: Vec<String> = origins.iter().map(|o| o.to_string()).collect();
+        let before = shared.tasks.lock().len();
+        let out = super::catalog::call(&shared, 1, "test", "goal", &origins, tool, args);
+        let queued = shared.tasks.lock().len() > before;
+        assert_eq!(out["ok"], queued, "{out}");
+        assert!(
+            queued || out["content"].to_string().contains("out of scope"),
+            "{out}"
+        );
+        queued
+    };
+    let from = |url: &str, origins: &[&str]| {
+        let scan = start(
+            "scan_start",
+            origins,
+            json!({"urls": [url], "audit_only": true}),
+        );
+        assert_eq!(
+            scan,
+            start("crawl_start", origins, json!({"urls": [url]})),
+            "{url}"
+        );
+        scan
+    };
+    let row =
+        |id: u64, origins: &[&str]| start("scan_start", origins, json!({"history_ids": [id]}));
+
+    // No Target scope: the call's origins alone, when it has any.
+    assert!(from("http://out.test/", &[]));
+    assert!(from("http://in.test/a", &["http://in.test/"]));
+    assert!(!from("http://out.test/", &["http://in.test/"]));
+    assert!(row(1, &["http://in.test/"]) && !row(2, &["http://in.test/"]));
+    assert!(
+        !start(
+            "crawl_start",
+            &["http://in.test/"],
+            json!({"urls": ["http://in.test/", "http://out.test/"]})
+        ),
+        "one of them is enough"
+    );
+
+    // With one, the origins narrow it and do not widen it.
+    {
+        let mut scope = shared.scope.lock();
+        scope.add_url("http://in.test/", true);
+        scope.add_url("http://in.test/admin", false);
+    }
+    assert!(from("http://in.test/", &[]) && row(1, &[]));
+    assert!(!from("http://out.test/", &[]) && !row(2, &[]));
+    assert!(!from("http://out.test/", &["http://out.test/"]));
+    assert!(!from("http://in.test/admin/x", &["http://in.test/"]));
+    assert!(!from("http://in.test/", &["http://in.test/app/"]));
+}

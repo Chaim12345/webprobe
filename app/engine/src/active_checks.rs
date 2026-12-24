@@ -240,9 +240,10 @@ where
 pub const CSTI_EXPR: &str = "{{a=(7*7.0)}}";
 
 /// burp.Zcle.ZA: reflection contexts (xss::classify ids) the check accepts:
-/// HTML text (19-22) and every attribute value context (4-15).
+/// HTML text (19-22, and a textarea's 27) and every attribute value context
+/// (4-15).
 fn csti_context_ok(ctx: u8) -> bool {
-    matches!(ctx, 4..=15 | 19..=22)
+    matches!(ctx, 4..=15 | 19..=22 | 27)
 }
 
 const VOID_ELEMENTS: [&str; 14] = [
@@ -332,6 +333,10 @@ fn in_ranges(pos: usize, ranges: &[(usize, usize)]) -> bool {
     ranges.iter().any(|(s, e)| pos >= *s && pos <= *e)
 }
 
+/// Reflections of one marker looked at in a response: each is placed by
+/// reading the page up to it.
+const MAX_REFLECTIONS: usize = 100;
+
 /// burp.Zcle.Zq: offsets of `marker` reflections that sit in an accepted
 /// context inside an ng-app scope and outside any ng-non-bindable element.
 fn scoped_reflections(body: &str, marker: &str) -> Vec<usize> {
@@ -341,6 +346,7 @@ fn scoped_reflections(body: &str, marker: &str) -> Vec<usize> {
     }
     body.match_indices(marker)
         .map(|(p, _)| p)
+        .take(MAX_REFLECTIONS)
         .filter(|&p| {
             in_ranges(p, &scopes)
                 && !in_ranges(p, &nonbind)
@@ -386,7 +392,7 @@ pub fn script_srcs(body: &str) -> Vec<String> {
                     .unwrap_or(""),
             };
             if !src.trim().is_empty() {
-                out.push(src.trim().to_string());
+                out.push(util::html_decode(src.trim()));
             }
         }
         from = end.max(at + 1);
@@ -1071,6 +1077,11 @@ mod tests {
                 "<script src=\"/a.js\"></script><SCRIPT src='b.js'></SCRIPT><script>x</script>"
             ),
             vec!["/a.js", "b.js"]
+        );
+        // Character references are HTML's, not the address's (#1858).
+        assert_eq!(
+            script_srcs("<script src=\"/a.js?v=1&amp;m=2\"></script>"),
+            vec!["/a.js?v=1&m=2"]
         );
     }
 

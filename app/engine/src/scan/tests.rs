@@ -506,11 +506,55 @@ fn open_redirect_follows_burp_zuag() {
     let meta = b"HTTP/1.1 200 OK\r\n\r\n<meta http-equiv=\"refresh\" content=\"0; url=http://evil.test/\">".to_vec();
     assert_eq!(
         crate::crawl::redirect_targets(&meta),
-        vec!["http://evil.test".to_string()]
+        vec!["http://evil.test/".to_string()]
     );
     assert!(js_redirect_at("<script>window.location.href = 'X", 32));
     assert!(!js_redirect_at("<script>var a = 'X", 17));
     assert_eq!(zw9s_encode("//a1/"), "%2f%2fa1%2f");
+}
+
+/// #1837: a value given to `location` itself redirects as `location.href`
+/// does; the same text elsewhere does not.
+#[test]
+fn a_script_that_sets_location_is_an_open_redirect() {
+    let found = |before: &str, after: &str| {
+        run_open_redirect_check("home", ScanSpeed::Normal, |p| {
+            Some(
+                format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{before}{p}{after}")
+                    .into_bytes(),
+            )
+        })
+        .is_some()
+    };
+    for sink in [
+        "window.location = \"",
+        "window.location=\"",
+        "location = \"",
+        "document.location = \"",
+        "top . location = \"",
+        "window.top.location = \"",
+        "location.replace(\"",
+        "window.location.assign( \"",
+        "go();location.replace(\"",
+    ] {
+        assert!(found(&format!("<script>{sink}"), "\")</script>"), "{sink}");
+    }
+    assert!(found("<button onclick=\"location='", "'\">Go</button>"));
+    for (before, after) in [
+        // A comparison, other names, a path under the site, a comment.
+        ("<script>if (location == \"", "\") {}</script>"),
+        ("<script>var userLocation = \"", "\";</script>"),
+        ("<script>shop.location = \"", "\";</script>"),
+        ("<script>x = {location: \"", "\"};</script>"),
+        ("<script>location = \"/go/", "\";</script>"),
+        ("<script>location.search = \"", "\";</script>"),
+        ("<script>// location = \"", "\n</script>"),
+        // Not a script at all.
+        ("<div location=\"", "\"></div>"),
+        ("<p>Set window.location = \"", "\" to go on.</p>"),
+    ] {
+        assert!(!found(before, after), "{before}");
+    }
 }
 
 /// Minimal percent-decoder for the test server below.
@@ -620,6 +664,71 @@ fn active_scan_reports_traversal_against_a_vulnerable_server() {
         issues.iter().map(|i| &i.name).collect::<Vec<_>>()
     );
     assert!(trav[0].detail.contains("/etc/passwd"), "{}", trav[0].detail);
+}
+
+/// #1806: the cookie jar keeps the session of an audit fresh and leaves the
+/// cookie alone that a check has its payload in.
+#[test]
+fn a_payload_in_a_cookie_of_the_jar_is_sent() {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let got = std::sync::Arc::new(webprobe_support::sync::Mutex::new(Vec::<String>::new()));
+    let log = got.clone();
+    std::thread::spawn(move || {
+        for mut s in l.incoming().flatten() {
+            let mut buf = [0u8; 16384];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let cookies = util::get_header(&util::parse_http(&buf[..n]).headers, "Cookie");
+            let cookies = cookies.unwrap_or_default();
+            let track = cookies.split("track=").nth(1).unwrap_or("").to_string();
+            // The client-side desync probe, a POST, has a connection of its
+            // own that takes no cookies from the jar.
+            if buf.starts_with(b"GET ") {
+                log.lock().push(cookies);
+            }
+            let page = format!("<html><body><p>{track}</p></body></html>");
+            let _ = write!(
+                s,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                page.len()
+            );
+        }
+    });
+    let shared = net::Shared::in_memory();
+    for cookie in ["sid=fresh", "track=jar"] {
+        let mut jar = shared.session.cookie_jar.lock();
+        jar.set_cookie("127.0.0.1", "/", cookie, 0);
+    }
+    let mut e = entry("/page", false, "");
+    e.method = "GET".into();
+    e.host = "127.0.0.1".into();
+    e.port = port;
+    e.req_raw = format!(
+        "GET /page HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: sid=stale; track=seen\r\n\r\n"
+    )
+    .into_bytes()
+    .into();
+    start_active_scan(shared.clone(), e, &[], &[]);
+    let run = shared.scan.run();
+    assert!(run.wait_idle(Some(std::time::Duration::from_secs(120))));
+    let sent = got.lock().clone();
+    let tracks: std::collections::BTreeSet<&str> = (sent.iter())
+        .filter_map(|c| c.split("track=").nth(1))
+        .collect();
+    assert!(tracks.len() > 10 && tracks.contains("jar"), "{tracks:?}");
+    // A payload can start with a `;` right after the value: no blank there.
+    let stale: Vec<_> = (sent.iter())
+        .filter(|c| c.contains("sid=stale; track="))
+        .collect();
+    assert!(stale.is_empty(), "the session is the jar's: {stale:?}");
+    let names: Vec<String> = (shared.issues.lock().iter())
+        .map(|i| i.name.clone())
+        .collect();
+    assert!(
+        (names.iter()).any(|n| n.starts_with("Cross-site scripting (reflected)")),
+        "{names:?}"
+    );
 }
 
 #[test]
@@ -853,6 +962,20 @@ fn known_file_follow_up_retrieves_only_with_a_clean_control() {
     };
     assert!(known_file_follow_up("page", b"", flaky).is_none());
 
+    // One request without an answer, on a probe or a control, does not end
+    // the search for the other files (#1837).
+    for silent in ["Web.config", "Web.configX"] {
+        let serve = |p: &str| -> Option<Vec<u8>> {
+            (p != silent).then(|| match p {
+                "Web.config" => b"<system.web>x</system.web>".to_vec(),
+                "WEB-INF/web.xml" => b"<web-app><servlet/></web-app>".to_vec(),
+                _ => Vec::new(),
+            })
+        };
+        let hit = known_file_follow_up("page", b"", serve).expect(silent);
+        assert_eq!(hit.payload, "WEB-INF/web.xml", "{silent}");
+    }
+
     // The marker already on the baseline page: never reported.
     let serve = |p: &str| -> Option<Vec<u8>> {
         Some(if p == "web.config" {
@@ -923,12 +1046,12 @@ fn ssti_check_detects_evaluation_not_echo() {
             .replace("${file.separator}", "/");
         Some(out)
     };
-    let hit = run_ssti_check("q", engine).expect("evaluation must report");
+    let hit = run_ssti_check("q", false, engine).expect("evaluation must report");
     assert!(!hit.payload.is_empty());
     // A page that echoes the payload literally is not evaluation.
-    assert!(run_ssti_check("q", |p| Some(p.to_string())).is_none());
+    assert!(run_ssti_check("q", false, |p| Some(p.to_string())).is_none());
     // A page that ignores the parameter: nothing.
-    assert!(run_ssti_check("q", |_| Some("<html>ok</html>".into())).is_none());
+    assert!(run_ssti_check("q", false, |_| Some("<html>ok</html>".into())).is_none());
 }
 
 #[test]
@@ -1060,6 +1183,77 @@ fn xxe_probe_matches_burp_zge7() {
         })
     });
     assert!(hit.is_some());
+}
+
+/// #1837: a document keeps its one DOCTYPE: the probe's entity joins the
+/// declarations it has, or becomes them. A second DOCTYPE is not
+/// well-formed, and the parser would refuse the probe before reading it.
+#[test]
+fn xxe_probe_joins_the_doctype_the_document_has() {
+    let probe = |body: &str| {
+        let (base, doc, points) = xxe_points(body);
+        assert_eq!(points.len(), 1, "{body}");
+        xxe_probe_at(&base, doc, points[0], "e", 1)
+    };
+    // Declarations of its own, with every place a bracket can hide.
+    assert_eq!(
+        probe(
+            "<?xml version=\"1.0\"?>\n<!-- <!DOCTYPE x> -->\n<!DOCTYPE r [\n<!-- it's ]> --><!ENTITY co \"<b>]></b>\">\n]>\n<r><a>&co;1</a></r>"
+        ),
+        "<?xml version=\"1.0\"?>\n<!-- <!DOCTYPE x> -->\n<!DOCTYPE r [<!ENTITY e SYSTEM \"file:///etc/passwd\">\n<!-- it's ]> --><!ENTITY co \"<b>]></b>\">\n]>\n<r><a>&co;1&e;</a></r>"
+    );
+    // An external DTD only.
+    assert_eq!(
+        probe("<!DOCTYPE r SYSTEM \"http://h/a>b.dtd\"><r>1</r>"),
+        "<!DOCTYPE r SYSTEM \"http://h/a>b.dtd\" [<!ENTITY e SYSTEM \"file:///etc/passwd\">]><r>1&e;</r>"
+    );
+    // No element value: the added element follows the DOCTYPE.
+    assert_eq!(
+        probe("<!DOCTYPE data>"),
+        "<!DOCTYPE data [<!ENTITY e SYSTEM \"file:///etc/passwd\">]><data>&e;</data>"
+    );
+    // An unfinished one is text the check knows nothing about.
+    assert!(probe("<!DOCTYPE r [<r>1</r>").starts_with("<!DOCTYPE foo ["));
+
+    let (base, doc, points) = xxe_points("<!DOCTYPE r [<!ELEMENT r ANY>]><r>1</r>");
+    assert_eq!(
+        expansion_probe_at(&base, doc, points[0], "ab", "SEED", 1),
+        "<!DOCTYPE r [<!ENTITY ab0 \"SEED\"><!ENTITY ab1 \"&ab0;&ab0;\"><!ELEMENT r ANY>]><r>1&ab1;</r>"
+    );
+}
+
+/// #1837: no answer to the negative control is no evidence. It is asked for
+/// once more; without an answer nothing is reported.
+#[test]
+fn a_file_read_needs_an_answer_to_its_control() {
+    const PASSWD: &str = "root:x:0:0:root:/root:/bin/bash\n";
+    // The first `lost` controls get no answer, later ones `control`.
+    let answers = |lost: usize, control: &'static str| {
+        let mut controls = 0;
+        move |p: &str| {
+            if p.contains("passwdX") || p.contains("shadowX") {
+                controls += 1;
+                return (controls > lost).then(|| control.to_string());
+            }
+            Some(if p.contains("passwd") {
+                PASSWD.into()
+            } else {
+                String::new()
+            })
+        }
+    };
+    let xml = "<r><a>1</a></r>";
+    for (lost, control, reported) in [
+        (usize::MAX, "", false),
+        (1, PASSWD, false),
+        (1, "no such file", true),
+        (0, "no such file", true),
+    ] {
+        let hit = run_traversal_check("abc", "", ScanSpeed::Fast, answers(lost, control));
+        assert_eq!(hit.is_some(), reported, "traversal: {lost} {control:?}");
+        let hit = run_xxe_check(xml, "", "e", answers(lost, control));
+        assert_eq!(hit.is_some(), reported, "XXE: {lost} {control:?}");
+    }
 }
 
 #[test]
@@ -4346,7 +4540,7 @@ fn stored_input_pairs_across_items_and_stage_a4_finds_stored_xss() {
     assert!(
         s.detail
             .contains("/comment is copied into the response for the URL http://127.0.0.1:")
-            && s.detail.contains("/list.<br><br>Burp has captured"),
+            && s.detail.contains("/list.<br><br>WebProbe has captured"),
         "{}",
         s.detail
     );
@@ -4396,7 +4590,7 @@ fn stored_input_pairs_when_the_retrieval_item_is_audited_first() {
         .find(|i| i.path == "/comment")
         .expect("stored input issue");
     assert!(
-        s.detail.contains("/list.<br><br>Burp has captured"),
+        s.detail.contains("/list.<br><br>WebProbe has captured"),
         "{}",
         s.detail
     );
@@ -4997,6 +5191,113 @@ fn hardening_same_origin_rejects_cross_origin_and_non_network_links() {
     }
 }
 
+/// #1858: a link a check follows leads where a browser goes, and nowhere
+/// else.
+#[test]
+fn followed_links_resolve_as_in_a_browser() {
+    let mut wrong = Vec::new();
+    for (link, want) in [
+        ("?step=2", Some("/a/page?step=2")),
+        ("/x#top", Some("/x")),
+        ("next?b=1#top", Some("/a/next?b=1")),
+        ("https://h.test:443/x", Some("/x")),
+        ("//h.test:443/x", Some("/x")),
+        ("https://h.test?x=1", Some("/?x=1")),
+        ("https://h.test#top", Some("/")),
+        ("HTTPS://H.Test/X", Some("/X")),
+        // Dot segments, never above the root; a query keeps its own.
+        ("../up/./x", Some("/up/x")),
+        ("../../../x", Some("/x")),
+        ("/b/../x?to=../y", Some("/x?to=../y")),
+        ("https://h.test/b/../x", Some("/x")),
+        ("..", Some("/")),
+        // An address in the query is no address of the link.
+        (
+            "/go?next=https://evil.test/",
+            Some("/go?next=https://evil.test/"),
+        ),
+        (
+            "go?next=https://evil.test/",
+            Some("/a/go?next=https://evil.test/"),
+        ),
+        // The host is what follows the user information.
+        ("https://user:pw@h.test/x", Some("/x")),
+        ("https://h.test@evil.test/x", None),
+        ("https://h.test:443@evil.test/x", None),
+        // A path that starts with two slashes is no other host.
+        ("https://h.test//evil.test/x", Some("//evil.test/x")),
+        // Browsers read a backslash as a slash.
+        ("/\\evil.test/x", None),
+        ("//evil.test/x", None),
+        ("https://evil.test:443/x", None),
+        ("https://h.test:8443/x", None),
+        ("http://h.test/x", None),
+        ("http://h.test:443/x", None),
+        ("mailto:a@h.test", None),
+        ("tel:123", None),
+        ("blob:https://h.test/1", None),
+        ("", None),
+        ("  ", None),
+        ("#top", None),
+    ] {
+        let got = same_origin_path(link, true, "h.test", "/a/page?q=old");
+        if got.as_deref() != want {
+            wrong.push((link, got, want));
+        }
+    }
+    assert!(wrong.is_empty(), "link, got, want: {wrong:#?}");
+}
+
+/// #1858: the scanned origin as the Host header and the request spell it.
+#[test]
+fn followed_links_compare_origins_not_spellings() {
+    let mut wrong = Vec::new();
+    for (https, host, base, link, want) in [
+        (true, "h.test:443", "/a", "https://h.test/x", Some("/x")),
+        (false, "h.test", "/a", "http://h.test:80/x", Some("/x")),
+        (false, "h.test:80", "/a", "//H.TEST/x", Some("/x")),
+        (true, "h.test:80", "/a", "https://h.test/x", None),
+        (
+            true,
+            "[::1]:8443",
+            "/a/b",
+            "https://[::1]:8443/x",
+            Some("/x"),
+        ),
+        (
+            true,
+            "[::1]:443",
+            "/a/b",
+            "https://[0:0:0:0:0:0:0:1]/x",
+            Some("/x"),
+        ),
+        (true, "[::1]:8443", "/a/b", "c", Some("/a/c")),
+        (true, "[::1]:8443", "/a/b", "https://[::1]/x", None),
+        (true, "[::1]:8443", "/a/b", "https://[::2]:8443/x", None),
+        // No Host header, or one the URL standard has no form for.
+        (false, "", "/a/b", "c", Some("/a/c")),
+        (false, "", "/a/b", "/c", Some("/c")),
+        (false, "", "/a/b", "http://a/c", None),
+        (false, "[fe80::1%eth0]", "/a/b", "c", Some("/a/c")),
+        // A request in absolute form, and one without a path.
+        (false, "h.test", "http://h.test/a/b?q=1", "c", Some("/a/c")),
+        (
+            false,
+            "h.test",
+            "/a/b?u=http://o.test/p/q",
+            "c",
+            Some("/a/c"),
+        ),
+        (false, "h.test", "", "c", Some("/c")),
+    ] {
+        let got = same_origin_path(link, https, host, base);
+        if got.as_deref() != want {
+            wrong.push((host, base, link, got, want));
+        }
+    }
+    assert!(wrong.is_empty(), "host, base, link, got, want: {wrong:#?}");
+}
+
 #[test]
 fn hardening_get_request_keeps_session_but_removes_all_body_framing() {
     let req = "POST /old HTTP/1.0\r\nHost: h.test\r\nCookie: sid=abc\r\nAuthorization: Bearer token\r\ncOnTeNt-LeNgTh: 99\r\nCONTENT-TYPE: text/plain\r\ntransfer-encoding: chunked\r\nX-Custom: yes\r\n\r\nsecret-body";
@@ -5055,11 +5356,11 @@ fn hardening_binary_sniff_preserves_text_and_nul_window_contract() {
 
 #[test]
 fn entity_expansion_depth2_confirmed_by_depth3() {
-    // The doctype: seed entity plus `depth` doublers (burp.Zgij.java:108-150).
-    let d2 = entity_expansion_doctype("ab", "SEEDSEED", 2);
+    // The declarations: seed entity plus `depth` doublers (burp.Zgij.java:108-150).
+    let d2 = entity_expansion_declarations("ab", "SEEDSEED", 2);
     assert_eq!(
         d2,
-        "<!DOCTYPE foo [<!ENTITY ab0 \"SEEDSEED\"><!ENTITY ab1 \"&ab0;&ab0;\"><!ENTITY ab2 \"&ab1;&ab1;\"> ]>"
+        "<!ENTITY ab0 \"SEEDSEED\"><!ENTITY ab1 \"&ab0;&ab0;\"><!ENTITY ab2 \"&ab1;&ab1;\">"
     );
     assert_eq!(
         entity_expansion_marker("SEEDSEED", 2),
@@ -5111,7 +5412,7 @@ fn entity_expansion_probe_is_internal_and_finite() {
     // Internal general entities only: no external entities, no parameter
     // entities, no external DTD subset, no timing anywhere in the probe.
     for depth in [2, 3] {
-        let d = entity_expansion_doctype("xeeabcde", "12345678", depth);
+        let d = entity_expansion_declarations("xeeabcde", "12345678", depth);
         assert_eq!(d.matches("<!ENTITY ").count(), depth + 1);
         for banned in ["SYSTEM", "PUBLIC", "%", "<!ATTLIST", "<!ELEMENT", "http"] {
             assert!(
@@ -5451,6 +5752,14 @@ fn transformation_payloads_reach_the_server_as_burp_encodes_them() {
     let body = InsertionPoint::new(IpKind::Body, "a", "v");
     let b = checks::transformation_request(post, &body, "%41", true).unwrap();
     assert!(b.ends_with("\r\n\r\na=v%2541"), "{b}");
+    // The value it is appended to stays as the request wrote it (#1837).
+    let post = post.replace("a=v", "a=x+y%2B%E6%97%A5");
+    let body = insertion_points(&post)
+        .into_iter()
+        .find(|p| p.kind == IpKind::Body)
+        .unwrap();
+    let b = checks::transformation_request(&post, &body, "%41", true).unwrap();
+    assert!(b.ends_with("\r\n\r\na=x+y%2B%E6%97%A5%2541"), "{b}");
     let json = "POST /j HTTP/1.1\r\nHost: h\r\nContent-Type: application/json\r\nContent-Length: 9\r\n\r\n{\"a\":\"v\"}";
     let jp = InsertionPoint::new(IpKind::Json(vec!["a".into()]), "a", "v");
     assert_eq!(

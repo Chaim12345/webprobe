@@ -232,6 +232,47 @@ fn annotations_join_notes_and_set_highlight() {
     );
 }
 
+/// #1818: a gzip body of which the last part is cut off is shown as far as it
+/// goes, and the row says that this is not all.
+#[test]
+fn a_body_that_could_not_be_decoded_to_its_end_has_a_note() {
+    use std::io::Write as _;
+    let part = |text: &[u8]| {
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(text).unwrap();
+        gz.finish().unwrap()
+    };
+    let mut body = [part(b"whole part"), part(b"cut part")].concat();
+    body.truncate(body.len() - 6);
+    let mut response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    response.extend(body);
+    let shared = Shared::in_memory();
+    record(
+        &shared,
+        b"GET / HTTP/1.1\r\nHost: h.test\r\n\r\n",
+        Some(response),
+        Some("seen".into()),
+        80,
+        false,
+        8080,
+        false,
+        &Annotations::default(),
+        Default::default(),
+    );
+    let row = shared.history.last().unwrap();
+    let shown = String::from_utf8_lossy(row.resp_raw.as_deref().unwrap()).into_owned();
+    assert!(shown.contains("whole part"), "{shown}");
+    let note = row.note.as_deref().unwrap();
+    assert!(
+        note.starts_with("seen; ") && note.contains("cut off"),
+        "{note}"
+    );
+}
+
 #[test]
 fn record_stores_the_exchange_with_derived_fields_and_increasing_ids() {
     let shared = Shared::new();

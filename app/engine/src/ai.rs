@@ -129,14 +129,8 @@ pub fn perform_raw(
         "POST {path} HTTP/1.1\r\nHost: {authority}\r\nContent-Type: application/json\r\nAccept: application/json\r\n{auth}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
-    let up = if https {
-        net::send_tls_raw(shared, &host, port, raw.as_bytes())
-    } else {
-        net::send_raw(shared, &host, port, raw.as_bytes())
-    };
-    let resp = up
-        .resp
-        .ok_or_else(|| AiError::Transport(up.error.unwrap_or_else(|| "no response".into())))?;
+    let resp = net::ask_service(shared, &host, port, https, raw.as_bytes())
+        .map_err(|e| AiError::Transport(e.to_string()))?;
     let parts = util::parse_http(&resp);
     let mut b = resp[parts.head_len.min(resp.len())..].to_vec();
     let chunked = util::get_header(&parts.headers, "Transfer-Encoding")

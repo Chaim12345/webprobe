@@ -231,9 +231,9 @@ pub fn h2_request(text: &str, t: Technique) -> Option<H2Request> {
             "content-length" | "connection" => {}
             "transfer-encoding" if t == Technique::Http2CrlfBoogaloo => headers.push((
                 format!("x-{}", rnd(5)),
-                format!("x\r\nTransfer-Encoding: {value}"),
+                format!("x\r\nTransfer-Encoding: {value}").into_bytes(),
             )),
-            _ => headers.push((name.to_string(), value.to_string())),
+            _ => headers.push((name.to_string(), value.as_bytes().to_vec())),
         }
     }
     Some(H2Request {
@@ -280,7 +280,7 @@ pub fn h2_cl_requests(req: &str) -> Option<H2ClRequests> {
         &control(req, Technique::NoModification),
         Technique::NoModification,
     )?;
-    let headers: Vec<(String, String)> = base
+    let headers: Vec<(String, Vec<u8>)> = base
         .headers
         .into_iter()
         // Nothing but the length may be wrong with the request.
@@ -318,6 +318,7 @@ pub fn h2_text(req: &H2Request) -> String {
         req.method, req.path, req.authority
     );
     for (k, v) in &req.headers {
+        let v = String::from_utf8_lossy(v);
         let v = v.replace('\r', "\\r").replace('\n', "\\n");
         out.push_str(&format!("{k}: {v}\r\n"));
     }
@@ -351,6 +352,12 @@ pub enum H2Sent<E> {
 pub trait RawSend {
     type Evidence;
     fn send(&mut self, req: &str, timeout: Option<Duration>) -> Option<(Vec<u8>, Self::Evidence)>;
+    /// Whether the server ended the last probe's connection without a
+    /// response before the wait was over: it refused the request, it did
+    /// not hang. A sender that cannot tell says no.
+    fn refused(&self) -> bool {
+        false
+    }
 }
 
 /// A confirmed TIMEOUT detection.
@@ -462,7 +469,13 @@ pub fn run_h1_permutation<S: RawSend>(
         } else {
             s.send(&c, None)
         };
-        sent.map(|(resp, ev)| (Reply::of(&resp), ev))
+        sent.map(|(resp, ev)| {
+            let reply = match Reply::of(&resp) {
+                Reply::Silent if s.refused() => Reply::Refused,
+                reply => reply,
+            };
+            (reply, ev)
+        })
     })
     .outcome(technique, variant)
 }

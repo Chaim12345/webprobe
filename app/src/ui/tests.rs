@@ -2198,16 +2198,91 @@ fn organizer_copy_and_export_entries() {
     let mut app = app;
     let ctx = egui::Context::default();
     super::views::organizer_item_action(&mut app, &ctx, id, "scope");
-    assert!(
-        app.shared
-            .scope
-            .lock()
-            .in_scope("https://lab.local/anything")
-    );
+    {
+        let scope = app.shared.scope.lock();
+        assert!(scope.in_scope("https://lab.local:8443/anything"));
+        // The site on the default port is another one (#1825).
+        assert!(!scope.in_scope("https://lab.local/anything"));
+    }
     app.org.sel = Some(id);
     super::views::organizer_item_action(&mut app, &ctx, id, "delete");
     assert!(app.shared.organizer().lock().get(id).is_none());
     assert_eq!(app.org.sel, None);
+}
+
+/// #1870: what a request was sent to is where the attack goes, whatever its
+/// Host header says, and the header stays as it was sent.
+#[test]
+fn send_to_intruder_keeps_the_destination_and_the_host_header() {
+    let to_attack = |app: &crate::App| {
+        let intr = &app.intr;
+        assert!(
+            intr.req.contains("\r\nHost: other.test\r\n")
+                || intr.req.contains("\nHost: other.test\n")
+        );
+        (intr.target.clone(), intr.update_host)
+    };
+    let entry = |host: &str, port, header: &str| net::HistEntry {
+        method: "GET".into(),
+        host: host.into(),
+        port,
+        path: "/x".into(),
+        req_raw: format!("GET /x HTTP/1.1\r\nHost: {header}\r\n\r\n")
+            .into_bytes()
+            .into(),
+        ..Default::default()
+    };
+    let e = entry("127.0.0.1", 8081, "other.test");
+    let expected = ("http://127.0.0.1:8081".to_string(), false);
+
+    let mut app = crate::App::new(net::Shared::in_memory());
+    // Typed into the still empty tab before: not where this request goes.
+    app.intr.target = "http://typed.test".into();
+    super::actions::send_entry_to_intruder(&mut app, &e);
+    assert_eq!(to_attack(&app), expected);
+
+    super::actions::send_entry_to_repeater(&mut app, &e);
+    super::actions::repeater_tab_to_intruder(&mut app);
+    assert_eq!(app.intr.active_tab(), 1);
+    assert_eq!(to_attack(&app), expected);
+
+    // The usual request: its header follows a target edited later.
+    for (e, target) in [
+        (entry("lab.local", 80, "lab.local"), "http://lab.local"),
+        (
+            entry("lab.local", 8080, "LAB.local:8080"),
+            "http://lab.local:8080",
+        ),
+        (entry("::1", 8080, "[::1]:8080"), "http://[::1]:8080"),
+    ] {
+        super::actions::send_entry_to_intruder(&mut app, &e);
+        assert_eq!(
+            (app.intr.target.as_str(), app.intr.update_host),
+            (target, true)
+        );
+    }
+
+    // An extension names the target itself.
+    for (header, update_host) in [("other.test", false), ("lab.local", true)] {
+        app.shared
+            .ui_events
+            .push(webprobe_core::ext_calls::ToolSend::Intruder {
+                request: format!("GET /x HTTP/1.1\r\nHost: {header}\r\n\r\n"),
+                target: "http://lab.local".into(),
+                https: false,
+                tab_name: String::new(),
+            });
+        crate::tools::drain_tool_sends(&mut app);
+        assert_eq!(app.intr.target, "http://lab.local");
+        assert_eq!(app.intr.update_host, update_host, "{header}");
+    }
+
+    // The copied forms name the same place.
+    assert_eq!(super::actions::history_url(&e), "http://127.0.0.1:8081/x");
+    let curl = super::actions::curl_command_of(&e);
+    assert!(curl.contains("$'http://127.0.0.1:8081/x'"), "{curl}");
+    assert!(curl.contains("-H $'Host: other.test'"), "{curl}");
+    assert!(super::csrf_poc_html(&e).contains("action=\"http://127.0.0.1:8081/x\""));
 }
 
 /// #663: Send to Intruder opens a tab per request (the empty first tab is
@@ -2315,26 +2390,22 @@ fn organizer_scan_and_browser_entries() {
     );
     let ctx = egui::Context::default();
     super::views::organizer_item_action(&mut app, &ctx, id, "req_browser_original");
-    let (_, url) = app.hist.browser_url.clone().expect("a browser URL");
-    assert_eq!(
-        url,
-        format!("http://webprobe/repeat/organizer/{id}?session=original")
-    );
+    let (_, original) = app.hist.browser_url.clone().expect("a browser URL");
     super::views::organizer_item_action(&mut app, &ctx, id, "req_browser");
     let (_, url) = app.hist.browser_url.clone().expect("a browser URL");
-    assert_eq!(url, format!("http://webprobe/repeat/organizer/{id}"));
+    assert_ne!(url, original);
     let path = url.trim_start_matches("http://webprobe");
-    let page = net::browser_item_response(&app.shared, path).expect("the proxy answers it");
+    let page = net::browser_link_response(&app.shared, path).expect("the proxy answers it");
     assert!(
         String::from_utf8_lossy(&page).contains("Location: http://lab.local/org-scan"),
         "{}",
         String::from_utf8_lossy(&page)
     );
     super::views::organizer_item_action(&mut app, &ctx, id, "show_browser");
-    assert_eq!(
-        app.hist.browser_url.as_ref().map(|(_, u)| u.as_str()),
-        Some(format!("http://webprobe/show/organizer/{id}").as_str())
-    );
+    let (_, url) = app.hist.browser_url.clone().expect("a browser URL");
+    let path = url.trim_start_matches("http://webprobe");
+    let page = net::browser_link_response(&app.shared, path).expect("the stored response");
+    assert!(page.starts_with(b"HTTP/1.1 200 OK\r\n"));
     // The passive scan runs on the stored item without sending anything.
     super::views::organizer_item_action(&mut app, &ctx, id, "passive");
 }

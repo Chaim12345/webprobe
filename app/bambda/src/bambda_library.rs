@@ -1,5 +1,6 @@
 //! R-16 library interchange. Importing a script never compiles or runs it.
 use serde::{Deserialize, Serialize};
+use webprobe_support::files;
 
 pub const MAX_FILE_BYTES: usize = 256 * 1024;
 
@@ -346,7 +347,7 @@ impl Store {
         script.validate()?;
         let path = self.dir.join(format!("{}.bambda", script.id));
         regular_if_exists(&path)?;
-        std::fs::remove_file(path)?;
+        files::remove(&path)?;
         Ok(())
     }
 }
@@ -458,7 +459,7 @@ fn atomic_write(destination: &std::path::Path, bytes: &[u8], overwrite: bool) ->
     struct Cleanup(std::path::PathBuf);
     impl Drop for Cleanup {
         fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
+            let _ = files::remove(&self.0);
         }
     }
     let cleanup = Cleanup(temp);
@@ -474,13 +475,12 @@ fn atomic_write(destination: &std::path::Path, bytes: &[u8], overwrite: bool) ->
     file.sync_all()?;
     drop(file);
     if overwrite {
-        std::fs::rename(&cleanup.0, destination)?;
+        files::replace(&cleanup.0, destination)?;
     } else {
-        match std::fs::hard_link(&cleanup.0, destination) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(Error::Conflict),
-            Err(e) => return Err(e.into()),
-        }
+        files::place(&cleanup.0, destination).map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => Error::Conflict,
+            _ => e.into(),
+        })?;
     }
     Ok(())
 }

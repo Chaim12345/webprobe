@@ -190,6 +190,12 @@ fn a_failing_test_fails_the_run_and_shows_in_junit() {
     let report = run(&shared, &job);
     assert_eq!(report.rows.len(), 2, "stopped at the failure");
     assert!(report.stopped.is_some());
+    assert_eq!(report.ended_early(), None, "it did what was asked");
+    let xml = report.to_junit();
+    assert!(
+        xml.contains("<skipped message=\"stopped at the first failure\"/>"),
+        "{xml}"
+    );
     assert_eq!(seen.lock().unwrap().len(), 2);
 }
 
@@ -229,6 +235,91 @@ fn what_a_script_sets_reaches_the_next_request() {
     );
 }
 
+/// No report of `report` may show one of `secrets`.
+fn assert_hidden(report: &RunReport, secrets: &[&str]) {
+    let rows: Vec<String> = report
+        .rows
+        .iter()
+        .map(|r| report.masked(&format!("{} {:?}", r.url, r.console)))
+        .collect();
+    for text in [
+        report.to_junit(),
+        report.to_json().to_string(),
+        rows.join("\n"),
+    ] {
+        for secret in secrets {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
+        assert!(text.contains("********"), "{text}");
+    }
+}
+
+#[test]
+fn a_secret_that_a_script_renews_is_hidden_in_every_report() {
+    const OLD: &str = "fixture-value-old";
+    const NEW: &str = "fixture-value-new";
+    const LAST: &str = "fixture-value-new-and-longer";
+    let (origin, seen) = serve(|_| ("200 OK", "{}".into()));
+    let set = |value: &str| format!("pm.environment.set('grant', '{value}');");
+    let mut c = collection(vec![
+        item("before", "GET", &format!("{origin}/a?g={{{{grant}}}}"), &[]),
+        item(
+            "renews",
+            "GET",
+            &format!("{origin}/b?g={{{{grant}}}}"),
+            &[&set(LAST), "console.log(pm.environment.get('grant'));"],
+        ),
+        item("after", "GET", &format!("{origin}/c?g={{{{grant}}}}"), &[]),
+    ]);
+    // Used by one request only, and gone when the run ends.
+    if let Item::Request(r) = &mut c.items[1] {
+        r.pre_request_script = set(NEW);
+    }
+    let mut environment = env(&[("grant", OLD)]);
+    environment.variables[0].secret = true;
+    let report = run(
+        &Shared::in_memory(),
+        &Job {
+            collection: c,
+            environment: Some(environment),
+            ..Job::default()
+        },
+    );
+    assert_eq!(
+        lines(&seen),
+        [OLD, NEW, LAST]
+            .iter()
+            .zip(["a", "b", "c"])
+            .map(|(value, path)| format!("GET /{path}?g={value} HTTP/1.1"))
+            .collect::<Vec<_>>()
+    );
+    assert_hidden(&report, &[OLD, NEW, "-and-longer"]);
+}
+
+#[test]
+fn a_token_a_script_takes_from_a_response_is_hidden_without_being_marked() {
+    const GIVEN: &str = "fixture-value-given";
+    let (origin, _) = serve(|_| ("200 OK", format!(r#"{{"access_token":"{GIVEN}"}}"#)));
+    let c = collection(vec![
+        item(
+            "login",
+            "GET",
+            &format!("{origin}/login"),
+            &["pm.variables.set('t', pm.response.json().access_token);"],
+        ),
+        item("me", "GET", &format!("{origin}/me?t={{{{t}}}}"), &[]),
+    ]);
+    let report = run(
+        &Shared::in_memory(),
+        &Job {
+            collection: c,
+            ..Job::default()
+        },
+    );
+    assert!(report.rows[1].url.ends_with(GIVEN), "the script set it");
+    assert_hidden(&report, &[GIVEN]);
+}
+
 #[test]
 fn a_request_outside_the_project_scope_is_not_sent() {
     let (origin, seen) = serve(|_| ("200 OK", "{}".into()));
@@ -261,6 +352,67 @@ fn a_data_file_is_csv_or_a_json_array() {
     for bad in ["", "name\n", "[1]", "[]"] {
         assert!(parse_data(bad).is_err(), "{bad:?}");
     }
+}
+
+/// A run whose requests are all held back, so that a long one is quick.
+fn run_unsent(job: &Job) -> Result<Arc<RunReport>, RunError> {
+    let held = |_: &Prepared| Some("held back".to_string());
+    run_collection(&Shared::in_memory(), job, &held, &|| false)
+}
+
+#[test]
+fn every_data_row_is_run_and_too_many_iterations_are_refused() {
+    let mut csv = String::from("user\n");
+    for n in 1..=1500 {
+        csv.push_str(&format!("u{n}\n"));
+    }
+    let mut job = Job {
+        collection: collection(vec![item("a", "GET", "http://127.0.0.1/a?u={{user}}", &[])]),
+        options: RunOptions {
+            data: parse_data(&csv).unwrap(),
+            ..RunOptions::default()
+        },
+        ..Job::default()
+    };
+    let report = run_unsent(&job).unwrap();
+    assert_eq!(report.rows.len(), 1500);
+    let last = &report.rows[1499].url;
+    assert!(last.ends_with("/a?u=u1500"), "{last}");
+    assert_eq!(report.stopped, None);
+
+    job.options.iterations = 10_001;
+    let why = run_unsent(&job).unwrap_err().to_string();
+    assert!(why.contains("10000") && why.contains("10001"), "{why}");
+
+    let too_long = format!("user\n{}", "u\n".repeat(10_001));
+    let why = parse_data(&too_long).unwrap_err().to_string();
+    assert!(why.contains("10000") && why.contains("10001"), "{why}");
+}
+
+#[test]
+fn a_run_that_reaches_its_limit_says_so_in_junit() {
+    let job = Job {
+        collection: collection(vec![
+            item("a", "GET", "http://127.0.0.1/a", &[]),
+            item("b", "GET", "http://127.0.0.1/b", &[]),
+        ]),
+        options: RunOptions {
+            iterations: 5_001,
+            ..RunOptions::default()
+        },
+        ..Job::default()
+    };
+    let report = run_unsent(&job).unwrap();
+    assert_eq!(report.rows.len(), 10_000);
+    let why = report.ended_early().unwrap();
+    assert!(why.contains("10000 requests"), "{why}");
+    let xml = report.to_junit();
+    assert!(
+        xml.contains("tests=\"10001\" failures=\"0\" errors=\"1\" skipped=\"10000\""),
+        "{}",
+        &xml[..200]
+    );
+    assert!(xml.contains(&format!("<error message=\"{why}\"/>")));
 }
 
 #[test]
@@ -319,6 +471,33 @@ fn an_endless_script_fails_its_request_and_the_run_goes_on() {
     );
     assert_eq!(report.rows[1].passed(), 1);
     assert_eq!(report.to_json()["results"][0]["console"][0], "before");
+}
+
+/// A signing script that throws sends an unsigned request, as in Postman.
+#[test]
+fn a_pre_request_script_that_fails_fails_the_run() {
+    let (origin, seen) = serve(|_| ("200 OK", "{}".into()));
+    let mut c = collection(vec![item("a", "GET", &format!("{origin}/a"), &[IS_OK])]);
+    c.pre_request_script = "missing.sign();".into();
+    let report = run(
+        &Shared::in_memory(),
+        &Job {
+            collection: c,
+            ..Job::default()
+        },
+    );
+    assert_eq!(seen.lock().unwrap().len(), 1, "it is still sent");
+    assert!(report.failed());
+    let t = report.totals();
+    assert_eq!((t.passed, t.failed), (1, 1));
+    let row = &report.rows[0];
+    assert_eq!(row.tests[0].name, "pre-request script");
+    assert!(row.notes.is_empty(), "said once: {:?}", row.notes);
+    let xml = report.to_junit();
+    assert!(
+        xml.contains("name=\"pre-request script\"") && xml.contains("<failure message="),
+        "{xml}"
+    );
 }
 
 /// A collection can come from anyone, and its scripts can read the tokens.

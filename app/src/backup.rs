@@ -50,13 +50,15 @@ pub fn write_backup(path: &Path, data: SaveData, done: SaveDone) {
                 }
                 // Another WebProbe may have the last backup open as a project.
                 project::hold::check_save(&target)?;
-                std::fs::rename(&written, &target).map_err(|source| ProjectError::Replace {
-                    path: target.clone(),
-                    source,
+                webprobe_core::files::replace(&written, &target).map_err(|source| {
+                    ProjectError::Replace {
+                        path: target.clone(),
+                        source,
+                    }
                 })
             });
             if result.is_err() {
-                let _ = std::fs::remove_file(&written);
+                let _ = webprobe_core::files::remove(&written);
             }
             done(result);
         }),
@@ -64,7 +66,7 @@ pub fn write_backup(path: &Path, data: SaveData, done: SaveDone) {
 }
 
 /// "Include in-scope items only": drop the recorded traffic the target
-/// scope does not cover. Everything else is kept.
+/// scope does not cover, and what could not be read. Everything else is kept.
 pub fn keep_in_scope(data: &mut ProjectData, scope: &ScopeRules) {
     let inside = |https: bool, host: &str, port: u16, path: &str| {
         scope.in_scope_exchange(https, host, port, path)
@@ -79,6 +81,8 @@ pub fn keep_in_scope(data: &mut ProjectData, scope: &ScopeRules) {
         scope.in_scope(&format!("https://{}/", w.host))
             || scope.in_scope(&format!("http://{}/", w.host))
     });
+    // Nobody can say whose traffic it is. The project itself keeps it.
+    data.kept.clear();
 }
 
 /// Whether the session is a project that can be backed up: the cases the
@@ -140,7 +144,7 @@ pub fn on_exit(app: &App, saved: bool) {
         let backup = backup_path(Path::new(&app.proj.path));
         // Not one that another WebProbe works on.
         if project::hold::check_save(&backup).is_ok()
-            && let Err(e) = std::fs::remove_file(&backup)
+            && let Err(e) = webprobe_core::files::remove(&backup)
             && e.kind() != std::io::ErrorKind::NotFound
         {
             tracing::warn!(target: "webprobe", event_code = "project.backup.not_removed", error = %e, "The backup could not be removed");

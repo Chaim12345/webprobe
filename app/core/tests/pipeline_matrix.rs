@@ -405,7 +405,12 @@ fn buffered_request_after_a_complete_close_response_is_not_served() {
 #[test]
 fn buffered_request_after_an_incomplete_response_is_not_served() {
     // (name, upstream reply, expected note prefix, client gets the reply)
-    let cases: [(&str, &'static [u8], Option<&str>); 5] = [
+    let cases: [(&str, &'static [u8], Option<&str>); 6] = [
+        (
+            "differing lengths",
+            b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Length: 9\r\n\r\nabc",
+            Some("Malformed response: Content-Length values differ (3, 9)"),
+        ),
         (
             "truncated",
             b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc",

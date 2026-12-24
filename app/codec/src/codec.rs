@@ -59,13 +59,39 @@ pub fn response_body_kind(head: &[u8], method: &str) -> BodyKind {
     if chunked {
         return BodyKind::Chunked;
     }
-    let mut lengths =
-        header_values(&head, "Content-Length").filter_map(|v| v.parse::<usize>().ok());
-    match (lengths.next(), lengths.next()) {
-        (Some(first), None) => BodyKind::Length(first),
-        // duplicate or conflicting Content-Length values: no usable length
+    // Said more than once, a length is that length (RFC 9110 8.6). Different
+    // ones are none: see `differing_lengths`.
+    match declared_lengths(&head).as_slice() {
+        [first, rest @ ..] if rest.iter().all(|n| n == first) => BodyKind::Length(*first),
         _ => BodyKind::UntilEof,
     }
+}
+
+/// Every length the head declares, in one header or several; a header with
+/// anything but numbers in it declares none.
+fn declared_lengths(head: &str) -> Vec<usize> {
+    header_values(head, "Content-Length")
+        .filter_map(|value| {
+            let numbers = value.split(',').map(|n| n.trim().parse::<usize>().ok());
+            numbers.collect::<Option<Vec<_>>>()
+        })
+        .flatten()
+        .collect()
+}
+
+/// The lengths a head declares when they are not the same: the message is
+/// malformed, and nobody can say where it ends. Whoever reads one takes the
+/// shortest, which every reading of the head has in common, and does not wait
+/// for the connection to close; the connection is not used again.
+pub fn differing_lengths(head: &[u8]) -> Option<Vec<usize>> {
+    let lengths = declared_lengths(&String::from_utf8_lossy(head));
+    let first = lengths.first()?;
+    lengths.iter().any(|n| n != first).then_some(lengths)
+}
+
+/// [`differing_lengths`]: how much of the body to read.
+pub fn shortest_length(head: &[u8]) -> Option<usize> {
+    differing_lengths(head)?.into_iter().min()
 }
 
 /// Why a message head has no trustworthy body framing (strict mode only).
@@ -278,17 +304,30 @@ pub fn decode_chunked(body: &[u8]) -> Option<(Vec<u8>, usize)> {
 /// are returned unchanged; a codec failure yields the original bytes so a broken
 /// body still shows up in the editor rather than disappearing.
 pub fn decode_content(body: &[u8], encoding: &str) -> Vec<u8> {
-    try_decode_content(body, encoding).unwrap_or_else(|| body.to_vec())
+    try_decode_content(body, encoding).map_or_else(|| body.to_vec(), |(data, _)| data)
+}
+
+/// [`decode_content`] for a body that goes on to somebody else: `None` unless
+/// all of it was decoded.
+pub fn decode_whole_content(body: &[u8], encoding: &str) -> Option<Vec<u8>> {
+    let (data, cut) = try_decode_content(body, encoding)?;
+    (!cut).then_some(data)
 }
 
 /// Decode all layers or none. A partial decode cannot be advertised as an
-/// unencoded body by the response normalizer.
-fn try_decode_content(body: &[u8], encoding: &str) -> Option<Vec<u8>> {
+/// unencoded body by the response normalizer, so the flag says when a gzip
+/// body has parts of which the last could not be read to its end.
+fn try_decode_content(body: &[u8], encoding: &str) -> Option<(Vec<u8>, bool)> {
+    let mut cut = false;
     let mut current = body.to_vec();
     // Encodings are applied in order, so decode in reverse.
     for token in encoding.split(',').rev() {
         current = match token.trim().to_ascii_lowercase().as_str() {
-            "gzip" | "x-gzip" => gunzip(&current)?,
+            "gzip" | "x-gzip" => {
+                let read = webprobe_support::gzip::gunzip(&current, MAX_BODY).ok()?;
+                cut |= read.cut;
+                read.data
+            }
             "deflate" => inflate(&current)?,
             "br" => brotli_decode(&current)?,
             "zstd" => zstd_decode(&current)?,
@@ -296,7 +335,7 @@ fn try_decode_content(body: &[u8], encoding: &str) -> Option<Vec<u8>> {
             _ => return None,
         };
     }
-    Some(current)
+    Some((current, cut))
 }
 
 /// Read one byte past the cap to distinguish exact-fit from truncation.
@@ -309,10 +348,6 @@ fn read_inflated(reader: impl std::io::Read) -> Option<Vec<u8>> {
         .read_to_end(&mut out)
         .ok()?;
     (out.len() <= MAX_BODY).then_some(out)
-}
-
-fn gunzip(data: &[u8]) -> Option<Vec<u8>> {
-    read_inflated(flate2::read::GzDecoder::new(data))
 }
 
 fn inflate(data: &[u8]) -> Option<Vec<u8>> {
@@ -390,10 +425,17 @@ fn zstd_decode(data: &[u8]) -> Option<Vec<u8>> {
 /// content coding removed, `Content-Length` corrected, and the framing headers
 /// dropped so the body the editor shows is the body that was measured.
 pub fn normalize_response(raw: &[u8]) -> Vec<u8> {
+    normalize_response_noting(raw).0
+}
+
+/// [`normalize_response`], and what the user has to know about the result:
+/// that it is not the whole body.
+pub fn normalize_response_noting(raw: &[u8]) -> (Vec<u8>, Option<&'static str>) {
     let parts = util::parse_http(raw);
     if parts.head_len == 0 || parts.head_len >= raw.len() {
-        return raw.to_vec();
+        return (raw.to_vec(), None);
     }
+    let mut cut = false;
     let method = if parts.method == "RESPONSE" {
         "GET"
     } else {
@@ -415,9 +457,10 @@ pub fn normalize_response(raw: &[u8]) -> Vec<u8> {
     } else {
         let Some(decoded) = try_decode_content(&decoded_body, &encoding) else {
             // Keep the wire body and its framing/coding headers together.
-            return raw.to_vec();
+            return (raw.to_vec(), None);
         };
-        decoded
+        cut = decoded.1;
+        decoded.0
     };
     // Never show an encoded-but-not-decoded body as if it were text.
     let mut out = String::with_capacity(parts.head_len + decoded_body.len() + 32);
@@ -437,7 +480,9 @@ pub fn normalize_response(raw: &[u8]) -> Vec<u8> {
     out.push_str(&format!("Content-Length: {}\r\n\r\n", decoded_body.len()));
     let mut bytes = out.into_bytes();
     bytes.extend_from_slice(&decoded_body);
-    bytes
+    let note =
+        "The last part of the gzip body is cut off or damaged; shown as far as it could be read";
+    (bytes, cut.then_some(note))
 }
 
 /// Read one whole HTTP response to a `method` request from a stream, using
@@ -558,7 +603,7 @@ pub fn read_message_noting<R: std::io::Read + webprobe_support::io_traits::Respo
         break head_end;
     };
     let body_start = head_end;
-    if let Some(sink) = sink {
+    if let Some(sink) = sink.as_deref_mut() {
         match sink.head(&buffer[..head_end]) {
             webprobe_support::streaming::BodyMode::Buffer => {}
             webprobe_support::streaming::BodyMode::HeadOnly => {
@@ -575,6 +620,12 @@ pub fn read_message_noting<R: std::io::Read + webprobe_support::io_traits::Respo
     match response_body_kind(&buffer[..head_end], method) {
         BodyKind::None => Ok((buffer.drain(..head_end).collect(), true)),
         BodyKind::Length(n) => {
+            if n > MAX_BODY
+                && let Some(sink) = takes_stream(sink, &buffer[..head_end])
+            {
+                let kind = BodyKind::Length(n);
+                return stream_body(stream, buffer, head_end, kind, sink).map(|head| (head, false));
+            }
             let end = body_start.saturating_add(n);
             while buffer.len() < end {
                 if buffer.len() - body_start > MAX_BODY {
@@ -596,12 +647,29 @@ pub fn read_message_noting<R: std::io::Read + webprobe_support::io_traits::Respo
                     Chunked::Malformed => return Ok((std::mem::take(buffer), false)),
                     Chunked::Partial => {}
                 }
-                if buffer.len() - body_start > MAX_BODY || read_more(stream, buffer)? == 0 {
+                if buffer.len() - body_start > MAX_BODY {
+                    if let Some(sink) = takes_stream(sink, &buffer[..head_end]) {
+                        return stream_body(stream, buffer, head_end, BodyKind::Chunked, sink)
+                            .map(|head| (head, false));
+                    }
+                    return Ok((std::mem::take(buffer), false));
+                }
+                if read_more(stream, buffer)? == 0 {
                     return Ok((std::mem::take(buffer), false));
                 }
             }
         }
         BodyKind::UntilEof => {
+            if let Some(n) = shortest_length(&buffer[..head_end]) {
+                let end = body_start.saturating_add(n);
+                while buffer.len() < end && buffer.len() - body_start <= MAX_BODY {
+                    if read_more(stream, buffer)? == 0 {
+                        break;
+                    }
+                }
+                // With what came behind it: all of it is evidence.
+                return Ok((std::mem::take(buffer), false));
+            }
             // No length information: the open-ended timeout bounds the read
             // (ProjectDefaults.json connections.timeouts.open_ended_response_timeout).
             // A send with its own response timeout keeps it instead, and a
@@ -623,13 +691,28 @@ pub fn read_message_noting<R: std::io::Read + webprobe_support::io_traits::Respo
                         return Err(e);
                     }
                     Ok(0) | Err(_) => break,
-                    Ok(_) if buffer.len() > MAX_BODY => break,
+                    Ok(_) if buffer.len() > MAX_BODY => {
+                        if let Some(sink) = takes_stream(sink, &buffer[..head_end]) {
+                            return stream_body(stream, buffer, head_end, BodyKind::UntilEof, sink)
+                                .map(|head| (head, false));
+                        }
+                        break;
+                    }
                     Ok(_) => {}
                 }
             }
             Ok((std::mem::take(buffer), false))
         }
     }
+}
+
+/// The sink, when it takes a body too large to hold as a stream (#1826).
+fn takes_stream<'s, 'a>(
+    sink: Option<&'s mut (dyn webprobe_support::streaming::ResponseSink + 'a)>,
+    head: &[u8],
+) -> Option<&'s mut (dyn webprobe_support::streaming::ResponseSink + 'a)> {
+    let sink = sink?;
+    sink.oversized(head).then_some(sink)
 }
 
 /// Pass a response body to `sink` as it arrives, framed as the head says
@@ -649,6 +732,10 @@ fn stream_body<R: std::io::Read + webprobe_support::io_traits::ResponseRead>(
 ) -> std::io::Result<Vec<u8>> {
     use webprobe_support::streaming::{Dechunker, Fed};
     let head = buffer[..head_end].to_vec();
+    let malformed = match kind {
+        BodyKind::UntilEof => shortest_length(&head),
+        _ => None,
+    };
     if let Some(ms) = sink.idle_timeout_ms() {
         stream.set_read_timeout_ms(ms)?;
     }
@@ -657,7 +744,8 @@ fn stream_body<R: std::io::Read + webprobe_support::io_traits::ResponseRead>(
     let mut left: Option<u64> = match kind {
         BodyKind::Length(n) => Some(n as u64),
         BodyKind::None => Some(0),
-        _ => None,
+        BodyKind::UntilEof => malformed.map(|n| n as u64),
+        BodyKind::Chunked => None,
     };
     let mut dechunk = matches!(kind, BodyKind::Chunked).then(Dechunker::default);
     let mut chunk = vec![0u8; 16384];
@@ -688,6 +776,10 @@ fn stream_body<R: std::io::Read + webprobe_support::io_traits::ResponseRead>(
             break false;
         }
         pending.drain(..take);
+        // What was held before the body became a stream is not kept room for.
+        if pending.capacity() > 1024 * 1024 {
+            pending.shrink_to(64 * 1024);
+        }
         if !sent_head {
             sent_head = true;
             if left == Some(0) {
@@ -732,7 +824,7 @@ fn stream_body<R: std::io::Read + webprobe_support::io_traits::ResponseRead>(
             Err(_) => break false,
         }
     };
-    sink.end(complete);
+    sink.end(complete && malformed.is_none());
     Ok(head)
 }
 
@@ -765,7 +857,7 @@ pub fn normalize_request(raw: &[u8]) -> Vec<u8> {
     };
     let mut out = String::with_capacity(parts.head_len + decoded.len() + 32);
     out.push_str(parts.first.trim_end());
-    out.push('\n');
+    out.push_str("\r\n");
     for (k, v) in &parts.headers {
         let lower = k.to_ascii_lowercase();
         if lower == "transfer-encoding" || lower == "content-length" {
@@ -774,7 +866,7 @@ pub fn normalize_request(raw: &[u8]) -> Vec<u8> {
         out.push_str(k);
         out.push_str(": ");
         out.push_str(v);
-        out.push('\n');
+        out.push_str("\r\n");
     }
     out.push_str(&format!("Content-Length: {}\r\n\r\n", decoded.len()));
     let mut bytes = out.into_bytes();
@@ -819,6 +911,13 @@ pub fn response_incompleteness(raw: &[u8], method: &str) -> Option<String> {
             "Incomplete response: chunked body did not end ({received} body bytes received); stored as received"
         )),
         BodyKind::UntilEof => {
+            if let Some(lengths) = differing_lengths(head) {
+                let lengths: Vec<String> = lengths.iter().map(usize::to_string).collect();
+                return Some(format!(
+                    "Malformed response: Content-Length values differ ({}); body read up to the shortest ({received} bytes); stored as received",
+                    lengths.join(", ")
+                ));
+            }
             let head_text = String::from_utf8_lossy(head);
             let declared = header_values(&head_text, "Content-Length")
                 .next()

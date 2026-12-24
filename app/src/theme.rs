@@ -391,6 +391,9 @@ pub struct EditorColours {
     pub param_value: Color32,
     pub tag_name: Color32,
     pub literal_string: Color32,
+    /// Words of a body's language, `true` and `null` among them.
+    pub keyword: Color32,
+    pub comment: Color32,
     pub search_highlight: Color32,
 }
 
@@ -409,6 +412,9 @@ pub fn editor_colours() -> EditorColours {
         set(&mut e.param_name, s.param_name);
         set(&mut e.param_value, s.param_value);
         set(&mut e.literal_string, s.literal_string);
+        set(&mut e.tag_name, s.tag_name);
+        set(&mut e.keyword, s.keyword);
+        set(&mut e.comment, s.comment);
         set(&mut e.line_numbers, p.colors.line_numbers);
         set(&mut e.gutter_border, p.colors.gutter_border);
         set(&mut e.search_highlight, p.colors.search_highlight);
@@ -421,7 +427,11 @@ pub fn editor_colours() -> EditorColours {
 
 /// The palette's own editor colours, before the user's overrides.
 pub fn palette_editor_colours() -> EditorColours {
-    if is_light() {
+    palette_colours(is_light())
+}
+
+fn palette_colours(light: bool) -> EditorColours {
+    if light {
         EditorColours {
             first_line: c(0x141414),
             header_name: c(0x000075),
@@ -434,6 +444,8 @@ pub fn palette_editor_colours() -> EditorColours {
             param_value: c(0xA01010),
             tag_name: c(0xB000C0),
             literal_string: c(0x008000),
+            keyword: c(0x7A3E00),
+            comment: c(0x6A6A6A),
             search_highlight: c(0xFFFF00),
         }
     } else {
@@ -449,6 +461,8 @@ pub fn palette_editor_colours() -> EditorColours {
             param_value: c(0xA5C35B),
             tag_name: c(0xE9C063),
             literal_string: c(0x93C763),
+            keyword: c(0xF0A070),
+            comment: c(0xA0A0A0),
             search_highlight: c(0x7A6A00),
         }
     }
@@ -509,12 +523,36 @@ impl egui::theme::StyleProvider<egui::widget_style::TextEditStyle> for TextEditM
     }
 }
 
-/// egui's proportional faces lack some arrows and symbols the UI prints, and a
-/// missing glyph draws as a box. Hack (the bundled monospace face) has them, so
-/// it joins the proportional family as a last-resort fallback. Call once at
+/// The interface faces, unmodified, SIL Open Font License (`assets/fonts/`).
+const ROBOTO: &[u8] = include_bytes!("../assets/fonts/Roboto.ttf");
+const SOURCE_CODE_PRO: &[u8] = include_bytes!("../assets/fonts/SourceCodePro-Regular.ttf");
+
+/// Roboto for interface text, Source Code Pro for messages and code, each ahead
+/// of egui's own faces, which stay as fallbacks: a character drawn before is
+/// still drawn. egui's proportional faces lack some arrows and symbols the UI
+/// prints, and a missing glyph draws as a box. Hack (egui's monospace face) has
+/// them, so it joins the proportional family as a last resort. Call once at
 /// start-up: replacing the fonts rebuilds the glyph atlas.
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
+    for (family, name, bytes) in [
+        (egui::FontFamily::Proportional, "Roboto", ROBOTO),
+        (
+            egui::FontFamily::Monospace,
+            "Source Code Pro",
+            SOURCE_CODE_PRO,
+        ),
+    ] {
+        fonts.font_data.insert(
+            name.to_owned(),
+            std::sync::Arc::new(egui::FontData::from_static(bytes)),
+        );
+        fonts
+            .families
+            .entry(family)
+            .or_default()
+            .insert(0, name.to_owned());
+    }
     // Phosphor icon font (egui-phosphor): Burp's toolbar glyphs (globe,
     // terminal, search, gear, funnel, check) without drawing them by hand.
     egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
@@ -1245,6 +1283,51 @@ mod tests {
         assert!(missing.is_empty(), "these would draw as boxes: {missing:?}");
     }
 
+    /// Table numbers line up and their columns fit a known count of digits;
+    /// the message views place characters on a fixed grid.
+    #[test]
+    fn digits_share_a_width_and_code_is_monospaced() {
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .drop_without_applying_deltas();
+        ctx.fonts_mut(|f| {
+            for (font, chars) in [
+                (egui::FontId::proportional(13.0), '0'..='9'),
+                (egui::FontId::monospace(13.0), ' '..='~'),
+            ] {
+                let first = f.glyph_width(&font, *chars.start());
+                assert!(first > 0.0);
+                for ch in chars {
+                    let w = f.glyph_width(&font, ch);
+                    assert!((w - first).abs() < 0.01, "{font:?} {ch:?}: {w} vs {first}");
+                }
+            }
+        });
+    }
+
+    /// Text drawn before the bundled faces is still drawn.
+    #[test]
+    fn the_bundled_faces_drop_no_character_of_the_stock_fonts() {
+        let stock = egui::Context::default();
+        let ours = egui::Context::default();
+        install_fonts(&ours);
+        for ctx in [&stock, &ours] {
+            ctx.run_ui(egui::RawInput::default(), |_| {})
+                .drop_without_applying_deltas();
+        }
+        for font in [
+            egui::FontId::proportional(13.0),
+            egui::FontId::monospace(13.0),
+        ] {
+            let drawn = |ctx: &egui::Context, c| ctx.fonts_mut(|f| f.has_glyph(&font, c));
+            let lost: Vec<char> = ('\u{21}'..='\u{ffff}')
+                .filter(|&c| drawn(&stock, c) && !drawn(&ours, c))
+                .collect();
+            assert!(lost.is_empty(), "{font:?}: {lost:?}");
+        }
+    }
+
     /// Dark must stay pixel-identical to the constants the UI was built on.
     #[test]
     fn dark_tokens_equal_the_legacy_constants() {
@@ -1290,6 +1373,43 @@ mod tests {
             let t = Tokens::for_palette(palette);
             assert_ne!(t.row_hover_bg, t.zebra, "{palette:?}");
             assert_ne!(t.row_hover_bg, t.selection_bg, "{palette:?}");
+        }
+    }
+
+    /// Every colour of a message's text can be read on the editor's
+    /// background: WCAG AA, and AAA in high contrast.
+    #[test]
+    fn message_colours_can_be_read_in_every_palette() {
+        fn brightness(c: Color32) -> f32 {
+            let part = |v: u8| {
+                let v = f32::from(v) / 255.0;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * part(c.r()) + 0.7152 * part(c.g()) + 0.0722 * part(c.b())
+        }
+        for (palette, least) in [
+            (Palette::Light, 4.5),
+            (Palette::Dark, 4.5),
+            (Palette::HighContrast, 7.0),
+        ] {
+            let ec = palette_colours(palette == Palette::Light);
+            let bg = brightness(palette.editor_bg());
+            for (name, colour) in [
+                ("param_name", ec.param_name),
+                ("param_value", ec.param_value),
+                ("literal_string", ec.literal_string),
+                ("tag_name", ec.tag_name),
+                ("keyword", ec.keyword),
+                ("comment", ec.comment),
+            ] {
+                let fg = brightness(colour);
+                let ratio = (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05);
+                assert!(ratio >= least, "{name} in {palette:?}: {ratio}");
+            }
         }
     }
 

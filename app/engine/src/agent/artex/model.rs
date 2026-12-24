@@ -3,6 +3,7 @@
 //! parsed out of a JSON-in-prompt reply.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -261,6 +262,13 @@ pub fn request_body(
     body.to_string()
 }
 
+/// An id for a tool call the gateway gave none. Never the same twice: the
+/// one-shot port refuses a second send under an id it has seen (#1842).
+fn own_call_id() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    format!("call_wp_{}", NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
 /// Parse an OpenAI-compatible reply, including native `tool_calls`.
 pub fn parse_reply(body: &str) -> Result<Reply, ModelError> {
     let value: serde_json::Value = serde_json::from_str(body)
@@ -278,7 +286,7 @@ pub fn parse_reply(body: &str) -> Result<Reply, ModelError> {
         .get("tool_calls")
         .and_then(serde_json::Value::as_array)
     {
-        for (index, call) in list.iter().enumerate() {
+        for call in list {
             let name = call
                 .pointer("/function/name")
                 .and_then(serde_json::Value::as_str)
@@ -292,8 +300,9 @@ pub fn parse_reply(body: &str) -> Result<Reply, ModelError> {
             let id = call
                 .get("id")
                 .and_then(serde_json::Value::as_str)
+                .filter(|id| !id.is_empty())
                 .map(str::to_string)
-                .unwrap_or_else(|| format!("call_{index}"));
+                .unwrap_or_else(own_call_id);
             calls.push(ToolCall {
                 id,
                 name: name.to_string(),

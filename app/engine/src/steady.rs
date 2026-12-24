@@ -34,6 +34,9 @@ const LONGEST_WAIT: Duration = Duration::from_secs(60);
 /// Failed requests, with no answer to any, after which nobody is there.
 const SILENT: usize = 10;
 
+/// Whether an answer to the control request is still the one from the start.
+pub type SameAnswer = Box<dyn Fn(&[u8]) -> bool + Send + Sync>;
+
 /// A request whose answer is known, to tell a result from a server that
 /// changed its mind about answering at all.
 pub struct Control {
@@ -41,7 +44,7 @@ pub struct Control {
     /// The status it was answered with at the start.
     pub status: u16,
     /// Whether an answer to it is still the one from the start.
-    pub same: Box<dyn Fn(&[u8]) -> bool + Send + Sync>,
+    pub same: SameAnswer,
 }
 
 /// What a run may still send.

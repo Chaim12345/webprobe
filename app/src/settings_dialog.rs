@@ -447,6 +447,7 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
                 "The project is saved automatically every minute and on exit. Save it elsewhere or restore a saved file here.",
             );
             ui.add_space(4.0);
+            crate::project_start::project_file_box(app, ui);
             crate::project_io::project_controls(app, ui);
         }
         SettingsPane::Extensions => crate::extensions_ui::extensions(app, ui),
@@ -1103,26 +1104,8 @@ fn resource_pool(app: &mut App, ui: &mut Ui) {
                     &mut p.custom_auto_backoff_status_codes_enabled,
                     "Other codes:",
                 );
-                let mut text = p
-                    .custom_auto_backoff_status_codes
-                    .iter()
-                    .map(u16::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                if ui
-                    .add_enabled(
-                        p.custom_auto_backoff_status_codes_enabled,
-                        egui::TextEdit::singleline(&mut text).desired_width(160.0),
-                    )
-                    .on_hover_text("Comma-separated status codes, 100 to 999.")
-                    .changed()
-                {
-                    p.custom_auto_backoff_status_codes = text
-                        .split([',', ' '])
-                        .filter_map(|c| c.trim().parse::<u16>().ok())
-                        .filter(|c| (100..=999).contains(c))
-                        .collect();
-                }
+                let on = p.custom_auto_backoff_status_codes_enabled;
+                crate::pool_ui::codes_field(ui, on, &mut p.custom_auto_backoff_status_codes);
             });
             note(
                 ui,

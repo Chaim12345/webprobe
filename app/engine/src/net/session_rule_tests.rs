@@ -159,6 +159,65 @@ fn check_session_logs_in_once_and_only_for_tools_in_scope() {
     );
 }
 
+/// #1855: a browser's recorded step accepts gzip. The macro's token and a
+/// "check session" expression are read from such an answer as from a plain
+/// one, and a token the answer does not have is named in the log.
+#[test]
+fn a_compressed_answer_gives_its_token_and_its_session_state() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let page = "Signed in <input name=csrf value=\"TOK&#x2B;A&amp;B\">";
+            let mut packed = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+            packed.write_all(page.as_bytes()).unwrap();
+            let packed = packed.finish().unwrap();
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    packed.len()
+                )
+                .as_bytes(),
+            );
+            let _ = stream.write_all(&packed);
+        }
+    });
+    let shared = Shared::in_memory();
+    let host = format!("127.0.0.1:{port}");
+    shared.session.macros.lock().push(Macro {
+        name: "form".into(),
+        request: format!("GET /form HTTP/1.1\nHost: {host}\nAccept-Encoding: gzip"),
+    });
+    let applied = |rule: SessionRule| {
+        *shared.session.rules.lock() = vec![rule];
+        let req = format!("GET /do?csrf=OLD&id=7 HTTP/1.1\r\nHost: {host}\r\n\r\n");
+        let ctx = SendContext::capture();
+        let out = apply_session_rules_for(&shared, &ctx, "Scanner", req.as_bytes(), port, false);
+        let out = String::from_utf8(out.unwrap()).unwrap();
+        out.lines().next().unwrap().to_string()
+    };
+    let updated = "GET /do?csrf=TOK%2bA%26B&id=7 HTTP/1.1";
+    assert_eq!(applied(rule("run macro", "form", &["Scanner"])), updated);
+
+    let mut named = rule("run macro", "form", &["Scanner"]);
+    named.params = NameFilter {
+        only: true,
+        names: vec!["csrf".into(), "id".into()],
+    };
+    assert_eq!(applied(named), updated);
+    let said = "could not find a value for id in the response";
+    let events = shared.events.lock().clone();
+    assert!(events.iter().any(|e| e.contains(said)), "{events:?}");
+
+    // The session is fine, so no macro runs.
+    let mut check = rule("check session", "form", &["Scanner"]);
+    check.check = "signed in".into();
+    check.check_invalid_on_match = false;
+    assert_eq!(applied(check), "GET /do?csrf=OLD&id=7 HTTP/1.1");
+}
+
 #[test]
 fn header_cookie_and_post_request_actions_apply_in_order() {
     let shared = Shared::new();
@@ -265,6 +324,76 @@ fn multi_step_macro_derives_a_token_and_carries_cookies() {
     assert!(run_macro(&shared, "unknown").is_none());
 }
 
+/// #1827: each request sends the token that its own macro run was given, also
+/// when another thread's run of the macro ends in between. Here an extension's
+/// session action stands for that thread.
+#[test]
+fn a_placeholder_is_filled_from_the_requests_own_macro_run() {
+    struct OtherThread(std::sync::Weak<Shared>);
+    impl webprobe_support::ext::ProxyHooks for OtherThread {
+        fn extension_name(&self) -> &str {
+            "other thread"
+        }
+        fn ui(&self) -> Option<webprobe_support::ext::ExtUi> {
+            Some(webprobe_support::ext::ExtUi {
+                session_actions: vec!["other run".into()],
+                ..Default::default()
+            })
+        }
+        fn session_action(
+            &self,
+            _: &str,
+            _: &webprobe_support::ext::HttpService,
+            request: &[u8],
+        ) -> Result<Vec<u8>, String> {
+            let shared = self.0.upgrade().ok_or("gone")?;
+            assert!(run_macro(&shared, "token").is_some());
+            Ok(request.to_vec())
+        }
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for (n, mut stream) in listener.incoming().flatten().enumerate() {
+            let _ = stream.read(&mut [0u8; 4096]);
+            let body = format!("{{\"token\":\"run-{n}\"}}");
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    let shared = Shared::in_memory();
+    shared.session.macros.lock().push(Macro {
+        name: "token".into(),
+        request: format!("GET /token HTTP/1.1\nHost: 127.0.0.1:{port}\n\n"),
+    });
+    crate::ext_host::with_host(&shared, |h| {
+        h.extensions
+            .push(crate::ext_host::LoadedExtension::new(OtherThread(
+                Arc::downgrade(&shared),
+            )))
+    });
+    *shared.session.rules.lock() = vec![
+        rule("run macro", "token", &["Intruder"]),
+        rule("invoke extension", "other run", &["Intruder"]),
+        rule("set header", "X-Token: {token}", &["Intruder"]),
+    ];
+    let send = |request: &[u8]| {
+        let ctx = SendContext::capture();
+        let out = apply_session_rules_for(&shared, &ctx, "Intruder", request, 80, false).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    let request = b"GET /a HTTP/1.1\r\nHost: h.test\r\n\r\n";
+    assert!(send(request).contains("X-Token: run-0\r\n"));
+    // Without a macro of its own a request gets the last value there is.
+    shared.session.rules.lock().drain(..2);
+    assert!(send(request).contains("X-Token: run-1\r\n"));
+}
+
 #[test]
 fn recorded_login_supplies_a_bearer_token_to_later_requests() {
     // /login returns a JSON token; /api answers only that bearer token.
@@ -331,7 +460,13 @@ fn proxy_rules_need_proxy_in_their_tool_scope() {
         rules.push(rule("set header", "X-Proxy: 1", &["Proxy"]));
     }
     let out = String::from_utf8(
-        apply_session_rules(&shared, b"GET / HTTP/1.1\r\nHost: h.test\r\n\r\n", 80).unwrap(),
+        apply_session_rules(
+            &shared,
+            b"GET / HTTP/1.1\r\nHost: h.test\r\n\r\n",
+            80,
+            false,
+        )
+        .unwrap(),
     )
     .unwrap();
     assert!(
@@ -397,4 +532,66 @@ fn post_request_macros_do_not_change_the_outer_reusable_outcome() {
             "outer {outer_path} macro port {macro_port}"
         );
     }
+}
+
+/// #1806: during an audit no rule and no jar changes what a check put in,
+/// or puts back the cookie a check left out.
+#[test]
+fn an_audits_payload_stays_and_the_rest_is_refreshed() {
+    let shared = Shared::in_memory();
+    for cookie in ["sid=new", "track=jar"] {
+        let mut jar = shared.session.cookie_jar.lock();
+        jar.set_cookie("h", "/", cookie, 0);
+    }
+    let request = |cookies: &str, token: &str| {
+        format!("GET /?token={token}&id=1 HTTP/1.1\r\nHost: h\r\nCookie: {cookies}\r\n\r\n")
+            .into_bytes()
+    };
+    *shared.session.rules.lock() = vec![
+        rule("set parameter", "token=rule", &["Scanner"]),
+        rule("use cookie jar", "", &["Scanner"]),
+    ];
+    let sent = |raw: &[u8]| {
+        let ctx = std::thread::scope(|s| {
+            let ctx = SendContext::capture();
+            s.spawn(move || {
+                let _carried = ctx.install();
+                SendContext::capture()
+            })
+            .join()
+            .unwrap()
+        });
+        let raw = jar_request(&shared, &ctx, "h", false, raw);
+        let raw = session_request(&shared, &ctx, 80, false, raw).unwrap();
+        String::from_utf8(raw.into_owned()).unwrap()
+    };
+    let _tool = tool_scope("Scanner");
+    let base = request("sid=old; track=seen", "old");
+    let expect = |cookies: &str, token: &str| String::from_utf8(request(cookies, token)).unwrap();
+    {
+        let _audit = audit_of(&base);
+        for (given, want) in [
+            // Nothing changed: all of it is brought up to date.
+            (
+                ("sid=old; track=seen", "old"),
+                ("sid=new; track=jar", "rule"),
+            ),
+            // A payload, also one that reads as another cookie.
+            (("sid=old; track='", "old"), ("sid=new; track='", "rule")),
+            (
+                ("sid=old; track=a;b;c=d", "old"),
+                ("sid=new; track=a;b;c=d", "rule"),
+            ),
+            (("sid=old; track=seen", "'"), ("sid=new; track=jar", "'")),
+            // Left out on purpose.
+            (("track=seen", "old"), ("track=jar", "rule")),
+        ] {
+            assert_eq!(sent(&request(given.0, given.1)), expect(want.0, want.1));
+        }
+    }
+    // Outside an audit (a crawl) the jar and the rules decide.
+    assert_eq!(
+        sent(&request("track='", "'")),
+        expect("track=jar; sid=new", "rule")
+    );
 }

@@ -903,10 +903,10 @@ fn proxy_history_with_browser_launcher(
         table::Column::new("Edited", 50.0),
         table::Column::new("Status code", 80.0),
         table::Column::new("Length", 76.0),
-        table::Column::new("MIME type", 66.0),
+        table::Column::new("MIME type", 68.0),
         table::Column::new("Extension", 66.0),
         table::Column::new("Title", 96.0),
-        table::Column::new("Notes", 60.0),
+        table::Column::new("Notes", 50.0),
         table::Column::new("TLS", 38.0),
         table::Column::new("IP", 90.0),
         table::Column::new("Cookies", 64.0),
@@ -1494,19 +1494,19 @@ fn proxy_history_with_browser_launcher(
             "show_browser" => {
                 app.hist.browser_url = Some((
                     "Show response in browser".into(),
-                    format!("http://webprobe/show/{}", e.id),
+                    net::browser_link(&app.shared, &format!("/show/{}", e.id)),
                 ))
             }
             "req_browser" => {
                 app.hist.browser_url = Some((
                     "Request in browser".into(),
-                    format!("http://webprobe/repeat/{}", e.id),
+                    net::browser_link(&app.shared, &format!("/repeat/{}", e.id)),
                 ))
             }
             "req_browser_original" => {
                 app.hist.browser_url = Some((
                     "Request in browser (original session)".into(),
-                    format!("http://webprobe/repeat/{}?session=original", e.id),
+                    net::browser_link(&app.shared, &format!("/repeat/{}?session=original", e.id)),
                 ))
             }
             "issue_create" | "issue_add" => {

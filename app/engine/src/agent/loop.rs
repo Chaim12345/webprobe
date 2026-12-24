@@ -52,6 +52,8 @@ pub struct AgentTask {
     touched: BTreeSet<u64>,
     steering: Arc<SteeringChannel>,
     cancel: Arc<AtomicBool>,
+    /// The last write of the journal failed, and the event log says so.
+    write_failed: bool,
 }
 
 impl AgentTask {
@@ -78,6 +80,7 @@ impl AgentTask {
             touched: BTreeSet::new(),
             steering,
             cancel,
+            write_failed: false,
         }
     }
 
@@ -118,11 +121,11 @@ pub fn run(shared: &Shared, task: &mut AgentTask, model: &dyn Model) -> Terminal
     loop {
         // Turn boundary: cancel, then pause, then steering.
         if task.steering.cancelled() {
-            return finish(task, TerminalState::Cancelled);
+            return finish(shared, task, TerminalState::Cancelled);
         }
         if task.steering.pause_requested() {
             task.steering.resume();
-            return finish(task, TerminalState::Paused);
+            return finish(shared, task, TerminalState::Paused);
         }
         for text in task.steering.drain() {
             let turn = task.usage.turns + 1;
@@ -136,6 +139,7 @@ pub fn run(shared: &Shared, task: &mut AgentTask, model: &dyn Model) -> Terminal
             Ok(r) => r,
             Err(e) => {
                 return finish(
+                    shared,
                     task,
                     TerminalState::Error {
                         detail: format!("the model call failed: {e}"),
@@ -151,9 +155,9 @@ pub fn run(shared: &Shared, task: &mut AgentTask, model: &dyn Model) -> Terminal
                     reason: rejection.to_string(),
                 });
                 if rails::count_parse_retry(&mut task.usage, &task.budgets).is_err() {
-                    return finish(task, TerminalState::ParseFailures);
+                    return finish(shared, task, TerminalState::ParseFailures);
                 }
-                checkpoint(task);
+                checkpoint(shared, task);
                 continue;
             }
         };
@@ -162,12 +166,12 @@ pub fn run(shared: &Shared, task: &mut AgentTask, model: &dyn Model) -> Terminal
             call: call.clone(),
         });
         if call.tool == DONE_TOOL {
-            return finish(task, TerminalState::Done);
+            return finish(shared, task, TerminalState::Done);
         }
         match rails::check_call(&call, &task.usage, &task.budgets) {
             Err(Denial::Budget(kind)) => {
                 journal_outcome(task, turn, &call.id, denied_outcome(&Denial::Budget(kind)));
-                return finish(task, TerminalState::Budget { kind });
+                return finish(shared, task, TerminalState::Budget { kind });
             }
             Err(denial) => {
                 journal_outcome(task, turn, &call.id, denied_outcome(&denial));
@@ -207,7 +211,7 @@ pub fn run(shared: &Shared, task: &mut AgentTask, model: &dyn Model) -> Terminal
             }
         }
         task.usage.turns += 1;
-        checkpoint(task);
+        checkpoint(shared, task);
     }
 }
 
@@ -358,23 +362,32 @@ fn journal_outcome(task: &mut AgentTask, turn: u32, id: &str, outcome: OutcomeRe
     });
 }
 
-/// Persist the journal at a turn boundary.
-fn checkpoint(task: &AgentTask) {
-    // A failed write is logged into the journal in memory; the loop
-    // continues and the next boundary retries. The terminal write is the
-    // one that must land (see finish).
-    let _ = write_atomic(&task.journal_path, &task.journal);
+/// Persist the journal at a turn boundary. A failed write goes to the event
+/// log, once until a write succeeds again; the loop continues and the next
+/// boundary retries.
+fn checkpoint(shared: &Shared, task: &mut AgentTask) {
+    let written = write_atomic(&task.journal_path, &task.journal);
+    if let Err(e) = &written
+        && !task.write_failed
+    {
+        shared.events.lock().push(format!(
+            "agent task {}: its journal {} could not be written: {e}",
+            task.id,
+            task.journal_path.display()
+        ));
+    }
+    task.write_failed = written.is_err();
 }
 
 /// Journal the terminal state, write the journal, and return the
 /// state. pub(super): the worker's parked-cancel path journals its
 /// terminal through here too (mod.rs; reviewer, #1373 r1).
-pub(super) fn finish(task: &mut AgentTask, state: TerminalState) -> TerminalState {
+pub(super) fn finish(shared: &Shared, task: &mut AgentTask, state: TerminalState) -> TerminalState {
     task.journal.push(JournalEntry::Terminal {
         turn: task.usage.turns + 1,
         state: state.clone(),
     });
-    let _ = write_atomic(&task.journal_path, &task.journal);
+    checkpoint(shared, task);
     state
 }
 

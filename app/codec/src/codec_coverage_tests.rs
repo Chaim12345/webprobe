@@ -7,6 +7,36 @@ fn gzip(bytes: &[u8]) -> Vec<u8> {
     encoder.finish().unwrap()
 }
 
+/// #1818: the parts of a body that `cat a.gz b.gz` makes are one text.
+#[test]
+fn a_gzip_body_of_several_members_is_decoded_whole() {
+    let (one, two) = (gzip(b"first part, "), gzip(b"second part"));
+    let response = |body: &[u8]| {
+        let mut raw = format!(
+            "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        raw.extend_from_slice(body);
+        normalize_response_noting(&raw)
+    };
+    let both = [&one[..], &two].concat();
+    let (shown, note) = response(&both);
+    assert!(shown.ends_with(b"\r\n\r\nfirst part, second part"));
+    assert_eq!(note, None);
+    assert!(decode_whole_content(&both, "gzip").is_some());
+    // Padding behind a member was no trouble before, and is none now.
+    let (shown, note) = response(&[&one[..], &[0; 100]].concat());
+    assert!(shown.ends_with(b"\r\n\r\nfirst part, "));
+    assert_eq!(note, None);
+    // Cut off in the second part: what there is, but not as the whole.
+    let cut = &both[..both.len() - 5];
+    let (shown, note) = response(cut);
+    assert!(shown.windows(12).any(|w| w == b"first part, "));
+    assert!(note.unwrap().contains("cut off"));
+    assert_eq!(decode_whole_content(cut, "gzip"), None);
+}
+
 #[test]
 fn stacked_content_encodings_decode_in_reverse_order() {
     let body = b"binary\0payload\xff";
@@ -107,6 +137,16 @@ fn normalize_request_replaces_framing_without_losing_binary_payload() {
     assert_eq!(&normalized[parts.head_len..], b"a\0b");
 }
 
+/// #1818: the stored copy is read as HTTP, by extensions among others.
+#[test]
+fn a_normalized_request_separates_headers_with_crlf() {
+    let raw = b"POST /up HTTP/1.1\r\nHost: h.test\r\nTransfer-Encoding: chunked\r\nX-A: 1\r\n\r\n3\r\nabc\r\n0\r\n\r\n";
+    assert_eq!(
+        normalize_request(raw),
+        b"POST /up HTTP/1.1\r\nHost: h.test\r\nX-A: 1\r\nContent-Length: 3\r\n\r\nabc"
+    );
+}
+
 #[test]
 fn normalize_request_leaves_incomplete_and_nonchunked_messages_unchanged() {
     for raw in [
@@ -150,10 +190,11 @@ fn normalized_response_ignores_bytes_past_content_length() {
 }
 
 #[test]
-fn response_framing_rejects_duplicate_lengths_as_pool_boundaries() {
+fn response_framing_rejects_differing_lengths_as_pool_boundaries() {
     for lengths in [
-        "Content-Length: 3\r\nContent-Length: 3",
         "Content-Length: 3\r\nContent-Length: 5",
+        "Content-Length: 3, 5",
+        "Content-Length: 3, abc",
         "Content-Length: -1",
         "Content-Length: abc",
     ] {
@@ -167,6 +208,93 @@ fn response_framing_rejects_duplicate_lengths_as_pool_boundaries() {
         response_body_kind(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n", "GET"),
         BodyKind::Length(0)
     );
+}
+
+/// A server that sends `wire` and then neither more nor a close: a read
+/// behind it would wait, so it fails the test.
+struct Quiet(Vec<u8>);
+
+impl std::io::Read for Quiet {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        assert!(!self.0.is_empty(), "the reader waits for more");
+        out[0] = self.0.remove(0);
+        Ok(1)
+    }
+}
+
+impl webprobe_support::io_traits::ResponseRead for Quiet {
+    fn set_read_timeout_ms(&self, _ms: u64) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// #1818: a length said twice is that length.
+#[test]
+fn a_response_with_equal_lengths_ends_where_they_say() {
+    for lengths in [
+        "Content-Length: 3\r\nContent-Length: 3",
+        "Content-Length: 3, 3",
+        "Content-Length: 3,3\r\ncontent-length: 3",
+    ] {
+        let wire = format!("HTTP/1.1 200 OK\r\n{lengths}\r\n\r\nabc").into_bytes();
+        let read = read_message(&mut Quiet(wire.clone()), &mut Vec::new(), "GET", None);
+        assert_eq!(read.unwrap(), (wire.clone(), true), "{lengths}");
+        assert!(body_complete(&wire, "GET"));
+        assert_eq!(response_incompleteness(&wire, "GET"), None);
+    }
+}
+
+/// #1818: with different lengths the reader takes what all of them have in
+/// common, says what is wrong, and waits for nothing.
+#[test]
+fn a_response_with_differing_lengths_is_malformed_and_not_waited_for() {
+    #[derive(Default)]
+    struct Taken {
+        wire: Vec<u8>,
+        payload: Vec<u8>,
+        ended: Option<bool>,
+    }
+    impl webprobe_support::streaming::ResponseSink for Taken {
+        fn head(&mut self, _: &[u8]) -> webprobe_support::streaming::BodyMode {
+            webprobe_support::streaming::BodyMode::Stream
+        }
+        fn wire(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+            self.wire.extend_from_slice(bytes);
+            Ok(())
+        }
+        fn payload(&mut self, bytes: &[u8]) {
+            self.payload.extend_from_slice(bytes);
+        }
+        fn end(&mut self, complete: bool) {
+            self.ended = Some(complete);
+        }
+    }
+    for lengths in [
+        "Content-Length: 9\r\nContent-Length: 3",
+        "Content-Length: 3, 9",
+    ] {
+        let wire = format!("HTTP/1.1 200 OK\r\n{lengths}\r\n\r\nabc").into_bytes();
+        let read = read_message(&mut Quiet(wire.clone()), &mut Vec::new(), "GET", None);
+        assert_eq!(read.unwrap(), (wire.clone(), false), "{lengths}");
+        let why = response_incompleteness(&wire, "GET").unwrap();
+        assert!(why.starts_with("Malformed response: Content-Length values differ"));
+        let mut sink = Taken::default();
+        let (_, reusable) = read_message(
+            &mut Quiet(wire.clone()),
+            &mut Vec::new(),
+            "GET",
+            Some(&mut sink),
+        )
+        .unwrap();
+        assert!(!reusable);
+        assert_eq!((sink.wire, sink.payload), (wire, b"abc".to_vec()));
+        assert_eq!(sink.ended, Some(false), "not a whole response");
+    }
+    // What came behind the shortest is kept.
+    let mut buffer = b"HTTP/1.1 200 OK\r\nContent-Length: 1, 9\r\n\r\nabc".to_vec();
+    let wire = buffer.clone();
+    let read = read_message(&mut Quiet(Vec::new()), &mut buffer, "GET", None);
+    assert_eq!(read.unwrap(), (wire, false));
 }
 
 #[test]

@@ -327,12 +327,18 @@ fn fresh(at: Instant, ok: bool) -> bool {
 }
 
 /// A lookup that did not finish (a timeout, the resolver's "try again") is
-/// not cached: the name may well exist.
+/// not cached: the name may well exist. Windows says it in the user's
+/// language, so its number (WSATRY_AGAIN) counts too.
 fn transient(e: &str) -> bool {
     let lower = e.to_ascii_lowercase();
-    ["timed out", "temporary failure", "try again", "eai_again"]
-        .iter()
-        .any(|t| lower.contains(t))
+    let known = [
+        "timed out",
+        "temporary failure",
+        "try again",
+        "eai_again",
+        "os error 11002",
+    ];
+    known.iter().any(|t| lower.contains(t))
 }
 
 /// Resolve a host, reusing an earlier lookup for as long as the project's

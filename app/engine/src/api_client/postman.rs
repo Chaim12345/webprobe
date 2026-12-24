@@ -7,7 +7,7 @@ use super::raw::{split_query, url_parts};
 use super::{
     ApiClientError, Auth, Body, Collection, Folder, Item, Param, Part, PartValue, SavedRequest,
 };
-use crate::api_defs::{postman_script, scalar};
+use crate::api_defs::{auth_field, postman_script, scalar};
 use crate::api_workbench::parse_headers;
 use serde_json::{Map, Value, json};
 
@@ -48,20 +48,6 @@ fn param(row: &Value) -> Param {
 
 fn params(v: &Value, key: &str) -> Vec<Param> {
     list(v, key).map(param).collect()
-}
-
-/// One field of an auth: v2.1 writes a list of `{key, value}`, v2.0 an
-/// object.
-fn auth_field(auth: &Value, kind: &str, name: &str) -> String {
-    match auth.get(kind) {
-        Some(Value::Array(rows)) => rows
-            .iter()
-            .find(|p| p.get("key").and_then(Value::as_str) == Some(name))
-            .map(|p| text(p, "value"))
-            .unwrap_or_default(),
-        Some(o) => text(o, name),
-        None => String::new(),
-    }
 }
 
 fn import_auth(holder: &Value) -> Auth {
@@ -295,6 +281,7 @@ pub fn import_postman(document: &str) -> Result<Collection, ApiClientError> {
         pre_request_script: postman_script(&doc, "prerequest"),
         post_response_script: postman_script(&doc, "test"),
         items: import_items(&doc),
+        import_notes: Vec::new(),
     })
 }
 
@@ -514,6 +501,21 @@ fn export_url(r: &SavedRequest) -> Value {
     Value::Object(o)
 }
 
+/// The Content-Type header a raw body needs in the document: Postman keeps a
+/// language only, which says no more than a few plain types.
+fn content_type_header(r: &SavedRequest) -> Option<Param> {
+    let Body::Raw { content_type, .. } = &r.body else {
+        return None;
+    };
+    let said = raw_language(content_type).map_or("", raw_content_type);
+    let written = r
+        .headers
+        .iter()
+        .any(|h| h.enabled && h.name.eq_ignore_ascii_case("content-type"));
+    (!written && !content_type.trim().eq_ignore_ascii_case(said))
+        .then(|| Param::new("Content-Type", content_type.as_str()))
+}
+
 fn export_request(r: &SavedRequest) -> Value {
     let mut request = Map::new();
     let method = if r.method.is_empty() {
@@ -522,7 +524,9 @@ fn export_request(r: &SavedRequest) -> Value {
         &r.method
     };
     request.insert("method".into(), json!(method));
-    request.insert("header".into(), rows(&r.headers));
+    let mut headers = r.headers.clone();
+    headers.extend(content_type_header(r));
+    request.insert("header".into(), rows(&headers));
     if let Some(body) = export_body(&r.body) {
         request.insert("body".into(), body);
     }

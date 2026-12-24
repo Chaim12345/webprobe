@@ -29,6 +29,18 @@ pub(super) fn client_config(ca: rustls::pki_types::CertificateDer<'static>) -> A
 
 #[test]
 fn connect_intercepts_https_with_a_ca_signed_host_certificate() {
+    https_through_connect(true);
+}
+
+/// #1827: it went to port 443 of the same host.
+#[test]
+fn https_with_a_portless_host_goes_to_the_connect_port() {
+    https_through_connect(false);
+}
+
+/// One HTTPS request through a CONNECT tunnel to a server on a port of its
+/// own; `with_port` says whether its Host header names that port too.
+fn https_through_connect(with_port: bool) {
     let mut shared = Shared::new();
     // Trust our temporary CA for both sides of this isolated local test.
     let ca = shared.mitm.ca_der();
@@ -89,9 +101,14 @@ fn connect_intercepts_https_with_a_ca_signed_host_certificate() {
     )
     .unwrap();
     let mut tls = StreamOwned::new(conn, client);
+    let host = if with_port {
+        format!("localhost:{upstream_port}")
+    } else {
+        "localhost".to_string()
+    };
     write!(
         tls,
-        "GET /private HTTP/1.1\r\nHost: localhost:{upstream_port}\r\nConnection: close\r\n\r\n"
+        "GET /private HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
     )
     .unwrap();
     let mut response = Vec::new();
@@ -1475,6 +1492,50 @@ fn a_reused_connection_gets_the_callers_timeouts() {
     assert_eq!(tcp.write_timeout().unwrap(), normal);
 }
 
+/// #1818: the proxy refuses a client's request with lengths that differ; a
+/// tool that sends one on purpose, as the smuggling checks do, is not in its
+/// way.
+#[test]
+fn a_tool_can_send_lengths_that_differ() {
+    for lengths in [
+        "Content-Length: 4\r\nContent-Length: 9",
+        "Content-Length: 4, 9",
+        "Content-Length: 4\r\nTransfer-Encoding: chunked",
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            // The head only: these bodies have no end a reader could wait for.
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                let mut byte = [0u8; 1];
+                s.read_exact(&mut byte).unwrap();
+                head.push(byte[0]);
+            }
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .unwrap();
+            // Unread bytes would turn the close into a reset.
+            let _ = s.read(&mut [0u8; 64]);
+            String::from_utf8_lossy(&head).into_owned()
+        });
+        let request = format!(
+            "POST /x HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n{lengths}\r\n\r\n0\r\n\r"
+        );
+        let shared = Shared::in_memory();
+        let answer = send_raw(&shared, "127.0.0.1", port, request.as_bytes());
+        let resp = answer.resp.unwrap_or_default();
+        assert!(
+            resp.starts_with(b"HTTP/1.1 200"),
+            "{lengths}: {:?}",
+            answer.error
+        );
+        let sent = server.join().unwrap();
+        assert!(sent.contains(&format!("\r\n{lengths}\r\n")), "{sent}");
+    }
+}
+
 /// A-04: a chunked request body is reassembled for storage.
 #[test]
 fn chunked_request_is_normalised_for_storage() {
@@ -1517,10 +1578,10 @@ fn read_frame<R: Read>(r: &mut R) -> (u8, u8, u32, Vec<u8>) {
     (head[3], head[4], stream, payload)
 }
 
-/// After a final DATA frame the client replenishes the connection window;
-/// absorb that WINDOW_UPDATE instead of dropping the socket under it
-/// (the write would otherwise race the close and surface as EPIPE).
-fn drain_final_window_update<S: Read>(s: &mut S) {
+/// The client acknowledges our SETTINGS when it reads them; absorb that
+/// instead of dropping the socket under it (the write would otherwise race
+/// the close and surface as EPIPE).
+fn drain_settings_ack<S: Read>(s: &mut S) {
     let mut sink = [0u8; 512];
     let _ = s.read(&mut sink);
 }
@@ -1564,13 +1625,17 @@ fn serve_h2<S: Read + Write>(s: &mut S, upgrade: bool, expected_path: &str) {
     f.extend_from_slice(&[0, 0, 0, 0]);
     s.write_all(&f).unwrap();
     if upgrade {
-        // Stream 1 is the upgrade request: the client may only ACK our
-        // SETTINGS, never resend HEADERS/DATA for it.
+        // Stream 1 is the upgrade request: the client may only open the
+        // connection's window (WINDOW_UPDATE) and ACK our SETTINGS, never
+        // resend HEADERS/DATA for it.
         loop {
             let (ty, flags, stream, _) = read_frame(s);
-            assert!(ty == 0x4, "unexpected frame type {ty} on upgraded stream 1");
+            assert!(
+                matches!(ty, 0x4 | 0x8),
+                "unexpected frame type {ty} on upgraded stream 1"
+            );
             assert_eq!(stream, 0);
-            if flags & 0x1 != 0 {
+            if ty == 0x4 && flags & 0x1 != 0 {
                 break;
             }
         }
@@ -1632,7 +1697,7 @@ fn serve_h2<S: Read + Write>(s: &mut S, upgrade: bool, expected_path: &str) {
     out.extend_from_slice(body);
     s.write_all(&out).unwrap();
     s.flush().unwrap();
-    drain_final_window_update(s);
+    drain_settings_ack(s);
 }
 
 /// Serve several sequential h2 requests on ONE accepted connection: streams
@@ -1650,6 +1715,7 @@ fn serve_h2_many<S: Read + Write>(s: &mut S, expected_paths: &[&str]) {
     s.write_all(&[0, 0, 0, 0x4, 0, 0, 0, 0, 0]).unwrap();
     let mut dec = Decoder::new();
     let mut enc = Encoder::new();
+    let mut acked = false;
     for (i, expected_path) in expected_paths.iter().enumerate() {
         let want_stream = (2 * i + 1) as u32;
         let mut block = Vec::new();
@@ -1667,6 +1733,7 @@ fn serve_h2_many<S: Read + Write>(s: &mut S, expected_paths: &[&str]) {
                 0x4 if flags & 0x1 == 0 => {
                     s.write_all(&[0, 0, 0, 0x4, 0x1, 0, 0, 0, 0]).unwrap();
                 }
+                0x4 => acked = true,
                 _ => {}
             }
         }
@@ -1702,7 +1769,9 @@ fn serve_h2_many<S: Read + Write>(s: &mut S, expected_paths: &[&str]) {
         s.write_all(&out).unwrap();
         s.flush().unwrap();
     }
-    drain_final_window_update(s);
+    if !acked {
+        drain_settings_ack(s);
+    }
 }
 
 /// Exactly one framing header and a normal HTTP/1.1 status line.
@@ -2591,6 +2660,72 @@ fn tls_bypass_relays_raw_bytes() {
     pt.join().unwrap();
 }
 
+/// Two connected sockets on loopback: (near end, far end).
+fn socket_pair() -> (TcpStream, TcpStream) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let near = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (far, _) = listener.accept().unwrap();
+    (near, far)
+}
+
+/// A running tunnel whose own sockets time out after `timeout`: (client,
+/// server, relay thread).
+fn tunnel_with_timeout(timeout: Duration) -> (TcpStream, TcpStream, std::thread::JoinHandle<()>) {
+    let (client, client_side) = socket_pair();
+    let (mut upstream_side, server) = socket_pair();
+    for s in [&client_side, &upstream_side] {
+        s.set_read_timeout(Some(timeout)).unwrap();
+        s.set_write_timeout(Some(timeout)).unwrap();
+    }
+    for s in [&client, &server] {
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    }
+    let relay = std::thread::spawn(move || relay_tunnel(&client_side, &mut upstream_side));
+    (client, server, relay)
+}
+
+/// A tunnel that is silent for longer than the read timeout stays open and
+/// then carries bytes both ways (#1822).
+#[test]
+fn a_silent_tunnel_outlives_the_read_timeout() {
+    let (mut client, mut server, relay) = tunnel_with_timeout(Duration::from_millis(100));
+    let mut buf = [0u8; 4];
+    client.write_all(b"ping").unwrap();
+    server.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"ping");
+
+    std::thread::sleep(Duration::from_millis(600));
+    server.write_all(b"push").unwrap();
+    client.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"push");
+    client.write_all(b"pong").unwrap();
+    server.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"pong");
+
+    drop(client);
+    assert_eq!(server.read(&mut buf).unwrap(), 0, "the close is passed on");
+    drop(server);
+    relay.join().unwrap();
+}
+
+/// After one side has closed, the other may still finish its answer, but a
+/// peer that stays silent and never closes does not hold the tunnel (#1822).
+#[test]
+fn a_half_closed_tunnel_ends_after_one_timeout_of_silence() {
+    let (mut client, mut server, relay) = tunnel_with_timeout(Duration::from_millis(500));
+    let mut buf = [0u8; 4];
+    client.shutdown(std::net::Shutdown::Write).unwrap();
+    assert_eq!(server.read(&mut buf).unwrap(), 0);
+    server.write_all(b"last").unwrap();
+    client.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"last");
+
+    // The server keeps its socket open and says nothing more.
+    assert_eq!(client.read(&mut buf).unwrap(), 0);
+    relay.join().unwrap();
+    drop(server);
+}
+
 /// A-06: a configured client certificate is presented to an upstream that
 /// requires mTLS.
 #[test]
@@ -2748,7 +2883,14 @@ fn connections_beyond_the_limit_get_a_503_and_slots_are_returned() {
     let (mut server_side, _) = listener.accept().unwrap();
     assert!(!stream_limit_check(&shared, &mut server_side, 0));
     drop(server_side);
-    assert!(client.join().unwrap().starts_with("HTTP/1.1 503"));
+    let refusal = client.join().unwrap();
+    assert!(refusal.starts_with("HTTP/1.1 503"));
+    // A client that waits for as many bytes as named must get them (#1827).
+    let (head, body) = refusal.split_once("\r\n\r\n").unwrap();
+    assert!(
+        head.contains(&format!("\r\nContent-Length: {}", body.len())),
+        "{refusal}"
+    );
     assert_eq!(
         shared.conn.active.load(Ordering::SeqCst),
         0,
@@ -2844,9 +2986,14 @@ fn listener_redirect_and_non_proxy_style_requests() {
         redirected.contains("origin saw [Host: no-such-host.invalid]"),
         "{redirected}"
     );
-    // Without the redirect the same request cannot be delivered.
+    // Without the redirect the same request cannot be delivered. The target is
+    // a closed loopback port rather than a `.invalid` name, so the refusal is
+    // immediate and does not depend on the system resolver (#1780).
     shared.listen.redirects.lock().clear();
-    let failed = ask("GET http://no-such-host.invalid/y HTTP/1.1\r\nHost: no-such-host.invalid\r\nConnection: close\r\n\r\n".to_string());
+    let closed_port = free_port();
+    let failed = ask(format!(
+        "GET http://127.0.0.1:{closed_port}/y HTTP/1.1\r\nHost: 127.0.0.1:{closed_port}\r\nConnection: close\r\n\r\n"
+    ));
     assert!(failed.starts_with("HTTP/1.1 502"), "{failed}");
 
     shared.listen.generation.fetch_add(1, Ordering::SeqCst);
@@ -3711,6 +3858,29 @@ fn listener_restart_keeps_history() {
     assert_eq!(shared.history.len(), 1, "history survives listener changes");
 }
 
+/// #1827: a change of the set restarts every extra listener. One that keeps
+/// its port must not find it still taken by its own predecessor.
+#[test]
+fn an_extra_listener_keeps_its_port_through_changes_of_the_set() {
+    let shared = Shared::in_memory();
+    let port = free_port();
+    start_extra_listeners(shared.clone());
+    for change in 0..8 {
+        set_listeners(&shared, vec![ListenerSpec::new("127.0.0.1", port)]).unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let (address, running, error) = listener_status(&shared).remove(1);
+            assert_eq!(error, None, "{address} after change {change}");
+            if running {
+                break;
+            }
+            assert!(std::time::Instant::now() < until, "{address} is down");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(TcpStream::connect(("127.0.0.1", port)).is_ok());
+    }
+}
+
 /// #1882: while the project is still being read no client is taken, on the
 /// first listener or another; then the project's own port opens.
 #[test]
@@ -3902,6 +4072,119 @@ fn setup_host_is_served_locally_instead_of_upstream() {
     // so out of the scanner).
     assert_eq!(shared.history.len(), 0);
     t.join().unwrap();
+}
+
+/// A request for the proxy's own address is answered here, once: sent on, it
+/// would come back in until no connection is left.
+#[test]
+fn a_request_for_the_proxys_own_address_does_not_go_round() {
+    for (web_interface, upgrade) in [(true, ""), (true, "Upgrade: websocket\r\n"), (false, "")] {
+        let shared = Shared::in_memory();
+        let mut edits = incoming_request_edits(&shared);
+        edits.disable_web_interface = !web_interface;
+        set_incoming_request_edits(&shared, edits);
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = proxy.local_addr().unwrap().port();
+        for host in ["127.0.0.1", "0.0.0.0"] {
+            let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            write!(
+                client,
+                "GET http://{host}:{port}/ HTTP/1.1\r\nHost: {host}:{port}\r\n{upgrade}Connection: close\r\n\r\n"
+            )
+            .unwrap();
+            // Only this one connection is served: a second would wait.
+            let (stream, _) = proxy.accept().unwrap();
+            let proxy_shared = shared.clone();
+            let t = std::thread::spawn(move || handle_conn(proxy_shared, stream));
+            let mut response = Vec::new();
+            client.read_to_end(&mut response).unwrap();
+            t.join().unwrap();
+            let text = String::from_utf8_lossy(&response);
+            assert!(text.starts_with("HTTP/1.1 200"), "{host}: {text}");
+            // The error page writes its spaces as entities.
+            let page = if web_interface {
+                "WebProbe proxy"
+            } else {
+                "No&#32;response&#32;received"
+            };
+            assert!(text.contains(page), "{host}: {text}");
+        }
+        assert_eq!(shared.history.len(), 0);
+    }
+}
+
+/// A stored message is answered through the proxy by the link the user was
+/// given, and by nothing that a page could count up to.
+#[test]
+fn a_stored_response_is_served_by_its_link_only() {
+    let shared = Shared::in_memory();
+    let mut response =
+        b"HTTP/1.1 200 OK\r\nContent-Security-Policy: img-src *\r\nContent-Length: 4\r\n\r\n"
+            .to_vec();
+    response.extend([0x89, 0xff, 0x00, 0xfe]);
+    shared.history.push(HistEntry {
+        id: 7,
+        method: "GET".into(),
+        host: "h.test".into(),
+        port: 80,
+        req_raw: b"GET /a HTTP/1.1\r\nHost: h.test\r\n\r\n".to_vec().into(),
+        resp_raw: Some(response.into()),
+        ..Default::default()
+    });
+    let link = browser_link(&shared, "/show/7");
+    let name = link.rsplit('/').next().unwrap().to_string();
+    assert_eq!(name.len(), 32, "{link}");
+    let paths = [
+        link.trim_start_matches("http://webprobe").to_string(),
+        "/show/7".into(),
+        "/repeat/7".into(),
+        format!("/repeat/{name}"),
+        "/show/".into(),
+    ];
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = proxy.local_addr().unwrap().port();
+    let proxy_shared = shared.clone();
+    let count = paths.len();
+    let t = std::thread::spawn(move || {
+        for _ in 0..count {
+            let (stream, _) = proxy.accept().unwrap();
+            handle_conn(proxy_shared.clone(), stream);
+        }
+    });
+    let answers: Vec<Vec<u8>> = paths
+        .iter()
+        .map(|path| {
+            let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            write!(
+                client,
+                "GET http://webprobe{path} HTTP/1.1\r\nHost: webprobe\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let mut answer = Vec::new();
+            client.read_to_end(&mut answer).unwrap();
+            answer
+        })
+        .collect();
+    t.join().unwrap();
+    let shown = String::from_utf8_lossy(&answers[0]).into_owned();
+    assert!(
+        answers[0].ends_with(&[0x89, 0xff, 0x00, 0xfe]),
+        "the body as it was: {shown}"
+    );
+    assert!(shown.contains("Content-Security-Policy: sandbox allow-scripts"));
+    assert!(shown.contains("Content-Security-Policy: img-src *"));
+    for (path, answer) in paths.iter().zip(&answers).skip(1) {
+        let text = String::from_utf8_lossy(answer);
+        assert!(!text.contains("img-src"), "{path}: {text}");
+        assert!(!text.contains("Location:"), "{path}: {text}");
+    }
+    assert!(!shared.events.lock().join("\n").contains(&name));
 }
 
 /// Burp's "Disable web interface at http://burpsuite": the proxy stops
@@ -7187,6 +7470,43 @@ fn the_connection_header_switch_decides_what_the_server_sees() {
     };
     assert!(run(true).contains("connection: keep-alive"));
     assert!(!run(false).contains("connection:"));
+}
+
+/// Bytes that are not UTF-8 and other names in `Connection` reach the server
+/// as the client sent them (#1821).
+#[test]
+fn the_proxy_forwards_the_head_byte_for_byte() {
+    let shared = Shared::in_memory();
+    let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin_port = origin.local_addr().unwrap().port();
+    let (seen_tx, seen_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let (mut s, _) = origin.accept().unwrap();
+        let _ = seen_tx.send(read_request_head(&mut s));
+        let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+    });
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_port = proxy.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (stream, _) = proxy.accept().unwrap();
+        handle_conn(shared, stream);
+    });
+    let mut client = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
+    let mut request = format!("GET http://127.0.0.1:{origin_port}").into_bytes();
+    // The Host header names the target, before the URL does.
+    request.extend_from_slice(b"/caf\xE9?x=\xFF HTTP/1.1\r\n");
+    request.extend_from_slice(format!("Host: 127.0.0.1:{origin_port}\r\n").as_bytes());
+    request.extend_from_slice(b"X-Name: Jos\xE9\r\nConnection: close, X-Real-IP\r\n\r\n");
+    client.write_all(&request).unwrap();
+    let seen = seen_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let holds = |part: &[u8]| util::find_sub(&seen, part).is_some();
+    let shown = String::from_utf8_lossy(&seen);
+    assert!(
+        seen.starts_with(b"GET /caf\xE9?x=\xFF HTTP/1.1\r\n"),
+        "{shown}"
+    );
+    assert!(holds(b"\r\nX-Name: Jos\xE9\r\n"), "{shown}");
+    assert!(holds(b", X-Real-IP\r\n"), "{shown}");
 }
 
 // ---------- #1765: a stop cuts every kind of HTTP/2 send short ----------

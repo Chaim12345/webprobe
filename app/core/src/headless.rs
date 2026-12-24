@@ -188,13 +188,11 @@ fn run(mut cmd: Command, deadline: Duration) -> Result<String, HeadlessError> {
         }
         // Output over the cap: stop the engine now.
         if let Ok(Err(e)) = rx.try_recv() {
-            crate::util::kill_process_tree(pgid, None, Duration::from_millis(500));
-            let _ = child.wait();
+            crate::util::end_child(&mut child, None, Duration::from_millis(500));
             return Err(HeadlessError::Run(e.to_string()));
         }
         if t0.elapsed() > deadline {
-            crate::util::kill_process_tree(child.id(), None, Duration::from_millis(500));
-            let _ = child.wait();
+            crate::util::end_child(&mut child, None, Duration::from_millis(500));
             return Err(HeadlessError::Timeout(format!(
                 "no result within {} s",
                 deadline.as_secs()
@@ -451,6 +449,7 @@ pub fn js_crawl(
     let (scheme, rest) = start_url.split_once("://").ok_or("not an absolute URL")?;
     let authority = rest.split('/').next().unwrap_or("");
     let origin = format!("{scheme}://{authority}");
+    let scope = crate::crawl::CrawlScope::of(shared, start_url);
     let mut seen = BTreeSet::new();
     let mut queue = VecDeque::from([(start_url.to_string(), 0usize)]);
     let mut out = Vec::new();
@@ -465,7 +464,7 @@ pub fn js_crawl(
         {
             break;
         }
-        if !seen.insert(url.clone()) {
+        if !seen.insert(url.clone()) || !scope.follows(&url) {
             continue;
         }
         let dom = match engine.render_dom(&url, proxy_port, Some(&ca_file)) {
@@ -491,7 +490,8 @@ pub fn js_crawl(
             }
         }
     }
-    let _ = std::fs::remove_file(&ca_file);
+    scope.report();
+    let _ = crate::files::remove(&ca_file);
     Ok(out)
 }
 
@@ -569,6 +569,40 @@ mod tests {
             hist.iter().any(|p| p.ends_with("/js-only")),
             "traffic in history: {hist:?}"
         );
+    }
+
+    /// #1794: an engine that renders through the proxy is not sent to a page
+    /// the Target scope excludes.
+    #[test]
+    fn a_rendering_crawl_keeps_to_the_target_scope() {
+        struct Pages;
+        impl HeadlessBrowser for Pages {
+            fn name(&self) -> &'static str {
+                "Pages"
+            }
+            fn binary(&self) -> Option<String> {
+                None
+            }
+            fn render_dom(
+                &self,
+                _url: &str,
+                _proxy_port: u16,
+                _ca_pem: Option<&std::path::Path>,
+            ) -> Result<String, HeadlessError> {
+                Ok("<a href=/app/ok>ok</a><a href=/app/admin/x>x</a><a href=/other>o</a>".into())
+            }
+        }
+        let shared = crate::net::Shared::in_memory();
+        let rule = |url: &str, include| crate::net::ScopeRule {
+            include,
+            ..crate::net::ScopeRule::include(url, false)
+        };
+        *shared.scope.lock() = crate::net::ScopeRules::new(vec![
+            rule("http://h.test/app/", true),
+            rule("http://h.test/app/admin", false),
+        ]);
+        let urls = js_crawl(&Pages, &shared, "http://h.test/app/").unwrap();
+        assert_eq!(urls, ["http://h.test/app/", "http://h.test/app/ok"]);
     }
 
     #[test]

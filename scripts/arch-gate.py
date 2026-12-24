@@ -250,6 +250,10 @@ def measure(app):
             "thread_locals": count(all_src, r"\bthread_local!"),
             "thread_spawns": count(all_src, r"\bthread::(?:spawn|Builder)\b"),
             "thread_sleeps": count(all_src, r"\bthread::sleep\b"),
+            # #1783: files are moved, replaced and deleted by support's `files`,
+            # which tries again when Windows says that one is held. The rest
+            # is its own calls and the browser crate, which does without it.
+            "direct_file_moves": count(all_src, r"\bfs::(?:rename|remove_file)\b"),
             # One level of nested generics is allowed (Result<Vec<T>, String>).
             # "_core" names stay so CI and baseline keys do not move; post-split
             # they cover the member crates, which is what core became.

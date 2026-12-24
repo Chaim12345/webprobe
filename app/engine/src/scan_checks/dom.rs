@@ -300,7 +300,7 @@ pub fn dom_analysis_hits(cx: &ScanCtx) -> webprobe_support::dedup::DomProbeOutco
             return Default::default();
         }
         // Two distinct run-owned tokens: the query-string payload
-        // (tok_s) and the fragment payload (tok_h) ride the SAME single
+        // (tok_s) and the fragment payload (tok_h) ride the SAME
         // navigation, so one probe covers both URL-part sources with no
         // extra browser run. The instrumentation attributes a hit by
         // which token the evidence contains; a transformed value that
@@ -325,13 +325,13 @@ pub fn dom_analysis_hits(cx: &ScanCtx) -> webprobe_support::dedup::DomProbeOutco
             canary.push_str(&format!("&wpt={fragment}"));
             (fragment_marks, query_marks, query)
         });
-        let nav_url = match &template {
-            Some((_, _, marker)) => with_query_suffix(&url, &util::encode_url_param(marker)),
-            None => url.clone(),
-        };
-        let sep = if nav_url.contains('?') { "&" } else { "?" };
-        let probe_url = format!("{nav_url}{sep}{}", pollution_payload(&tok_s));
-        let origin = crate::crawl::origin_of(&probe_url).unwrap_or_default();
+        // A script that reads one named parameter never sees the appended
+        // payload, so every existing query value carries the token too, as
+        // `value_mark`: what came of it at a sink says whether the page
+        // encoded the value on the way (see `named_value_evidence`).
+        let marker = template.as_ref().map_or("", |(_, _, marker)| marker);
+        let suffix = util::encode_url_param(&format!("{}{marker}", value_mark(&tok_s)));
+        let origin = crate::crawl::origin_of(&url).unwrap_or_default();
         // The stored-DOM variant (burp.Zf24's STORED; Zhp's template: the
         // value "submitted to the URL ... is copied into a JavaScript string
         // literal" of a later response): submit a distinct stored token with
@@ -361,35 +361,44 @@ pub fn dom_analysis_hits(cx: &ScanCtx) -> webprobe_support::dedup::DomProbeOutco
         } else {
             Vec::new()
         };
-        let probe = crate::crawl::dom_analysis_probe(
-            &cx.shared,
-            &probe_url,
-            &canary,
-            &cx.req,
-            &cx.host,
-            cx.port,
-            cx.entry.https,
-            &tok_st,
-            || {
-                crate::tasks::wait_while_paused(&cx.shared);
-                if cx.stopped() {
-                    return Err("scan stopped before stored submission".into());
-                }
-                // Only called with a non-empty token (stored_dom on).
-                let response = cx.send(&submit);
-                if response
-                    .as_ref()
-                    .is_some_and(|r| dom_submission_acknowledged(r))
-                {
-                    Ok(())
-                } else {
-                    Err(
-                        "stored submission outcome unknown; not retried; DOM operation stopped"
-                            .into(),
-                    )
-                }
-            },
-        );
+        // The stored submission goes with the first load only.
+        let load = |kept: &[usize], first: bool| {
+            let nav_url = with_query_suffix(&url, &suffix, kept);
+            let sep = if nav_url.contains('?') { "&" } else { "?" };
+            crate::crawl::dom_analysis_probe(
+                &cx.shared,
+                &format!("{nav_url}{sep}{}", pollution_payload(&tok_s)),
+                &canary,
+                &cx.req,
+                &cx.host,
+                cx.port,
+                cx.entry.https,
+                &tok_st,
+                || {
+                    if !first {
+                        return Ok(());
+                    }
+                    crate::tasks::wait_while_paused(&cx.shared);
+                    if cx.stopped() {
+                        return Err("scan stopped before stored submission".into());
+                    }
+                    // Only called with a non-empty token (stored_dom on).
+                    let response = cx.send(&submit);
+                    if response
+                        .as_ref()
+                        .is_some_and(|r| dom_submission_acknowledged(r))
+                    {
+                        Ok(())
+                    } else {
+                        Err(
+                            "stored submission outcome unknown; not retried; DOM operation stopped"
+                                .into(),
+                        )
+                    }
+                },
+            )
+        };
+        let probe = load(&[], true);
         if let Err(e) = &probe {
             cx.shared
                 .scan
@@ -406,9 +415,45 @@ pub fn dom_analysis_hits(cx: &ScanCtx) -> webprobe_support::dedup::DomProbeOutco
             cx.shared
                 .log(&format!("DOM analysis probe failed for {url}: {e}"));
         }
-        let Ok(probe) = probe else {
+        let Ok(mut probe) = probe else {
             return Default::default();
         };
+        let mut responses: Vec<Vec<u8>> = probe.document_response.take().into_iter().collect();
+        // A changed value may have cost the page itself: at most one more
+        // load, with the values the page depends on left as they were.
+        let kept = if cx.stopped() {
+            Vec::new()
+        } else {
+            values_to_keep(cx, path, &suffix, responses.first().map(Vec::as_slice))
+        };
+        if !kept.is_empty() {
+            let refused = responses.is_empty();
+            match load(&kept, false) {
+                Ok(second) => {
+                    probe.hits.extend(second.hits);
+                    responses.extend(second.document_response);
+                    probe.rendered_text = match (probe.rendered_text, second.rendered_text) {
+                        (Some(a), Some(b)) => Some(format!("{a}\n{b}")),
+                        (a, b) => a.or(b),
+                    };
+                    // Without a response, the first load's trouble was the
+                    // changed value's, and this load took its place.
+                    let first_done = probe.complete || refused;
+                    if refused || !second.complete {
+                        probe.diagnostic = second.diagnostic;
+                    }
+                    probe.complete = second.complete && first_done;
+                    probe.cancelled = second.cancelled;
+                }
+                Err(e) => {
+                    probe.complete = false;
+                    probe.diagnostic = format!("second load: {e}");
+                    cx.shared
+                        .log(&format!("DOM analysis second load failed for {url}: {e}"));
+                }
+            }
+        }
+        probe.hits.retain(|h| named_value_evidence(h, &tok_s));
         // Only the exact navigation response fulfilled to Chromium is evidence.
         // Script-text co-occurrence is not a proven string-literal data flow.
         cx.shared
@@ -420,15 +465,25 @@ pub fn dom_analysis_hits(cx: &ScanCtx) -> webprobe_support::dedup::DomProbeOutco
                 proven_hits: probe.hits.clone(),
                 diagnostic: probe.diagnostic.clone(),
             });
-        let reflected = probe
-            .document_response
-            .as_ref()
-            .is_some_and(|r| {
-                crate::scan::g11_contexts(r, &tok_s)
-                    .iter()
-                    .any(|c| matches!(c, crate::scan::G11Context::JsText))
-            })
-            .then_some(tok_s);
+        // A named value the server echoed there says nothing about a hit
+        // that holds only the appended payload, so the two are told apart.
+        let in_script_text = |response: &[u8], token: &str| {
+            crate::scan::g11_contexts(response, token)
+                .iter()
+                .any(|c| matches!(c, crate::scan::G11Context::JsText))
+        };
+        let named = named_value_token(&tok_s);
+        let reflected = if responses.iter().any(|r| {
+            let rest = String::from_utf8_lossy(r).replace(&named, "");
+            in_script_text(rest.as_bytes(), &tok_s)
+        }) {
+            Some(tok_s)
+        } else {
+            responses
+                .iter()
+                .any(|r| in_script_text(r, &named))
+                .then_some(named)
+        };
         let hits = probe
             .hits
             .into_iter()
@@ -442,11 +497,7 @@ pub fn dom_analysis_hits(cx: &ScanCtx) -> webprobe_support::dedup::DomProbeOutco
             cancelled: probe.cancelled,
             diagnostic: probe.diagnostic,
             template: template.map(|(fragment, query, _)| {
-                let response = probe
-                    .document_response
-                    .as_deref()
-                    .map(String::from_utf8_lossy)
-                    .unwrap_or_default();
+                let response = String::from_utf8_lossy(&responses.concat()).into_owned();
                 webprobe_support::dedup::TemplateProbe {
                     served: [&fragment.0, &fragment.1, &query.0, &query.1]
                         .iter()
@@ -598,16 +649,122 @@ fn template_marker() -> (String, (String, String)) {
     )
 }
 
-/// `url` with `suffix` (already encoded) appended to each query value.
-fn with_query_suffix(url: &str, suffix: &str) -> String {
+/// The token as every existing query value carries it: `tok_s` and one more
+/// character, so it still attributes to the query and is not mistaken for
+/// the appended payload's.
+fn named_value_token(tok_s: &str) -> String {
+    format!("{tok_s}0")
+}
+
+/// What is appended to each query value. `<1` starts no tag, so it changes
+/// nothing where it lands, but an encoder does not leave it as it is.
+fn value_mark(tok_s: &str) -> String {
+    format!("{}<1", named_value_token(tok_s))
+}
+
+/// Whether a hit is evidence for its sink's family. The appended payload
+/// holds nothing an encoder would change, so any hit with it counts, as
+/// before. A value read from one named parameter says more:
+/// * at a sink that parses HTML, the mark's `<` must have arrived as `<`
+///   (`jQuery()` parses only a string that starts with one);
+/// * at a sink that takes a URL, the value must not sit only in the query
+///   or the fragment, where it cannot choose the destination.
+fn named_value_evidence(hit: &crate::crawl::DomHit, tok_s: &str) -> bool {
+    let (sink, value) = (hit.sink.as_str(), hit.sink_value.as_str());
+    let named = named_value_token(tok_s);
+    if hit.source != "location.search"
+        || !value.contains(&named)
+        || value.replace(&named, "").contains(tok_s)
+    {
+        return true;
+    }
+    if DOM_XSS_SINKS.contains(&sink) {
+        return value.contains(&format!("{named}<"))
+            && (sink != "jQuery.init" || value.trim_start().starts_with('<'));
+    }
+    let takes_url = DOM_OPEN_REDIRECTION_SINKS.contains(&sink)
+        || DOM_LINK_MANIPULATION_SINKS.contains(&sink)
+        || DOM_WEBSOCKET_POISONING_SINKS.contains(&sink)
+        || matches!(
+            sink,
+            "xhr.open.url"
+                | "history.pushState"
+                | "history.replaceState"
+                | "element.setAttribute.action"
+                | "element.setAttribute.src"
+                | "element.setAttribute.data"
+                | "element.setAttribute.formaction"
+        );
+    !takes_url
+        || value
+            .split(['?', '#'])
+            .next()
+            .is_some_and(|start| start.contains(&named))
+}
+
+/// Query values tried one at a time after a page refused them all changed.
+const MAX_VALUES_TRIED: usize = 8;
+
+/// The query values (by position) a second load leaves unchanged; empty
+/// when one load was enough. `response` is the page's answer with every
+/// value changed.
+/// * It has another status than the baseline (an id that must exist, a
+///   filter in front): each value is changed alone in a plain request, and
+///   those that still change the status are kept.
+/// * A script of the page holds a value as a string literal: what it does
+///   may hang on that value (`if (mode === 'view')`).
+fn values_to_keep(cx: &ScanCtx, path: &str, suffix: &str, response: Option<&[u8]>) -> Vec<usize> {
+    let Some((_, query)) = path.split_once('?') else {
+        return Vec::new();
+    };
+    let pairs: Vec<&str> = query.split('&').collect();
+    let expected = status_body(&cx.baseline.raw).0;
+    if response.is_some_and(|r| status_body(r).0 == expected) {
+        let scripts = webprobe_js_static::js_static::script_units(&cx.baseline.raw);
+        return (0..pairs.len())
+            .filter(|&i| {
+                let value = util::url_decode(pairs[i].split_once('=').map_or("", |(_, v)| v));
+                !value.is_empty()
+                    && ['"', '\'', '`'].iter().any(|q| {
+                        let literal = format!("{q}{value}{q}");
+                        scripts.iter().any(|unit| unit.text.contains(&literal))
+                    })
+            })
+            .collect();
+    }
+    let all: Vec<usize> = (0..pairs.len()).collect();
+    if all.len() == 1 {
+        return all;
+    }
+    let kept: Vec<usize> = all
+        .iter()
+        .copied()
+        .filter(|&i| {
+            if i >= MAX_VALUES_TRIED || cx.stopped() {
+                return true;
+            }
+            let others: Vec<usize> = all.iter().copied().filter(|&o| o != i).collect();
+            let changed = with_query_suffix(path, suffix, &others);
+            cx.send(&authed_get(cx, &changed))
+                .is_none_or(|r| status_body(&r).0 != expected)
+        })
+        .collect();
+    // Each is fine alone and not together: the page as it was.
+    if kept.is_empty() { all } else { kept }
+}
+
+/// `url` with `suffix` (already encoded) appended to each query value but
+/// those at the positions in `kept`.
+fn with_query_suffix(url: &str, suffix: &str, kept: &[usize]) -> String {
     let Some((base, query)) = url.split_once('?') else {
         return url.to_string();
     };
     let pairs: Vec<String> = query
         .split('&')
-        .map(|pair| {
-            if pair.is_empty() {
-                String::new()
+        .enumerate()
+        .map(|(i, pair)| {
+            if pair.is_empty() || kept.contains(&i) {
+                pair.to_string()
             } else if pair.contains('=') {
                 format!("{pair}{suffix}")
             } else {
@@ -705,7 +862,7 @@ impl RequestCheck for DomTemplateInjection {
             "Client-side template injection",
             &cx.entry,
             format!(
-                "The page evaluated template syntax supplied in its URL. The browser navigation carried the marker <b>{{{{A*B}}}}X{{{{!wp}}}}Y</b> (random operands and tokens) in the fragment and appended to each query value. After the page ran its scripts, its rendered text showed {shown}. The server's response to that navigation does not contain it, so a client-side template engine processed the input from <b>{source}</b>.<br><br>This is a WebProbe extra check: Burp's client-side template injection check needs the server to echo input inside an AngularJS ng-app element."
+                "The page evaluated template syntax supplied in its URL. The browser navigation carried the marker <b>{{{{A*B}}}}X{{{{!wp}}}}Y</b> (random operands and tokens) in the fragment and appended to each query value. After the page ran its scripts, its rendered text showed {shown}. The server's response to that navigation does not contain it, so a client-side template engine processed the input from <b>{source}</b>."
             ),
         );
         i.confidence = confidence.into();
@@ -1378,8 +1535,71 @@ fn a_template_marker_shown_but_not_served_is_client_side_evaluation() {
 #[test]
 fn the_template_marker_is_appended_to_each_query_value() {
     assert_eq!(
-        with_query_suffix("http://h/p?q=guest&x&=&b=1", "%7B%7B"),
+        with_query_suffix("http://h/p?q=guest&x&=&b=1", "%7B%7B", &[]),
         "http://h/p?q=guest%7B%7B&x=%7B%7B&=%7B%7B&b=1%7B%7B"
     );
-    assert_eq!(with_query_suffix("http://h/p", "%7B"), "http://h/p");
+    assert_eq!(with_query_suffix("http://h/p", "%7B", &[]), "http://h/p");
+    assert_eq!(
+        with_query_suffix("http://h/p?id=5&q=a", "%7B", &[0]),
+        "http://h/p?id=5&q=a%7B"
+    );
+}
+
+/// What a value read from one named parameter must look like at a sink to
+/// be evidence, against the same value encoded on the way.
+#[test]
+fn a_named_value_counts_only_where_it_arrived_unencoded() {
+    let evidence = |sink: &str, value: &str| {
+        named_value_evidence(
+            &crate::crawl::DomHit {
+                source: "location.search".into(),
+                sink: sink.into(),
+                source_value: String::new(),
+                sink_value: value.into(),
+                page_url: String::new(),
+            },
+            "wpabc",
+        )
+    };
+    assert_eq!(value_mark("wpabc"), "wpabc0<1");
+    // HTML: as it is, against the usual encoders and a stripped `<`.
+    assert!(evidence("element.innerHTML", "<b>hellowpabc0<1</b>"));
+    for encoded in [
+        "hellowpabc0&lt;1",
+        "hellowpabc0%3C1",
+        "hellowpabc0\\u003c1",
+        "hellowpabc01",
+    ] {
+        assert!(!evidence("element.innerHTML", encoded), "{encoded}");
+        assert!(!evidence("document.write", encoded), "{encoded}");
+        // The appended payload has nothing to encode: a hit with it counts
+        // as it always did, next to a named value or alone.
+        let whole = format!("?q={encoded}&__proto__[wpabc]=wpabc");
+        assert!(evidence("element.innerHTML", &whole), "{whole}");
+    }
+    assert!(evidence("element.innerHTML", "wpabc"));
+    // jQuery() reads a string that does not start with markup as a selector.
+    assert!(!evidence("jQuery.init", "#tab-hellowpabc0<1"));
+    assert!(evidence("jQuery.init", " <p>hellowpabc0<1</p>"));
+    assert!(evidence("jQuery.html", "hellowpabc0<1"));
+    // A URL: the destination, not an argument of it.
+    for sink in ["location", "anchor.href", "xhr.open.url", "window.open"] {
+        assert!(evidence(sink, "http://h/homewpabc0%3C1?x=1"), "{sink}");
+        assert!(!evidence(sink, "/find?q=hellowpabc0%3C1"), "{sink}");
+        assert!(!evidence(sink, "/find#hellowpabc0<1"), "{sink}");
+    }
+    // Other sinks, and other sources, are not judged here.
+    assert!(evidence("eval", "f('hellowpabc0%3C1')"));
+}
+
+/// The query token is read from the payload, not from a bracket in the
+/// page's own query.
+#[test]
+fn a_bracketed_parameter_name_is_not_the_query_token() {
+    let out = crate::crawl::dom_instrument_js(
+        &format!("http://h/p?f[x]=1&{}", pollution_payload("wpSs")),
+        &pollution_payload("wpHh"),
+        "",
+    );
+    assert!(out.contains(r#"var QTOKEN = "wpSs";"#), "query token");
 }

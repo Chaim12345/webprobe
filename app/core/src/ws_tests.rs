@@ -396,3 +396,160 @@ fn an_injected_frame_never_lands_between_a_fragmented_messages_fragments() {
     assert_eq!(got[0].1, b"ext");
     assert_eq!([got[2].1.clone(), got[3].1.clone()].concat(), b"hello");
 }
+
+/// The proxy side and the peer's side of a connection.
+fn connected() -> (std::net::TcpStream, std::net::TcpStream) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let peer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    peer.set_read_timeout(Some(std::time::Duration::from_secs(20)))
+        .unwrap();
+    (listener.accept().unwrap().0, peer)
+}
+
+/// The next whole frame: its first byte and its payload.
+fn next_frame(peer: &mut std::net::TcpStream) -> (u8, Vec<u8>) {
+    use std::io::Read as _;
+    let mut buf = Vec::new();
+    loop {
+        if let Some((_, _, payload, _)) = parse_ws_frame(&buf) {
+            return (buf[0], payload);
+        }
+        let mut byte = [0];
+        peer.read_exact(&mut byte).expect("a frame");
+        buf.push(byte[0]);
+    }
+}
+
+/// Relay between two peers with interception of the client's messages on.
+fn relayed(
+    shared: &std::sync::Arc<Shared>,
+) -> (
+    std::net::TcpStream,
+    std::net::TcpStream,
+    std::thread::JoinHandle<()>,
+) {
+    shared.intercept.on.store(true, Ordering::SeqCst);
+    shared.ws.intercept_client.store(true, Ordering::SeqCst);
+    shared.ws.intercept_server.store(false, Ordering::SeqCst);
+    let request = b"GET / HTTP/1.1\r\n\r\n";
+    let setup = crate::net::ws_setup(shared, 7, "h", 80, false, request, b"");
+    let ((mut client, client_peer), (mut upstream, server_peer)) = (connected(), connected());
+    let shared = shared.clone();
+    let relay = std::thread::spawn(move || {
+        crate::net::relay_ws_tls(&shared, &mut client, &mut upstream, "h".into(), setup);
+    });
+    (client_peer, server_peer, relay)
+}
+
+fn wait_for_held(shared: &Shared, n: usize) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while shared.intercept.queue.lock().len() != n {
+        assert!(std::time::Instant::now() < end, "not {n} held");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// #1827: while the user reads a client's message the server's go on, and so
+/// do the client's pongs. What the client sent after it waits its turn.
+#[test]
+fn a_held_message_stops_only_the_messages_behind_it() {
+    use std::io::Write as _;
+    let shared = Shared::in_memory();
+    let (mut client, mut server, relay) = relayed(&shared);
+    client
+        .write_all(&build_ws_frame(0x81, b"first", true))
+        .unwrap();
+    wait_for_held(&shared, 1);
+    client
+        .write_all(&build_ws_frame(0x81, b"second", true))
+        .unwrap();
+    client
+        .write_all(&build_ws_frame(0x8a, b"beat", true))
+        .unwrap();
+    server
+        .write_all(&build_ws_frame(0x81, b"news", false))
+        .unwrap();
+    assert_eq!(next_frame(&mut client), (0x81, b"news".to_vec()));
+    assert_eq!(next_frame(&mut server), (0x8a, b"beat".to_vec()));
+    assert_eq!(shared.intercept.queue.lock().len(), 1, "still held");
+    for text in ["first", "second"] {
+        wait_for_held(&shared, 1);
+        let item = shared.intercept.queue.lock().remove(0);
+        assert_eq!(item.edited, text);
+        item.tx.send(Some(format!("{text}!"))).unwrap();
+        let sent = format!("{text}!").into_bytes();
+        assert_eq!(next_frame(&mut server), (0x81, sent));
+    }
+    drop(server);
+    relay.join().unwrap();
+}
+
+#[test]
+fn a_held_message_leaves_the_intercept_when_the_connection_ends() {
+    use std::io::Write as _;
+    let shared = Shared::in_memory();
+    let (mut client, server, relay) = relayed(&shared);
+    client
+        .write_all(&build_ws_frame(0x81, b"held", true))
+        .unwrap();
+    wait_for_held(&shared, 1);
+    drop(server);
+    relay.join().unwrap();
+    assert!(shared.intercept.queue.lock().is_empty());
+}
+
+/// A server that answers and closes at once: its messages the user still reads
+/// reach the client when they are let go, one after the other, and then the
+/// connection ends. A client's message has nobody left to go to.
+#[test]
+fn what_a_server_said_before_it_closed_still_reaches_the_client() {
+    use std::io::{Read as _, Write as _};
+    let shared = Shared::in_memory();
+    let (mut client, mut server, relay) = relayed(&shared);
+    shared.ws.intercept_server.store(true, Ordering::SeqCst);
+    client
+        .write_all(&build_ws_frame(0x81, b"late", true))
+        .unwrap();
+    wait_for_held(&shared, 1);
+    let mut said = build_ws_frame(0x81, b"one", false);
+    said.extend(build_ws_frame(0x81, b"two", false));
+    server.write_all(&said).unwrap();
+    wait_for_held(&shared, 2);
+    drop(server);
+    // The client's message leaves the intercept, the server's stays.
+    wait_for_held(&shared, 1);
+    // The client goes on talking: that must not cost it the answer.
+    client
+        .write_all(&build_ws_frame(0x81, b"hello?", true))
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    for text in ["one", "two"] {
+        wait_for_held(&shared, 1);
+        let item = shared.intercept.queue.lock().remove(0);
+        assert_eq!(item.edited, text);
+        item.tx.send(Some(item.edited.clone())).unwrap();
+        assert_eq!(next_frame(&mut client), (0x81, text.as_bytes().to_vec()));
+    }
+    relay.join().unwrap();
+    assert!(shared.intercept.queue.lock().is_empty());
+    client
+        .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .unwrap();
+    assert!(matches!(client.read(&mut [0u8; 8]), Ok(0) | Err(_)));
+}
+
+/// A client that leaves ends it all, also with a server's message held for it.
+#[test]
+fn a_message_held_for_a_client_that_left_is_dropped() {
+    use std::io::Write as _;
+    let shared = Shared::in_memory();
+    let (client, mut server, relay) = relayed(&shared);
+    shared.ws.intercept_server.store(true, Ordering::SeqCst);
+    server
+        .write_all(&build_ws_frame(0x81, b"held", false))
+        .unwrap();
+    wait_for_held(&shared, 1);
+    drop(client);
+    relay.join().unwrap();
+    assert!(shared.intercept.queue.lock().is_empty());
+}

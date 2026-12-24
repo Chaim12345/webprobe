@@ -540,7 +540,11 @@ impl RequestCheck for XxeFileRead {
                     hit.markers.join(", ")
                 ),
             )
-            .with_evidence(evidence([rec.last(&hit.payload), rec.next_after(&hit.payload)]))]);
+            .with_evidence({
+                // The control that got an answer is the last one sent.
+                let sent = rec.since_last(&hit.payload);
+                evidence([sent.first().cloned(), sent.last().cloned()])
+            })]);
         }
         cx.progress();
         cx.pace(50);

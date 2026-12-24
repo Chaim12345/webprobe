@@ -138,9 +138,19 @@ impl ExtensionHost {
         out
     }
 
+    /// The session's history and issues are now another project's: scan
+    /// checks compare with none of the old issues, and start anew on each
+    /// host (#1854).
+    pub fn project_opened(&self) {
+        for e in &self.extensions {
+            e.hooks.project_opened();
+        }
+    }
+
     /// A project was loaded: keep its data and give each running extension
     /// its own (an empty object when the project has none for it).
     pub fn restore_data(&mut self, data: std::collections::BTreeMap<String, serde_json::Value>) {
+        self.project_opened();
         for e in &self.extensions {
             if e.hooks.extension_data().is_some() || data.contains_key(&extension_key(e)) {
                 e.hooks.restore_data(
@@ -152,13 +162,13 @@ impl ExtensionHost {
         self.saved_data = data;
     }
 
-    /// The enabled extensions, in order. Callers run hooks on this snapshot
+    /// The enabled extensions that run, in order. Callers run hooks on this snapshot
     /// with the host unlocked, so one slow extension does not hold up every
     /// other connection waiting for the registry.
     pub fn active(&self) -> Vec<Arc<dyn ProxyHooks>> {
         self.extensions
             .iter()
-            .filter(|e| e.enabled)
+            .filter(|e| e.enabled && e.hooks.run_state() == RunState::Running)
             .map(|e| Arc::clone(&e.hooks))
             .collect()
     }
@@ -214,6 +224,7 @@ use std::io::BufReader;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use webprobe_intruder::byte_text;
 use webprobe_support::sync::Mutex;
 
 use crate::ext_lane::{Caller, Lanes, Progress, Refused};
@@ -567,7 +578,7 @@ fn apply_prefs_delta(
     let text = prefs.unwrap_or_else(|| serde_json::json!({})).to_string();
     let tmp = dir.join(format!(".{name}.tmp"));
     std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, &path)
+    webprobe_support::files::replace(&tmp, &path)
 }
 
 /// M5 (#635, ADR 0004): one `extensionData()` change from the bridge,
@@ -765,6 +776,41 @@ impl From<SidecarError> for String {
     }
 }
 
+/// What every extension's JVM needs and none brings along.
+struct JavaTools {
+    java: std::path::PathBuf,
+    api_jar: std::path::PathBuf,
+    /// The bridge, compiled.
+    classes: std::path::PathBuf,
+}
+
+/// Find them. The first time that can take minutes: the user may have allowed
+/// a download of the JDK, and the bridge is compiled. After that they are kept.
+fn java_tools() -> Result<JavaTools, SidecarError> {
+    let java = webprobe_support::jdk::java_fetching()
+        .map_err(|e| SidecarError::Resource(e.to_string()))?;
+    let fetch_error = webprobe_support::maven::ensure_extension_apis();
+    let api_jar = webprobe_support::paths::montoya_jar().map_err(|m| {
+        SidecarError::Resource(match &fetch_error {
+            Some(e) => format!("{m} ({e})"),
+            None => m.to_string(),
+        })
+    })?;
+    let classes = webprobe_support::paths::montoya_bridge_classes(&java, &api_jar)
+        .map_err(SidecarError::Resource)?;
+    Ok(JavaTools {
+        java,
+        api_jar,
+        classes,
+    })
+}
+
+/// Have ready what every Java extension needs, so that a limit on loading one
+/// measures that extension and not the first use of Java.
+pub fn prepare_java() -> Result<(), SidecarError> {
+    java_tools().map(|_| ())
+}
+
 impl JavaSidecar {
     /// Launch without a host link (sendRequest fails, events go only to
     /// the Errors pane).
@@ -793,17 +839,11 @@ impl JavaSidecar {
             return Err(SidecarError::JarNotFound(ext_jar.to_string()));
         }
         // After the jar check: a wrong path never starts a Java download.
-        let java = webprobe_support::jdk::java_fetching()
-            .map_err(|e| SidecarError::Resource(e.to_string()))?;
-        let fetch_error = webprobe_support::maven::ensure_extension_apis();
-        let api_jar = webprobe_support::paths::montoya_jar().map_err(|m| {
-            SidecarError::Resource(match &fetch_error {
-                Some(e) => format!("{m} ({e})"),
-                None => m.to_string(),
-            })
-        })?;
-        let classes = webprobe_support::paths::montoya_bridge_classes(&java, &api_jar)
-            .map_err(SidecarError::Resource)?;
+        let JavaTools {
+            java,
+            api_jar,
+            classes,
+        } = java_tools()?;
         let mut cmd = Command::new(&java);
         webprobe_support::child_env::restore(&mut cmd);
         // The bridge talks to WebProbe in UTF-8 whatever the locale is:
@@ -862,7 +902,7 @@ impl JavaSidecar {
                 std::process::id(),
                 webprobe_support::util::now_secs()
             ));
-            std::fs::write(&f, d.to_string())
+            webprobe_support::util::write_private_atomic(&f, d.to_string().as_bytes())
                 .map_err(|e| SidecarError::ExtensionData(e.to_string()))?;
             cmd.arg("--data").arg(f);
         }
@@ -881,8 +921,15 @@ impl JavaSidecar {
         // temporary files and the user's visible folders, but not the rest
         // of the home directory (shell profiles, SSH keys, WebProbe's CA).
         // WEBPROBE_EXT_SANDBOX=0 turns this off for an extension it breaks.
-        if std::env::var("WEBPROBE_EXT_SANDBOX").as_deref() != Ok("0") {
-            webprobe_support::sandbox::confine_writes(&mut cmd, &writable);
+        if std::env::var("WEBPROBE_EXT_SANDBOX").as_deref() != Ok("0")
+            && !webprobe_support::sandbox::confine_writes(&mut cmd, &writable)
+        {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| {
+                tracing::warn!(
+                    "this system does not limit which files an extension may change: load only extensions you trust"
+                );
+            });
         }
         let mut child = cmd
             .arg(ext_jar)
@@ -2140,7 +2187,7 @@ impl ProxyHooks for JavaSidecar {
         template: &[u8],
         base: &str,
     ) -> Result<Vec<String>, String> {
-        let line = serde_json::json!({"type": "intruder-generate", "provider": provider, "request": webprobe_support::util::b64_encode(template), "base": base});
+        let line = serde_json::json!({"type": "intruder-generate", "provider": provider, "request": webprobe_support::util::b64_encode(template), "base": byte_text::shown(base)});
         let reply = self
             .ask(line)
             .ok_or_else(|| format!("{} did not answer", self.name))?;
@@ -2163,21 +2210,31 @@ impl ProxyHooks for JavaSidecar {
         payloads: &[String],
         base: &str,
     ) -> Result<Vec<String>, String> {
-        let line = serde_json::json!({"type": "intruder-process", "processor": processor, "payloads": payloads, "base": base});
+        // Extensions read a byte of a payload as its Latin-1 character.
+        let shown: Vec<_> = payloads.iter().map(|p| byte_text::shown(p)).collect();
+        let line = serde_json::json!({"type": "intruder-process", "processor": processor, "payloads": shown, "base": byte_text::shown(base)});
         let reply = self
             .ask(line)
             .ok_or_else(|| format!("{} did not answer", self.name))?;
         if let Some(e) = reply["error"].as_str() {
             return Err(e.to_string());
         }
-        Ok(reply["payloads"]
+        let mut out: Vec<String> = reply["payloads"]
             .as_array()
             .map(|a| {
                 a.iter()
                     .filter_map(|v| v.as_str().map(str::to_string))
                     .collect()
             })
-            .unwrap_or_default())
+            .unwrap_or_default();
+        if out.len() == payloads.len() {
+            for (new, old) in out.iter_mut().zip(payloads) {
+                if byte_text::has_bytes(old) {
+                    *new = byte_text::from_shown(new);
+                }
+            }
+        }
+        Ok(out)
     }
 
     fn ws_open(&self, socket: u64, svc: &HttpService, upgrade: &[u8]) -> bool {
@@ -2247,6 +2304,10 @@ impl ProxyHooks for JavaSidecar {
 
     fn ws_close(&self, socket: u64) {
         self.tell(serde_json::json!({"type": "ws-close", "socket": socket}).to_string());
+    }
+
+    fn project_opened(&self) {
+        self.tell(serde_json::json!({"type": "project-opened"}).to_string());
     }
 
     fn restore_data(&self, data: &serde_json::Value) {
@@ -2989,6 +3050,80 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// A line the bridge cannot read costs that line only, and no call waits
+    /// for an answer that cannot come (#1861). Needs a JDK, not Burp's API.
+    #[test]
+    fn the_bridge_reader_outlives_a_bad_line_and_leaves_no_call_waiting() {
+        use std::io::{BufRead, Write};
+        let Ok(java) = webprobe_support::paths::java() else {
+            skip_without_java();
+            return;
+        };
+        let javac = std::fs::canonicalize(&java)
+            .unwrap_or_default()
+            .with_file_name(format!("javac{}", std::env::consts::EXE_SUFFIX));
+        if !javac.is_file() {
+            skip("no javac next to java (a JDK is needed, not a JRE)");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("wp-wire-reader-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sidecar = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../sidecar");
+        assert!(
+            Command::new(javac)
+                .args(["-nowarn", "-encoding", "UTF-8", "-d"])
+                .arg(&dir)
+                .arg(sidecar.join("Wire.java"))
+                .arg(sidecar.join("stage-tests/WireReader.java"))
+                .status()
+                .is_ok_and(|s| s.success())
+        );
+        let mut child = Command::new(&java)
+            .arg("-cp")
+            .arg(&dir)
+            .arg("WireReader")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take();
+        let mut ends = std::collections::HashMap::new();
+        for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines() {
+            let msg: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+            if msg["type"] == "event" {
+                let text = |k: &str| msg[k].as_str().unwrap_or("").to_string();
+                ends.insert(text("level"), text("message"));
+                continue;
+            }
+            let sid = &msg["sid"];
+            // Nested deeper than the parser's stack: an Error, no Exception.
+            let deep = "[".repeat(1_000_000);
+            let answer = match msg["op"].as_str() {
+                Some("unreadable") => format!(
+                    "{{not json\n[1]\n{deep}\n{{\"type\":\"ping\"}}\n{{\"result\":\"\\\"sid\\\":2\",\"sid\":{sid},\"type\":\"sent\",\"more\":{deep}\n"
+                ),
+                Some("answered") => {
+                    format!("{{\"result\":\"yes\",\"sid\":{sid},\"type\":\"sent\"}}\n")
+                }
+                _ => {
+                    stdin = None;
+                    continue;
+                }
+            };
+            let _ = stdin.as_mut().unwrap().write_all(answer.as_bytes());
+        }
+        assert!(child.wait().unwrap().success(), "{ends:#?}");
+        let _ = std::fs::remove_dir_all(dir);
+        let end = |step: &str| ends.get(step).map_or("", String::as_str);
+        assert!(end("unreadable").contains("could not be read"), "{ends:#?}");
+        assert_eq!(end("answered"), "result yes");
+        for step in ["closed", "late", "late send"] {
+            assert!(end(step).contains("WebProbe is gone"), "{ends:#?}");
+        }
+        assert_eq!(end("wait"), "120000 420000 120000 86520000");
+        assert_eq!(end("queued"), "[ping, shutdown]");
+    }
+
     /// Jar-free: the shim finds a stand-in entry interface (neutral shape, no
     /// Burp API) and runs it before `initialize`, once, on one instance.
     #[test]
@@ -3149,6 +3284,10 @@ mod tests {
             0,
             "a received issue is consolidated"
         );
+        // #1854: another project's list does not have it.
+        sc.project_opened();
+        assert_eq!(passive(sc.scan_passive(&msg("/kept"))), 1);
+        assert_eq!(passive(sc.scan_passive(&msg("/kept"))), 0);
         // Dropped: the reply is read here but WebProbe says it never had it,
         // as it does for a reply that came after the timeout.
         let id = sc.next_id.fetch_add(1, Ordering::Relaxed);
@@ -5131,6 +5270,95 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// #1856: after a reload, a client restored by its secret key still gets
+    /// the interactions of its own payloads, with their custom data and the
+    /// address and port they came from.
+    #[test]
+    fn montoya_restored_collaborator_client_gets_its_interactions() {
+        let Some(dir) = stage_extension("CollaboratorRestoreExtension") else {
+            skip_without_java();
+            return;
+        };
+        let load = |data: Option<serde_json::Value>| {
+            let made = AtomicU64::new(0);
+            let link = Arc::new(HostLink {
+                send: Box::new(|_, _, _| Err("unused".into())),
+                event: Box::new(|_, _| {}),
+                call: Box::new(move |_, op, args| match op {
+                    "collab.payload" => {
+                        let id = format!("pay{}", made.fetch_add(1, Ordering::SeqCst) + 1);
+                        Ok(serde_json::json!({
+                            "id": id, "payload": format!("{id}.oast.test"), "server": "oast.test",
+                            "customData": args["customData"].as_str().unwrap_or_default(),
+                        }))
+                    }
+                    // As after a restart: WebProbe has no custom data left.
+                    "collab.interactions" => {
+                        let mut ids: Vec<&str> = args["ids"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .filter_map(|v| v.as_str())
+                            .collect();
+                        ids.sort_unstable();
+                        let from = ["192.0.2.1:53", "[2001:db8::7]:4711", "198.51.100.9"];
+                        Ok(ids
+                            .iter()
+                            .zip(from)
+                            .map(|(id, client)| {
+                                serde_json::json!({
+                                    "id": 1, "token": id, "time": 0, "client": client,
+                                    "type": "DNS", "qtype": 1, "query": "",
+                                })
+                            })
+                            .collect())
+                    }
+                    other => panic!("{other}"),
+                }),
+                ws: no_websockets(),
+                pool: Box::new(|_| None),
+            });
+            let opts = SidecarOptions {
+                headless: true,
+                startup: false,
+                data,
+                prefs_dir: None,
+                tap: None,
+                library_jars: Vec::new(),
+                python: Default::default(),
+            };
+            let sc =
+                JavaSidecar::spawn_opts(dir.to_str().unwrap(), Some(link), opts).expect("loads");
+            eventually(|| {
+                sc.errors()
+                    .iter()
+                    .any(|l| l.contains("restore end"))
+                    .then_some(())
+            });
+            sc.unload();
+            let log: Vec<String> = sc
+                .errors()
+                .iter()
+                .filter_map(|l| l.find("restore ").map(|i| l[i + 8..].to_string()))
+                .collect();
+            (log, sc.extension_data())
+        };
+        let (log, saved) = load(None);
+        assert_eq!(log, ["made", "end"]);
+        let (log, _) = load(saved);
+        assert_eq!(
+            log,
+            [
+                "pay1 first 192.0.2.1 53",
+                "pay2 - 2001:db8:0:0:0:0:0:7 4711",
+                "filtered 1",
+                "keys []",
+                "end",
+            ]
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// R-03 stage 1: setName, the unloading handler, every logging()
     /// channel, burpSuite(), and Unsupported for what is not bridged.
     #[test]
@@ -6416,6 +6644,55 @@ mod tests {
         );
     }
 
+    /// #1864: a JSON edit keeps the numbers it does not touch, a stored long
+    /// keeps every digit, and odd cookies, boundaries and nesting give what
+    /// can be read of them instead of an exception.
+    #[test]
+    fn montoya_small_values_stay_as_written() {
+        let Some(dir) = stage_extension("SmallValuesExtension") else {
+            skip_without_java();
+            return;
+        };
+        let opts = SidecarOptions {
+            headless: true,
+            startup: false,
+            data: Some(serde_json::json!({"Long": {"big": 9_007_199_254_740_993_i64}})),
+            prefs_dir: None,
+            tap: None,
+            library_jars: Vec::new(),
+            python: Default::default(),
+        };
+        let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("small end"))
+                .then_some(())
+        });
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("small ").map(|i| l[i + 6..].to_string()))
+            .filter(|l| l != "end")
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(
+            got,
+            [
+                r#"numbers = {"id":12345678901234567890,"n":9007199254740993,"d":1.50,"x":2}"#,
+                r#"null = {"x":null,"y":2}"#,
+                r#"remove = {"y":2}"#,
+                "valid = false,false,true",
+                "long = 9007199254740993",
+                "cookie = 1",
+                "quoted = a=1|b=2",
+                "followed = a=1|b=2",
+                "deep = a=1",
+            ]
+        );
+    }
+
     /// #635: handler action results (proxy HTTP and WebSocket, HTTP handler,
     /// WebSocket handler) behave as Burp 2026.7.1's, run headless against
     /// Burp (qa/burp-captures-2026-12-09/montoya-actions/) and in a real
@@ -7642,6 +7919,68 @@ mod tests {
         let _ = std::fs::remove_dir_all(prefs);
     }
 
+    /// #1854: what an extension's checks reported, and the hosts they ran
+    /// for, are the open project's. Opening another one with any extension
+    /// loaded, one with no saved data included, starts them anew.
+    #[test]
+    fn montoya_scan_checks_report_again_in_another_project() {
+        let Some(dir) = stage_extension("RescanExtension") else {
+            skip_without_java();
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let sc = Arc::new(JavaSidecar::spawn(dir.to_str().unwrap()).expect("loads"));
+        eventually(|| sc.ui().filter(|u| u.passive_checks == 2));
+        with_host(&shared, |h| {
+            h.extensions.push(LoadedExtension {
+                enabled: true,
+                hooks: sc.clone(),
+                source: None,
+                launch: Default::default(),
+            })
+        });
+        let scan = |path: &str| {
+            let issues = sc.scan_passive(&ScanMessage {
+                request: format!("GET {path} HTTP/1.1\r\nHost: h\r\n\r\n").into_bytes(),
+                response: Some(b"HTTP/1.1 200 OK\r\n\r\nx".to_vec()),
+                service: HttpService::new("h", 80, false),
+                points: Vec::new(),
+            });
+            let mut names: Vec<String> = issues.into_iter().map(|i| i.name).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(scan("/a"), ["per host", "per request"]);
+        assert_eq!(scan("/a?x=1"), Vec::<String>::new(), "known at this path");
+        assert_eq!(scan("/b"), ["per request"]);
+
+        // The desktop app's switch, then the tool's.
+        assert!(sc.extension_data().is_none());
+        with_host(&shared, |h| h.restore_data(Default::default()));
+        assert_eq!(scan("/a"), ["per host", "per request"]);
+        #[cfg(feature = "agent")]
+        {
+            let path = std::env::temp_dir().join(format!("wp-rescan-{}.json", std::process::id()));
+            crate::project::save(&path, &crate::project::ProjectData::new_project()).unwrap();
+            let args = serde_json::json!({"path": path.to_string_lossy()});
+            let opened = crate::agent::artex::catalog::call(
+                &shared,
+                1,
+                "test",
+                "goal",
+                &[],
+                "project_open",
+                args,
+            );
+            assert_eq!(opened["ok"], true, "{opened}");
+            assert_eq!(scan("/a"), ["per host", "per request"]);
+            let _ = std::fs::remove_file(path);
+        }
+        assert_eq!(scan("/a"), Vec::<String>::new());
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A loopback responder that echoes each request's first line (URL
     /// decoded) in its body: a reflection target for scan checks.
     fn echo_responder() -> u16 {
@@ -7788,6 +8127,29 @@ mod tests {
             "/../../qa/burp-captures-2026-12-09/montoya-scanner/burp-2026.7.1-scanner.txt"
         ));
         let want: Vec<&str> = golden.lines().collect();
+        // PER_HOST after the counting audits: Burp's line names "GET /", and
+        // any audited request will do here, as long as it is one, seen once.
+        // The audits run side by side, each a task of its own (#1428), in
+        // Burp too, so which is the host's first is a race, and a single
+        // recording does not prove an order. Keeping one in WebProbe could
+        // cost a host its check, when the audit chosen for it is stopped.
+        let counted = |check: &str| {
+            let head = format!("scan.after.counts.passive.{check} = [");
+            got.iter()
+                .find_map(|l| l.strip_prefix(&head)?.strip_suffix(']'))
+                .unwrap_or_default()
+        };
+        let audited: Vec<&str> = counted("PER_REQUEST")
+            .split(", ")
+            .filter_map(|l| Some(l.rsplit_once(" x")?.0))
+            .collect();
+        let one_of_them = counted("PER_HOST")
+            .strip_suffix(" x1")
+            .is_some_and(|first| audited.contains(&first));
+        let same = |w: &str, g: &str| {
+            let per_host = "scan.after.counts.passive.PER_HOST = ";
+            w == g || (one_of_them && w.starts_with(per_host) && g.starts_with(per_host))
+        };
         let diffs: Vec<String> = want
             .iter()
             .zip(
@@ -7795,7 +8157,7 @@ mod tests {
                     .map(String::as_str)
                     .chain(std::iter::repeat("<missing>")),
             )
-            .filter(|&(w, g)| *w != g)
+            .filter(|&(w, g)| !same(w, g))
             .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
             .collect();
         assert!(
@@ -8721,6 +9083,7 @@ mod tests {
             &shared,
             b"GET /sess HTTP/1.1\r\nHost: s.test\r\n\r\n",
             80,
+            false,
         )
         .unwrap();
         assert!(

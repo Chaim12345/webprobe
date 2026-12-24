@@ -8,6 +8,7 @@
 //! Postman's order: collection, then folders from the outside in, then the
 //! request. What they set stays for the rest of the run.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -18,6 +19,7 @@ use webprobe_support::cancel::CancelToken;
 use webprobe_support::sync::Mutex;
 use webprobe_support::util;
 
+use super::hand::{MIN_SECRET, came_as_secret, secret_name, secrets_of_response};
 use super::live::{current, mark};
 use super::{
     Auth, Collection, Environment, Folder, Item, Prepared, ProjectApiClient, Reached, ReadFile,
@@ -25,20 +27,23 @@ use super::{
     raw_template, send_with, variables,
 };
 use crate::api_workbench::scripts::{
-    About, Answer, DEFAULT_TIME, GuardedPort, Next, Outgoing, ScriptErr, ScriptHosts, ScriptPort,
-    ScriptRules, run_script,
+    About, Answer, DEFAULT_TIME, Effect, GuardedPort, Next, Outgoing, ScriptErr, ScriptHosts,
+    ScriptPort, ScriptRules, run_script,
 };
 use crate::api_workbench::{TestOutcome, Vars};
 use crate::net::{Shared, tool_slot};
 
-/// Iterations of one run at most.
-pub const MAX_ITERATIONS: usize = 1000;
-/// Result rows of one run at most: the run stops there.
-pub const MAX_ROWS: usize = 5000;
 /// Data rows read from a data file at most.
 pub const MAX_DATA_ROWS: usize = 10_000;
+/// Iterations of one run at most, so that every row of a data file that is
+/// read is run. A run that asks for more is refused.
+pub const MAX_ITERATIONS: usize = MAX_DATA_ROWS;
+/// Result rows of one run at most: the run stops there and says so.
+pub const MAX_ROWS: usize = 10_000;
 /// Bytes of one response kept with its row.
 const MAX_KEPT_RESPONSE: usize = 256 * 1024;
+/// Why a run ended where its options say to end it.
+const BAILED: &str = "stopped at the first failure";
 /// What stands in for a secret value in an export.
 const MASK: &str = "********";
 
@@ -55,6 +60,8 @@ pub enum RunError {
     Empty,
     #[error("the data file cannot be read: {0}")]
     Data(String),
+    #[error("a run has at most {max} iterations, and this one asks for {0}", max = MAX_ITERATIONS)]
+    TooManyIterations(usize),
     #[error("a collection run is already going")]
     Busy,
 }
@@ -263,7 +270,10 @@ pub fn parse_data(text: &str) -> Result<Vec<DataRow>, RunError> {
         return Err(bad("it has no rows"));
     }
     if rows.len() > MAX_DATA_ROWS {
-        return Err(bad("it has more than 10000 rows"));
+        return Err(RunError::Data(format!(
+            "it has {} rows, and a run takes at most {MAX_DATA_ROWS}",
+            rows.len()
+        )));
     }
     Ok(rows)
 }
@@ -341,6 +351,9 @@ pub struct RunRow {
     /// The bytes sent; empty when nothing was.
     pub request: Vec<u8>,
     pub response: Vec<u8>,
+    /// Every value its scripts gave a variable, by name. The run takes them
+    /// out before it publishes the row.
+    pub(super) set: Vec<(String, String)>,
 }
 
 impl RunRow {
@@ -356,6 +369,26 @@ impl RunRow {
             .iter()
             .filter(|t| matches!(t.outcome, TestOutcome::Failed(_)))
             .count()
+    }
+
+    /// Count each pre-request script that ended early as a failed test, as a
+    /// post-response one is: the request went out without what the script was
+    /// to do, such as signing it, and that must not pass by silence.
+    fn fail_broken_scripts(&mut self) {
+        let mut tests: Vec<TestLine> = self
+            .stopped
+            .iter()
+            .filter_map(|line| line.strip_prefix("pre-request script: "))
+            .map(|why| TestLine {
+                name: "pre-request script".into(),
+                outcome: TestOutcome::Failed(why.to_string()),
+            })
+            .collect();
+        tests.append(&mut self.tests);
+        self.tests = tests;
+        // The test says it now.
+        let stopped = &self.stopped;
+        self.notes.retain(|note| !stopped.contains(note));
     }
 
     /// A test failed, or there was no response to test.
@@ -426,6 +459,11 @@ fn run_scripts(
 ) -> bool {
     for script in list {
         let mut out = run_script(script, vars, request, response, rules, port);
+        row.set
+            .extend(out.effects.iter().filter_map(|effect| match effect {
+                Effect::SetVar { name, value } => Some((name.clone(), value.clone())),
+                _ => None,
+            }));
         let phase = if response.is_none() {
             "pre-request"
         } else {
@@ -627,11 +665,10 @@ pub struct RunOptions {
 
 impl RunOptions {
     pub fn iteration_count(&self) -> usize {
-        let n = match self.iterations {
+        match self.iterations {
             0 => self.data.len().max(1),
             n => n,
-        };
-        n.min(MAX_ITERATIONS)
+        }
     }
 }
 
@@ -655,7 +692,8 @@ pub struct RunReport {
     pub rows: Vec<Arc<RunRow>>,
     /// Why it ended before its last request.
     pub stopped: Option<String>,
-    /// Secret values, for the exports to hide.
+    /// Secret values, for the exports to hide: the longest first, so that
+    /// one inside another leaves no part.
     secrets: Vec<String>,
 }
 
@@ -689,6 +727,12 @@ impl RunReport {
         self.rows.iter().any(|r| r.failed())
     }
 
+    /// Why the run ended before its time, unless it was asked to end at the
+    /// first failure: its result is then incomplete.
+    pub fn ended_early(&self) -> Option<&str> {
+        self.stopped.as_deref().filter(|why| *why != BAILED)
+    }
+
     /// Nothing at all went out.
     pub fn nothing_sent(&self) -> bool {
         self.rows.iter().all(|r| r.request.is_empty())
@@ -696,9 +740,23 @@ impl RunReport {
 
     /// `text` with the secret values hidden.
     pub fn masked(&self, text: &str) -> String {
-        self.secrets
-            .iter()
-            .fold(text.to_string(), |out, s| out.replace(s.as_str(), MASK))
+        let mut out = text.to_string();
+        // A run may have renewed a token thousands of times.
+        for secret in &self.secrets {
+            if out.contains(secret.as_str()) {
+                out = out.replace(secret.as_str(), MASK);
+            }
+        }
+        out
+    }
+
+    /// Hide `value` in every export from now on.
+    fn hide(&mut self, value: String) {
+        if value.is_empty() || self.secrets.contains(&value) {
+            return;
+        }
+        let at = self.secrets.partition_point(|s| s.len() >= value.len());
+        self.secrets.insert(at, value);
     }
 
     /// The results without the messages, secrets hidden.
@@ -757,7 +815,9 @@ impl RunReport {
 
     /// JUnit XML: a suite for each request of each iteration, a case for
     /// each of its tests, or one for the request itself when it has none or
-    /// got no response.
+    /// got no response. A run that ended before its last request has a suite
+    /// more that says why: an error, or skipped when it was asked to stop at
+    /// the first failure.
     pub fn to_junit(&self) -> String {
         let attr = |s: &str| xml_attribute(&self.masked(s));
         let seconds = |ms: u64| format!("{}.{:03}", ms / 1000, ms % 1000);
@@ -813,6 +873,22 @@ impl RunReport {
             errors += e;
             skipped += s;
             time += r.time_ms;
+        }
+        if let Some(why) = &self.stopped {
+            let (tag, e, s) = match self.ended_early() {
+                Some(_) => ("error", 1, 0),
+                None => ("skipped", 0, 1),
+            };
+            suites.push_str(&format!(
+                "  <testsuite name=\"collection run\" tests=\"1\" failures=\"0\" errors=\"{e}\" \
+                 skipped=\"{s}\" time=\"0.000\">\n    <testcase classname=\"collection run\" \
+                 name=\"every request was run\" time=\"0.000\"><{tag} message=\"{}\"/></testcase>\n  \
+                 </testsuite>\n",
+                attr(why)
+            ));
+            tests += 1;
+            errors += e;
+            skipped += s;
         }
         format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites name=\"{}\" tests=\"{tests}\" \
@@ -919,6 +995,10 @@ pub fn run_collection(
     if selected.is_empty() {
         return Err(RunError::Empty);
     }
+    let iterations = job.options.iteration_count();
+    if iterations > MAX_ITERATIONS {
+        return Err(RunError::TooManyIterations(iterations));
+    }
     let state = slot(shared);
     if state.running.swap(true, Ordering::SeqCst) {
         return Err(RunError::Busy);
@@ -928,18 +1008,18 @@ pub fn run_collection(
     {
         let mut report = state.report.lock();
         let env = job.environment.as_ref();
-        *report = Arc::new(RunReport {
+        let mut fresh = RunReport {
             collection: c.name.clone(),
             environment: env.map(|e| e.name.clone()).unwrap_or_default(),
-            iterations: job.options.iteration_count(),
-            secrets: env
-                .into_iter()
-                .flat_map(|e| &e.variables)
-                .filter(|v| v.secret && !v.value.is_empty())
-                .map(|v| v.value.clone())
-                .collect(),
+            iterations,
             ..RunReport::default()
-        });
+        };
+        for v in env.into_iter().flat_map(|e| &e.variables) {
+            if v.secret {
+                fresh.hide(v.value.clone());
+            }
+        }
+        *report = Arc::new(fresh);
         state.revision.fetch_add(1, Ordering::SeqCst);
     }
     let read = |path: &str| {
@@ -950,11 +1030,35 @@ pub fn run_collection(
         }
     };
     let mut vars = variables(c, job.environment.as_ref());
-    let send = |p: &Prepared| network_reply(shared, p, gate);
+    // The variables marked secret: whatever a script or a data row gives one
+    // is a secret too.
+    let marked: BTreeSet<&str> = job
+        .environment
+        .iter()
+        .flat_map(|e| &e.variables)
+        .filter(|v| v.secret)
+        .map(|v| v.name.as_str())
+        .collect();
+    let scripted = selected
+        .iter()
+        .any(|s| !scripts(c, s, true).is_empty() || !scripts(c, s, false).is_empty());
+    // The secrets in the responses to one request and to what its scripts
+    // send, which a script may keep under any name.
+    let seen = RefCell::new(Vec::new());
+    let learn = |reply: &Reply| {
+        if scripted && let Some(response) = &reply.response {
+            secrets_of_response(response, &mut seen.borrow_mut());
+        }
+    };
+    let send = |p: &Prepared| {
+        let reply = network_reply(shared, p, gate);
+        learn(&reply);
+        reply
+    };
     let mut scripting = Scripting {
         rules: ScriptRules {
             about: About {
-                iterations: job.options.iteration_count(),
+                iterations,
                 ..About::default()
             },
             time: job.options.script_time.unwrap_or(DEFAULT_TIME),
@@ -967,7 +1071,7 @@ pub fn run_collection(
     let mut sent: BTreeSet<String> = BTreeSet::new();
     let mut stopped = None;
     let mut count = 0;
-    'run: for iteration in 0..job.options.iteration_count() {
+    'run: for iteration in 0..iterations {
         // A data row's values last for its iteration only.
         let row_data = job
             .options
@@ -975,9 +1079,13 @@ pub fn run_collection(
             .get(iteration)
             .or_else(|| job.options.data.last());
         let mut before = Vec::new();
+        let mut row_secrets = Vec::new();
         for (name, value) in row_data.into_iter().flatten() {
             before.push((name.clone(), vars.get(name).map(str::to_string)));
             vars.set(name, value);
+            if marked.contains(name.as_str()) {
+                row_secrets.push(value.clone());
+            }
         }
         scripting.rules.about.iteration = iteration;
         let mut at = 0;
@@ -992,18 +1100,32 @@ pub fn run_collection(
                 break 'run;
             }
             if count >= MAX_ROWS {
-                stopped = Some(format!("the run ended at {MAX_ROWS} requests"));
+                stopped = Some(format!(
+                    "the run ended at its limit of {MAX_ROWS} requests; the rest were not sent"
+                ));
                 break 'run;
             }
             count += 1;
-            let mut hidden = Vec::new();
+            let mut hidden = row_secrets.clone();
             let mut sender = |p: &Prepared| {
                 hidden.extend(p.hidden.iter().cloned());
                 let p = p.clone().in_environment(job.environment.as_ref());
-                network_reply(shared, &p, gate)
+                let reply = network_reply(shared, &p, gate);
+                learn(&reply);
+                reply
             };
             let mut row = run_request(c, s, &mut vars, &read, gate, &mut sender, &scripting);
             row.iteration = iteration + 1;
+            row.fail_broken_scripts();
+            let came = seen.take();
+            for (name, value) in std::mem::take(&mut row.set) {
+                // A guess needs a value long enough not to blot out the rest.
+                let guessed = value.len() >= MIN_SECRET
+                    && (secret_name(&name) || came_as_secret(&value, &came));
+                if guessed || marked.contains(name.as_str()) {
+                    hidden.push(value);
+                }
+            }
             if !row.request.is_empty() {
                 sent.insert(row.request_id.clone());
             }
@@ -1022,14 +1144,12 @@ pub fn run_collection(
             let failed = row.failed();
             publish(shared, |report| {
                 for secret in hidden {
-                    if !report.secrets.contains(&secret) {
-                        report.secrets.push(secret);
-                    }
+                    report.hide(secret);
                 }
                 report.rows.push(Arc::new(row));
             });
             if failed && job.options.bail {
-                stopped = Some("stopped at the first failure".to_string());
+                stopped = Some(BAILED.to_string());
                 break 'run;
             }
         }

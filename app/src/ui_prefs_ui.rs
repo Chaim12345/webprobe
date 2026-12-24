@@ -187,6 +187,14 @@ pub fn settings_ui(ui: &mut egui::Ui, tab_names: &[&str]) {
         &mut p.syntax.literal_string,
         ec.literal_string,
     );
+    color_row(
+        ui,
+        "Tags and selectors",
+        &mut p.syntax.tag_name,
+        ec.tag_name,
+    );
+    color_row(ui, "Keywords", &mut p.syntax.keyword, ec.keyword);
+    color_row(ui, "Comments", &mut p.syntax.comment, ec.comment);
 
     heading(ui, "More colours");
     {

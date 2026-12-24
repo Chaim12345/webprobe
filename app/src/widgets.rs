@@ -15,7 +15,7 @@ mod task_card;
 mod toggle_switch;
 mod underline_tabs;
 pub(crate) use hex_grid::HexGrid;
-pub(crate) use line_gutter::{gutter_width, paint_line_numbers};
+pub(crate) use line_gutter::{baseline_drop, gutter_width, paint_line_numbers};
 pub(crate) use row_menu::{RowAct, RowMenu};
 pub(crate) use search_bar::{SearchBar, SearchFields, SearchKey};
 pub(crate) use settled::{settle, settled, typed, typing_ends};

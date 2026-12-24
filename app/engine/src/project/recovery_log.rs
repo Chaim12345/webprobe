@@ -323,9 +323,15 @@ pub fn mark(shared: &Shared, target: &Path) -> Option<Mark> {
 }
 
 /// The session with the project id `id` was saved to `project` with no
-/// [`Mark`], because no log was kept for that file: what an earlier session
-/// left there was loaded with the project, so the save holds it. Left in
-/// place, the next load would put it over the save.
+/// [`Mark`], because no log was kept for that file. A log an earlier session
+/// left there is deleted: left in place, the next load would put it over the
+/// save.
+///
+/// If this session opened `project`, the log was loaded with it and the save
+/// holds its rows. If it did not (a copy of the same project, saved over by
+/// its path), the log's rows are lost, unread, with the file they add to
+/// (#1782): the save replaced that file, and rows of the old one do not
+/// belong in the new one.
 pub fn saved_unlogged(shared: &Shared, project: &Path, id: &str) {
     // A log begun in the meantime may hold what the save does not.
     if self::project(shared).as_deref() != Some(project) {
@@ -337,7 +343,7 @@ pub fn saved_unlogged(shared: &Shared, project: &Path, id: &str) {
 pub fn rename(from: &Path, to: &Path) {
     let (dir, prefix) = names(to);
     for (number, path) in files(from) {
-        let _ = std::fs::rename(path, dir.join(format!("{prefix}{number}")));
+        let _ = webprobe_support::files::replace(&path, &dir.join(format!("{prefix}{number}")));
     }
 }
 
@@ -351,7 +357,7 @@ fn delete(project: &Path, end: u64, id: &str) {
             read_head(&mut head).map(|head| head.id)
         };
         if number < end && !locked(&path) && own().is_none_or(|found| found == id) {
-            let _ = std::fs::remove_file(&path);
+            let _ = webprobe_support::files::remove(&path);
         }
     }
 }

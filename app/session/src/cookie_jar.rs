@@ -359,46 +359,45 @@ impl CookieJar {
         }
         let existing =
             webprobe_support::util::get_header(&parts.headers, "Cookie").unwrap_or_default();
-        // Each pair as text, with its name; one without a '=' has none.
-        let mut pairs: Vec<(Option<&str>, String)> = existing
-            .split(';')
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-            .map(|p| (p.split_once('=').map(|(n, _)| n.trim()), p.to_string()))
-            .collect();
+        // Only the values of the jar's cookies change: the rest of the header
+        // stays as written, also what is no cookie (a payload with a `;`).
+        let mut pieces: Vec<String> = existing.split(';').map(str::to_string).collect();
+        while pieces.last().is_some_and(|p| p.trim().is_empty()) {
+            pieces.pop();
+        }
         // Where the next pair of a name is looked for: after the one before.
         let mut after: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-        for c in jar {
+        for c in &jar {
             let name = c.name.as_str();
-            let pair = (Some(name), format!("{name}={}", c.value));
             let from = after.get(name).copied();
-            let same = |(n, _): &(Option<&str>, String)| *n == Some(name);
             let start = from.unwrap_or(0);
-            let at = match (pairs[start..].iter().position(same), from) {
-                (Some(i), _) => {
-                    pairs[start + i] = pair;
-                    start + i
+            // The name with the blank before it.
+            let held = (pieces[start..].iter().enumerate()).find_map(|(i, p)| {
+                let (written, _) = p.split_once('=')?;
+                (written.trim() == name).then(|| (start + i, written.to_string()))
+            });
+            let at = match (held, from) {
+                (Some((at, written)), _) => {
+                    pieces[at] = format!("{written}={}", c.value);
+                    at
                 }
                 // The request has fewer of this name than the jar.
                 (None, Some(from)) => {
-                    pairs.insert(from, pair);
+                    pieces.insert(from, format!(" {name}={}", c.value));
                     for place in after.values_mut().filter(|place| **place > from) {
                         *place += 1;
                     }
                     from
                 }
                 (None, None) => {
-                    pairs.push(pair);
-                    pairs.len() - 1
+                    let space = if pieces.is_empty() { "" } else { " " };
+                    pieces.push(format!("{space}{name}={}", c.value));
+                    pieces.len() - 1
                 }
             };
             after.insert(name, at + 1);
         }
-        let value = pairs
-            .iter()
-            .map(|(_, pair)| pair.as_str())
-            .collect::<Vec<_>>()
-            .join("; ");
+        let value = pieces.join(";");
         webprobe_support::util::replace_or_add_header(request, "Cookie", &value)
     }
 

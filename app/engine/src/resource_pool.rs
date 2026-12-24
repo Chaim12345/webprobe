@@ -737,6 +737,10 @@ pub fn pooled_exchange(
     )
 }
 
+/// How long a request that puts a target back as it was may wait: for its
+/// place in the pool, to connect, and for each piece of its answer.
+pub(crate) const RESTORE_WAIT: Duration = Duration::from_secs(10);
+
 pub(crate) fn pooled_with(
     shared: &crate::net::Shared,
     ctx: &crate::net::SendContext,
@@ -745,15 +749,17 @@ pub(crate) fn pooled_with(
     port: u16,
     raw: &[u8],
 ) -> crate::net::Upstream {
-    let _permit = scan_permits(shared).acquire(shared);
+    let give_up = ctx.restores.then(|| Instant::now() + RESTORE_WAIT);
+    let _permit = scan_permits(shared).acquire_until(shared, give_up);
     // A stopped scan is let past a full pool so its stop never hangs; it
     // must not then send, or a cancel would put requests on the wire over
     // the pool's limit.
-    if shared
-        .scan
-        .run()
-        .stop
-        .load(std::sync::atomic::Ordering::SeqCst)
+    if !ctx.restores
+        && shared
+            .scan
+            .run()
+            .stop
+            .load(std::sync::atomic::Ordering::SeqCst)
     {
         return crate::net::Upstream::default();
     }
@@ -772,11 +778,21 @@ pub(crate) fn pooled_with(
 /// `scan_cfg.concurrency()` scan requests are in flight at once, across
 /// every scan and crawl task (one pool, as Burp's default resource pool is
 /// shared by the tasks that use it). The limit is read on every wait, so a
-/// change applies to requests not yet started.
+/// change applies to requests not yet started. Places go out in the order
+/// they were asked for, so a task that asks again the moment its request
+/// ends cannot keep the others out.
 #[derive(Default)]
 pub struct ScanPermits {
-    in_flight: std::sync::Mutex<usize>,
+    places: std::sync::Mutex<Places>,
     freed: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct Places {
+    in_flight: usize,
+    /// The requests waiting for a place, the longest waiting first.
+    waiting: std::collections::VecDeque<u64>,
+    next_turn: u64,
 }
 
 crate::net::tool_slot!(
@@ -798,7 +814,11 @@ pub struct ScanPermit {
 impl ScanPermits {
     /// Requests in flight now.
     pub fn in_flight(&self) -> usize {
-        *self.in_flight.lock().unwrap_or_else(|e| e.into_inner())
+        self.places().in_flight
+    }
+
+    fn places(&self) -> std::sync::MutexGuard<'_, Places> {
+        self.places.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -807,6 +827,14 @@ impl ScanPermitsSlot {
     /// wait (its send is about to be refused or cut short anyway), so a
     /// stop never hangs behind a full pool.
     pub fn acquire(&self, shared: &crate::net::Shared) -> ScanPermit {
+        self.acquire_until(shared, None)
+    }
+
+    /// [`ScanPermitsSlot::acquire`]; with `give_up`, for a request that is
+    /// sent after a stop too, a stop does not end the wait and that time
+    /// does. The request then goes over the limit: leaving a target changed
+    /// is worse than one request too many.
+    fn acquire_until(&self, shared: &crate::net::Shared, give_up: Option<Instant>) -> ScanPermit {
         let stopped = || {
             shared
                 .scan
@@ -819,6 +847,7 @@ impl ScanPermitsSlot {
         // can really start, so one that queued behind a full pool cannot
         // start on a turn it was given before a back-off or a new delay.
         let state = run_pool_state(shared);
+        let ends = || give_up.map_or_else(stopped, |at| Instant::now() >= at);
         let limit = || {
             if state.options().concurrent_request_limit_enabled {
                 run_concurrency(shared)
@@ -829,51 +858,59 @@ impl ScanPermitsSlot {
         // The place is held by the permit from here, so a stop or a panic
         // while waiting for the clock gives it back.
         let permit = self
-            .acquire_within(limit, stopped)
+            .acquire_within(limit, ends)
             .unwrap_or_else(|| self.enter());
         state.wait_for_start(stopped);
         permit
     }
 
-    /// Wait for a place under `limit` (asked again on every look) until
-    /// `gave_up` says so; None then, unless a place is free anyway.
+    /// Wait for a place under `limit` (asked again on every look), behind
+    /// those who asked before, until `gave_up` says so; None then.
     pub(crate) fn acquire_within(
         &self,
         limit: impl Fn() -> usize,
         gave_up: impl Fn() -> bool,
     ) -> Option<ScanPermit> {
-        let mut n = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
-        while *n >= limit() {
-            if gave_up() {
-                return None;
+        let mut places = self.places();
+        let turn = places.next_turn;
+        places.next_turn += 1;
+        places.waiting.push_back(turn);
+        let got = loop {
+            if places.waiting.front() == Some(&turn) && places.in_flight < limit() {
+                places.in_flight += 1;
+                break true;
             }
-            n = self
+            if gave_up() {
+                break false;
+            }
+            places = self
                 .freed
-                .wait_timeout(n, std::time::Duration::from_millis(100))
+                .wait_timeout(places, std::time::Duration::from_millis(100))
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
+        };
+        places.waiting.retain(|t| *t != turn);
+        // The one behind may have a place too.
+        if !places.waiting.is_empty() {
+            self.freed.notify_all();
         }
-        *n += 1;
-        Some(ScanPermit { pool: self.clone() })
+        drop(places);
+        got.then(|| ScanPermit { pool: self.clone() })
     }
 
     /// A place whatever the limit.
     fn enter(&self) -> ScanPermit {
-        *self.in_flight.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        self.places().in_flight += 1;
         ScanPermit { pool: self.clone() }
     }
 }
 
 impl Drop for ScanPermit {
     fn drop(&mut self) {
-        let mut n = self
-            .pool
-            .in_flight
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        *n = n.saturating_sub(1);
-        drop(n);
-        self.pool.freed.notify_one();
+        let mut places = self.pool.places();
+        places.in_flight = places.in_flight.saturating_sub(1);
+        drop(places);
+        self.pool.freed.notify_all();
     }
 }
 

@@ -80,6 +80,27 @@ fn codes_of(text: &str) -> Vec<u16> {
         .collect()
 }
 
+/// The status codes that slow a pool down, besides 429 and 503.
+pub(crate) fn codes_field(ui: &mut Ui, on: bool, codes: &mut Vec<u16>) {
+    let id = ui.make_persistent_id("pool_codes");
+    let show = |codes: &Vec<u16>| {
+        let codes: Vec<String> = codes.iter().map(u16::to_string).collect();
+        codes.join(",")
+    };
+    crate::widgets::typed(
+        ui,
+        id,
+        codes,
+        show,
+        |t| Some(codes_of(t)),
+        |ui, text| {
+            let edit = egui::TextEdit::singleline(text).desired_width(160.0);
+            ui.add_enabled(on, edit.hint_text("CSV format (e.g. 504,505)"))
+        },
+    )
+    .on_hover_text("Comma-separated status codes, 100 to 999.");
+}
+
 /// A pool's request limit, delay and automatic throttling.
 fn limit_fields(ui: &mut Ui, pool: &mut NewPool) {
     let o = &mut pool.options;
@@ -109,31 +130,8 @@ fn limit_fields(ui: &mut Ui, pool: &mut NewPool) {
             ui.checkbox(&mut o.auto_backoff_after_429_status_returned, "429");
             ui.checkbox(&mut o.auto_backoff_after_503_status_returned, "503");
             ui.checkbox(&mut o.custom_auto_backoff_status_codes_enabled, "Other");
-            // Kept as typed while it still means the same codes, so a
-            // trailing comma is not eaten.
-            let id = ui.make_persistent_id("pool_codes");
-            let mut text: String = ui
-                .data(|d| d.get_temp::<String>(id))
-                .filter(|t| codes_of(t) == o.custom_auto_backoff_status_codes)
-                .unwrap_or_else(|| {
-                    o.custom_auto_backoff_status_codes
-                        .iter()
-                        .map(u16::to_string)
-                        .collect::<Vec<_>>()
-                        .join(",")
-                });
-            if ui
-                .add_enabled(
-                    o.custom_auto_backoff_status_codes_enabled,
-                    egui::TextEdit::singleline(&mut text)
-                        .desired_width(160.0)
-                        .hint_text("CSV format (e.g. 504,505)"),
-                )
-                .changed()
-            {
-                o.custom_auto_backoff_status_codes = codes_of(&text);
-                ui.data_mut(|d| d.insert_temp(id, text));
-            }
+            let on = o.custom_auto_backoff_status_codes_enabled;
+            codes_field(ui, on, &mut o.custom_auto_backoff_status_codes);
         });
     });
 }

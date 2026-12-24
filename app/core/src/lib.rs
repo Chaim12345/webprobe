@@ -86,7 +86,7 @@ mod intercept_release_tests;
 pub use webprobe_engine::intruder_run;
 pub use webprobe_engine::keystore;
 pub use webprobe_engine::live_active;
-pub use webprobe_intruder::intruder;
+pub use webprobe_intruder::{byte_text, counted, intruder};
 pub use webprobe_js_static::js_static;
 #[cfg(test)]
 mod jwt_tests;
@@ -99,9 +99,9 @@ pub use webprobe_analysis::analysis;
 pub use webprobe_codec::codec;
 pub use webprobe_codec::decoder_ops;
 pub use webprobe_support::{
-    body, browser_sandbox, charset, child_env, compare, diagnostics, dns, graphql_ws, grpc,
-    hash_list, intercept_rules, jdk, jwt, logger, maven, mime, notice, organizer, paths,
-    payload_lists, sandbox, seq_bits, streaming, sync, tls, util,
+    body, browser_sandbox, charset, child_env, compare, diagnostics, dns, driven_browser, files,
+    graphql_ws, grpc, hash_list, intercept_rules, jdk, jwt, logger, maven, mime, notice, organizer,
+    paths, payload_lists, sandbox, seq_bits, streaming, sync, tls, util,
 };
 // Phase 1 crate split: analysis logic (analysis, rules) and the Burp audit
 // checks live in the webprobe-analysis crate downstream of support.

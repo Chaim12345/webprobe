@@ -7309,6 +7309,7 @@ dependencies = [
  "rand 0.8.8",
  "serde",
  "serde_json",
+ "url",
  "webprobe-support",
 ]
 
@@ -7410,6 +7411,7 @@ dependencies = [
  "rustls",
  "thiserror 2.0.21",
  "tokio",
+ "webprobe-support",
 ]
 
 [[package]]
@@ -7563,6 +7565,7 @@ dependencies = [
  "similar",
  "skein-hash",
  "sm3",
+ "socket2",
  "streebog",
  "tiger",
  "time",

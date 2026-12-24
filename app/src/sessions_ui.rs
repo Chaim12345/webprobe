@@ -298,10 +298,17 @@ fn name_list(ui: &mut Ui, id: &str, hint: &str, names: &mut Vec<String>) {
         let names = text.split(',').map(str::trim).filter(|n| !n.is_empty());
         Some(names.map(str::to_string).collect())
     };
-    typed(ui, id, names, |n| n.join(", "), read, |ui, text| {
-        let edit = egui::TextEdit::singleline(text);
-        ui.add(edit.desired_width(130.0).hint_text(hint))
-    });
+    typed(
+        ui,
+        id,
+        names,
+        |n| n.join(", "),
+        read,
+        |ui, text| {
+            let edit = egui::TextEdit::singleline(text);
+            ui.add(edit.desired_width(130.0).hint_text(hint))
+        },
+    );
 }
 
 fn name_filter(ui: &mut Ui, id: &str, filter: &mut net::NameFilter) {
@@ -451,192 +458,192 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
         .collect();
     let shared = app.shared.clone();
     let fields = |ui: &mut Ui, rules: &mut Vec<net::SessionRule>| {
-    let mut remove = None;
-    // Burp applies the rules in order, so order is editable (Up/Down), and
-    // Duplicate copies a rule as "<name> - copy".
-    let mut moved: Option<(usize, usize)> = None;
-    let mut duplicate = None;
-    let count = rules.len();
-    for (i, rule) in rules.iter_mut().enumerate() {
-        ui.push_id(("session_rule", i), |ui| {
-            // Wraps at a narrow width, so "Remove" stays reachable (#391).
-            ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut rule.enabled, "");
-                ui.add(egui::TextEdit::singleline(&mut rule.name).desired_width(150.0));
-                egui::ComboBox::from_id_salt("action")
-                    .selected_text(rule.action.clone())
-                    .width(150.0)
-                    .show_ui(ui, |ui| {
-                        for action in net::SESSION_ACTIONS {
-                            ui.selectable_value(&mut rule.action, action.to_string(), action);
-                        }
-                    });
-                ui.add(
-                    egui::TextEdit::singleline(&mut rule.host_match)
-                        .desired_width(130.0)
-                        .hint_text("host contains"),
-                );
-                // What the action's value means depends on the action.
-                let uses_macro = matches!(
-                    rule.action.as_str(),
-                    "run macro" | "post-request macro" | "check session"
-                );
-                if uses_macro {
-                    let shown = if rule.value.is_empty() {
-                        "choose a macro".to_string()
-                    } else {
-                        rule.value.clone()
-                    };
-                    let shown = if rule.value == crate::net::BROWSER_RECOVERY {
-                        "In-browser session recovery".to_string()
-                    } else {
-                        shown
-                    };
-                    egui::ComboBox::from_id_salt("macro")
-                        .selected_text(shown)
-                        .width(190.0)
+        let mut remove = None;
+        // Burp applies the rules in order, so order is editable (Up/Down), and
+        // Duplicate copies a rule as "<name> - copy".
+        let mut moved: Option<(usize, usize)> = None;
+        let mut duplicate = None;
+        let count = rules.len();
+        for (i, rule) in rules.iter_mut().enumerate() {
+            ui.push_id(("session_rule", i), |ui| {
+                // Wraps at a narrow width, so "Remove" stays reachable (#391).
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut rule.enabled, "");
+                    ui.add(egui::TextEdit::singleline(&mut rule.name).desired_width(150.0));
+                    egui::ComboBox::from_id_salt("action")
+                        .selected_text(rule.action.clone())
+                        .width(150.0)
                         .show_ui(ui, |ui| {
-                            for name in &macro_names {
-                                ui.selectable_value(&mut rule.value, name.clone(), name);
-                            }
-                            // Burp's other "if session is invalid" choice.
-                            if rule.action == "check session" {
-                                ui.separator();
-                                ui.selectable_value(
-                                    &mut rule.value,
-                                    crate::net::BROWSER_RECOVERY.to_string(),
-                                    "Prompt for in-browser session recovery",
-                                );
+                            for action in net::SESSION_ACTIONS {
+                                ui.selectable_value(&mut rule.action, action.to_string(), action);
                             }
                         });
-                } else if rule.action == "invoke extension" {
-                    let names: Vec<String> = webprobe_core::ext_host::active_hooks(&shared)
-                        .iter()
-                        .filter_map(|e| e.ui())
-                        .flat_map(|u| u.session_actions)
-                        .collect();
-                    let shown = if rule.value.is_empty() {
-                        "choose an extension action".to_string()
-                    } else {
-                        rule.value.clone()
-                    };
-                    egui::ComboBox::from_id_salt("ext_action")
-                        .selected_text(shown)
-                        .width(190.0)
-                        .show_ui(ui, |ui| {
-                            for name in &names {
-                                ui.selectable_value(&mut rule.value, name.clone(), name);
-                            }
-                            if names.is_empty() {
-                                ui.label(
-                                    "No loaded extension registered a session handling action",
-                                );
-                            }
-                        });
-                } else if rule.action != "use cookie jar" {
-                    let hint_text = match rule.action.as_str() {
-                        "set header" => "Name: value",
-                        "set cookie" | "set parameter" => "name=value",
-                        _ => "cookie name",
-                    };
                     ui.add(
-                        egui::TextEdit::singleline(&mut rule.value)
-                            .desired_width(200.0)
-                            .hint_text(hint_text),
+                        egui::TextEdit::singleline(&mut rule.host_match)
+                            .desired_width(130.0)
+                            .hint_text("host contains"),
                     );
-                }
-                if ui
-                    .button("Remove")
-                    .on_hover_text("Remove the selected rule")
-                    .clicked()
-                {
-                    remove = Some(i);
-                }
-                if ui
-                    .add_enabled(i > 0, egui::Button::new("Up"))
-                    .on_hover_text("Move the selected rule up")
-                    .clicked()
-                {
-                    moved = Some((i, i - 1));
-                }
-                if ui
-                    .add_enabled(i + 1 < count, egui::Button::new("Down"))
-                    .on_hover_text("Move the selected rule down")
-                    .clicked()
-                {
-                    moved = Some((i, i + 1));
-                }
-                if ui
-                    .button("Duplicate")
-                    .on_hover_text("Duplicate the selected rule")
-                    .clicked()
-                {
-                    duplicate = Some(i);
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(24.0);
-                ui.label(
-                    RichText::new("Tools scope:")
-                        .size(12.0)
-                        .color(theme::ink_faint()),
-                );
-                for tool in crate::cookie_jar::TOOLS {
-                    let mut on = rule.tools.iter().any(|t| t == tool);
-                    if ui.checkbox(&mut on, tool).changed() {
-                        if on {
-                            rule.tools.push(tool.to_string());
+                    // What the action's value means depends on the action.
+                    let uses_macro = matches!(
+                        rule.action.as_str(),
+                        "run macro" | "post-request macro" | "check session"
+                    );
+                    if uses_macro {
+                        let shown = if rule.value.is_empty() {
+                            "choose a macro".to_string()
                         } else {
-                            rule.tools.retain(|t| t != tool);
-                        }
+                            rule.value.clone()
+                        };
+                        let shown = if rule.value == crate::net::BROWSER_RECOVERY {
+                            "In-browser session recovery".to_string()
+                        } else {
+                            shown
+                        };
+                        egui::ComboBox::from_id_salt("macro")
+                            .selected_text(shown)
+                            .width(190.0)
+                            .show_ui(ui, |ui| {
+                                for name in &macro_names {
+                                    ui.selectable_value(&mut rule.value, name.clone(), name);
+                                }
+                                // Burp's other "if session is invalid" choice.
+                                if rule.action == "check session" {
+                                    ui.separator();
+                                    ui.selectable_value(
+                                        &mut rule.value,
+                                        crate::net::BROWSER_RECOVERY.to_string(),
+                                        "Prompt for in-browser session recovery",
+                                    );
+                                }
+                            });
+                    } else if rule.action == "invoke extension" {
+                        let names: Vec<String> = webprobe_core::ext_host::active_hooks(&shared)
+                            .iter()
+                            .filter_map(|e| e.ui())
+                            .flat_map(|u| u.session_actions)
+                            .collect();
+                        let shown = if rule.value.is_empty() {
+                            "choose an extension action".to_string()
+                        } else {
+                            rule.value.clone()
+                        };
+                        egui::ComboBox::from_id_salt("ext_action")
+                            .selected_text(shown)
+                            .width(190.0)
+                            .show_ui(ui, |ui| {
+                                for name in &names {
+                                    ui.selectable_value(&mut rule.value, name.clone(), name);
+                                }
+                                if names.is_empty() {
+                                    ui.label(
+                                        "No loaded extension registered a session handling action",
+                                    );
+                                }
+                            });
+                    } else if rule.action != "use cookie jar" {
+                        let hint_text = match rule.action.as_str() {
+                            "set header" => "Name: value",
+                            "set cookie" | "set parameter" => "name=value",
+                            _ => "cookie name",
+                        };
+                        ui.add(
+                            egui::TextEdit::singleline(&mut rule.value)
+                                .desired_width(200.0)
+                                .hint_text(hint_text),
+                        );
                     }
-                }
-            });
-            rule_scope(ui, rule);
-            if rule.action == "check session" {
+                    if ui
+                        .button("Remove")
+                        .on_hover_text("Remove the selected rule")
+                        .clicked()
+                    {
+                        remove = Some(i);
+                    }
+                    if ui
+                        .add_enabled(i > 0, egui::Button::new("Up"))
+                        .on_hover_text("Move the selected rule up")
+                        .clicked()
+                    {
+                        moved = Some((i, i - 1));
+                    }
+                    if ui
+                        .add_enabled(i + 1 < count, egui::Button::new("Down"))
+                        .on_hover_text("Move the selected rule down")
+                        .clicked()
+                    {
+                        moved = Some((i, i + 1));
+                    }
+                    if ui
+                        .button("Duplicate")
+                        .on_hover_text("Duplicate the selected rule")
+                        .clicked()
+                    {
+                        duplicate = Some(i);
+                    }
+                });
                 ui.horizontal_wrapped(|ui| {
                     ui.add_space(24.0);
                     ui.label(
-                        RichText::new("Look for expression:")
+                        RichText::new("Tools scope:")
                             .size(12.0)
                             .color(theme::ink_faint()),
                     );
-                    ui.add(
-                        egui::TextEdit::singleline(&mut rule.check)
-                            .desired_width(220.0)
-                            .hint_text("e.g. Please log in"),
-                    );
-                    ui.radio_value(
-                        &mut rule.check_invalid_on_match,
-                        true,
-                        "Match indicates invalid session",
-                    );
-                    ui.radio_value(
-                        &mut rule.check_invalid_on_match,
-                        false,
-                        "Match indicates valid session",
-                    );
+                    for tool in crate::cookie_jar::TOOLS {
+                        let mut on = rule.tools.iter().any(|t| t == tool);
+                        if ui.checkbox(&mut on, tool).changed() {
+                            if on {
+                                rule.tools.push(tool.to_string());
+                            } else {
+                                rule.tools.retain(|t| t != tool);
+                            }
+                        }
+                    }
                 });
-            }
-            ui.add_space(4.0);
-        });
-    }
-    if let Some(i) = remove {
-        rules.remove(i);
-    } else if let Some((a, b)) = moved {
-        rules.swap(a, b);
-    } else if let Some(i) = duplicate {
-        let mut copy = rules[i].clone();
-        copy.name = net::duplicate_name(&copy.name);
-        rules.insert(i + 1, copy);
-    }
-    if ui
-        .button("Add")
-        .on_hover_text("Create a new rule")
-        .clicked()
-    {
-        rules.push(net::SessionRule::new());
-    }
+                rule_scope(ui, rule);
+                if rule.action == "check session" {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_space(24.0);
+                        ui.label(
+                            RichText::new("Look for expression:")
+                                .size(12.0)
+                                .color(theme::ink_faint()),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut rule.check)
+                                .desired_width(220.0)
+                                .hint_text("e.g. Please log in"),
+                        );
+                        ui.radio_value(
+                            &mut rule.check_invalid_on_match,
+                            true,
+                            "Match indicates invalid session",
+                        );
+                        ui.radio_value(
+                            &mut rule.check_invalid_on_match,
+                            false,
+                            "Match indicates valid session",
+                        );
+                    });
+                }
+                ui.add_space(4.0);
+            });
+        }
+        if let Some(i) = remove {
+            rules.remove(i);
+        } else if let Some((a, b)) = moved {
+            rules.swap(a, b);
+        } else if let Some(i) = duplicate {
+            let mut copy = rules[i].clone();
+            copy.name = net::duplicate_name(&copy.name);
+            rules.insert(i + 1, copy);
+        }
+        if ui
+            .button("Add")
+            .on_hover_text("Create a new rule")
+            .clicked()
+        {
+            rules.push(net::SessionRule::new());
+        }
     };
     let saved = shared.session.rules.lock().clone();
     let held = shared.clone();

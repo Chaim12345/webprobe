@@ -1093,7 +1093,7 @@ impl PointCheck for LightProbes {
         let dom_canary = format!("wb{idx:03}dom");
         st.stored_markers
             .push((ip.name.clone(), dom_canary.clone()));
-        let new_req = inject(&cx.req, ip, &format!("{}{dom_canary}", ip.value));
+        let new_req = inject_payload(&cx.req, ip, &format!("{}{dom_canary}", ip.value));
         if let Some(resp) = cx.send(new_req.as_bytes()) {
             let rp = util::parse_http(&resp);
             let body = String::from_utf8_lossy(&resp[rp.head_len.min(resp.len())..]);
@@ -1315,7 +1315,11 @@ pub fn os_cmd_output_hit(
         format!("{value}\"&echo {a}^{b}&\""),
     ];
     for payload in payloads {
-        let (request, response) = send(&payload)?;
+        // One payload the server gives no answer to says nothing about the
+        // next (#1837).
+        let Some((request, response)) = send(&payload) else {
+            continue;
+        };
         let parts = util::parse_http(&response);
         let body = &response[parts.head_len.min(response.len())..];
         if body.windows(joined.len()).any(|w| w == joined.as_bytes()) {
@@ -1822,7 +1826,8 @@ impl PointCheck for TemplateInjection {
             let rp = util::parse_http(&resp);
             Some(String::from_utf8_lossy(&resp[rp.head_len.min(resp.len())..]).into_owned())
         };
-        if let Some(hit) = run_ssti_check(&ip.value, send) {
+        let extra = crate::scan_config::run_extra_checks(&cx.shared);
+        if let Some(hit) = run_ssti_check(&ip.value, extra, send) {
             cx.report(vec![
                 mk_point(
                     "Server-side template injection",
@@ -2061,7 +2066,9 @@ fn decode_breakout(
             payload.extend(spell(gt));
             let raw = crate::scan::insertion::inject_payload_bytes(&cx.req, ip, &payload);
             let key = format!("decode:{name}:{tag}");
-            let resp = rec.send(cx, &key, &raw)?;
+            let Some(resp) = rec.send(cx, &key, &raw) else {
+                continue 'spelling;
+            };
             let html = util::get_header(&util::parse_http(&resp).headers, "Content-Type")
                 .is_none_or(|ct| ct.to_ascii_lowercase().contains("html"));
             let (_, body) = status_body(&resp);
@@ -2451,9 +2458,11 @@ impl PointCheck for PhpCodeInjection {
                 with_multipart_part(&cx.req, *index, content, Some(fname), Some(ct)).as_bytes(),
             )
         };
+        // Each redirect is relative to the request it answered.
+        let mut at = cx.parts.path.clone();
         let follow = |loc: &str| -> Option<Vec<u8>> {
-            let path = same_origin_path(loc, cx.entry.https, &cx.host_hdr, &cx.parts.path)?;
-            rec.send(cx, "", get_request_like(&cx.req, &path).as_bytes())
+            at = same_origin_path(loc, cx.entry.https, &cx.host_hdr, &at)?;
+            rec.send(cx, "", get_request_like(&cx.req, &at).as_bytes())
         };
         let hit = active_checks::run_php_echo_check(
             orig,

@@ -39,7 +39,7 @@ pub fn specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec::new(
             "scan_start",
-            "Queue an active scan. Pass history_ids to audit captured requests, or urls to fetch and crawl them first (audit_only audits just those URLs). Returns the task id.",
+            "Queue an active scan. Pass history_ids to audit captured requests, or urls to fetch and crawl them first (audit_only audits just those URLs). A target outside the project's Target scope, or outside the call's origins when it has any, is refused. Returns the task id.",
             schema(
                 json!({
                     "urls": arr_prop("start URLs to crawl and audit", "string"),
@@ -62,7 +62,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ).sends(),
         ToolSpec::new(
             "crawl_start",
-            "Queue a crawl (site-map discovery, no auditing) from one or more URLs. Returns the task id.",
+            "Queue a crawl (site-map discovery, no auditing) from one or more URLs. A URL outside the project's Target scope, or outside the call's origins when it has any, is refused. Returns the task id.",
             schema(
                 json!({
                     "urls": arr_prop("start URLs", "string"),
@@ -82,9 +82,9 @@ pub fn specs() -> Vec<ToolSpec> {
                     "recurse": bool_prop("walk discovered directories (default true)"),
                     "max_depth": int_prop("directory depth limit (default 16)"),
                     "threads": int_prop("requests at once, 1-512 (default 50)"),
-                    "max_requests": int_prop("request cap; 0 or absent means none (scan_cancel-style cancellation still stops it)"),
+                    "max_requests": int_prop("request cap; 0 or absent means none (scan_cancel with the call's number still stops it)"),
                     "rate_limit": int_prop("most requests per second; 0 or absent means no limit"),
-                    "time_limit_seconds": int_prop("stop after this many seconds; 0 or absent means no limit"),
+                    "time_limit_seconds": int_prop("stop after this many seconds; 0 means no limit (default 600, or none when max_requests is given)"),
                     "one_request_per_word": bool_prop("feroxbuster's pattern: try each word once, finding directories from redirects and links, instead of also trying word/ (default false)"),
                     "extract_links": bool_prop("follow links found in results (default true, as in feroxbuster)"),
                     "head_first": bool_prop("probe with HEAD, falling back to GET when refused (default false)"),
@@ -231,7 +231,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ).sends(),
         ToolSpec::new(
             "scan_status",
-            "One task's progress by id, or every task when no id is given.",
+            "One task's progress by id, or every task when no id is given, with the tool calls that are running now (calls: number, tool, task, seconds).",
             schema(json!({"id": int_prop("task id")}), &[]),
         ).reads(),
         ToolSpec::new(
@@ -262,8 +262,14 @@ pub fn specs() -> Vec<ToolSpec> {
         ).changes(),
         ToolSpec::new(
             "scan_cancel",
-            "Cancel a task and stop its work.",
-            schema(json!({"id": int_prop("task id")}), &["id"]),
+            "Cancel a task and stop its work, or stop a tool call that is still running, such as discover_content or fuzz: give id or call.",
+            schema(
+                json!({
+                    "id": int_prop("task id"),
+                    "call": int_prop("a running call's number, from scan_status"),
+                }),
+                &[],
+            ),
         ).destroys(),
         ToolSpec::new(
             "scan_remove",
@@ -407,7 +413,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ).destroys(),
         ToolSpec::new(
             "scope_add",
-            "Add a Target scope rule.",
+            "Add a simple Target scope rule. For a URL on a port other than 80 or 443, or while advanced scope control is on, use scope_add_urls: a simple rule does not count there, and the answer's note says so.",
             schema(
                 json!({
                     "pattern": str_prop("host, URL or regex"),
@@ -614,7 +620,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
         "crawl_live_status" => crawl_live_status(ctx, args),
         "scan_pause" => task_control(ctx, args, "pause"),
         "scan_resume" => task_control(ctx, args, "resume"),
-        "scan_cancel" => task_control(ctx, args, "cancel"),
+        "scan_cancel" => scan_cancel(ctx, args),
         "scan_remove" => task_control(ctx, args, "remove"),
         "scan_rename" => task_rename(ctx, args),
         "proxy_status" => proxy_status(ctx),
@@ -666,6 +672,24 @@ fn id_list(value: Option<&Value>) -> Vec<u64> {
         .unwrap_or_default()
 }
 
+/// Why a scan or crawl may not start at `url` (#1841). The project's Target
+/// scope decides where one is set, and the call's `origins` can narrow it. A
+/// call that names no origins in a project with no scope is not limited, as
+/// when a scan is started in the desktop app.
+fn scan_refusal(ctx: &ToolCtx<'_>, url: &str) -> Option<String> {
+    let project = ctx.shared.scope.lock();
+    let refused = if project.excludes(url) {
+        "the project's Target scope excludes it"
+    } else if !project.in_scope_or_unscoped(url) {
+        "it is not in the project's Target scope"
+    } else if ctx.scope.has_includes() && !ctx.scope.in_scope(url) {
+        "it is not under the call's origins"
+    } else {
+        return None;
+    };
+    Some(format!("{url} is out of scope: {refused}"))
+}
+
 fn scan_start(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let name = as_str(args.get("name")).unwrap_or("api scan");
     let history_ids = id_list(args.get("history_ids"));
@@ -676,10 +700,17 @@ fn scan_start(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             let Some(entry) = ctx.shared.history.get(id) else {
                 return ToolOutcome::err(format!("history id {id} does not exist"));
             };
+            let url = format!("{}{}", crate::net::history_host(&entry), entry.path);
+            if let Some(why) = scan_refusal(ctx, &url) {
+                return ToolOutcome::err(format!("history id {id}: {why}"));
+            }
             entries.push(entry);
         }
         TaskKind::Audit(entries)
     } else if !urls.is_empty() {
+        if let Some(why) = urls.iter().find_map(|url| scan_refusal(ctx, url)) {
+            return ToolOutcome::err(why);
+        }
         TaskKind::CrawlAudit {
             urls,
             audit_only: args
@@ -699,6 +730,9 @@ fn crawl_start(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let urls = string_list(args.get("urls"));
     if urls.is_empty() {
         return ToolOutcome::err("crawl_start needs urls".into());
+    }
+    if let Some(why) = urls.iter().find_map(|url| scan_refusal(ctx, url)) {
+        return ToolOutcome::err(why);
     }
     let name = as_str(args.get("name")).unwrap_or("api crawl");
     let id = tasks::enqueue(ctx.shared, name, TaskKind::Crawl { urls });
@@ -749,7 +783,9 @@ fn discover_content(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     cfg.threads = num("threads", 50).clamp(1, discovery::MAX_THREADS);
     cfg.max_requests = num("max_requests", 0);
     cfg.rate_limit = num("rate_limit", 0).min(u32::MAX as usize) as u32;
-    cfg.time_limit_secs = num("time_limit_seconds", 0) as u64;
+    // The whole word list can take hours, and the caller may be gone by then.
+    let default_limit = if cfg.max_requests == 0 { 600 } else { 0 };
+    cfg.time_limit_secs = num("time_limit_seconds", default_limit) as u64;
     cfg.extract_links = flag("extract_links", true);
     cfg.slash_probe = !flag("one_request_per_word", false);
     cfg.match_status = nums("match_status").into_iter().map(|n| n as u16).collect();
@@ -1212,29 +1248,13 @@ fn enumerate_subdomains(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         probe: args.get("probe").and_then(Value::as_bool).unwrap_or(true),
         ..Default::default()
     };
-    match sd::run_on(ctx.shared.clone(), domain, &cfg, ctx.cancel) {
-        Ok(done) => {
-            // Probes only report names whose site is in scope.
-            let found: Vec<_> = done
-                .found
-                .into_iter()
-                .map(|mut s| {
-                    if s.url
-                        .as_deref()
-                        .is_some_and(|u| !ctx.scope.in_scope_or_unscoped(u))
-                    {
-                        s.url = None;
-                        s.status = None;
-                        s.title = None;
-                    }
-                    s
-                })
-                .collect();
-            ToolOutcome::ok(
-                json!({"domain": done.domain, "subdomains": found, "sources": done.sources})
-                    .to_string(),
-            )
-        }
+    let (scope, shared) = (&ctx.scope, ctx.shared);
+    let in_scope = |u: &str| scope.admits_found(u) && !shared.scope.lock().excludes(u);
+    match sd::run_on(shared.clone(), domain, &cfg, &in_scope, ctx.cancel) {
+        Ok(done) => ToolOutcome::ok(
+            json!({"domain": done.domain, "subdomains": done.found, "sources": done.sources})
+                .to_string(),
+        ),
         Err(e) => ToolOutcome::err(e.0),
     }
 }
@@ -1275,22 +1295,10 @@ fn recon(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         discover_max_requests: num("discover_max_requests", d.discover_max_requests),
         ..d
     };
-    let scope = &ctx.scope;
-    let in_scope = |u: &str| scope.in_scope_or_unscoped(u);
-    match rc::run_on(ctx.shared.clone(), target, &cfg, &in_scope, ctx.cancel) {
-        Ok(mut r) => {
-            for s in &mut r.subdomains {
-                if s.url
-                    .as_deref()
-                    .is_some_and(|u| !scope.in_scope_or_unscoped(u))
-                {
-                    s.url = None;
-                    s.status = None;
-                    s.title = None;
-                }
-            }
-            ToolOutcome::ok(serde_json::to_string(&r).unwrap_or_default())
-        }
+    let (scope, shared) = (&ctx.scope, ctx.shared);
+    let in_scope = |u: &str| scope.admits_found(u) && !shared.scope.lock().excludes(u);
+    match rc::run_on(shared.clone(), target, &cfg, &in_scope, ctx.cancel) {
+        Ok(r) => ToolOutcome::ok(serde_json::to_string(&r).unwrap_or_default()),
         Err(e) => ToolOutcome::err(e.0),
     }
 }
@@ -1320,7 +1328,8 @@ fn scan_status(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         }
     } else {
         let rows: Vec<Value> = tasks.iter().map(task_json).collect();
-        ToolOutcome::ok(json!({"total": rows.len(), "tasks": rows}).to_string())
+        let calls = super::calls::running(ctx.shared, "scan_status");
+        ToolOutcome::ok(json!({"total": rows.len(), "tasks": rows, "calls": calls}).to_string())
     }
 }
 
@@ -1350,6 +1359,19 @@ fn crawl_live_status(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         out["frame_base64"] = json!(webprobe_support::util::b64_encode(frame));
     }
     ToolOutcome::ok(out.to_string())
+}
+
+/// Cancel a task by `id` or a running catalog call by `call`.
+fn scan_cancel(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    let Some(call) = as_u64(args.get("call")) else {
+        return task_control(ctx, args, "cancel");
+    };
+    match super::calls::cancel(ctx.shared, call) {
+        Some(tool) => {
+            ToolOutcome::ok(json!({"call": call, "tool": tool, "action": "cancel"}).to_string())
+        }
+        None => ToolOutcome::err(format!("no call {call} is running")),
+    }
 }
 
 fn task_control(ctx: &mut ToolCtx<'_>, args: &Value, action: &str) -> ToolOutcome {
@@ -1500,6 +1522,7 @@ fn project_open(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
                 ctx.shared
                     .log("Project switch: a scan was still stopping when the project was replaced");
             }
+            crate::ext_host::with_host(ctx.shared.as_ref(), |h| h.project_opened());
             // The desktop app's session stays the project its log is for.
             if crate::project::recovery_log::project(ctx.shared.as_ref()).is_none() {
                 crate::ext_calls::open_project_identity(
@@ -1510,6 +1533,7 @@ fn project_open(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             }
             let _ = crate::project::apply_engine_settings(ctx.shared.as_ref(), &data);
             crate::project::apply_engine_content(ctx.shared.as_ref(), &data);
+            super::calls::forget_graphs(ctx.shared);
             let mut opened = json!({
                 "opened": path,
                 "history": ctx.shared.history.len(),
@@ -1731,19 +1755,22 @@ fn repeater_send(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
     if expanded.is_some() {
         crate::conversion_tags::mark_history(ctx.shared, &outcome.history);
     }
-    if let Some(id) = tab_id {
+    // The tab shows the request with its own answer. One that was refused
+    // changes nothing.
+    if let Some(id) = tab_id
+        && let Some(sent) = outcome.history.first()
+    {
+        let entry = ctx.shared.history.get(*sent);
         let mut tabs = ctx.shared.repeaters.lock();
         if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == id) {
+            (tab.https, tab.host, tab.port) = (https, host, port);
             tab.request = request;
-            tab.result_line = outcome
-                .history
-                .first()
-                .map(|history| format!("history #{history}"))
-                .unwrap_or_default();
+            tab.response = entry.and_then(|e| e.resp_raw.as_ref().map(|r| r.to_vec()));
+            tab.result_line = format!("history #{sent}");
         }
     }
-    ToolOutcome::ok(
-        json!({
+    ToolOutcome {
+        content: json!({
             "ok": !outcome.is_error,
             "history_id": outcome.history.first(),
             "sends": outcome.sends,
@@ -1751,7 +1778,8 @@ fn repeater_send(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
             "conversion_tags_expanded": expanded.is_some(),
         })
         .to_string(),
-    )
+        ..outcome
+    }
 }
 
 fn repeater_delete(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
@@ -1778,8 +1806,28 @@ fn scope_add(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         pattern: pattern.to_string(),
         is_regex: args.get("regex").and_then(Value::as_bool).unwrap_or(false),
     };
-    ctx.shared.scope.lock().push(rule);
-    ToolOutcome::ok(json!({"added": pattern}).to_string())
+    let mut scope = ctx.shared.scope.lock();
+    scope.push(rule);
+    let note = if scope.advanced_mode() {
+        Some("advanced scope control is on, so simple rules do not count: use scope_add_urls")
+    } else if names_other_port(pattern) {
+        Some(
+            "a simple rule does not let the sending tools reach a port other than 80 and 443: use scope_add_urls for this URL",
+        )
+    } else {
+        None
+    };
+    let mut out = json!({"added": pattern});
+    if let Some(note) = note {
+        out["note"] = note.into();
+    }
+    ToolOutcome::ok(out.to_string())
+}
+
+/// A URL with a port that is not its scheme's own.
+fn names_other_port(url: &str) -> bool {
+    crate::net::AdvancedScopeRule::from_url(url, true)
+        .is_some_and(|rule| rule.port != "^80$" && rule.port != "^443$")
 }
 
 fn scope_remove(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {

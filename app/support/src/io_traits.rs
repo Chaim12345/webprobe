@@ -48,6 +48,19 @@ pub fn quick_ack(socket: &TcpStream) {
     }
 }
 
+/// How long a tunnel is silent before the kernel asks whether the peer is
+/// still there.
+const KEEP_ALIVE_AFTER: Duration = Duration::from_secs(60);
+
+/// Turn on TCP keep-alive: a peer that disappeared without closing (a laptop
+/// put to sleep, a dropped network) then ends the connection with an error
+/// instead of leaving it open for good. For connections that may be silent
+/// for long and are not bounded by a read timeout. Best effort.
+pub fn keep_alive(socket: &TcpStream) {
+    let _ = socket2::SockRef::from(socket)
+        .set_tcp_keepalive(&socket2::TcpKeepalive::new().with_time(KEEP_ALIVE_AFTER));
+}
+
 impl ResponseRead for TcpStream {
     fn set_read_timeout_ms(&self, ms: u64) -> std::io::Result<()> {
         self.set_read_timeout(crate::dns::socket_timeout(ms))

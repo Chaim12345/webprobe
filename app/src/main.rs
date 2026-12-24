@@ -79,7 +79,9 @@ mod history_filter;
 use webprobe_core::intruder;
 mod issue_view;
 mod jwt_tab;
+mod kept_ui;
 use webprobe_core::intruder_run;
+mod intruder_counts;
 mod intruder_history;
 mod intruder_ui;
 use webprobe_core::logger;
@@ -92,8 +94,10 @@ mod reqfmt;
 mod timefmt;
 use webprobe_core::net;
 use webprobe_core::notice;
+mod body_kind;
 mod browser_launch_task;
 mod onboarding;
+mod pretty;
 pub(crate) use webprobe_browser as browser_launch;
 use webprobe_core::organizer;
 use webprobe_core::project;
@@ -134,6 +138,7 @@ mod sitemap_compare_ui;
 mod smuggling_probe_ui;
 use webprobe_core::sync;
 use webprobe_core::tasks;
+mod syntax;
 mod tab_order;
 mod table;
 mod target_analysis_ui;
@@ -389,6 +394,10 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
             return;
         }
+        // Before anything is drawn: a click on "Run" or another page finds
+        // the settings as they were just typed (#1873).
+        widgets::settle(ctx);
+        authz_view::settle(&mut self.target.authz, &self.shared, ctx);
         // Montoya project(): the extension bridge learns which file is open.
         webprobe_core::ext_calls::set_open_project(&self.shared, &self.proj.path);
         project_io::keep_recovery_log(self);
@@ -437,6 +446,7 @@ impl eframe::App for App {
         project_io::drain_save_results(self);
         tools::drain_tool_sends(self);
         intruder_ui::poll_preparing(self);
+        intruder_counts::poll_load(self);
         for text in crate::ext_menu::drain_status() {
             feedback::toast(feedback::Level::Info, text);
         }

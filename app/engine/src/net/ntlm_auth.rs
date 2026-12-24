@@ -48,7 +48,7 @@ pub(crate) fn wanted(resp: &[u8]) -> bool {
 /// The request that carries the first message: the same line and headers
 /// with no body, since the server answers it with its challenge and the
 /// body would be sent for nothing.
-fn without_body(request: &[u8]) -> (Vec<u8>, bool) {
+pub(super) fn without_body(request: &[u8]) -> (Vec<u8>, bool) {
     let end = util::find_head_end(request).unwrap_or(request.len());
     let mut framed = false;
     let mut out = Vec::with_capacity(end);
@@ -236,7 +236,7 @@ pub(crate) fn send(
 }
 
 /// The sink for one of several exchanges.
-fn reborrow<'a>(
+pub(super) fn reborrow<'a>(
     sink: &'a mut Option<&mut (dyn ResponseSink + '_)>,
 ) -> Option<&'a mut (dyn ResponseSink + 'a)> {
     match sink {

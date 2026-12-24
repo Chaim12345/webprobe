@@ -61,13 +61,12 @@ fn target_beside(path: &Path) -> PathBuf {
 }
 
 /// Look at the project once when it is another one than before. Not while it is
-/// being read, or its path is being typed.
+/// being read.
 fn look(app: &mut App, large: u64) {
     let proj = &mut app.proj;
     if proj.opening.is_some()
         || proj.chooser.open
         || proj.load_failed
-        || proj.path_edited
         || proj.team.is_some()
         || proj.convert.seen.as_deref() == Some(proj.path.as_str())
     {
@@ -122,7 +121,7 @@ fn finish(app: &mut App) {
     };
     if let Err(e) = saved {
         // Made by this conversion, and without a project in it.
-        let _ = std::fs::remove_file(&done.to);
+        let _ = webprobe_core::files::remove(&done.to);
         app.proj.status = format!("conversion failed: {e}");
         feedback::toast(
             Level::Error,
@@ -134,7 +133,7 @@ fn finish(app: &mut App) {
         return;
     }
     let to = done.to.display().to_string();
-    if app.proj.path != done.from || app.proj.path_edited {
+    if app.proj.path != done.from {
         // The session went on to another project meanwhile.
         feedback::toast(Level::Success, format!("Project converted to {to}"));
         return;

@@ -20,10 +20,13 @@ pub fn client_gone<S: ProxyIo>(stream: &S) -> bool {
 /// forwards or drops it. `alive` is the client connection's liveness: when
 /// it turns false the held item leaves the queue and the request is dropped
 /// (nothing is sent upstream for a client that is no longer there).
+/// `default_port` is what a Host without a port means; it does not say
+/// whether the client speaks HTTPS, since a tunnel may lead to any port.
 pub fn intercept_request(
     shared: &Shared,
     req: Vec<u8>,
     default_port: u16,
+    https: bool,
     alive: &dyn Fn() -> bool,
 ) -> (Option<Vec<u8>>, ReqState) {
     // Burp's proxy.miscellaneous edits of incoming requests come first, so
@@ -48,7 +51,7 @@ pub fn intercept_request(
         let url = history_host(&HistEntry {
             host: host.clone(),
             port,
-            https: default_port == 443,
+            https,
             ..Default::default()
         }) + &path_of(&parts);
         let facts = webprobe_support::intercept_rules::Facts {
@@ -75,9 +78,7 @@ pub fn intercept_request(
         port,
         shown.clone(),
         tx,
-        InterceptKind::Request {
-            https: default_port == 443,
-        },
+        InterceptKind::Request { https },
     ));
     shared.wake();
     match intercept_wait(shared, id, &rx, alive) {
