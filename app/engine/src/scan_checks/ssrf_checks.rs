@@ -10,8 +10,10 @@
 //! fetcher that takes only `.png` URLs, say), a made-up path with that
 //! extension is tried first, since many targets answer any path with a page
 //! of their own. If a line of that page, which the original response did not carry,
-//! comes back in the answer (also inside a JSON string), the server fetched
-//! the URL and returned what it got.
+//! comes back in the answer (also inside a JSON string), and does not for the
+//! same URL on a host that has no address, the server fetched the URL and
+//! returned what it got. (A site that shows its home page for any value it
+//! does not know gives the line both times.)
 
 use super::*;
 
@@ -144,6 +146,15 @@ impl PointCheck for SsrfInBand {
             return;
         };
         let rec = Recorder::default();
+        let attack = |host: &str| {
+            let url = format!("{scheme}://{}{path}", authority(host));
+            let payload = match &ip.kind {
+                IpKind::Json(_) | IpKind::GraphqlArg { .. } => url.clone(),
+                _ => util::encode_url_param(&url),
+            };
+            (url, inject_payload(&cx.req, ip, &payload))
+        };
+        let has_mark = |resp: &[u8]| unescaped(&String::from_utf8_lossy(resp)).contains(&mark);
         let hosts = std::iter::once(cx.host.as_str()).chain(
             LOOPBACK
                 .iter()
@@ -154,17 +165,19 @@ impl PointCheck for SsrfInBand {
             if cx.stopped() {
                 return;
             }
-            let url = format!("{scheme}://{}{path}", authority(host));
-            let payload = match &ip.kind {
-                IpKind::Json(_) | IpKind::GraphqlArg { .. } => url.clone(),
-                _ => util::encode_url_param(&url),
-            };
-            let req = inject_payload(&cx.req, ip, &payload);
+            let (url, req) = attack(host);
             let Some(resp) = rec.send(cx, "ssrf", req.as_bytes()) else {
                 continue;
             };
-            let answer = unescaped(&String::from_utf8_lossy(&resp));
-            if answer.contains(&mark) {
+            if has_mark(&resp) {
+                // `.invalid` never resolves (RFC 6761), so nothing is fetched.
+                let nowhere = format!("{}.invalid", rnd_letters(10).to_ascii_lowercase());
+                let control = rec.send(cx, "control", attack(&nowhere).1.as_bytes());
+                match control {
+                    Some(r) if has_mark(&r) => return,
+                    None if cx.stopped() => return,
+                    _ => {}
+                }
                 let via = if host == cx.host {
                     String::new()
                 } else {
@@ -173,13 +186,13 @@ impl PointCheck for SsrfInBand {
                     )
                 };
                 let how = format!(
-                    "The {} was set to <b>{url}</b>, a URL of the target itself, and the response carried the line <b>{}</b> from that page, which the original response did not. The server fetched the URL and returned what it got, so it can be made to send requests to internal hosts and services.{via}",
+                    "The {} was set to <b>{url}</b>, a URL of the target itself, and the response carried the line <b>{}</b> from that page, which the original response and the answer to the same URL on a host that does not exist did not. The server fetched the URL and returned what it got, so it can be made to send requests to internal hosts and services.{via}",
                     ip.describe_short(false),
                     html_escape(&mark),
                 );
                 cx.report(vec![
                     mk_point(SSRF_IN_BAND_ISSUE, "high", "Firm", &cx.entry, ip, how)
-                        .with_evidence(evidence(std::iter::once(rec.last("ssrf")))),
+                        .with_evidence(evidence([rec.last("ssrf"), rec.last("control")])),
                 ]);
                 return;
             }

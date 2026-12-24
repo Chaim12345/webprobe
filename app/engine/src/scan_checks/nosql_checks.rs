@@ -12,7 +12,8 @@
 //!    differently (twice), once the operator names are taken out.
 //! 3. `$where` syntax: `value'` draws a MongoDB error, `value\'` does not.
 //! 4. JSON operator object: a top-level JSON string field set to
-//!    `{"$ne": R}` and `{"$eq": R}` answers differently (twice).
+//!    `{"$ne": R}` and `{"$eq": R}` answers differently (twice), leaving out
+//!    what changes between answers to `$eq` alone (a request id).
 //!
 //! Requests whose path looks like a write (update, delete, ...) are not
 //! probed: an injectable filter there could change data.
@@ -87,33 +88,38 @@ fn with_json_field(raw: &str, name: &str, value: serde_json::Value) -> Option<St
     Some(String::from_utf8_lossy(&util::update_content_length(out.as_bytes())).into_owned())
 }
 
-/// Whether two operator probes answered differently in what they return,
-/// once the operator names are out. `$ne` refused with an error status
-/// while `$eq` is answered is an operator allowlist, not a difference;
-/// `$ne` answered while `$eq` is refused (a login it bypassed) is one.
-fn operator_difference(ne: &[u8], eq: &[u8], strip: &[&str]) -> bool {
-    let code = |r: &[u8]| {
-        util::parse_http(r)
-            .status
-            .split_whitespace()
-            .next()
-            .and_then(|c| c.parse::<u16>().ok())
-            .unwrap_or(0)
+/// Whether `$ne` answered differently from `$eq` in what they return, once
+/// the operator names are out. `eqs` are one or more answers to the same
+/// `$eq` probe: they must agree on their status, and what else changes among
+/// them does not count. `$ne` refused with an error status while `$eq` is
+/// answered is an operator allowlist, not a difference; `$ne` answered while
+/// `$eq` is refused (a login it bypassed) is one.
+fn operator_difference(ne: &[u8], eqs: &[impl AsRef<[u8]>], strip: &[&str]) -> bool {
+    let (status, body) = answer_without(ne, strip);
+    let eqs: Vec<_> = eqs
+        .iter()
+        .map(|eq| answer_without(eq.as_ref(), strip))
+        .collect();
+    let Some((eq_status, _)) = eqs.first() else {
+        return false;
     };
-    let (sn, se) = (code(ne), code(eq));
-    let refused = sn >= 400 && se < 400;
-    !refused && body_without(ne, strip) != body_without(eq, strip)
+    let code = |status: &str| status.parse::<u16>().unwrap_or(0);
+    if code(&status) >= 400 && code(eq_status) < 400 || eqs.iter().any(|(s, _)| s != eq_status) {
+        return false;
+    }
+    let same: Vec<&str> = eqs.iter().map(|(_, body)| body.as_str()).collect();
+    status != *eq_status || noise::differs_beyond_noise(&same, &body)
 }
 
-/// The body of a response with the given words taken out, for comparing
-/// two operator probes that echo their operator.
-fn body_without(resp: &[u8], words: &[&str]) -> String {
+/// The status of a response, and its body with the given words taken out,
+/// for comparing two operator probes that echo their operator.
+fn answer_without(resp: &[u8], words: &[&str]) -> (String, String) {
     let parts = util::parse_http(resp);
     let mut body = String::from_utf8_lossy(&resp[parts.head_len.min(resp.len())..]).into_owned();
     for w in words {
         body = body.replace(w, "");
     }
-    format!("{} {body}", parts.status)
+    (parts.status, body)
 }
 
 pub struct NoSqlInjection;
@@ -206,9 +212,9 @@ impl PointCheck for NoSqlInjection {
                     let ne = probe(&format!("ne{tag}"), "ne", &r)?;
                     let again = probe(&format!("eq{tag}2"), "eq", &r)?;
                     Some(
-                        !operator_difference(&eq, &again, &marks)
-                            && operator_difference(&ne, &eq, &marks)
-                            && operator_difference(&ne, &again, &marks),
+                        !operator_difference(&eq, &[&again], &marks)
+                            && operator_difference(&ne, &[&eq], &marks)
+                            && operator_difference(&ne, &[&again], &marks),
                     )
                 };
                 if differs("a") == Some(true) && differs("b") == Some(true) {
@@ -245,16 +251,22 @@ impl PointCheck for NoSqlInjection {
             }
             IpKind::Json(_) | IpKind::GraphqlArg { .. } => {
                 let obj = |o: &str| serde_json::json!({ format!("${o}"): r });
-                let differs = |tag: &str| {
-                    let ne = send(
-                        &format!("ne{tag}"),
-                        with_json_field(&cx.req, &ip.name, obj("ne")),
-                    )?;
-                    let eq = send(
-                        &format!("eq{tag}"),
-                        with_json_field(&cx.req, &ip.name, obj("eq")),
-                    )?;
-                    Some(operator_difference(&ne, &eq, &["$ne", "$eq"]))
+                let marks = ["$ne", "$eq"];
+                // $eq, $ne, $eq again, twice over. Each $ne answer must
+                // differ from all the $eq answers so far, so one that
+                // changes by itself is not taken for an operator.
+                let mut eqs = Vec::new();
+                let mut differs = |tag: &str| {
+                    let probe = |key: String, o: &str| {
+                        send(&key, with_json_field(&cx.req, &ip.name, obj(o)))
+                    };
+                    eqs.push(probe(format!("eq{tag}"), "eq")?);
+                    let ne = probe(format!("ne{tag}"), "ne")?;
+                    if !operator_difference(&ne, &eqs, &marks) {
+                        return Some(false);
+                    }
+                    eqs.push(probe(format!("eq{tag}2"), "eq")?);
+                    Some(operator_difference(&ne, &eqs, &marks))
                 };
                 if differs("a") == Some(true) && differs("b") == Some(true) {
                     report(
@@ -307,17 +319,17 @@ mod tests {
         };
         assert!(!operator_difference(
             &r("400 Bad Request", r#"{"error":"operator not allowed"}"#),
-            &r("200 OK", r#"{"count":0,"products":[]}"#),
+            &[r("200 OK", r#"{"count":0,"products":[]}"#)],
             &["$ne", "$eq"]
         ));
         assert!(operator_difference(
             &r("200 OK", r#"{"profile":"alice"}"#),
-            &r("401 Unauthorized", r#"{"error":"Invalid credentials"}"#),
+            &[r("401 Unauthorized", r#"{"error":"Invalid credentials"}"#)],
             &["$ne", "$eq"]
         ));
         assert!(operator_difference(
             &r("200 OK", r#"{"count":5,"products":["Atlas"]}"#),
-            &r("200 OK", r#"{"count":0,"products":[]}"#),
+            &[r("200 OK", r#"{"count":0,"products":[]}"#)],
             &["$ne", "$eq"]
         ));
     }
@@ -329,11 +341,11 @@ mod tests {
         };
         let strip = ["$ne", "$eq"];
         assert_eq!(
-            body_without(
+            answer_without(
                 &page(r#"{"products":["Desk lamp"],"you_searched_for":{"$ne":"zzq"}}"#),
                 &strip
             ),
-            body_without(
+            answer_without(
                 &page(r#"{"products":["Desk lamp"],"you_searched_for":{"$eq":"zzq"}}"#),
                 &strip
             )
