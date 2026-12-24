@@ -384,6 +384,19 @@ pub fn is_absolute_url(s: &str) -> bool {
     !head.starts_with('/') && head.contains("://")
 }
 
+/// The path and query of a request target: an absolute URL without its scheme
+/// and authority, anything else as it is.
+pub fn target_path(target: &str) -> std::borrow::Cow<'_, str> {
+    let Some((_, rest)) = target.split_once("://").filter(|_| is_absolute_url(target)) else {
+        return target.into();
+    };
+    match rest.find(['/', '?', '#']) {
+        Some(i) if rest[i..].starts_with('/') => rest[i..].into(),
+        Some(i) => format!("/{}", &rest[i..]).into(),
+        None => "/".into(),
+    }
+}
+
 pub fn get_header(headers: &[(String, String)], name: &str) -> Option<String> {
     headers
         .iter()
@@ -857,6 +870,19 @@ mod tests {
     }
 
     /// A-04: absolute-form is reduced to origin-form for the upstream.
+    #[test]
+    fn a_target_keeps_the_query_right_after_the_host() {
+        for (target, path) in [
+            ("https://h.test/a?b=1", "/a?b=1"),
+            ("http://h.test?b=/1", "/?b=/1"),
+            ("http://h.test", "/"),
+            ("/go?next=https://x/y", "/go?next=https://x/y"),
+            ("*", "*"),
+        ] {
+            assert_eq!(target_path(target), path);
+        }
+    }
+
     #[test]
     fn absolute_form_becomes_origin_form() {
         let raw = b"GET http://example.com/path?q=1 HTTP/1.1\r\nHost: example.com\r\n\r\n";

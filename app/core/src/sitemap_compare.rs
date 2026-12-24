@@ -192,21 +192,11 @@ fn param_key(raw: &str, m: &ParamMatch) -> String {
     parts.join("&")
 }
 
-/// Path of a request target without scheme and authority (absolute-form
-/// targets are reduced to origin-form).
-fn origin_form(path: &str) -> &str {
-    for scheme in ["http://", "https://"] {
-        if let Some(rest) = path.strip_prefix(scheme) {
-            return rest.find('/').map(|i| &rest[i..]).unwrap_or("/");
-        }
-    }
-    path
-}
-
 /// The key two requests must share to be matched. Services on one host are
 /// told apart by scheme and port (#1798).
 pub fn match_key(e: &HistEntry, o: &MatchOptions) -> String {
-    let (file, query) = split_query(origin_form(&e.path));
+    let path = util::target_path(&e.path);
+    let (file, query) = split_query(&path);
     let scheme = if e.https { "https" } else { "http" };
     let host = e.host.to_ascii_lowercase();
     let mut key = format!("{host}:{} {scheme}|{file}", e.port);

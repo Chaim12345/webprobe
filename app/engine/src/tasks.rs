@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 use crate::net::{HistEntry, Shared};
 
 use webprobe_support::tasks::SmtpOob;
-pub use webprobe_support::tasks::{ScanTask, TaskKind, TaskState};
+pub use webprobe_support::tasks::{ScanTask, SendFirst, TaskKind, TaskState};
 
 /// The scan engine's entry points the task runner drives. scan registers
 /// them (scan::register_task_ops) when the engine is linked in; with none
@@ -316,7 +316,10 @@ fn enqueue_as(
         TaskKind::Single { .. } => Some(1),
         // An agent task's turn budget is its bound; there is no request
         // count to show.
-        TaskKind::Agent(_) | TaskKind::CrawlAudit { .. } | TaskKind::Crawl { .. } => None,
+        TaskKind::Agent(_)
+        | TaskKind::CrawlAudit { .. }
+        | TaskKind::Crawl { .. }
+        | TaskKind::Send(_) => None,
     };
     shared.tasks.lock().push(ScanTask {
         config_name: None,
@@ -908,6 +911,17 @@ fn work(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
             wait_idle(shared);
             Vec::new()
         }
+        TaskKind::Send(first) => {
+            let entries = (first.send)(&|| {
+                wait_while_paused(shared);
+                state_of(shared, id) != Some(TaskState::Cancelled)
+            });
+            if let Some(t) = shared.tasks.lock().iter_mut().find(|t| t.id == id) {
+                t.total = Some(entries.len());
+                t.kind = TaskKind::Audit(entries.clone());
+            }
+            entries.into_iter().map(|e| (e, None)).collect()
+        }
         // claim_next never claims agent tasks (the dedicated agent worker
         // is their only claimant); a queued one stays queued.
         TaskKind::Agent(_) => Vec::new(),
@@ -1118,6 +1132,56 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         false
+    }
+
+    /// #2006: the requests a task sends first are held and ended with it, and
+    /// audited when they are all sent.
+    #[test]
+    fn a_task_that_sends_first_can_be_stopped_while_it_sends() {
+        let shared = Shared::in_memory();
+        let (port, hits) = origin();
+        let (sent, sending) = std::sync::mpsc::channel();
+        let (go, gate) = std::sync::mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let send = move |go_on: &dyn Fn() -> bool| {
+            let mut entries = Vec::new();
+            for path in ["/a?x=1", "/b?y=2"] {
+                if !go_on() {
+                    break;
+                }
+                entries.push(entry(port, path));
+                sent.send(path).unwrap();
+                gate.lock().recv().unwrap();
+            }
+            entries
+        };
+        let first = webprobe_support::tasks::SendFirst {
+            count: 2,
+            send: Arc::new(send),
+        };
+        let listed = |id: u64| {
+            let tasks = shared.tasks.lock();
+            let task = tasks.iter().find(|t| t.id == id).unwrap();
+            (task.kind.label(), task.total)
+        };
+
+        let stopped = enqueue(&shared, "stopped", TaskKind::Send(first.clone()));
+        sending.recv().unwrap();
+        assert_eq!(listed(stopped), ("api_scan", None));
+        cancel(&shared, stopped);
+        go.send(()).unwrap();
+
+        let whole = enqueue(&shared, "whole", TaskKind::Send(first));
+        for _ in 0..2 {
+            sending.recv_timeout(Duration::from_secs(20)).unwrap();
+            assert_eq!(hits.load(Ordering::SeqCst), 0, "audited too early");
+            go.send(()).unwrap();
+        }
+        assert!(wait_for(&shared, whole, TaskState::Finished, 120));
+        assert_eq!(listed(whole), ("audit", Some(2)));
+        assert_eq!(listed(stopped), ("audit", Some(1)), "one was sent");
+        assert_eq!(state_of(&shared, stopped), Some(TaskState::Cancelled));
+        assert!(hits.load(Ordering::SeqCst) > 0);
     }
 
     /// #1433: pausing task execution holds a running task's requests and
