@@ -106,6 +106,10 @@ pub struct OrganizerItem {
     /// The messages are shared, so that a copy of the item is cheap.
     pub request: Arc<str>,
     pub response: Arc<str>,
+    /// The exact bytes of a message that is not UTF-8 text, whose text above
+    /// is only a view of it. `request_bytes` and `response_bytes` read both.
+    pub request_raw: Option<Arc<[u8]>>,
+    pub response_raw: Option<Arc<[u8]>>,
     pub created: u64,
     /// Owning collection id; 0 is the built-in Inbox.
     pub collection: u64,
@@ -146,7 +150,24 @@ fn count_pairs(text: &str, sep: char) -> usize {
         .count()
 }
 
+/// The text of a message, and its bytes when the text cannot hold them.
+fn text_and_bytes(message: &[u8]) -> (Arc<str>, Option<Arc<[u8]>>) {
+    let text = String::from_utf8_lossy(message);
+    let raw = matches!(text, std::borrow::Cow::Owned(_)).then(|| message.into());
+    (text.as_ref().into(), raw)
+}
+
 impl OrganizerItem {
+    /// The request as it was sent.
+    pub fn request_bytes(&self) -> &[u8] {
+        (self.request_raw.as_deref()).unwrap_or(self.request.as_bytes())
+    }
+
+    /// The response as it was received; empty when there is none.
+    pub fn response_bytes(&self) -> &[u8] {
+        (self.response_raw.as_deref()).unwrap_or(self.response.as_bytes())
+    }
+
     /// The row's text in each of [`COLUMNS`], given its parsed columns.
     pub fn cells(&self, c: &ItemColumns, time: impl Fn(u64) -> String) -> [String; 10] {
         [
@@ -457,15 +478,40 @@ impl Organizer {
         service_port: u16,
         service_https: bool,
     ) -> u64 {
+        self.add_exchange(
+            name,
+            note,
+            request.as_bytes(),
+            response.as_bytes(),
+            now,
+            (service_host, service_port, service_https),
+        )
+    }
+
+    /// Store an exchange as its exact bytes, with the service (host, port,
+    /// TLS) it was captured against; an empty host means unknown.
+    pub fn add_exchange(
+        &mut self,
+        name: &str,
+        note: &str,
+        request: &[u8],
+        response: &[u8],
+        now: u64,
+        (service_host, service_port, service_https): (&str, u16, bool),
+    ) -> u64 {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         self.inbox_new = self.inbox_new.saturating_add(1);
+        let (request, request_raw) = text_and_bytes(request);
+        let (response, response_raw) = text_and_bytes(response);
         self.items.push(OrganizerItem {
             id,
             name: name.to_string(),
             note: note.to_string(),
-            request: request.into(),
-            response: response.into(),
+            request,
+            response,
+            request_raw,
+            response_raw,
             created: now,
             collection: 0,
             status: Status::New,
@@ -495,6 +541,26 @@ impl Organizer {
         let before = self.items.len();
         self.items.retain(|i| i.id != id);
         self.items.len() != before
+    }
+
+    /// Remove the item with `id` and hand it back with the index it had, for
+    /// [`Self::put_back`].
+    pub fn take(&mut self, id: u64) -> Option<(usize, OrganizerItem)> {
+        let at = self.items.iter().position(|i| i.id == id)?;
+        Some((at, self.items.remove(at)))
+    }
+
+    /// Put back what [`Self::take`] returned; in the Inbox when its collection
+    /// is gone. False when its id is in use.
+    pub fn put_back(&mut self, at: usize, mut item: OrganizerItem) -> bool {
+        if self.get(item.id).is_some() {
+            return false;
+        }
+        if !self.collections.iter().any(|c| c.id == item.collection) {
+            item.collection = 0;
+        }
+        self.items.insert(at.min(self.items.len()), item);
+        true
     }
 
     pub fn rename(&mut self, id: u64, name: &str) -> bool {
@@ -599,6 +665,48 @@ impl Default for Organizer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1878: a message that is not text keeps its bytes, also in a copy.
+    #[test]
+    fn a_binary_message_keeps_its_bytes() {
+        let mut o = Organizer::new();
+        let request = b"POST /up HTTP/1.1\r\nHost: h\r\n\r\n\xff\x00\xfe";
+        let service = ("h", 8443, true);
+        let id = o.add_exchange("up", "", request, b"HTTP/1.1 200 OK\r\n\r\nok", 1, service);
+        let copy = o.copy_item(id, 0).unwrap();
+        for id in [id, copy] {
+            let item = o.get(id).unwrap();
+            assert_eq!(item.request_bytes(), request);
+            assert!(item.request.ends_with("\u{fffd}\0\u{fffd}"));
+            assert_eq!(item.response_bytes(), b"HTTP/1.1 200 OK\r\n\r\nok");
+            assert!(item.response_raw.is_none(), "text is held once");
+            assert_eq!(item.http_service(), ("h".to_string(), 8443, true));
+        }
+    }
+
+    /// #1874: an item taken out goes back to its place, and to the Inbox when
+    /// its collection was deleted meanwhile.
+    #[test]
+    fn a_taken_item_is_put_back() {
+        let mut o = Organizer::new();
+        let coll = o.add_collection("c");
+        let ids: Vec<u64> = ["a", "b", "c"]
+            .iter()
+            .map(|name| o.add(name, "", "", "", 1))
+            .collect();
+        o.items[1].collection = coll;
+        let (at, item) = o.take(ids[1]).unwrap();
+        assert!(o.take(ids[1]).is_none());
+        assert!(o.put_back(at, item.clone()));
+        let order: Vec<u64> = o.items.iter().map(|i| i.id).collect();
+        assert_eq!(order, ids);
+        assert_eq!(o.items[1].collection, coll);
+        assert!(!o.put_back(at, item), "its id is in use");
+        let (at, item) = o.take(ids[1]).unwrap();
+        o.remove_collection(coll);
+        assert!(o.put_back(at, item));
+        assert_eq!(o.items[1].collection, 0);
+    }
 
     /// #931 review: the CSV has the Contents table's columns and values,
     /// then the notes.

@@ -41,7 +41,7 @@ pub const SSE_QUEUE_DEPTH: usize = 256;
 const FRAME_HEAD: usize = 8; // u32 length + u32 checksum
 
 /// An operation as a client POSTs it.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum OpRequest {
     AddComment {
@@ -84,6 +84,21 @@ impl OpRequest {
             | OpRequest::DeleteComment { item_uuid, .. }
             | OpRequest::SetHighlight { item_uuid, .. } => item_uuid,
         }
+    }
+
+    /// Whether `other` asks for the same change, whatever the op ids are.
+    pub fn same_change(&self, other: &OpRequest) -> bool {
+        let of = |op: &OpRequest| match op {
+            OpRequest::AddComment { body, .. } => (None, Some(body.clone())),
+            OpRequest::EditComment {
+                comment_uuid, body, ..
+            } => (Some(comment_uuid.clone()), Some(body.clone())),
+            OpRequest::DeleteComment { comment_uuid, .. } => (Some(comment_uuid.clone()), None),
+            OpRequest::SetHighlight { highlight, .. } => (None, highlight.clone()),
+        };
+        self.name() == other.name()
+            && self.item_uuid() == other.item_uuid()
+            && of(self) == of(other)
     }
 
     pub fn name(&self) -> &'static str {

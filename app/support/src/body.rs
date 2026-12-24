@@ -350,6 +350,12 @@ impl From<Vec<u8>> for Body {
         Body(Repr::Inline(Arc::from(v)))
     }
 }
+/// The same bytes, not a copy of them.
+impl From<Arc<[u8]>> for Body {
+    fn from(v: Arc<[u8]>) -> Self {
+        Body(Repr::Inline(v))
+    }
+}
 impl From<&[u8]> for Body {
     fn from(v: &[u8]) -> Self {
         Body(Repr::Inline(Arc::from(v)))

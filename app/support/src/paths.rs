@@ -120,6 +120,18 @@ const JAVA_NAMES: &[&str] = if cfg!(windows) {
     &["java"]
 };
 
+/// The program `name` in `dir`. On Windows it is found without its `.exe`, as a
+/// command line finds it.
+pub fn program_in(dir: &Path, name: &str) -> Option<PathBuf> {
+    program_with(dir, name, std::env::consts::EXE_SUFFIX)
+}
+
+fn program_with(dir: &Path, name: &str, suffix: &str) -> Option<PathBuf> {
+    [dir.join(name), dir.join(format!("{name}{suffix}"))]
+        .into_iter()
+        .find(|p| p.is_file())
+}
+
 /// The java of a JDK unpacked in `dir`: `<top>/bin/java`, or on macOS
 /// `<top>/Contents/Home/bin/java`, whatever the archive named `<top>`.
 pub(crate) fn java_in(dir: &Path) -> Option<PathBuf> {
@@ -1042,6 +1054,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// #1801: `npx` is `npx.exe` on Windows.
+    #[test]
+    fn a_program_is_found_with_and_without_its_suffix() {
+        let dir = scratch("program");
+        std::fs::write(dir.join("tool.exe"), b"").unwrap();
+        std::fs::create_dir(dir.join("folder")).unwrap();
+        let exe = Some(dir.join("tool.exe"));
+        assert_eq!(program_with(&dir, "tool", ".exe"), exe);
+        assert_eq!(program_with(&dir, "tool.exe", ".exe"), exe);
+        assert_eq!(program_with(&dir, "tool", ""), None);
+        assert_eq!(program_with(&dir, "folder", ""), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

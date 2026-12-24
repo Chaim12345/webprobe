@@ -494,3 +494,66 @@ fn exports_list_every_bit_and_tokens_round_trip() {
         b"abc\nde\n"
     );
 }
+
+/// #1790: a stopped analysis ends without a result, and one that ran to the
+/// end says it is at 100% of its last test.
+#[test]
+fn an_analysis_can_be_stopped_and_says_how_far_it_is() {
+    let t = random_tokens(200, 8, b"0123456789abcdef", 7);
+    let all = Settings::default();
+    let progress = Progress::default();
+    assert_eq!(
+        analyze_watched(&t, &all, &progress),
+        analyze(&t, &all),
+        "watching changes nothing"
+    );
+    let (step, percent) = progress.now();
+    assert_eq!(step, "correlation test");
+    assert!(percent > 90, "{percent}");
+    progress.stop();
+    assert_eq!(analyze_watched(&t, &all, &progress), Err(Refusal::Stopped));
+}
+
+/// #1790: the correlation test has a limit on the token length, and the
+/// result says when it was not run.
+#[test]
+fn very_long_tokens_get_no_correlation_test_and_a_note() {
+    let only = Settings {
+        spectral: false,
+        compression: false,
+        ..Settings::default()
+    };
+    // One bit for each character.
+    let at = |len: usize| analyze(&random_tokens(100, len, b"ab", 3), &only).unwrap();
+    let within = at(300);
+    assert!(within.correlation.is_some() && !within.correlation_skipped);
+    let over = at(MAX_CORRELATION_BITS + 1);
+    assert_eq!(over.total_bits, MAX_CORRELATION_BITS + 1);
+    assert!(over.correlation.is_none() && over.correlation_skipped);
+    assert!(over.monobit.is_some(), "the other tests ran");
+    assert!(
+        notes(&over)
+            .iter()
+            .any(|n| n.contains("more than its limit of 8,192"))
+    );
+    // Not selected: nothing was skipped.
+    let off = Settings {
+        correlation: false,
+        ..only
+    };
+    let r = analyze(&random_tokens(100, 9000, b"ab", 3), &off).unwrap();
+    assert!(!r.correlation_skipped);
+}
+
+/// The rows are compared eight bytes at a time; the end that does not fill
+/// eight counts too.
+#[test]
+fn matching_bits_are_counted_in_rows_of_any_length() {
+    for len in [0usize, 1, 7, 8, 9, 63, 64, 65] {
+        let a: Vec<u8> = (0..len).map(|i| (i * 37 + 11) as u8).collect();
+        let b: Vec<u8> = (0..len).map(|i| (i * 91 + 5) as u8).collect();
+        let differ: u32 = a.iter().zip(&b).map(|(x, y)| (x ^ y).count_ones()).sum();
+        let want = (len * 8) as i64 - i64::from(differ);
+        assert_eq!(super::bits::matches(&a, &b, len * 8), want, "{len}");
+    }
+}

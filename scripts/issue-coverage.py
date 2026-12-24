@@ -30,10 +30,11 @@ mc = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(mc)
 
 REGISTRIES = {os.path.join("scan_library.rs")}
-# The shared issue vocabulary (name -> flag table, pure data): a name match
+# The shared issue vocabulary (name -> flag table, and name -> CVSS vector for
+# the report; pure data): a name match
 # there is the type being defined, not a check raising it, so it never
 # credits coverage.
-VOCABULARY = {os.path.join("support", "issues.rs")}
+VOCABULARY = {os.path.join("support", "issues.rs"), os.path.join("report", "cvss.rs")}
 # Types whose name is assembled at run time. Each is covered while every
 # listed fragment is still in the named file (non-test code).
 DYNAMIC = {

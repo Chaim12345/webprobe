@@ -9,7 +9,7 @@ use eframe::egui;
 use webprobe_core::target_analysis::{TargetAnalysis, analyze, report_html, selects};
 
 use crate::dialog::WindowExt as _;
-use crate::net::HistRow;
+use crate::net::Shared;
 use crate::table;
 
 const TABS: [&str; 4] = ["Summary", "Dynamic URLs", "Static URLs", "Parameters"];
@@ -25,8 +25,7 @@ pub struct Analyzer {
     pub target: String,
     origin: String,
     branch: String,
-    /// What the worker reads, until it has taken them.
-    rows: Option<Vec<HistRow>>,
+    shared: Arc<Shared>,
     build: crate::background_view::Build<TargetAnalysis>,
     pub result: Option<Arc<TargetAnalysis>>,
     tab: usize,
@@ -35,14 +34,14 @@ pub struct Analyzer {
 }
 
 impl State {
-    /// Analyze the branch `branch` of `origin` from `rows`, the site map's
-    /// items; another target replaces the one on screen.
-    pub fn open_for(&mut self, origin: &str, branch: &str, rows: Vec<HistRow>) {
+    /// Analyze the site map's items in the branch `branch` of `origin`;
+    /// another target replaces the one on screen.
+    pub fn open_for(&mut self, shared: &Arc<Shared>, origin: &str, branch: &str) {
         self.open = Some(Box::new(Analyzer {
             target: format!("{origin}{branch}"),
             origin: origin.to_string(),
             branch: branch.to_string(),
-            rows: Some(rows),
+            shared: shared.clone(),
             build: Default::default(),
             result: None,
             tab: 0,
@@ -78,17 +77,13 @@ impl Analyzer {
         if self.result.is_some() {
             return;
         }
-        // Taken by the call that starts the worker; a later call's closure
-        // is never run.
-        let rows = self.rows.take();
         let (origin, branch) = (self.origin.clone(), self.branch.clone());
+        let shared = self.shared.clone();
         let make = move |stop: &crate::background_view::Stop| {
-            let rows = rows.unwrap_or_default();
-            let chosen = rows
-                .iter()
-                .map(|e| &**e)
-                .take_while(|_| !stop.is_set())
-                .filter(|e| selects(e, &origin, &branch));
+            let rows = crate::site_index::site_entries(&shared, |e| {
+                !stop.is_set() && selects(e, &origin, &branch)
+            });
+            let chosen = rows.iter().map(|e| &**e).take_while(|_| !stop.is_set());
             analyze(chosen, &AtomicBool::new(false))
         };
         let built = self

@@ -209,7 +209,7 @@ pub fn show(view: &mut ApiView, shared: &Arc<net::Shared>, ui: &mut Ui) {
     });
     match stream_kind {
         Some(kind) if send && !tab.stream.connected() => {
-            super::stream::connect(tab, shared, kind);
+            super::stream::connect(tab, shared, kind, &view.allowed_files);
         }
         None if send && !tab.send.busy() => {
             if tab.runs_scripts() {
@@ -222,7 +222,7 @@ pub fn show(view: &mut ApiView, shared: &Arc<net::Shared>, ui: &mut Ui) {
         _ => {}
     }
     if code {
-        view.dialogs.open_code(shared, tab);
+        view.dialogs.open_code(shared, tab, &view.allowed_files);
     }
     let names: &[&str] = if stream_kind == Some(StreamKind::WebSocket) {
         &[

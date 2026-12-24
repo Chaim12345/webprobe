@@ -2,6 +2,7 @@
 // promoted to pub(crate) where siblings across the split need access.
 
 use super::*;
+use webprobe_core::byte_text;
 
 pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
     use crate::decoder_ops::Op;
@@ -21,9 +22,10 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
                 egui::Frame::NONE.stroke(egui::Stroke::new(1.0, theme::line())).fill(theme::surface()).show(ui, |ui| {
                     ui.set_width(w);
                     let bytes: &mut Vec<u8> = if k == 0 { &mut app.decoder.input } else { &mut app.decoder.chain[k - 1].0 };
-                    // #958: the stage is bytes. Text shows them as UTF-8
-                    // (lossily) and an edit stores the text's UTF-8; Hex
-                    // edits the bytes as hex pairs.
+                    // #958: the stage is bytes. Text shows them as UTF-8, and
+                    // a byte that is not text as a character of its own, so
+                    // an edit leaves it as it is (#1878); Hex edits the bytes
+                    // as hex pairs.
                     if hex {
                         let buf = app.decoder.hex_edit.entry(k).or_insert_with(|| hex_pairs(bytes));
                         if ui.add(egui::TextEdit::multiline(buf).font(egui::TextStyle::Monospace).desired_rows(6).desired_width(w - 8.0).frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))).changed()
@@ -35,10 +37,10 @@ pub(crate) fn decoder(app: &mut App, ui: &mut Ui) {
                         }
                     } else {
                         app.decoder.hex_edit.remove(&k);
-                        let mut text = String::from_utf8_lossy(bytes).into_owned();
+                        let mut text = byte_text::from_wire(bytes);
                         if ui.add(egui::TextEdit::multiline(&mut text).font(egui::TextStyle::Monospace).desired_rows(6).desired_width(w - 8.0).frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(4, 2)))).changed() {
                             edited = true;
-                            *bytes = text.into_bytes();
+                            *bytes = byte_text::to_bytes(&text).into_owned();
                         }
                     }
                 });

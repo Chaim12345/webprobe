@@ -228,7 +228,9 @@ mod tests {
                 ..Default::default()
             };
             let items = build_report_issues(std::slice::from_ref(&issue), &[], kb);
-            crate::render(&items, &options, 0)
+            let mut text = Vec::new();
+            crate::write_to(&items, &options, 0, &mut text).unwrap();
+            String::from_utf8(text).unwrap()
         };
         let html = render(&kb, ReportFormat::Html);
         assert!(html.contains("Issue remediation") && html.contains("bound parameter"));

@@ -8,6 +8,7 @@ use webprobe_core::burp_config;
 use webprobe_core::codec;
 mod analysis_ui;
 mod api_client;
+mod background_job;
 mod background_view;
 mod backup;
 mod diag_state;
@@ -87,6 +88,7 @@ mod intruder_ui;
 use webprobe_core::logger;
 mod manual_issue_ui;
 mod mcp_hook;
+mod message_search;
 mod msgpane;
 mod nav;
 mod param_guess_ui;
@@ -113,6 +115,7 @@ mod repaint;
 mod repeater_groups;
 mod repeater_ops;
 mod report;
+mod sequencer_run;
 mod sequencer_ui;
 mod sessions_ui;
 use webprobe_core::rules;
@@ -152,7 +155,9 @@ mod traffic_counts;
 mod ui;
 mod ui_prefs;
 mod ui_prefs_ui;
+mod undo;
 mod widgets;
+mod ws_rows;
 use webprobe_core::upstream;
 use webprobe_core::util;
 
@@ -394,6 +399,10 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
             return;
         }
+        // Before anything is drawn: a click on "Run" or another page finds
+        // the settings as they were just typed (#1873).
+        widgets::settle(ctx);
+        authz_view::settle(&mut self.target.authz, &self.shared, ctx);
         // Montoya project(): the extension bridge learns which file is open.
         webprobe_core::ext_calls::set_open_project(&self.shared, &self.proj.path);
         project_io::keep_recovery_log(self);
@@ -443,6 +452,7 @@ impl eframe::App for App {
         tools::drain_tool_sends(self);
         intruder_ui::poll_preparing(self);
         intruder_counts::poll_load(self);
+        settings_dialog::poll_load(self);
         for text in crate::ext_menu::drain_status() {
             feedback::toast(feedback::Level::Info, text);
         }
@@ -470,7 +480,7 @@ impl eframe::App for App {
         save_as::show(ctx);
         self.shell.toasts.show(ctx);
         // A toast's Undo, whichever tab is shown.
-        ui::poll_history_undo(self);
+        undo::poll(self);
         api_client::poll_undo(&self.shared, &mut self.shell.toasts);
         // Scripts typed for a collection or folder, if the tab was left.
         api_client::save_level_scripts(&mut self.rops.api, &self.shared, ctx);

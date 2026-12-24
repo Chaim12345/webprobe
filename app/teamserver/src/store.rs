@@ -125,7 +125,7 @@ pub enum StoreError {
     },
     #[error("project store: {0}")]
     Project(#[from] ProjectError),
-    #[error("project limit reached ({0}); export or retire a project first")]
+    #[error("project limit reached ({0}); `webprobe-server project retire` makes room")]
     Capacity(usize),
     #[error("the op log reached its {0} byte cap; compaction lands with slice 4")]
     LogFull(u64),
@@ -1037,10 +1037,24 @@ fn stamp_item_identity(data: &mut ProjectData) -> usize {
 
 /// Import an uploaded project: redact (D4), store the snapshot, make the
 /// uploader the first member (an admin, §8) and record the mutation.
+///
+/// The caller runs one import at a time: the limit is checked before the new
+/// directory exists.
 pub fn create_project(
     data_dir: &Path,
     account: &str,
+    data: ProjectData,
+) -> Result<(String, ImportSummary), StoreError> {
+    create_project_with(data_dir, account, data, project::save_new)
+}
+
+/// `create_project` with the snapshot's write passed in, so a test can make
+/// that one step fail.
+fn create_project_with(
+    data_dir: &Path,
+    account: &str,
     mut data: ProjectData,
+    save: impl FnOnce(&Path, &ProjectData) -> Result<(), ProjectError>,
 ) -> Result<(String, ImportSummary), StoreError> {
     let dir = projects_dir(data_dir);
     std::fs::create_dir_all(&dir).map_err(io("create", &dir))?;
@@ -1056,10 +1070,30 @@ pub fn create_project(
     let id = new_project_id();
     let pdir = dir.join(&id);
     webprobe_support::util::private_dir(&pdir).map_err(io("create", &pdir))?;
+    let filled = fill_project(&pdir, &id, account, || {
+        save(&pdir.join(SNAPSHOT_FILE), &data)
+    });
+    if let Err(e) = filled {
+        // Nobody was told the id, and what is left would count as a project.
+        if let Err(left) = std::fs::remove_dir_all(&pdir) {
+            tracing::error!(error = %left, project = id, "a failed import was not removed");
+        }
+        return Err(e);
+    }
+    Ok((id, summary))
+}
+
+/// Write the files of a new project into its empty directory.
+fn fill_project(
+    pdir: &Path,
+    id: &str,
+    account: &str,
+    save: impl FnOnce() -> Result<(), ProjectError>,
+) -> Result<(), StoreError> {
     // Nobody else knows the new id yet, but the lock is the rule for every
     // audit append, so the import takes it like any other writer.
-    let _lock = lock_project(&pdir)?;
-    project::save_new(&pdir.join(SNAPSHOT_FILE), &data)?;
+    let _lock = lock_project(pdir)?;
+    save()?;
     let mut members = BTreeMap::new();
     members.insert(account.to_string(), Role::Admin);
     write_json_atomic(
@@ -1072,17 +1106,79 @@ pub fn create_project(
     .map_err(io("write", &pdir.join(MEMBERS_FILE)))?;
     let mut meta = ProjectMeta {
         version: META_VERSION,
-        project_id: id.clone(),
+        project_id: id.to_string(),
         created_by: account.to_string(),
         created_at: now_secs(),
         next_audit_seq: 1,
     };
     append_event(
-        &pdir,
+        pdir,
         &mut meta,
         &AuditEvent::ok(account, "import", Some(new_op_id())),
-    )?;
-    Ok((id, summary))
+    )
+}
+
+/// Where `webprobe-server project retire` puts projects: beside
+/// [`projects_dir`], so they are not served and do not count.
+pub fn retired_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("retired")
+}
+
+/// Take a project out of the server's service (`project retire`): the audit
+/// log records it, and the directory moves, whole, to [`retired_dir`]. Nothing
+/// is deleted. Returns the new place.
+///
+/// Safe while the server runs: every request looks for the project's directory
+/// first, and an open feed ends at its next message.
+pub fn retire_project(
+    data_dir: &Path,
+    project_id: &str,
+    operator: &str,
+) -> Result<PathBuf, StoreError> {
+    if !valid_project_id(project_id) {
+        return Err(StoreError::NotFound(project_id.to_string()));
+    }
+    let pdir = projects_dir(data_dir).join(project_id);
+    if !pdir.is_dir() {
+        return Err(StoreError::NotFound(project_id.to_string()));
+    }
+    let retired = retired_dir(data_dir);
+    webprobe_support::util::private_dir(&retired).map_err(io("create", &retired))?;
+    {
+        let _lock = lock_project(&pdir)?;
+        // An import that was cut off has no log to write this in.
+        if pdir.join(META_FILE).exists() {
+            let mut meta = load_meta(&pdir)?;
+            append_event(
+                &pdir,
+                &mut meta,
+                &AuditEvent::ok(operator, "retire", Some(new_op_id())),
+            )?;
+        }
+        // Windows does not move a directory with an open file in it, so the
+        // lock's file is closed first.
+    }
+    let target = retired.join(project_id);
+    webprobe_support::files::replace(&pdir, &target).map_err(io("move", &pdir))?;
+    Ok(target)
+}
+
+/// The directories that count towards [`MAX_PROJECTS`] and hold no project that
+/// can be read, such as an import the machine went down in.
+pub fn unreadable_projects(data_dir: &Path) -> Result<Vec<String>, StoreError> {
+    let dir = projects_dir(data_dir);
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(io("read", &dir)(e)),
+    };
+    let mut out: Vec<String> = entries
+        .flatten()
+        .filter(|entry| entry.path().is_dir() && load_meta(&entry.path()).is_err())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    out.sort();
+    Ok(out)
 }
 
 /// The caller's role in a project, `None` when they are not a member.
@@ -2052,6 +2148,59 @@ mod tests {
         })
         .to_string();
         assert_eq!(linked_archive(forged.as_bytes()), None);
+    }
+
+    /// An import that fails leaves no directory, which would count towards the
+    /// limit (#1787).
+    #[test]
+    fn a_failed_import_leaves_nothing_behind() {
+        let dir = crate::test_dir("store-failed-import");
+        let failed = create_project_with(&dir, "ana", ProjectData::new_project(), |path, _| {
+            std::fs::write(path, b"half").expect("half a snapshot");
+            Err(ProjectError::WriteTemporary {
+                path: path.to_path_buf(),
+                source: std::io::Error::other("disk full"),
+            })
+        });
+        assert!(matches!(failed, Err(StoreError::Project(_))));
+        let left = std::fs::read_dir(projects_dir(&dir)).expect("projects");
+        assert_eq!(left.count(), 0);
+        assert!(create_project(&dir, "ana", ProjectData::new_project()).is_ok());
+    }
+
+    /// Retiring makes room and keeps every file, the log that says who did it
+    /// included (#1787).
+    #[test]
+    fn a_retired_project_moves_out_of_the_limit() {
+        let dir = crate::test_dir("store-retire");
+        let (id, _) = create_project(&dir, "ana", ProjectData::new_project()).expect("project");
+        for n in 1..MAX_PROJECTS {
+            std::fs::create_dir_all(projects_dir(&dir).join(format!("{n:032x}"))).expect("dir");
+        }
+        let full = || create_project(&dir, "ana", ProjectData::new_project());
+        assert!(matches!(full(), Err(StoreError::Capacity(_))));
+
+        let place = retire_project(&dir, &id, "(operator)").expect("retire");
+        assert!(place.join(SNAPSHOT_FILE).is_file());
+        let log = std::fs::read_to_string(place.join(AUDIT_FILE)).expect("log");
+        assert!(log.contains("\"op\":\"retire\""), "{log}");
+        assert!(matches!(
+            role_of(&dir, &id, "ana"),
+            Err(StoreError::NotFound(_))
+        ));
+        assert!(matches!(
+            retire_project(&dir, &id, "(operator)"),
+            Err(StoreError::NotFound(_))
+        ));
+        assert!(full().is_ok());
+
+        // A directory without a project in it is named, and can go too.
+        let empty = format!("{:032x}", 1);
+        let named = unreadable_projects(&dir).expect("list");
+        assert_eq!(named.len(), MAX_PROJECTS - 1);
+        assert!(named.contains(&empty));
+        assert!(retire_project(&dir, &empty, "(operator)").is_ok());
+        assert!(retire_project(&dir, "../../x", "(operator)").is_err());
     }
 
     #[test]

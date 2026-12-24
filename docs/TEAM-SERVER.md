@@ -79,6 +79,20 @@ the log holds the attempt followed by a `rejected` record that says so.
 The lock file is empty; leave it in place. Keep the data directory on a
 local filesystem: file locks are not reliable on every network filesystem.
 
+A server holds 64 projects. To make room, or to end a project, retire it:
+
+```sh
+webprobe-server project retire PROJECT_ID --data-dir /srv/webprobe-team
+```
+
+This writes a `retire` record to the project's audit log and moves its
+directory to `retired/` in the data directory. Nothing is deleted. It takes
+effect on the running server at once: requests get 404, and an open live feed
+ends at its next message. Export the project first if its members still need
+it. To bring it back, move the directory back to `projects/`. `project list`
+also names, on the error output, a directory that counts towards the 64 and
+holds no readable project; `project retire` moves that away too.
+
 ## Shared history
 
 The upload holds the history as it was at that moment. After it, a member
@@ -192,8 +206,8 @@ is counted at the next such request.
 
 ## Data directory
 
-`--data-dir` holds `accounts.json` and one directory per project: its
-snapshot, op log (`ops.log`), added history (`history.log`), members, audit
+`--data-dir` holds `accounts.json` and, in `projects/` (and `retired/`), one
+directory per project: its snapshot, op log (`ops.log`), added history (`history.log`), members, audit
 log (`audit.log` and any `audit-archive-*.jsonl`) and the `project.lock`
 lock file. Back it up as a whole; stop the server or take a filesystem
 snapshot so the files are consistent.

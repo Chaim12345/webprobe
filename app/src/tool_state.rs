@@ -31,11 +31,57 @@ pub struct ComparerState {
     pub export_path: String,
     /// Which Compare button opened the window (Words, Bytes, Characters).
     pub unit_label: &'static str,
-    /// The engine-side comparison of the two selected items (was
-    /// `App::comparer_state`; F-15 #1309).
-    pub analysis: analysis::ComparerState,
+    /// The comparison being made of the items as they are now.
+    comparing: crate::background_job::Job<Compared>,
 }
+
+struct Compared {
+    items: (usize, usize),
+    label: &'static str,
+    result: compare::Comparison,
+}
+
+/// What the Compare button `label` compares by.
+pub fn compare_unit(label: &str) -> compare::Unit {
+    match label {
+        "Bytes" => compare::Unit::Bytes,
+        "Characters" => compare::Unit::Chars,
+        _ => compare::Unit::Words,
+    }
+}
+
 impl ComparerState {
+    /// Compare items `a` and `b` on a worker, by the bytes they stand for: a
+    /// binary body's text is lossy. [`Self::take_compared`] opens the window.
+    pub fn compare(&mut self, window: &egui::Context, a: usize, b: usize, label: &'static str) {
+        let (left, right) = (self.bytes_of(a), self.bytes_of(b));
+        self.comparing.start(window, "comparer", move || Compared {
+            items: (a, b),
+            label,
+            result: compare::compare(&left, &right, compare_unit(label)),
+        });
+    }
+
+    pub fn is_comparing(&self) -> bool {
+        self.comparing.is_running()
+    }
+
+    /// Show the comparison that was made (every frame).
+    pub fn take_compared(&mut self) {
+        let Some(made) = self.comparing.take() else {
+            return;
+        };
+        let bytes = made.label == "Bytes";
+        self.unit_label = made.label;
+        self.diff_cursor = [None; 2];
+        self.result = Some(made.result);
+        self.window = Some((made.items.0, made.items.1, bytes));
+        // "Sync views in new Comparer results windows".
+        self.sync = crate::ui_prefs::with(|p| p.tools.comparer_sync_views);
+        self.hex = bytes;
+        self.scroll = egui::Vec2::ZERO;
+    }
+
     /// Add an item from bytes (a response, a file): shown as text, compared
     /// and measured as the bytes.
     pub fn push_bytes(&mut self, raw: &[u8]) {
@@ -99,6 +145,7 @@ impl ComparerState {
     }
 
     pub fn remove(&mut self, i: usize) {
+        self.comparing = Default::default();
         if i < self.items.len() {
             self.items.remove(i);
             if i < self.raws.len() {
@@ -108,12 +155,14 @@ impl ComparerState {
     }
 
     pub fn clear(&mut self) {
+        self.comparing = Default::default();
         self.items.clear();
         self.raws.clear();
     }
 
     /// Replace the items with text ones.
     pub fn set_items(&mut self, items: Vec<String>) {
+        self.comparing = Default::default();
         self.items = items;
         self.raws.clear();
     }
@@ -138,6 +187,7 @@ impl ComparerState {
     /// lossy ones. Bytes that are not valid base64, or whose text is not the
     /// item's, are dropped, so the item stays the text it shows.
     pub fn set_items_with_raws(&mut self, items: Vec<String>, saved: &[Option<String>]) {
+        self.comparing = Default::default();
         self.raws = items
             .iter()
             .enumerate()
@@ -173,7 +223,7 @@ impl Default for ComparerState {
                 .display()
                 .to_string(),
             unit_label: "Words",
-            analysis: analysis::ComparerState::default(),
+            comparing: Default::default(),
         }
     }
 }
@@ -236,11 +286,17 @@ pub struct SequencerState {
     pub selector: String,
     pub manual: String,
     pub samples: Vec<Vec<u8>>,
+    /// `samples` came from a live capture, not from Manual load.
+    pub samples_live: bool,
+    /// The captured tokens, while `samples` holds those of Manual load.
+    pub captured: Vec<Vec<u8>>,
     pub stats: Option<analysis::TokenStats>,
     pub report: Option<analysis::SequencerReport>,
     /// The analysis of `samples` (or why it was refused) and the file its
     /// export buttons write to.
     pub bits: Option<Result<seq_bits::Report, seq_bits::Refusal>>,
+    /// The analysis that runs now, beside the view.
+    pub analysis: crate::sequencer_run::AnalysisRun,
     /// Burp's token handling and analysis options.
     pub settings: seq_bits::Settings,
     pub export_path: String,
@@ -271,9 +327,12 @@ impl Default for SequencerState {
             selector: String::new(),
             manual: String::new(),
             samples: Vec::new(),
+            samples_live: false,
+            captured: Vec::new(),
             stats: None,
             report: None,
             bits: None,
+            analysis: Default::default(),
             settings: seq_bits::Settings::default(),
             export_path: std::env::temp_dir()
                 .join("sequencer-analysis.csv")
@@ -608,6 +667,31 @@ mod repeater_body_tests {
 #[cfg(test)]
 mod comparer_selection_tests {
     use super::ComparerState;
+
+    /// #1875: a comparison is made on a worker, and one of items that were
+    /// taken away meanwhile is given up.
+    #[test]
+    fn a_comparison_opens_its_window_when_it_is_made() {
+        let ctx = eframe::egui::Context::default();
+        let mut c = ComparerState::default();
+        c.push_pair(b"one two", b"one three");
+        c.compare(&ctx, 0, 1, "Bytes");
+        assert!(c.is_comparing());
+        crate::background_job::tests::wait_for(|| {
+            c.take_compared();
+            c.window
+        });
+        assert_eq!(c.window, Some((0, 1, true)));
+        assert!(c.hex && !c.is_comparing());
+        assert!(c.result.as_ref().is_some_and(|r| r.differences > 0));
+
+        c.window = None;
+        c.compare(&ctx, 0, 1, "Words");
+        c.remove(0);
+        assert!(!c.is_comparing());
+        c.take_compared();
+        assert_eq!(c.window, None);
+    }
 
     /// Burp: the first item goes to list 1, the next to list 2; a pair sent
     /// together is selected as list 1 / list 2 even when list 1 already had

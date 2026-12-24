@@ -54,6 +54,18 @@ pub fn save_project(app: &mut App, quiet: bool) -> Result<(), String> {
     save_project_with(app, quiet, false)
 }
 
+/// "Save project" for the session's own file: queued as the autosave is, and
+/// said when it is on disk. What the autosave does not write to is written
+/// here and now.
+pub fn save_own_project(app: &mut App) {
+    let now = app.proj.load_failed
+        || app.proj.restoring_at_start()
+        || project::hold::is_refused(std::path::Path::new(&app.proj.path));
+    app.proj.status = format!("saving {}...", app.proj.path);
+    // A failure is reported by the save.
+    let _ = save_project_with(app, false, !now);
+}
+
 /// Autosave: queue the save and return; the UI thread only takes the
 /// snapshot (message bodies are shared handles), the project-save worker
 /// writes it. Its result shows up through [`drain_save_results`].
@@ -257,7 +269,9 @@ impl Recorded {
         data.issues = (self.issues.iter())
             .map(project::ProjectIssue::from_issue)
             .collect();
-        data.organizer = (self.organizer.iter()).map(project_organizer_of).collect();
+        data.organizer = (self.organizer.iter())
+            .map(project::saved_organizer_item)
+            .collect();
         for (tab, (response, history)) in data.repeaters.iter_mut().zip(self.repeater) {
             (tab.response, tab.response_b64) =
                 project::ProjectRepeater::encode_response(response.as_deref());
@@ -274,26 +288,6 @@ impl Recorded {
             attack.attack.results = project_results_of(&run);
         }
         data
-    }
-}
-
-fn project_organizer_of(o: &crate::organizer::OrganizerItem) -> project::ProjectOrganizerItem {
-    project::ProjectOrganizerItem {
-        id: o.id,
-        timestamp: o.created,
-        title: o.name.clone(),
-        host: String::new(),
-        path: String::new(),
-        request: o.request.to_string(),
-        response: Some(o.response.to_string()),
-        comment: o.note.clone(),
-        collection: o.collection,
-        status: o.status.name().into(),
-        highlight: o.highlight,
-        service_host: o.service_host.clone(),
-        service_port: o.service_port,
-        service_https: o.service_https,
-        tool: o.tool.clone(),
     }
 }
 
@@ -822,7 +816,10 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
         },
         tool_settings: webprobe_core::tool_settings::get(&app.shared),
         ca_fingerprint: Some(app.shared.mitm.ca_fingerprint()),
-        api_client: (*webprobe_core::api_client::current(&app.shared)).clone(),
+        api_client: webprobe_core::api_client::ProjectApiClient {
+            drafts: app.rops.api.drafts(),
+            ..(*webprobe_core::api_client::current(&app.shared)).clone()
+        },
         burp_origin: webprobe_core::burp_project::origin(&app.shared),
         kept: project::kept::of(&app.shared).to_vec(),
         jwt_keys: (*webprobe_core::jwt_keys::current(&app.shared)).clone(),
@@ -938,7 +935,7 @@ fn stop_session_work(app: &mut App) {
     // Repeater: a send or a group send in flight is abandoned (a late
     // response is dropped), and WebSocket Repeater's connections, whose
     // tabs are about to go, are closed.
-    app.shared.rep.cancel();
+    app.shared.rep.cancel_all();
     crate::repeater_groups::cancel(app);
     // #1131: and dropped, so no session or reader outlives its tab.
     webprobe_core::ws_repeater::forget_all(&app.shared);
@@ -964,6 +961,8 @@ fn clear_session_tools(app: &mut App) {
     seq.req_sel = None;
     seq.live_buf = None;
     seq.samples.clear();
+    seq.captured.clear();
+    seq.samples_live = false;
     seq.stats = None;
     seq.report = None;
     seq.bits = None;
@@ -1040,6 +1039,9 @@ pub(crate) fn apply_project_with(
     if content {
         net::intercept_release_all(&app.shared, false);
         stop_session_work(app);
+        // What was deleted from the outgoing project does not come back into
+        // this one.
+        app.shell.toasts.drop_actions();
     }
     if content {
         // The log is the outgoing session's; `keep_recovery_log` starts one
@@ -1205,6 +1207,7 @@ pub(crate) fn apply_project_with(
             .map(project::ProjectIssue::to_issue)
             .collect();
         webprobe_core::api_client::replace(&app.shared, data.api_client.clone());
+        app.rops.api.restore(&app.shared);
         webprobe_core::burp_project::set_origin(&app.shared, data.burp_origin.clone());
         project::kept::replace(&app.shared, data.kept.clone());
         webprobe_core::jwt_keys::replace(&app.shared, data.jwt_keys.clone());
@@ -1756,21 +1759,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     org.items = data
         .organizer
         .iter()
-        .map(|o| crate::organizer::OrganizerItem {
-            id: o.id,
-            name: o.title.clone(),
-            note: o.comment.clone(),
-            request: o.request.as_str().into(),
-            response: o.response.as_deref().unwrap_or_default().into(),
-            created: o.timestamp,
-            collection: o.collection,
-            status: crate::organizer::Status::from_name(&o.status),
-            highlight: o.highlight,
-            service_host: o.service_host.clone(),
-            service_port: o.service_port,
-            service_https: o.service_https,
-            tool: o.tool.clone(),
-        })
+        .map(project::session_organizer_item)
         .collect();
     org.collections = data
         .organizer_collections
@@ -1862,6 +1851,8 @@ fn history_filter_to_project(
     project::ProjectHistoryFilter {
         text: f.text.clone(),
         regex: f.regex,
+        case_sensitive: f.case_sensitive,
+        negative: f.negative,
         method: f.method.clone(),
         status: f.status.clone(),
         mime: f.mime.clone(),
@@ -1895,6 +1886,8 @@ fn apply_history_filter(
 ) {
     f.text = p.text.clone();
     f.regex = p.regex;
+    f.case_sensitive = p.case_sensitive;
+    f.negative = p.negative;
     f.method = p.method.clone();
     f.status = p.status.clone();
     f.mime = p.mime.clone();
@@ -1945,14 +1938,7 @@ fn restore_comparer_view(app: &mut App, view: &project::ProjectComparerView) {
     let (Some(a), Some(b)) = (app.comparer.sel1, app.comparer.sel2) else {
         return;
     };
-    let unit = match app.comparer.unit_label {
-        "Bytes" => crate::compare::Unit::Bytes,
-        "Characters" => crate::compare::Unit::Chars,
-        _ => crate::compare::Unit::Words,
-    };
-    app.comparer.analysis.left = app.comparer.items.get(a).cloned().unwrap_or_default();
-    app.comparer.analysis.right = app.comparer.items.get(b).cloned().unwrap_or_default();
-    app.comparer.analysis.recompute();
+    let unit = crate::tool_state::compare_unit(app.comparer.unit_label);
     app.comparer.diff_cursor = [None; 2];
     app.comparer.result = Some(crate::compare::compare(
         &app.comparer.bytes_of(a),

@@ -1184,6 +1184,25 @@ pub fn save_to_dir(dir: &Path, cfg: &LibraryConfig) -> std::io::Result<()> {
     webprobe_support::files::write_atomic(&path, cfg.to_burp_json().as_bytes())
 }
 
+/// Write `cfg`, until now called `old`, into `dir`. The old file goes only
+/// when the new one is there, so a write that fails loses nothing (#1874).
+pub fn rename_in_dir(dir: &Path, old: &str, cfg: &LibraryConfig) -> std::io::Result<()> {
+    let (from, to) = (file_name_for(old), file_name_for(&cfg.name));
+    if from != to && from.to_lowercase() == to.to_lowercase() {
+        // One file where the case of a name does not count: deleting the old
+        // name would take the new one with it.
+        match webprobe_support::files::replace(&dir.join(&from), &dir.join(&to)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => return save_to_dir(dir, cfg),
+        }
+    }
+    save_to_dir(dir, cfg)?;
+    if from == to {
+        return Ok(());
+    }
+    delete_from_dir(dir, old)
+}
+
 /// Remove entry `name` from `dir` (no error when it is already gone).
 pub fn delete_from_dir(dir: &Path, name: &str) -> std::io::Result<()> {
     match webprobe_support::files::remove(&dir.join(file_name_for(name))) {
@@ -1254,6 +1273,38 @@ mod tests {
 
     fn cfg(name: &str, json: &str) -> LibraryConfig {
         parse_config(name, json.as_bytes(), false).unwrap()
+    }
+
+    /// #1874: renaming never leaves the library without the configuration.
+    #[test]
+    fn a_rename_writes_the_new_file_before_the_old_one_goes() {
+        let dir = (0..)
+            .map(|n| std::env::temp_dir().join(format!("wp-lib-rename-{}-{n}", std::process::id())))
+            .find(|dir| std::fs::create_dir(dir).is_ok())
+            .unwrap();
+        let names = || {
+            let mut names: Vec<String> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        let tree = "{\"crawler\":{}}";
+        save_to_dir(&dir, &cfg("old", tree)).unwrap();
+        rename_in_dir(&dir, "old", &cfg("new", tree)).unwrap();
+        assert_eq!(names(), ["new.json"]);
+        // Case alone, and names that give one file, keep that file.
+        rename_in_dir(&dir, "new", &cfg("New", tree)).unwrap();
+        assert_eq!(names(), ["New.json"]);
+        save_to_dir(&dir, &cfg("a/b", tree)).unwrap();
+        rename_in_dir(&dir, "a/b", &cfg("a:b", tree)).unwrap();
+        assert_eq!(names(), ["New.json", "a_b.json"]);
+        // The new name cannot be written: the old file stays.
+        std::fs::create_dir(dir.join("taken.json")).unwrap();
+        assert!(rename_in_dir(&dir, "New", &cfg("taken", tree)).is_err());
+        assert!(dir.join("New.json").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The CI/CD configuration's 10-second audit and crawl timeouts are

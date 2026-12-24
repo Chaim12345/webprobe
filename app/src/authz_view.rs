@@ -115,6 +115,8 @@ pub struct AuthzView {
     /// The identities revision the drafts were read from.
     seen: Option<u64>,
     pub drafts: Vec<Draft>,
+    /// The drafts were typed in and are not in force yet.
+    unapplied: bool,
     pub session: SessionDialog,
     error: String,
     pub branch: String,
@@ -135,6 +137,7 @@ impl Default for AuthzView {
         AuthzView {
             seen: None,
             drafts: Vec::new(),
+            unapplied: false,
             session: SessionDialog::default(),
             error: String::new(),
             branch: String::new(),
@@ -266,8 +269,10 @@ fn identities(view: &mut AuthzView, shared: &Arc<Shared>, ui: &mut Ui) {
             .collect();
         view.error.clear();
         view.session.editing = None;
+        view.unapplied = false;
     }
     let mut changed = false;
+    let mut typed = false;
     egui::CollapsingHeader::new("Identities (highest privilege first)")
         .id_salt("authz_identities")
         .default_open(true)
@@ -289,9 +294,9 @@ fn identities(view: &mut AuthzView, shared: &Arc<Shared>, ui: &mut Ui) {
                                     )
                                     .changed()
                                 };
-                            changed |= field(ui, &mut d.name, "Name", 110.0);
-                            changed |= field(ui, &mut d.cookies, "Cookie header value", 260.0);
-                            changed |= ui
+                            typed |= field(ui, &mut d.name, "Name", 110.0);
+                            typed |= field(ui, &mut d.cookies, "Cookie header value", 260.0);
+                            typed |= ui
                                 .add(
                                     egui::TextEdit::multiline(&mut d.headers)
                                         .hint_text("Header: value")
@@ -299,7 +304,7 @@ fn identities(view: &mut AuthzView, shared: &Arc<Shared>, ui: &mut Ui) {
                                         .desired_width(260.0),
                                 )
                                 .changed();
-                            changed |= field(ui, &mut d.remove, "Headers to remove", 160.0);
+                            typed |= field(ui, &mut d.remove, "Headers to remove", 160.0);
                             if ui.button(authz_session_ui::BUTTON).clicked() {
                                 edit = Some(i);
                             }
@@ -346,8 +351,22 @@ fn identities(view: &mut AuthzView, shared: &Arc<Shared>, ui: &mut Ui) {
                 ui.label(RichText::new(&view.error).size(12.0).color(theme::bad()));
             }
         });
+    view.unapplied |= typed;
     if changed {
         apply(view, shared);
+    }
+}
+
+/// Put the drafts in force once the typing has ended: half a cookie or name
+/// is not used for traffic (#1873). Called at the start of each frame, so it
+/// also counts when the page was left.
+pub(crate) fn settle(view: &mut AuthzView, shared: &Arc<Shared>, ctx: &egui::Context) {
+    if view.unapplied && (!ctx.text_edit_focused() || crate::widgets::typing_ends(ctx)) {
+        // Changed elsewhere in the meantime: that wins.
+        if view.seen == Some(authz::identities_revision(shared)) {
+            apply(view, shared);
+        }
+        view.unapplied = false;
     }
 }
 
@@ -368,12 +387,14 @@ fn session_dialog(view: &mut AuthzView, shared: &Arc<Shared>, ctx: &egui::Contex
         shared,
         ctx,
     ) {
-        apply(view, shared);
+        view.unapplied = true;
+        ctx.request_repaint();
     }
 }
 
 /// Put the drafts in force, or say why not.
 fn apply(view: &mut AuthzView, shared: &Arc<Shared>) {
+    view.unapplied = false;
     let json = serde_json::Value::Array(view.drafts.iter().map(Draft::to_json).collect());
     let set = authz::parse_identities(&json).and_then(|list| authz::set_identities(shared, list));
     match set {

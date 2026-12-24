@@ -86,13 +86,24 @@ pub fn remove_marker(path: &Path, pid: u32) {
     }
 }
 
-/// Linux: a WebProbe process with this pid is running (a recycled pid that
-/// now belongs to another program does not count). Elsewhere: assume not.
+/// A WebProbe process with this pid is running (a recycled pid that now
+/// belongs to another program does not count).
 pub fn pid_alive(pid: u32) -> bool {
-    pid != 0
-        && std::fs::read_to_string(format!("/proc/{pid}/comm"))
-            .map(|c| c.to_ascii_lowercase().contains("webprobe"))
-            .unwrap_or(false)
+    pid != 0 && process_name(pid).is_some_and(|name| name.to_ascii_lowercase().contains("webprobe"))
+}
+
+#[cfg(target_os = "linux")]
+fn process_name(pid: u32) -> Option<String> {
+    std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn process_name(pid: u32) -> Option<String> {
+    let pid = sysinfo::Pid::from_u32(pid);
+    let mut system = sysinfo::System::new();
+    system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+    let process = system.process(pid)?;
+    Some(process.name().to_string_lossy().into_owned())
 }
 
 /// Decide from the previous marker. `alive` says whether a pid is running.

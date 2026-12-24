@@ -431,6 +431,18 @@ pub struct ProjectApiClient {
     /// [`coverage_key`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub coverage: BTreeMap<String, Coverage>,
+    /// Changes in open request tabs that were not saved to their requests.
+    /// The live copy holds those the project was opened with; the desktop
+    /// saves its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drafts: Vec<Draft>,
+}
+
+/// A request as it was edited, not saved to its collection yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Draft {
+    pub collection: String,
+    pub request: SavedRequest,
 }
 
 /// What has been done with a saved request.

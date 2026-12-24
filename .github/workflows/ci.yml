@@ -64,7 +64,9 @@ jobs:
     # Expand both toolchains even for docs-only changes, preserving check names.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # A run without a cache takes close to 30 minutes, and only a run that ends
+    # saves one.
+    timeout-minutes: 45
     # flagset 0.4.7 (via the PKCS#12 reader's RustCrypto der) ships a
     # rust-toolchain.toml pinning rustc 1.65, which rejects cargo's
     # --check-cfg. Keep the matrix toolchain instead.

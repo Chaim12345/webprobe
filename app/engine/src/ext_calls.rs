@@ -1481,7 +1481,7 @@ pub fn dispatch(
             let (target, https) = origin(args);
             let tab_name = args["tab_name"].as_str().unwrap_or_default().to_string();
             shared.ui_events.push(ToolSend::Intruder {
-                request: String::from_utf8_lossy(&req).into_owned(),
+                request: req,
                 target,
                 https,
                 tab_name,
@@ -1511,7 +1511,7 @@ pub fn dispatch(
             {
                 let organizer_slot = shared.organizer();
                 let mut org = organizer_slot.lock();
-                let id = org.add_with_service(&name, "", &String::from_utf8_lossy(&req), &String::from_utf8_lossy(&resp), util::now_secs(), svc_host, svc_port, svc_secure);
+                let id = org.add_exchange(&name, "", &req, &resp, util::now_secs(), (svc_host, svc_port, svc_secure));
                 org.set_tool(id, "Extensions");
             }
             shared.wake();
@@ -1520,9 +1520,9 @@ pub fn dispatch(
         "organizer.items" => Ok(Value::Array(
             shared.organizer().lock().list().into_iter().map(|i| {
                 let (h, port, secure) = i.http_service();
-                let mut v = json!({"id": i.id, "request": util::b64_encode(i.request.as_bytes()), "host": h, "port": port, "secure": secure, "notes": i.note, "status": i.status.name()});
+                let mut v = json!({"id": i.id, "request": util::b64_encode(i.request_bytes()), "host": h, "port": port, "secure": secure, "notes": i.note, "status": i.status.name()});
                 if !i.response.is_empty() {
-                    v["response"] = util::b64_encode(i.response.as_bytes()).into();
+                    v["response"] = util::b64_encode(i.response_bytes()).into();
                 }
                 v
             }).collect(),
@@ -2803,6 +2803,22 @@ mod tests {
         assert_eq!(items[1]["host"], "other.test");
         assert_eq!(items[1]["port"], 443);
         assert_eq!(items[1]["secure"], true);
+        // #1878: bytes that are not text come back as they were sent, and
+        // reach Intruder the same.
+        let req = util::b64_encode(b"POST /up HTTP/1.1\r\nHost: h\r\n\r\n\xff\xfe");
+        let args = json!({"request": req, "response": req, "host": "h", "port": 80});
+        dispatch(&shared, "x", "organizer.send", &args).unwrap();
+        let out = dispatch(&shared, "x", "organizer.items", &json!({})).unwrap();
+        assert_eq!(
+            (&out[2]["request"], &out[2]["response"]),
+            (&json!(req), &json!(req))
+        );
+        dispatch(&shared, "x", "intruder.send", &args).unwrap();
+        let sends = shared.ui_events.take_tool_sends();
+        let [ToolSend::Intruder { request, .. }] = &sends[..] else {
+            panic!("{sends:?}");
+        };
+        assert_eq!(util::b64_encode(request), req);
     }
 
     /// Security: the REST API keys never reach an extension. Export hands
@@ -3434,7 +3450,8 @@ mod tests {
         let text = json!({"proxy": {"ws_match_replace_rules": [
             {"enabled": true, "rule_type": "client_to_server", "string_match": "ping", "string_replace": "pong", "is_simple_match": true, "comment": "c"},
             {"enabled": true, "rule_type": "both_ways", "string_match": "a", "string_replace": "b", "is_simple_match": true},
-            {"enabled": "yes"}
+            {"enabled": "yes"},
+            {"enabled": true, "rule_type": "both", "string_match": "a(", "string_replace": "b", "is_simple_match": false}
         ]}})
         .to_string();
         dispatch(
@@ -3445,8 +3462,9 @@ mod tests {
         )
         .unwrap();
         let rules = shared.ws.rules.lock().rules().to_vec();
-        assert_eq!(rules.len(), 1);
+        assert_eq!(rules.len(), 2);
         assert_eq!(rules[0].string_replace, "pong");
+        assert_eq!(rules[1].rule_type, "both");
         let again = export(&shared);
         assert_eq!(
             again["proxy"]["ws_match_replace_rules"][0]["string_match"],
@@ -3460,7 +3478,8 @@ mod tests {
         assert!(
             log.contains("rule 2 has unknown type \"both_ways\"")
                 && log.contains("rule 3 is not a rule")
-                && log.contains("1 WebSocket match and replace rule(s)"),
+                && log.contains("rule 4 has an invalid regex")
+                && log.contains("2 WebSocket match and replace rule(s)"),
             "{log}"
         );
     }

@@ -20,6 +20,7 @@ pub(crate) mod session_tools;
 
 pub use crate::burp_origin::ProjectBurpOrigin;
 pub use crate::scan_config::{ProjectLibraryConfig, ProjectScanner};
+pub use session_tools::{saved_organizer_item, session_organizer_item};
 use std::io::Write;
 
 /// Errors from project save/load, one enum for the project area (issue #34).
@@ -1796,6 +1797,11 @@ pub struct ProjectOrganizerItem {
     pub path: String,
     pub request: String,
     pub response: Option<String>,
+    /// The exact bytes of a message that is not UTF-8 text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_b64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_b64: Option<String>,
     pub comment: String,
     /// Owning collection id; 0 (default) is the Inbox.
     #[serde(default)]
@@ -1818,6 +1824,18 @@ pub struct ProjectOrganizerItem {
     /// The tool the item was sent from (#931); absent in older files.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tool: String,
+}
+
+impl ProjectOrganizerItem {
+    pub fn request_bytes(&self) -> Vec<u8> {
+        decode_message(&self.request, self.request_b64.as_deref())
+    }
+
+    /// None when the item has no response.
+    pub fn response_bytes(&self) -> Option<Vec<u8>> {
+        let text = self.response.as_deref()?;
+        Some(decode_message(text, self.response_b64.as_deref())).filter(|r| !r.is_empty())
+    }
 }
 
 /// A named Organizer collection.
@@ -2770,6 +2788,10 @@ pub struct ProjectHistoryFilter {
     #[serde(default)]
     pub regex: bool,
     #[serde(default)]
+    pub case_sensitive: bool,
+    #[serde(default)]
+    pub negative: bool,
+    #[serde(default)]
     pub method: String,
     #[serde(default)]
     pub status: String,
@@ -2817,6 +2839,8 @@ impl Default for ProjectHistoryFilter {
         Self {
             text: String::new(),
             regex: false,
+            case_sensitive: false,
+            negative: false,
             method: String::new(),
             status: String::new(),
             mime: String::new(),
@@ -5834,6 +5858,8 @@ mod tests {
                 path: "/admin".into(),
                 request: "GET /admin HTTP/1.1\r\n\r\n".into(),
                 response: Some("HTTP/1.1 403 Forbidden\r\n\r\n".into()),
+                request_b64: None,
+                response_b64: None,
                 comment: "check auth bypass".into(),
                 collection: 0,
                 status: "DONE".into(),
@@ -6077,6 +6103,8 @@ mod tests {
             history_filter: ProjectHistoryFilter {
                 text: "admin".into(),
                 regex: true,
+                case_sensitive: true,
+                negative: true,
                 method: "POST".into(),
                 status: "500".into(),
                 mime: "JSON".into(),
@@ -8126,6 +8154,8 @@ mod engine_restore_tests {
             path: String::new(),
             request: "GET /kept HTTP/1.1\r\n\r\n".into(),
             response: Some(String::new()),
+            request_b64: None,
+            response_b64: None,
             comment: "note".into(),
             collection: 4,
             status: "DONE".into(),
@@ -8159,6 +8189,21 @@ mod engine_restore_tests {
             .lock()
             .add("new", "", "GET / HTTP/1.1", "", 6);
         assert_eq!(id, 10);
+        // #1878: a message that is not text is saved with its bytes.
+        let binary = b"POST /b HTTP/1.1\r\n\r\n\xff\xfe";
+        let item = {
+            let slot = shared.organizer();
+            let mut organizer = slot.lock();
+            let id = organizer.add_exchange("binary", "", binary, binary, 7, ("h", 80, false));
+            let item = organizer.get(id).unwrap().clone();
+            organizer.remove(id);
+            item
+        };
+        let saved = serde_json::to_string(&saved_organizer_item(&item)).unwrap();
+        let read: ProjectOrganizerItem = serde_json::from_str(&saved).unwrap();
+        assert_eq!(session_organizer_item(&read), item);
+        assert_eq!(read.request_bytes(), binary);
+        assert_eq!(read.response_bytes().as_deref(), Some(&binary[..]));
         let mut tab = data.repeaters[1].clone();
         tab.name = "new".into();
         session_tools::add(&shared, &[tab], &[]);

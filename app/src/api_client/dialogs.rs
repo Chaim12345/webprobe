@@ -53,15 +53,20 @@ pub struct Dialogs {
 }
 
 impl Dialogs {
-    pub fn open_code(&mut self, shared: &net::Shared, tab: &RequestTab) {
-        let full = match tab.prepare(&Default::default()) {
+    pub fn open_code(
+        &mut self,
+        shared: &net::Shared,
+        tab: &RequestTab,
+        allowed: &std::collections::BTreeSet<String>,
+    ) {
+        let full = match tab.prepare(allowed) {
             Ok(p) => engine::with_cached_auth(shared, &p),
             Err(e) => {
                 feedback::toast(feedback::Level::Error, e.to_string());
                 return;
             }
         };
-        let masked = match tab.prepare_masked() {
+        let masked = match tab.prepare_masked(allowed) {
             Ok(p) => p,
             Err(e) => {
                 feedback::toast(feedback::Level::Error, e.to_string());

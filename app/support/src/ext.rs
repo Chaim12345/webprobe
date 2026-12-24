@@ -714,9 +714,10 @@ pub struct ExtIssue {
 /// app's; the app applies it on its next frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToolSend {
-    /// The request (with section position markers) and its target origin.
+    /// The request's bytes (with section position markers) and its target
+    /// origin.
     Intruder {
-        request: String,
+        request: Vec<u8>,
         target: String,
         https: bool,
         /// Montoya `sendToIntruder(..., tabName)`: the new tab's title;

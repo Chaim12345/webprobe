@@ -433,14 +433,16 @@ fn serve_event_stream(
         return;
     }
     let _slot = FeedSlot(&state.feeds);
-    if let Err(response) = routes::ensure_runtime(state, id) {
-        respond(stream, &response);
-        return;
-    }
-    let (receiver, backlog) = {
-        let mut registry = state.projects.lock();
-        let runtime = registry.get_mut(id).expect("loaded above");
+    let subscribed = routes::loaded(state, id).map(|mut registry| {
+        let runtime = registry.get_mut(id).expect("loaded");
         (runtime.subscribe(), runtime.backlog_since(since))
+    });
+    let (receiver, backlog) = match subscribed {
+        Ok(subscribed) => subscribed,
+        Err(response) => {
+            respond(stream, &response);
+            return;
+        }
     };
     let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
                 Cache-Control: no-store\r\nConnection: close\r\n\r\n";

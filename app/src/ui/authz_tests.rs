@@ -42,6 +42,7 @@ fn frame(ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>) -> Painte
         events,
         ..Default::default()
     };
+    crate::authz_view::settle(&mut app.target.authz, &app.shared, ctx);
     let out = ctx.run_ui(raw, |ui| super::authz_tab(app, ui));
     let texts = out
         .shapes
@@ -174,6 +175,36 @@ fn the_identity_editor_opens_the_login_and_adds_a_rule() {
     let held = authz::current(&app.shared).identities.clone();
     assert!(held[0].keep_login);
     assert_eq!(held[0].rules.len(), 1);
+}
+
+/// #1873: half a name or cookie is not used for traffic.
+#[test]
+fn a_typed_identity_counts_when_its_field_is_left() {
+    let mut app = App::new(net::Shared::in_memory());
+    app.proj.load_failed = true;
+    app.tab = crate::ui::Tab::Target;
+    app.target.sub = SUB_TAB;
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut app, Vec::new());
+    click(&ctx, &mut app, "Add identity");
+    let name = |app: &App| authz::current(&app.shared).identities[0].name.clone();
+    assert_eq!(name(&app), "user 1");
+    click(&ctx, &mut app, "user 1");
+    for typed in ["X", "Y"] {
+        frame(&ctx, &mut app, vec![egui::Event::Text(typed.into())]);
+        frame(&ctx, &mut app, Vec::new());
+        assert_eq!(name(&app), "user 1", "still typing");
+    }
+    let enter = |pressed| egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Default::default(),
+    };
+    frame(&ctx, &mut app, vec![enter(true), enter(false)]);
+    frame(&ctx, &mut app, Vec::new());
+    assert!(name(&app).contains("XY"), "{}", name(&app));
 }
 
 #[test]

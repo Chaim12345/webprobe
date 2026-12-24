@@ -7,13 +7,18 @@ use std::path::{Path, PathBuf};
 pub const PEM_NAME: &str = "webprobe-ca.pem";
 pub const DER_NAME: &str = "webprobe-ca.der";
 
-/// Write one CA export into `dir`. An empty folder means the working
-/// directory; a folder that does not exist is an error, not created. The
-/// error names the file it could not write.
-pub fn write_ca(dir: &str, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+/// The file a CA export into `dir` writes. An empty folder means the working
+/// directory.
+pub fn target(dir: &str, name: &str) -> PathBuf {
     let dir = dir.trim();
-    let dir = if dir.is_empty() { "." } else { dir };
-    let path = Path::new(dir).join(name);
+    Path::new(if dir.is_empty() { "." } else { dir }).join(name)
+}
+
+/// Write one CA export into `dir`, as [`target`] names it. A folder that does
+/// not exist is an error, not created. The error names the file it could not
+/// write.
+pub fn write_ca(dir: &str, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    let path = target(dir, name);
     std::fs::write(&path, bytes)
         .map(|()| path.clone())
         .map_err(|e| {

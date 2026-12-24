@@ -66,13 +66,14 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
         return;
     }
 
-    let busy = app.shared.rep.is_busy();
-    let (target, result_line, https) = {
+    let (tab_now, target, result_line, https) = {
         let reps = app.shared.repeaters.lock();
         let i = app.repeater.sel.min(reps.len().saturating_sub(1));
         let r = &reps[i];
-        (target_label(r), r.result_line.clone(), r.https)
+        (r.id, target_label(r), r.result_line.clone(), r.https)
     };
+    // #1871: this tab's own request; the other tabs do not wait for it.
+    let busy = app.shared.rep.is_sending(tab_now);
     ui.horizontal(|ui| {
         ui.set_height(28.0);
         // #971: the Send button follows the mode chosen on its caret menu;
@@ -86,7 +87,15 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
             webprobe_core::send_group::group_of(&app.repeater.groups.groups, t).map(|g| g.id)
         });
         let mode = app.rops.send_mode;
-        let group_busy_now = crate::repeater_groups::is_sending(app);
+        let can_send = !busy
+            && !crate::repeater_groups::sends_tab(app, tab_now)
+            && match (mode.effective(group.is_some()), group) {
+                (crate::repeater_ops::SendMode::Group(_), Some(gid)) => {
+                    !crate::repeater_groups::is_sending(app)
+                        && !crate::repeater_groups::member_is_sending(app, gid)
+                }
+                _ => true,
+            };
         let send = egui::Button::new(
             RichText::new(mode.button_label(group.is_some()))
                 .strong()
@@ -95,7 +104,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
         .fill(theme::accent_strong())
         .min_size(egui::vec2(64.0, 24.0));
         if ui
-            .add_enabled(!busy && !group_busy_now, send)
+            .add_enabled(can_send, send)
             .on_hover_text("Send (Ctrl+Space)")
             .clicked()
         {
@@ -142,9 +151,8 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
             .clicked()
         {
             if busy {
-                cancel_repeater_send(&app.shared);
-            }
-            if group_busy {
+                cancel_repeater_send(&app.shared, tab_now);
+            } else {
                 crate::repeater_groups::cancel(app);
             }
         }
@@ -467,6 +475,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                                             crate::custom_actions::exchange_from_text(
                                                 &reps[i].request,
                                                 reps[i].response.as_deref(),
+                                                reps[i].https,
                                             )
                                         });
                                     match crate::custom_actions::panel(
@@ -799,9 +808,18 @@ pub(crate) fn repeater_send(app: &mut App) {
 /// Send the tab with id `tab_id` (the selected one, or the one whose target
 /// the dialog just set, whatever is selected now).
 pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
+    // #1871: the shortcut and the menu come here too. The answer on its way
+    // would be lost without a word.
+    if app.shared.rep.is_sending(tab_id) {
+        crate::feedback::toast(
+            crate::feedback::Level::Error,
+            "Repeater: this tab still waits for its answer; wait for it or cancel it",
+        );
+        return;
+    }
     // #971 review: while a group send runs, its workers own the members'
-    // responses and history; a tab send waits for it.
-    if crate::repeater_groups::is_sending(app) {
+    // responses and history; a send of one of them waits for it.
+    if crate::repeater_groups::sends_tab(app, tab_id) {
         crate::feedback::toast(
             crate::feedback::Level::Error,
             "Repeater: a group send is running; wait for it or cancel it",
@@ -849,9 +867,9 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
         (r.request.clone(), r.host.clone(), r.port, r.https)
     };
     let sni = app.repeater.sni.get(&tab_id).cloned();
-    // AR-09: the worker restores the body from what is remembered for this
-    // text; make that this tab's bytes.
+    // AR-09: this tab's own bytes, for the panes and for the worker.
     app.repeater.sync_body(tab_id, &request);
+    let wire = app.repeater.wire(tab_id, &request);
     // The history entry keeps these bytes: a later entry with the same
     // lossy text must not take them over.
     let own_body = app.repeater.body_of(tab_id, &request);
@@ -895,7 +913,7 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
         };
         let fr = crate::repeater_ops::send_following_with(
             &sh,
-            &request,
+            &wire,
             &service,
             Some(h2),
             // #972: the tab's "Override SNI" name in the TLS ClientHello.
@@ -985,7 +1003,6 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
                 net::interim::keep_sent(&sh, tab_id, r.hist_pos, &up.interim);
             }
             line = reps.iter().find(|r| r.id == tab_id).map(|r| r.result_line.clone()).unwrap_or_default();
-            line.clone()
         });
         // Burp reports the outcome in the status line only; errors still toast.
         if let Some(err) = line.strip_prefix("error: ").filter(|_| finished) {
@@ -997,10 +1014,10 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
     });
 }
 
-/// Repeater Cancel: abandon the in-flight send. The tab is free at once and
-/// the late response, if any, never lands (its generation is stale).
-pub(crate) fn cancel_repeater_send(shared: &net::Shared) {
-    if let Some(tab) = shared.rep.cancel() {
+/// Repeater Cancel: abandon the tab's in-flight send. The tab is free at once
+/// and the late response, if any, never lands (its generation is stale).
+pub(crate) fn cancel_repeater_send(shared: &net::Shared, tab: u64) {
+    if shared.rep.cancel(tab) {
         // The status line the user sees is the tab's.
         if let Some(r) = shared.repeaters.lock().iter_mut().find(|r| r.id == tab) {
             r.result_line = "Request cancelled".into();

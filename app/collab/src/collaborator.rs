@@ -228,9 +228,15 @@ pub struct Payload {
     pub created_at: u64,
 }
 
+/// The next revision of an interaction log. One count for all logs, so that
+/// the revision of one is never taken for that of another.
+static REVISIONS: AtomicU64 = AtomicU64::new(1);
+
 struct InteractionLog {
     next_id: AtomicU64,
     entries: Mutex<VecDeque<Interaction>>,
+    /// Another number whenever `entries` change, set under their lock.
+    revision: AtomicU64,
     /// Those with a payload id that no matcher has seen yet (#1785). The bounds
     /// of the table, its retention and "Clear" do not touch them.
     unmatched: Mutex<Vec<Interaction>>,
@@ -246,6 +252,7 @@ impl InteractionLog {
         Self {
             next_id: AtomicU64::new(1),
             entries: Mutex::new(VecDeque::new()),
+            revision: AtomicU64::new(REVISIONS.fetch_add(1, Ordering::SeqCst)),
             unmatched: Mutex::new(Vec::new()),
             overflowed: AtomicBool::new(false),
             retention_secs: AtomicU64::new(0),
@@ -308,6 +315,7 @@ impl InteractionLog {
             entries.pop_front();
         }
         entries.push_back(interaction);
+        self.changed();
         id
     }
 
@@ -333,15 +341,34 @@ impl InteractionLog {
         entries.iter().cloned().collect()
     }
 
+    fn changed(&self) {
+        let next = REVISIONS.fetch_add(1, Ordering::SeqCst);
+        self.revision.store(next, Ordering::SeqCst);
+    }
+
+    /// The entries and their revision, unless it is `seen`.
+    fn changed_since(&self, seen: u64) -> Option<(u64, Vec<Interaction>)> {
+        let mut entries = lock(&self.entries);
+        self.expire(&mut entries, unix_secs());
+        let revision = self.revision.load(Ordering::SeqCst);
+        (revision != seen).then(|| (revision, entries.iter().cloned().collect()))
+    }
+
     fn expire(&self, entries: &mut VecDeque<Interaction>, now: u64) {
         let keep = self.retention_secs.load(Ordering::SeqCst);
         if keep > 0 {
+            let before = entries.len();
             entries.retain(|e| e.at + keep > now);
+            if entries.len() != before {
+                self.changed();
+            }
         }
     }
 
     fn clear(&self) {
-        lock(&self.entries).clear();
+        let mut entries = lock(&self.entries);
+        entries.clear();
+        self.changed();
     }
 
     fn len(&self) -> usize {
@@ -1068,6 +1095,12 @@ impl CollaboratorState {
 
     pub fn interactions(&self) -> Vec<Interaction> {
         self.log.snapshot()
+    }
+
+    /// The interactions and their revision, or `None` when that is still
+    /// `seen` (0 is no revision): a table need not copy them at every frame.
+    pub fn interactions_since(&self, seen: u64) -> Option<(u64, Vec<Interaction>)> {
+        self.log.changed_since(seen)
     }
 
     /// The interactions with a payload id that were recorded since the last
@@ -2285,7 +2318,15 @@ mod tests {
         st.log.record(now - 600, "1.1.1.1".into(), None, dns());
         st.log.record(now, "2.2.2.2".into(), None, dns());
         assert_eq!(st.interactions().len(), 2, "kept with no retention");
+        let (seen, both) = st.interactions_since(0).expect("not seen yet");
+        assert_eq!(both.len(), 2);
+        assert!(st.interactions_since(seen).is_none(), "nothing changed");
         st.set_retention_secs(60);
+        let (seen, one) = st.interactions_since(seen).expect("one has expired");
+        assert_eq!(one.len(), 1);
+        st.clear_interactions();
+        assert_eq!(st.interactions_since(seen).unwrap().1.len(), 0);
+        st.log.record(now, "2.2.2.2".into(), None, dns());
         let left = st.interactions();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].source, "2.2.2.2");

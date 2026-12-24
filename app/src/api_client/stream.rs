@@ -2,6 +2,7 @@
 //! messages and list what comes back. The connection lives on a worker
 //! thread; each line is written once, when it arrives.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
@@ -12,11 +13,12 @@ use webprobe_core::api_client::{self as engine, Outgoing, StreamEvent, StreamKin
 use webprobe_core::api_workbench::resolve;
 use webprobe_core::net;
 
-use crate::theme;
+use crate::{msgpane, theme};
 
 use super::tabs::RequestTab;
 
-/// Characters of one message a row shows.
+/// Characters of one message a row shows. The message itself is kept whole:
+/// the engine limits what one session receives.
 const SHOWN: usize = 500;
 
 enum Said {
@@ -40,29 +42,53 @@ impl Drop for Running {
 #[derive(Default)]
 pub struct StreamState {
     running: Option<Running>,
-    pub lines: Vec<String>,
+    lines: Vec<Line>,
+    /// The line whose whole message is shown below the list.
+    selected: Option<usize>,
+    pane: msgpane::PaneState,
     error: Option<String>,
 }
 
-/// One event as its row reads.
-fn line(event: &StreamEvent) -> String {
-    let cut = |text: &str| -> String {
-        text.chars()
-            .take(SHOWN)
-            .map(|c| if c.is_control() { ' ' } else { c })
-            .collect()
-    };
-    match event {
-        StreamEvent::Open(status) => format!("Connected: {status}"),
-        StreamEvent::Sent(text) => format!("\u{2192} {}", cut(text)),
-        StreamEvent::Received { kind, data } => {
-            format!(
-                "\u{2190} {kind} ({}): {}",
-                crate::feedback::byte_size(data.len()),
-                cut(&String::from_utf8_lossy(&data[..data.len().min(SHOWN * 4)]))
-            )
+/// One event: its row, and the message as it was sent or received.
+struct Line {
+    row: String,
+    message: Option<Vec<u8>>,
+}
+
+impl From<StreamEvent> for Line {
+    fn from(event: StreamEvent) -> Line {
+        let cut = |text: &str| -> String {
+            let mut chars = text.chars();
+            let clean = |c: char| if c.is_control() { ' ' } else { c };
+            let mut row: String = chars.by_ref().take(SHOWN).map(clean).collect();
+            if chars.next().is_some() {
+                row.push('\u{2026}');
+            }
+            row
+        };
+        match event {
+            StreamEvent::Open(status) => Line {
+                row: format!("Connected: {status}"),
+                message: None,
+            },
+            StreamEvent::Sent(text) => Line {
+                row: format!("\u{2192} {}", cut(&text)),
+                message: Some(text.into_bytes()),
+            },
+            StreamEvent::Received { kind, data } => {
+                // More bytes than the row can show, so that a cut is seen.
+                let start = String::from_utf8_lossy(&data[..data.len().min((SHOWN + 1) * 4)]);
+                let size = crate::feedback::byte_size(data.len());
+                Line {
+                    row: format!("\u{2190} {kind} ({size}): {}", cut(&start)),
+                    message: Some(data),
+                }
+            }
+            StreamEvent::Note(text) => Line {
+                row: text,
+                message: None,
+            },
         }
-        StreamEvent::Note(text) => text.clone(),
     }
 }
 
@@ -88,7 +114,7 @@ impl StreamState {
         let Some(r) = &self.running else { return };
         loop {
             match r.said.try_recv() {
-                Ok(Said::Event(e)) => self.lines.push(line(&e)),
+                Ok(Said::Event(e)) => self.lines.push(e.into()),
                 Ok(Said::Done(error)) => {
                     self.error = error;
                     break;
@@ -105,8 +131,13 @@ impl StreamState {
 }
 
 /// Open the tab's request as the `kind` it is.
-pub fn connect(tab: &mut RequestTab, shared: &Arc<net::Shared>, kind: StreamKind) {
-    let request = match tab.prepare(&Default::default()) {
+pub fn connect(
+    tab: &mut RequestTab,
+    shared: &Arc<net::Shared>,
+    kind: StreamKind,
+    allowed: &BTreeSet<String>,
+) {
+    let request = match tab.prepare(allowed) {
         Ok(p) => p,
         Err(e) => {
             tab.stream.error = Some(e.to_string());
@@ -203,7 +234,7 @@ pub fn messages(tab: &mut RequestTab, ui: &mut Ui) -> bool {
 
 /// What was sent and received, in the response's place.
 pub fn show(tab: &mut RequestTab, ui: &mut Ui) {
-    let state = &tab.stream;
+    let state = &mut tab.stream;
     if let Some(why) = &state.error {
         ui.label(RichText::new(why.as_str()).color(theme::bad()));
     }
@@ -217,14 +248,85 @@ pub fn show(tab: &mut RequestTab, ui: &mut Ui) {
         };
         ui.label(RichText::new(format!("{open}, {count} {what}")).color(theme::ink_dim()));
     });
+    let open = (state.selected)
+        .and_then(|i| state.lines.get(i))
+        .is_some_and(|l| l.message.is_some());
+    let list_height = match open {
+        true => ui.available_height() * 0.5,
+        false => ui.available_height(),
+    };
     let height = ui.text_style_height(&egui::TextStyle::Monospace);
+    let mut pick = None;
     egui::ScrollArea::vertical()
         .id_salt(("api_stream", tab.id.as_str()))
         .auto_shrink([false, false])
+        .max_height(list_height)
         .stick_to_bottom(true)
         .show_rows(ui, height, count, |ui, range| {
-            for line in &state.lines[range] {
-                ui.add(egui::Label::new(RichText::new(line.as_str()).monospace()).truncate());
+            for i in range {
+                let line = &state.lines[i];
+                let mut text = RichText::new(line.row.as_str()).monospace();
+                if state.selected == Some(i) {
+                    text = text.background_color(theme::selection_bg());
+                }
+                let label = egui::Label::new(text)
+                    .truncate()
+                    .sense(egui::Sense::click());
+                let row = ui.add(label);
+                let Some(message) = &line.message else {
+                    continue;
+                };
+                if row.clicked() {
+                    pick = Some(i);
+                }
+                row.context_menu(|ui| {
+                    if ui.button("Copy message").clicked() {
+                        let text = String::from_utf8_lossy(message).into_owned();
+                        ui.ctx().copy_text(text);
+                        ui.close();
+                    }
+                });
             }
         });
+    if let Some(i) = pick {
+        // A second click closes it. The Raw view: it is no HTTP message.
+        state.selected = (state.selected != Some(i)).then_some(i);
+        state.pane = msgpane::PaneState {
+            view: 1,
+            ..Default::default()
+        };
+    }
+    let shown = state.selected.and_then(|i| state.lines.get(i));
+    if let Some(message) = shown.and_then(|l| l.message.as_deref()) {
+        let height = ui.available_height();
+        msgpane::message_pane(
+            ui,
+            "api_stream_message",
+            "Message",
+            Some(message),
+            &mut state.pane,
+            true,
+            height,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #1881: the row is cut, the message is not.
+    #[test]
+    fn a_long_message_is_kept_whole() {
+        let long = "\u{e9}".repeat(SHOWN + 1);
+        let line = Line::from(StreamEvent::Received {
+            kind: "text".into(),
+            data: long.clone().into_bytes(),
+        });
+        assert!(line.row.ends_with('\u{2026}'), "{}", line.row);
+        assert_eq!(line.message.as_deref(), Some(long.as_bytes()));
+        let line = Line::from(StreamEvent::Sent("a\nb".into()));
+        assert_eq!(line.row, "\u{2192} a b");
+        assert_eq!(line.message.as_deref(), Some(&b"a\nb"[..]));
+    }
 }

@@ -204,41 +204,22 @@ if row.clicked() {
                 ui.add_space((ui.available_height() - 108.0).max(10.0));
                 ui.label(RichText::new("Compare ...").size(12.5).color(theme::ink()));
                 let ready = app.comparer.sel1.is_some() && app.comparer.sel2.is_some();
-                for (label, bytes) in [("Words", false), ("Bytes", true), ("Characters", false)] {
+                let comparing = app.comparer.is_comparing();
+                for label in ["Words", "Bytes", "Characters"] {
                     if ui
                         .add_enabled(
-                            ready,
+                            ready && !comparing,
                             egui::Button::new(RichText::new(label).strong())
                                 .min_size(egui::vec2(btn_w, 22.0)),
                         )
                         .clicked()
+                        && let (Some(a), Some(b)) = (app.comparer.sel1, app.comparer.sel2)
                     {
-                        let (a, b) = (app.comparer.sel1.unwrap(), app.comparer.sel2.unwrap());
-                        app.comparer.analysis.left =
-                            app.comparer.items.get(a).cloned().unwrap_or_default();
-                        app.comparer.analysis.right =
-                            app.comparer.items.get(b).cloned().unwrap_or_default();
-                        app.comparer.analysis.recompute();
-                        let unit = match label {
-                            "Bytes" => crate::compare::Unit::Bytes,
-                            "Characters" => crate::compare::Unit::Chars,
-                            _ => crate::compare::Unit::Words,
-                        };
-                        app.comparer.unit_label = label;
-                        // The items' real bytes: a binary body's text is lossy.
-                        app.comparer.diff_cursor = [None; 2];
-                        app.comparer.result = Some(crate::compare::compare(
-                            &app.comparer.bytes_of(a),
-                            &app.comparer.bytes_of(b),
-                            unit,
-                        ));
-                        app.comparer.window = Some((a, b, bytes));
-                        // "Sync views in new Comparer results windows".
-                        app.comparer.sync =
-                            crate::ui_prefs::with(|p| p.tools.comparer_sync_views);
-                        app.comparer.hex = bytes;
-                        app.comparer.scroll = egui::Vec2::ZERO;
+                        app.comparer.compare(ui.ctx(), a, b, label);
                     }
+                }
+                if comparing {
+                    ui.spinner();
                 }
             });
         });
@@ -257,6 +238,7 @@ if row.clicked() {
             app.comparer.paste_pending = false;
         }
     }
+    app.comparer.take_compared();
     if let Some((a, b, bytes)) = app.comparer.window {
         let mut open = true;
         let Some(result) = app.comparer.result.clone() else {
@@ -323,18 +305,20 @@ if row.clicked() {
                             .clicked()
                         {
                             let path = app.comparer.export_path.trim().to_string();
-                            match std::fs::write(
-                                &path,
-                                crate::compare::export_html(&result, &title),
-                            ) {
-                                Ok(()) => feedback::toast(
-                                    feedback::Level::Success,
-                                    format!("Comparison written to {path}"),
-                                ),
-                                Err(e) => feedback::toast(
-                                    feedback::Level::Error,
-                                    format!("Could not write {path}: {e}"),
-                                ),
+                            if crate::export_guard::may_write(ui.ctx(), "comparer", &path) {
+                                match std::fs::write(
+                                    &path,
+                                    crate::compare::export_html(&result, &title),
+                                ) {
+                                    Ok(()) => feedback::toast(
+                                        feedback::Level::Success,
+                                        format!("Comparison written to {path}"),
+                                    ),
+                                    Err(e) => feedback::toast(
+                                        feedback::Level::Error,
+                                        format!("Could not write {path}: {e}"),
+                                    ),
+                                }
                             }
                         }
                         crate::file_chooser::path_field(
@@ -663,9 +647,9 @@ pub(crate) fn organizer_entry(item: &crate::organizer::OrganizerItem) -> net::Hi
         https,
         path,
         status,
-        resp_len: item.response.len(),
-        req_raw: item.request.as_bytes().to_vec().into(),
-        resp_raw: (!item.response.is_empty()).then(|| item.response.as_bytes().to_vec().into()),
+        resp_len: item.response_bytes().len(),
+        req_raw: item.request_bytes().to_vec().into(),
+        resp_raw: (!item.response.is_empty()).then(|| item.response_bytes().to_vec().into()),
         ..Default::default()
     }
 }
@@ -764,10 +748,7 @@ pub(crate) fn organizer_item_action(app: &mut App, ctx: &egui::Context, id: u64,
             }
         }
         "delete" => {
-            app.shared.organizer().lock().remove(id);
-            if app.org.sel == Some(id) {
-                app.org.sel = None;
-            }
+            crate::undo::delete_organizer_item(app, id);
         }
         "show_browser" | "req_browser" | "req_browser_original" => {
             app.hist.browser_url = organizer_browser_url(&app.shared, id, cmd)
@@ -825,6 +806,70 @@ pub(crate) const LOGGER_MENU: &[(&str, &str)] = &[
     ("Send to Comparer (response)", "cmp_resp"),
     ("", ""),
 ];
+
+/// The ids of the Logger's rows that pass the filters, in the order of the
+/// table. New rows are put among those there are; all of them are gone through
+/// only when `key` differs (#1877).
+fn logger_rows(app: &mut App, key: &crate::log_view::RowsKey) -> std::sync::Arc<Vec<u64>> {
+    let log = &mut app.log;
+    let current = log.rows_cache.is_current(key);
+    let from = if current { log.read_to } else { 0 };
+    let (mut new, read_to, oldest) = {
+        let logger = &log.store.lock().logger;
+        if current && logger.next_id == from {
+            return log.rows_cache.rows().clone();
+        }
+        let new: Vec<crate::logger::LogEntry> = logger
+            .filter_from(&key.filter, from)
+            .into_iter()
+            .rev()
+            .filter(|e| key.task.is_none_or(|t| e.task == t))
+            .filter(|e| app.bambdas.tables.logger.keeps(e.id))
+            .cloned()
+            .collect();
+        let oldest = logger.entries.front().map_or(0, |e| e.id);
+        (new, logger.next_id, oldest)
+    };
+    if current {
+        log.rules_ui.forget_gone(oldest);
+    } else {
+        log.rules_ui.forget_before(oldest);
+    }
+    new.retain(|e| log.rules_ui.keeps(&app.shared, e));
+    let rules_ui = &log.rules_ui;
+    let text = |e: &crate::logger::LogEntry, col: usize| match col {
+        0 => format!("{:020}", e.id),
+        1 => format!("{:020}", e.ts),
+        2 => e.tool.clone(),
+        3 => e.method.clone(),
+        4 => e.host.clone(),
+        5 => e.path.clone(),
+        6 => e.status.clone(),
+        7 => format!("{:020}", e.resp_len),
+        8 => logger_mime_label(&e.mime),
+        9 => e.note.clone(),
+        // A regex column; past them is the Bambda column.
+        _ => (rules_ui.verdict(e.id))
+            .and_then(|v| v.cells.get(col - 10).cloned())
+            .unwrap_or_else(|| e.note.clone()),
+    };
+    if current {
+        let mut old = std::mem::take(log.rows_cache.rows_mut());
+        old.retain(|id| *id >= oldest);
+        let new = new.iter().map(|e| e.id).collect();
+        let rows = table::merge_sorted_rows(old, new, &log.table, |id, col| {
+            let state = log.store.lock();
+            (state.logger.get(*id)).map_or_else(String::new, |e| text(e, col))
+        });
+        *log.rows_cache.rows_mut() = rows;
+    } else {
+        table::sort_rows(&mut new, &log.table, text);
+        let ids = new.iter().map(|e| e.id).collect();
+        log.rows_cache.put(key, ids);
+    }
+    log.read_to = read_to;
+    log.rows_cache.rows().clone()
+}
 
 /// Burp-style HTTP Logger view over the bounded `logger` engine. The tab name
 /// is jar-grounded: build 52685 `burp.Zi96` addTab("Logger", ...) (Zi96.java:16).
@@ -1182,61 +1227,19 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
             },
         );
     }
-    // Filtered and sorted once per change of the log, the filter or the
-    // sort, not on every frame: the copy and the per-row sort keys of a full
-    // log cost several milliseconds a frame.
     let rules = store.lock().rules.clone();
     app.log.rules_ui.compiled(&rules);
     app.log.rules_ui.read_waiting(&app.shared);
-    let rows_key = {
-        let logger = &store.lock().logger;
-        crate::log_view::RowsKey {
-            rules: rules.clone(),
-            answers: app.log.rules_ui.answers,
-            revision: logger.revision,
-            len: logger.len(),
-            next_id: logger.next_id,
-            filter: app.log.filter.clone(),
-            task,
-            bambda: app.bambdas.tables.logger.filter_version(),
-            sort: (app.log.table.sort_col, app.log.table.sort_asc),
-        }
+    let rows_key = crate::log_view::RowsKey {
+        rules,
+        answers: app.log.rules_ui.answers,
+        revision: store.lock().logger.revision,
+        filter: app.log.filter.clone(),
+        task,
+        bambda: app.bambdas.tables.logger.filter_version(),
+        sort: (app.log.table.sort_col, app.log.table.sort_asc),
     };
-    let rows = app.log.rows_cache.rows_for(rows_key, || {
-        let mut rows: Vec<crate::logger::LogEntry> = store
-            .lock()
-            .logger
-            .filter(&app.log.filter)
-            .into_iter()
-            .rev()
-            .filter(|e| task.is_none_or(|t| e.task == t))
-            .filter(|e| app.bambdas.tables.logger.keeps(e.id))
-            .cloned()
-            .collect();
-        let oldest = store.lock().logger.entries.front().map_or(0, |e| e.id);
-        app.log.rules_ui.forget_before(oldest);
-        rows.retain(|e| app.log.rules_ui.keeps(&app.shared, e));
-        table::sort_rows(&mut rows, &app.log.table, |e, col| match col {
-            0 => format!("{:020}", e.id),
-            1 => format!("{:020}", e.ts),
-            2 => e.tool.clone(),
-            3 => e.method.clone(),
-            4 => e.host.clone(),
-            5 => e.path.clone(),
-            6 => e.status.clone(),
-            7 => format!("{:020}", e.resp_len),
-            8 => logger_mime_label(&e.mime),
-            9 => e.note.clone(),
-            // A regex column; past them is the Bambda column.
-            _ => app
-                .log
-                .rules_ui
-                .verdict(e.id)
-                .and_then(|v| v.cells.get(col - 10).cloned())
-                .unwrap_or_else(|| e.note.clone()),
-        });
-        rows
-    });
+    let rows = logger_rows(app, &rows_key);
     if rows.is_empty() {
         if !store.lock().logger.is_empty() {
             // Filtered out, not empty: the log still holds rows.
@@ -1289,12 +1292,12 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
         .size(egui_extras::Size::remainder())
         .vertical(|mut col| {
             col.cell(|ui| {
-                table::keyboard_select(ui.ctx(), &rows[..], &mut app.log.sel, &mut app.log.table, 20, |e| e.id);
+                table::keyboard_select(ui.ctx(), &rows[..], &mut app.log.sel, &mut app.log.table, 20, |id| *id);
                 let mut st = app.log.table.clone();
                 let mut pick = None;
                 let mut menu: Option<(u64, &'static str)> = None;
                 // #270: annotations set from the row menu, applied after the
-                // table is drawn (the rows are a copy). A note is set once,
+                // table is drawn. A note is set once,
                 // when its field closes, not on every key.
                 let mut draft = app.log.note_draft.take();
                 let mut drafting = false;
@@ -1310,7 +1313,11 @@ let view = st.view();
                     &mut st,
                     19.0,
                     h,
-                    &mut |e, ui| {
+                    &mut |id, ui| {
+                        // Only the rows in view are fetched.
+                        let Some(e) = store.lock().logger.get(*id).cloned() else {
+                            return missing_row(ui, 19.0);
+                        };
                         let rr = egui::Rect::from_min_size(
                             ui.cursor().min,
                             egui::vec2(ui.available_width(), 19.0),
@@ -1412,19 +1419,23 @@ let view = st.view();
                             .ui(ui, |ui| {
                                 if draft.as_ref().is_none_or(|(id, _)| *id != e.id) {
                                     let note = if team_rows.is_active() {
-                                        team_rows.note_of(e.item_uuid.as_deref()).unwrap_or("")
+                                        team_rows.my_note_of(e.item_uuid.as_deref())
                                     } else {
                                         &e.note
                                     };
                                     draft = Some((e.id, note.to_string()));
                                 }
                                 drafting = true;
+                                team_rows.show_others(ui, e.item_uuid.as_deref());
                                 let (_, text) = draft.as_mut().expect("set above");
-                                let edit = ui.add(
-                                    egui::TextEdit::singleline(text)
-                                        .hint_text("Note for this row")
-                                        .desired_width(240.0),
-                                );
+                                let edit = ui
+                                    .add_enabled(
+                                        team_rows.blocked().is_none(),
+                                        egui::TextEdit::singleline(text)
+                                            .hint_text("Note for this row")
+                                            .desired_width(240.0),
+                                    )
+                                    .on_disabled_hover_text(team_rows.blocked().unwrap_or(""));
                                 if edit.lost_focus()
                                     && ui.input(|i| i.key_pressed(egui::Key::Enter))
                                 {
@@ -1577,27 +1588,6 @@ crate::table::copy_menu(ui);
 
 /// Saved request/response collection view. The tab name is jar-grounded:
 /// build 52685 `burp.Zr86` setText("Organizer") (Zr86.java:612).
-/// The service an Organizer item's request was sent to, from its Host
-/// header (items store raw request text only).
-fn organizer_service(request: &str) -> webprobe_core::ext_host::HttpService {
-    let host_line = request
-        .lines()
-        .find_map(|l| {
-            let (n, v) = l.split_once(':')?;
-            n.trim()
-                .eq_ignore_ascii_case("host")
-                .then(|| v.trim().to_string())
-        })
-        .unwrap_or_default();
-    let (host, port) = match host_line.rsplit_once(':') {
-        Some((h, p)) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => {
-            (h.to_string(), p.parse().unwrap_or(80))
-        }
-        _ => (host_line, 80),
-    };
-    webprobe_core::ext_host::HttpService::new(&host, port, false)
-}
-
 pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
     organizer_modals(app, ui.ctx());
     // Burp's Organizer (Community 2026.11.2, measured): a Collections rail
@@ -1880,7 +1870,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                             .add_enabled(app.org.sel.is_some(), egui::Button::new("Delete"))
                             .clicked()
                             && let Some(id) = app.org.sel.take() {
-                                app.shared.organizer().lock().remove(id);
+                                crate::undo::delete_organizer_item(app, id);
                             }
                     });
                 });
@@ -2117,7 +2107,9 @@ let view = st.view();
                                                 });
                                                 ui.label("Save to");
                                                 crate::file_chooser::path_field(ui, "organizer_item_export", &mut path, "webprobe-organizer-item.csv", 320.0, crate::file_chooser::Mode::Save);
-                                                if ui.button("Export").clicked() {
+                                                if ui.button("Export").clicked()
+                                                    && crate::export_guard::may_write(ui.ctx(), "organizer-item", path.trim())
+                                                {
                                                     send_to = Some((it.id, "export_csv"));
                                                     ui.close();
                                                 }
@@ -2186,6 +2178,7 @@ crate::table::copy_menu(ui);
                                     .cloned()
                             {
                                 crate::ext_menu::hotkeys(ui, &app.shared, "ORGANIZER_ENTRIES", None, move || {
+                                    let (host, port, https) = item.http_service();
                                     Some(webprobe_core::ext_host::MenuContext {
                                         tool: "Organizer".into(),
                                         // No dedicated InvocationType for the
@@ -2193,10 +2186,12 @@ crate::table::copy_menu(ui);
                                         // bridge falls back to PROXY_HISTORY.
                                         invocation: "ORGANIZER_ENTRIES".into(),
                                         messages: vec![webprobe_core::ext_host::MenuMessage {
-                                            request: item.request.as_bytes().to_vec(),
+                                            request: item.request_bytes().to_vec(),
                                             response: (!item.response.is_empty())
-                                                .then(|| item.response.as_bytes().to_vec()),
-                                            service: organizer_service(&item.request),
+                                                .then(|| item.response_bytes().to_vec()),
+                                            service: webprobe_core::ext_host::HttpService::new(
+                                                &host, port, https,
+                                            ),
                                         }],
                                         editor: None,
                                     })
@@ -2256,9 +2251,9 @@ crate::table::copy_menu(ui);
                                 .size(egui_extras::Size::remainder())
                                 .horizontal(|mut s2| {
                                     let req = (!item.request.is_empty())
-                                        .then(|| item.request.as_bytes());
+                                        .then(|| item.request_bytes());
                                     let resp = (!item.response.is_empty())
-                                        .then(|| item.response.as_bytes());
+                                        .then(|| item.response_bytes());
                                     s2.cell(|ui| {
                                         crate::msgpane::message_pane(
                                             ui,
@@ -2416,13 +2411,23 @@ fn organizer_modals(app: &mut App, ctx: &egui::Context) {
                 .iter()
                 .filter(|i| Some(i.collection) == c.map(|c| c.id))
                 .map(|i| {
-                    serde_json::json!({
+                    let mut shared = serde_json::json!({
                         "name": i.name,
                         "note": i.note,
                         "request": i.request,
                         "response": i.response,
                         "created": i.created,
-                    })
+                    });
+                    // The exact bytes of a message that is not text.
+                    for (key, raw) in [
+                        ("request_b64", &i.request_raw),
+                        ("response_b64", &i.response_raw),
+                    ] {
+                        if let Some(raw) = raw {
+                            shared[key] = util::b64_encode(raw).into();
+                        }
+                    }
+                    shared
                 })
                 .collect();
             c.map(|c| {

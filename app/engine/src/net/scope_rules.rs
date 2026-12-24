@@ -526,7 +526,7 @@ impl NameFilter {
 }
 
 /// The URLs a session rule applies to (Burp's "URL scope").
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub enum UrlScope {
     #[default]
     All,
@@ -536,7 +536,7 @@ pub enum UrlScope {
 
 /// One session-handling rule. The local implementation supports the original's
 /// core actions: set a header, reuse a captured cookie, or run a macro first.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct SessionRule {
     pub enabled: bool,
     pub name: String,
@@ -628,6 +628,15 @@ pub struct ScopeRules {
     advanced_mode: bool,
     advanced: Vec<AdvancedScopeRule>,
     advanced_compiled: Vec<CompiledAdvancedRule>,
+}
+
+/// Two scopes are equal when their rules are; the compiled forms follow.
+impl PartialEq for ScopeRules {
+    fn eq(&self, other: &Self) -> bool {
+        self.rules == other.rules
+            && self.advanced_mode == other.advanced_mode
+            && self.advanced == other.advanced
+    }
 }
 
 #[derive(Clone)]

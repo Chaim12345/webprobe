@@ -184,23 +184,31 @@ pub fn websocket_request(entry: &WsEntry) -> Vec<u8> {
     out
 }
 
-fn websocket_row(entry: &WsEntry) -> Option<Exchange> {
+fn websocket_row(entry: &WsEntry, service: Option<(bool, u16)>) -> Option<Exchange> {
     let request = websocket_request(entry);
     let size = request.len() + entry.host.len();
+    // A message has no origin of its own; its connection did. One that is no
+    // longer known (an old project) leaves the host as written.
+    let (host, port) = crate::net::split_h_p(&entry.host, 443);
+    let (secure, port) = service.unwrap_or((port != 80, port));
     fits(size).then(|| Exchange {
         id: entry.id,
-        host: entry.host.clone(),
-        // A message has no origin of its own; the connection upgrade did.
-        port: 443,
-        secure: true,
+        host,
+        port,
+        secure,
         item: None,
         request,
         response: None,
     })
 }
 
-/// Newest `cap` WebSocket messages.
-pub fn websocket_snapshot(history: &WsHistory, cap: usize) -> Snapshot {
+/// Newest `cap` WebSocket messages. `service` tells the TLS flag and port of a
+/// connection by its number (`Shared::ws` keeps them).
+pub fn websocket_snapshot(
+    history: &WsHistory,
+    cap: usize,
+    service: impl Fn(u64) -> Option<(bool, u16)>,
+) -> Snapshot {
     // The stamp first, as for the proxy history: a message recorded in between
     // then makes the run stale. It is the one the view compares with.
     let mut snap = Snapshot {
@@ -211,7 +219,7 @@ pub fn websocket_snapshot(history: &WsHistory, cap: usize) -> Snapshot {
         ..Snapshot::default()
     };
     for entry in history.newest(cap, |_| true) {
-        match websocket_row(&entry) {
+        match websocket_row(&entry, service(entry.socket)) {
             Some(row) => snap.rows.push(row),
             None => snap.skipped.push(entry.id),
         }
@@ -410,8 +418,11 @@ mod tests {
             &[0xff, 0x00, b'x'],
         ));
         ws.push(ws_entry(2, "server -> client", "text", b"hello"));
-        let snap = websocket_snapshot(&ws, 10);
+        let snap = websocket_snapshot(&ws, 10, |_| Some((false, 8080)));
         assert_eq!(snap.stamp.rows, 2);
+        assert_eq!((snap.rows[0].secure, snap.rows[0].port), (false, 8080));
+        let unknown = websocket_snapshot(&ws, 10, |_| None);
+        assert_eq!((unknown.rows[0].secure, unknown.rows[0].port), (true, 443));
         assert_eq!(snap.rows[0].id, 2);
         assert_eq!(
             snap.rows[0].request,

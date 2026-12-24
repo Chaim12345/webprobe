@@ -147,7 +147,13 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
         // #1324 D: responses the live crawl queued while task execution was
         // paused are processed once it runs again (whichever control
         // resumed it).
-        crate::net::crawl_drain_queue(&app.shared);
+        if !app.shared.crawl.progress.lock().queued.is_empty() {
+            let shared = app.shared.clone();
+            webprobe_core::util::spawn_contained("crawl-queue", move || {
+                crate::net::crawl_drain_queue(&shared);
+                shared.wake();
+            });
+        }
     }
 
     // Shared until an issue changes: this was a clone of the list per frame.
@@ -942,7 +948,11 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     let ok = egui::Button::new(RichText::new("OK").strong().color(egui::Color32::WHITE)).fill(theme::accent_strong()).min_size(egui::vec2(70.0, 24.0));
-                    if ui.add(ok).clicked() {
+                    let clicked = ui.add(ok).clicked();
+                    let no_url = !api_scan && app.dash.new_scan_urls.trim().is_empty();
+                    if clicked && no_url {
+                        feedback::toast(feedback::Level::Warn, "Enter at least one URL to scan");
+                    } else if clicked {
                         let urls: Vec<String> = app.dash.new_scan_urls.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
                         let urls = with_protocols(urls, app.dash.new_scan_both_protocols);
                         let (mut settings, applied) = crate::scan_library_ui::launch_settings(app);
@@ -955,7 +965,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                             app.shared.log(&format!("Scan configuration from library: {}", applied.join(", ")));
                         }
                         if api_scan {
-                            if start_api_scan(app, &applied, settings) {
+                            if start_api_scan(app, &applied, settings, pool.clone().filter(|_| added)) {
                                 app.dash.new_scan_open = false;
                             } else if let Some(name) = pool.filter(|_| added) {
                                 // The dialog stays open: a retry adds it again.
@@ -2070,35 +2080,24 @@ fn seed_matches(key: &str, seed: &str) -> bool {
 }
 
 /// R-16, Burp's API-only scan: each operation of the definition becomes a
-/// request; their baselines are fetched off the UI thread and the whole set
-/// is queued as one audit task. False (with a toast) when the definition
-/// cannot be read.
+/// request; the definition is read and their baselines are fetched off the UI
+/// thread, and the whole set is queued as one audit task. False (with a toast)
+/// when the file is not there; one that cannot be read is said later, and the
+/// pool `added` for this scan goes again.
 pub(crate) fn start_api_scan(
     app: &mut App,
     config: &[String],
     settings: webprobe_core::tasks::TaskScanSettings,
+    added: Option<String>,
 ) -> bool {
     use crate::feedback::{Level, toast};
     let path = app.dash.new_scan_api_path.trim().to_string();
     let base = app.dash.new_scan_api_base.trim().to_string();
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) => {
-            toast(Level::Error, format!("Could not read {path}: {e}"));
-            return false;
-        }
-    };
-    let (ops, ws) = match webprobe_core::api_workbench::load_definition(
-        &text,
-        (!base.is_empty()).then_some(base.as_str()),
-        &app.dash.api.ws,
-    ) {
-        Ok(r) => r,
-        Err(e) => {
-            toast(Level::Error, format!("{path}: {e}"));
-            return false;
-        }
-    };
+    if let Err(e) = std::fs::metadata(&path) {
+        toast(Level::Error, format!("Could not read {path}: {e}"));
+        return false;
+    }
+    let workspace = app.dash.api.ws.clone();
     let label = if config.is_empty() {
         "Current scan settings".to_string()
     } else {
@@ -2109,6 +2108,23 @@ pub(crate) fn start_api_scan(
         .file_name()
         .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
     webprobe_core::util::spawn_contained("api-scan", move || {
+        let read = std::fs::read_to_string(&path)
+            .map_err(|e| format!("Could not read {path}: {e}"))
+            .and_then(|text| {
+                let base = (!base.is_empty()).then_some(base.as_str());
+                webprobe_core::api_workbench::load_definition(&text, base, &workspace)
+                    .map_err(|e| format!("{path}: {e}"))
+            });
+        let (ops, ws) = match read {
+            Ok(definition) => definition,
+            Err(e) => {
+                if let Some(name) = added {
+                    webprobe_core::resource_pool::remove_pool(&shared, &name);
+                }
+                toast(Level::Error, format!("The API scan did not start. {e}"));
+                return;
+            }
+        };
         let run = webprobe_core::api_workbench::run_operations(&shared, &ops, &ws, &mut |line| {
             shared.log(&format!("API scan of {file}: {line}"));
         });
@@ -3260,9 +3276,15 @@ pub(crate) fn run_site_menu(
             delete_site_rows(app, &history_ids, &crawl_ids);
         }
         "notes" => {
+            let team = crate::team_ui::row_map(app);
+            let text = if team.is_active() && clicked.item_uuid.is_some() {
+                (team.my_note_of(clicked.item_uuid.as_deref())).to_string()
+            } else {
+                clicked.note.clone().unwrap_or_default()
+            };
             app.target.note_edit = Some(crate::target_view::NoteEdit {
                 keys: keys.to_vec(),
-                text: clicked.note.clone().unwrap_or_default(),
+                text,
             });
         }
         "hl_none" => annotate_site_rows(app, keys, &Annotation::Highlight(None)),

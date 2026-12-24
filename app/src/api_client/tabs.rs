@@ -180,6 +180,28 @@ impl RequestTab {
         })
     }
 
+    /// The unsaved changes of a request, as a project keeps them.
+    pub fn unsaved(&self) -> Option<engine::Draft> {
+        (self.dirty && !self.orphan).then(|| engine::Draft {
+            collection: self.collection.clone(),
+            request: self.draft.clone(),
+        })
+    }
+
+    /// The tab of a request with the unsaved changes `draft`. `None` when
+    /// the request is gone or says the same.
+    pub fn with_draft(
+        section: &ProjectApiClient,
+        session: &SessionVars,
+        draft: &engine::Draft,
+    ) -> Option<RequestTab> {
+        let mut tab = RequestTab::new(section, session, &draft.collection, &draft.request.id)?;
+        tab.draft = draft.request.clone();
+        tab.url = engine::full_url(&tab.draft);
+        tab.edited();
+        tab.dirty.then_some(tab)
+    }
+
     /// Take over what changed in the collection. False: close the tab (its
     /// request is gone and nothing typed here would be lost).
     pub fn refresh(&mut self, section: &ProjectApiClient, session: &SessionVars) -> bool {
@@ -277,7 +299,7 @@ impl RequestTab {
 
     /// [`RequestTab::prepare`] with secret variables left as `{{name}}` and
     /// the secrets typed into the auth hidden, for code that is shown.
-    pub fn prepare_masked(&self) -> Result<Prepared, ApiClientError> {
+    pub fn prepare_masked(&self, allowed: &BTreeSet<String>) -> Result<Prepared, ApiClientError> {
         let mut vars = self.context.vars.clone();
         for name in &self.context.secret_names {
             vars.set(name, &format!("{{{{{name}}}}}"));
@@ -286,9 +308,18 @@ impl RequestTab {
         draft.auth.hide_secrets("********");
         let mut inherited = self.context.inherited.clone();
         inherited.hide_secrets("********");
+        let read = super::response::reader(allowed);
+        engine::prepare(&draft, &inherited, &vars, &read)
+    }
+
+    /// [`RequestTab::prepare`] without the body: for a token only the URL
+    /// and the auth count, and no file is read.
+    pub fn prepare_for_token(&self) -> Result<Prepared, ApiClientError> {
+        let mut draft = self.draft.clone();
+        draft.body = Body::None;
         let none = BTreeSet::new();
         let read = super::response::reader(&none);
-        engine::prepare(&draft, &inherited, &vars, &read)
+        engine::prepare(&draft, &self.context.inherited, &self.context.vars, &read)
     }
 
     /// `path` as the request builder will ask for it.

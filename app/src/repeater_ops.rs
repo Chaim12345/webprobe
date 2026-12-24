@@ -4,7 +4,7 @@ pub(crate) use crate::repeater_groups::{CloseWhich, ClosedTab, close_tabs, new_t
 pub(crate) use crate::reqfmt::is_http2;
 use crate::reqfmt::paste_line_breaks;
 #[cfg(test)]
-use crate::reqfmt::{encode_typed, live_url_encode, with_protocol};
+use crate::reqfmt::{encode_typed, live_url_encode};
 // B-09 history view). Pure functions live here with their tests; ui.rs only
 // wires them to widgets.
 //
@@ -35,6 +35,7 @@ use crate::msgpane::Transform;
 use crate::net;
 use crate::theme;
 use crate::util;
+use crate::ws_rows::{WsFilter, WsKey, WsRows, ws_direction_label};
 use webprobe_core::body_convert::BodyFormat;
 
 // ====================== E-02 Follow redirections ======================
@@ -90,6 +91,12 @@ impl Service {
 
     fn default_port(&self) -> bool {
         self.port == if self.https { 443 } else { 80 }
+    }
+
+    /// The same host, port and protocol; host names have no case.
+    pub fn is_same(&self, other: &Service) -> bool {
+        (self.port, self.https) == (other.port, other.https)
+            && self.host.eq_ignore_ascii_case(&other.host)
     }
 
     /// The Host header value: the port only when it is not the default.
@@ -162,7 +169,7 @@ pub fn resolve_location(
     location: &str,
 ) -> Option<(Service, String)> {
     let mut loc = location.trim().to_string();
-    let (service, mut path) = if loc.is_empty() || loc.starts_with('?') || loc.starts_with('#') {
+    let (service, path) = if loc.is_empty() || loc.starts_with('?') || loc.starts_with('#') {
         // Query-only references replace the query on the current path;
         // fragment-only/empty references keep the current path and query.
         let current = request_path(req_target).split('#').next().unwrap_or("/");
@@ -209,6 +216,7 @@ pub fn resolve_location(
             (origin.clone(), format!("{dir}{loc}"))
         }
     };
+    let mut path = without_dot_segments(&path);
     // URL.getFile(): the fragment never reaches the wire.
     if let Some(i) = path.find('#') {
         path.truncate(i);
@@ -220,6 +228,31 @@ pub fn resolve_location(
         path = format!("/{path}");
     }
     Some((service, path.replace(' ', "%20")))
+}
+
+/// A path with its `.` and `..` segments worked out, as a browser does
+/// before it sends the request; the query stays as it is.
+fn without_dot_segments(target: &str) -> String {
+    let end = target.find(['?', '#']).unwrap_or(target.len());
+    let (path, rest) = target.split_at(end);
+    if !path.split('/').any(|s| matches!(s, "." | "..")) {
+        return target.to_string();
+    }
+    let mut kept: Vec<&str> = Vec::new();
+    let mut segments = path.split('/').skip(1).peekable();
+    while let Some(segment) = segments.next() {
+        let dots = matches!(segment, "." | "..");
+        if segment == ".." {
+            kept.pop();
+        } else if !dots {
+            kept.push(segment);
+        }
+        // "/a/.." is the directory "/", with its slash.
+        if dots && segments.peek().is_none() {
+            kept.push("");
+        }
+    }
+    format!("/{}{rest}", kept.join("/"))
 }
 
 /// Headers a cross-site redirection keeps (Zs15's set, plus Referer when the
@@ -236,22 +269,58 @@ const CROSS_SITE_HEADERS: [&str; 9] = [
     "user-agent",
 ];
 
-/// "name=value" of every Set-Cookie header in a response.
-pub fn set_cookies(resp: &[u8]) -> Vec<String> {
+/// What a Set-Cookie header does to the next request's cookies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CookieChange {
+    /// `name=value`.
+    pub pair: String,
+    /// The header deletes the cookie: its age or date is over.
+    pub gone: bool,
+}
+
+impl From<&str> for CookieChange {
+    fn from(pair: &str) -> Self {
+        CookieChange {
+            pair: pair.to_string(),
+            gone: false,
+        }
+    }
+}
+
+/// Every Set-Cookie header in a response.
+pub fn set_cookies(resp: &[u8]) -> Vec<CookieChange> {
+    let now = util::now_secs();
     util::parse_http(resp)
         .headers
         .iter()
         .filter(|(k, _)| k.eq_ignore_ascii_case("Set-Cookie"))
-        .map(|(_, v)| v.split(';').next().unwrap_or("").trim().to_string())
-        .filter(|v| !v.is_empty())
+        .map(|(_, v)| {
+            let mut parts = v.split(';').map(str::trim);
+            let pair = parts.next().unwrap_or("").to_string();
+            let (mut age, mut date) = (None, None);
+            for (name, value) in parts.filter_map(|p| p.split_once('=')) {
+                if name.trim().eq_ignore_ascii_case("max-age") {
+                    age = value.trim().parse::<i64>().ok().or(age);
+                } else if name.trim().eq_ignore_ascii_case("expires") {
+                    date = crate::cookie_jar::parse_http_date(value).or(date);
+                }
+            }
+            // Max-Age goes before Expires (RFC 6265, 5.3).
+            let gone = match age {
+                Some(age) => age <= 0,
+                None => date.is_some_and(|date| date <= now),
+            };
+            CookieChange { pair, gone }
+        })
+        .filter(|c| !c.pair.is_empty())
         .collect()
 }
 
 /// Zs15.ZC: the request's cookies, then the response's, by name; a later
-/// value replaces an earlier one in place.
-pub fn merge_cookies(existing: Option<&str>, set: &[String]) -> String {
+/// value replaces an earlier one in place, and a deleted cookie goes.
+pub fn merge_cookies(existing: Option<&str>, set: &[CookieChange]) -> String {
     let mut out: Vec<(String, Option<String>)> = Vec::new();
-    let mut put = |pair: &str| {
+    let put = |out: &mut Vec<(String, Option<String>)>, pair: &str| {
         let pair = pair.trim();
         if pair.is_empty() {
             return;
@@ -266,10 +335,15 @@ pub fn merge_cookies(existing: Option<&str>, set: &[String]) -> String {
         }
     };
     for p in existing.unwrap_or("").split(';') {
-        put(p);
+        put(&mut out, p);
     }
-    for p in set {
-        put(p);
+    for c in set {
+        if c.gone {
+            let name = c.pair.split('=').next().unwrap_or("").trim();
+            out.retain(|(n, _)| n != name);
+        } else {
+            put(&mut out, &c.pair);
+        }
     }
     out.into_iter()
         .map(|(k, v)| match v {
@@ -333,14 +407,14 @@ pub fn redirect_request(
     path: &str,
     status: u16,
     process_cookies: bool,
-    cookies_from_response: &[String],
+    cookies_from_response: &[CookieChange],
 ) -> String {
     let (mut lines, body) = head_lines_and_body(req);
     if lines.is_empty() {
         return String::new();
     }
     let preserve = preserves_method(status);
-    let cross_site = origin != target;
+    let cross_site = !origin.is_same(target);
     let same_protocol = origin.https == target.https;
     let first = lines[0].clone();
     let mut words = first.split_whitespace();
@@ -389,11 +463,12 @@ pub fn redirect_request(
                     .trim()
                     .to_string()
             });
-        set_header(
-            &mut lines,
-            "Cookie",
-            &merge_cookies(existing.as_deref(), cookies_from_response),
-        );
+        let cookies = merge_cookies(existing.as_deref(), cookies_from_response);
+        if cookies.is_empty() {
+            remove_header(&mut lines, "Cookie");
+        } else {
+            set_header(&mut lines, "Cookie", &cookies);
+        }
     }
     // No Referer when an HTTPS page redirects to plain HTTP.
     if !origin.https || target.https {
@@ -439,7 +514,7 @@ pub fn should_follow(
     }
     match mode {
         FollowMode::Never => false,
-        FollowMode::OnSite => first == next,
+        FollowMode::OnSite => first.is_same(next),
         FollowMode::InScope => next_in_scope,
         FollowMode::Always => true,
     }
@@ -517,7 +592,7 @@ fn send_once(
     shared: &net::Shared,
     service: &Service,
     ctx: net::SendContext,
-    req: &mut String,
+    bytes: &mut Vec<u8>,
     cancelled: &dyn Fn() -> bool,
     progress: &dyn Fn(&[u8], bool),
 ) -> net::Upstream {
@@ -526,8 +601,9 @@ fn send_once(
     let exts = ext_host::active_hooks(shared);
     let svc = HttpService::new(&service.host, service.port, service.https);
     let mut ann = Annotations::default();
-    let mut bytes = webprobe_core::util::restore_binary_body(req.as_bytes());
-    if !ext_host::run_http_request_hooks(&exts, "Repeater", &svc, &mut bytes, &mut ann) {
+    // The exact bytes, also of what an extension made of them, go out and to
+    // the response handlers; only the editor is text.
+    if !ext_host::run_http_request_hooks(&exts, "Repeater", &svc, bytes, &mut ann) {
         // A handler's spoof answers the send: nothing goes out and no
         // response handler runs (Burp 2026.7).
         if let Some(resp) = ann.spoofed_response.take() {
@@ -543,14 +619,10 @@ fn send_once(
             ..net::Upstream::default()
         };
     }
-    // Keep the exact bytes for transport and initiatingRequest, including
-    // binary bodies an extension might produce. The editor is text-based.
-    *req = String::from_utf8_lossy(&bytes).into_owned();
-    let url = format!(
-        "{}{}",
-        service.origin(),
-        req.split_whitespace().nth(1).unwrap_or("/")
-    );
+    let line = bytes.split(|b| *b == b'\n').next().unwrap_or_default();
+    let line = String::from_utf8_lossy(line);
+    let target = line.split_whitespace().nth(1).unwrap_or("/");
+    let url = format!("{}{target}", service.origin());
     let settings = shared.streaming().lock().clone();
     let mut sink = webprobe_core::streaming::LiveSink::new(&url, settings, cancelled, progress);
     let mut up = if service.https {
@@ -559,7 +631,7 @@ fn send_once(
             &ctx,
             &service.host,
             service.port,
-            &bytes,
+            bytes,
             Some(&mut sink),
         )
     } else {
@@ -568,7 +640,7 @@ fn send_once(
             &ctx,
             &service.host,
             service.port,
-            &bytes,
+            bytes,
             Some(&mut sink),
         )
     };
@@ -583,7 +655,7 @@ fn send_once(
         up.error = None;
     }
     if let Some(resp) = up.resp.as_mut()
-        && !ext_host::run_http_response_hooks(&exts, "Repeater", &svc, &bytes, resp, &mut ann)
+        && !ext_host::run_http_response_hooks(&exts, "Repeater", &svc, bytes, resp, &mut ann)
     {
         up.resp = None;
         up.error = Some("response dropped by extension".into());
@@ -627,7 +699,7 @@ pub fn send_following(
 ) -> FollowResult {
     send_following_with(
         shared,
-        req,
+        &webprobe_core::util::restore_binary_body(req.as_bytes()),
         service,
         None,
         None,
@@ -651,7 +723,7 @@ pub fn send_following(
 )]
 pub fn send_following_with(
     shared: &net::Shared,
-    req: &str,
+    req: &[u8],
     service: &Service,
     tab_choice: Option<net::Http2Choice>,
     sni: Option<String>,
@@ -662,7 +734,9 @@ pub fn send_following_with(
     cancelled: &dyn Fn() -> bool,
     progress: &dyn Fn(&[u8], bool),
 ) -> FollowResult {
-    let mut request = req.to_string();
+    // The bytes of this hop. They are not looked up by their text: another
+    // tab may send the same text with other bytes at this moment (#1871).
+    let mut wire = req.to_vec();
     let mut current = service.clone();
     let mut followed = 0;
     // Whether this hop is a redirection to another service than the one
@@ -670,11 +744,10 @@ pub fn send_following_with(
     let mut cross_domain = false;
     // Only what the user wrote is read for tags: a redirection's request is
     // made from the expanded one and is not read again.
-    let bytes = webprobe_core::util::restore_binary_body(req.as_bytes());
     let expanded = match webprobe_core::conversion_tags::prepare(
         shared,
         webprobe_core::conversion_tags::TagTool::Repeater,
-        &bytes,
+        req,
         update_content_length,
     )
     .map(webprobe_core::conversion_tags::changed)
@@ -682,7 +755,7 @@ pub fn send_following_with(
         Ok(expanded) => expanded,
         Err(e) => {
             return FollowResult {
-                request,
+                request: String::from_utf8_lossy(&wire).into_owned(),
                 service: current,
                 response: None,
                 error: Some(e.to_string()),
@@ -694,9 +767,7 @@ pub fn send_following_with(
         }
     };
     if let Some(out) = &expanded {
-        // A decode can give a body that is not text (AR-09).
-        webprobe_core::util::remember_binary_body(out);
-        request = String::from_utf8_lossy(out).into_owned();
+        wire = out.clone();
     }
     loop {
         let choice = hop_choice(tab_choice, cross_domain, enforce_protocol);
@@ -705,7 +776,11 @@ pub fn send_following_with(
             .with_http2(choice)
             .with_sni(sni.clone())
             .with_expanded_tags(followed == 0 && expanded.is_some());
-        let up = send_once(shared, &current, ctx, &mut request, cancelled, progress);
+        let up = send_once(shared, &current, ctx, &mut wire, cancelled, progress);
+        let request = String::from_utf8_lossy(&wire).into_owned();
+        // For the copy in the history, and for a redirection that repeats
+        // the body (AR-09).
+        webprobe_core::util::remember_binary_body(&wire);
         let Some(resp) = up.resp else {
             return FollowResult {
                 request,
@@ -737,7 +812,7 @@ pub fn send_following_with(
             if should_follow(mode, followed, service, &next, in_scope) {
                 followed += 1;
                 cross_domain = next != current;
-                request = next_req;
+                wire = webprobe_core::util::restore_binary_body(next_req.as_bytes());
                 current = next;
                 continue;
             }
@@ -872,10 +947,20 @@ fn multipart_params(body: &str, content_type: &str) -> Vec<(String, String)> {
 /// urlencoded or multipart body parameters moved into the query, and the
 /// body and its Content-Type/Content-Length removed.
 pub fn toggle_request_method(req: &str) -> String {
-    let (mut lines, body) = head_lines_and_body(req);
+    let (mut lines, mut body) = head_lines_and_body(req);
     if lines.is_empty() || lines[0].split_whitespace().count() < 2 {
         return req.to_string();
     }
+    // The new request has a length of its own, so its body is not in chunks.
+    let chunked = |l: &String| {
+        header_name(l) == "transfer-encoding" && l.to_ascii_lowercase().contains("chunked")
+    };
+    if lines.iter().skip(1).any(chunked)
+        && let Some((plain, _)) = webprobe_core::codec::decode_chunked(body.as_bytes())
+    {
+        body = String::from_utf8_lossy(&plain).into_owned();
+    }
+    remove_header(&mut lines, "Transfer-Encoding");
     let mut words = lines[0].split_whitespace();
     let method = words.next().unwrap_or("").to_string();
     let target = words.next().unwrap_or("/").to_string();
@@ -1099,6 +1184,14 @@ pub fn selected_text(text: &str, sel: Option<(usize, usize)>) -> Option<String> 
     Some(text.chars().skip(a).take(b - a).collect())
 }
 
+/// The request of a history entry as it was sent.
+fn sent_bytes(e: &net::RepHistoryEntry) -> Vec<u8> {
+    match (&e.request_body, e.request.find("\r\n\r\n")) {
+        (Some(body), Some(head)) => [&e.request.as_bytes()[..head + 4], body].concat(),
+        _ => e.request.as_bytes().to_vec(),
+    }
+}
+
 /// "Save entire history": every exchange of a tab, oldest first, each under
 /// a numbered line. A binary request body is written as it was captured.
 pub fn history_dump<E: std::borrow::Borrow<net::RepHistoryEntry>>(history: &[E]) -> Vec<u8> {
@@ -1106,13 +1199,7 @@ pub fn history_dump<E: std::borrow::Borrow<net::RepHistoryEntry>>(history: &[E])
     for (i, e) in history.iter().enumerate() {
         let e = e.borrow();
         out.extend_from_slice(format!("===== {} of {} =====\r\n", i + 1, history.len()).as_bytes());
-        match (&e.request_body, e.request.find("\r\n\r\n")) {
-            (Some(body), Some(head)) => {
-                out.extend_from_slice(&e.request.as_bytes()[..head + 4]);
-                out.extend_from_slice(body);
-            }
-            _ => out.extend_from_slice(e.request.as_bytes()),
-        }
+        out.extend_from_slice(&sent_bytes(e));
         out.extend_from_slice(b"\r\n\r\n");
         if let Some(response) = &e.response {
             out.extend_from_slice(response);
@@ -1195,6 +1282,21 @@ fn replace_in_request(app: &mut crate::App, tab: u64, sel: Option<(usize, usize)
 
 // ====================== E-03 Copy as curl ======================
 
+/// `bytes` as the format of bash's printf, in single quotes.
+fn bash_printf(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() + 8);
+    for &b in bytes {
+        match b {
+            b'\\' => out.push_str("\\\\"),
+            b'%' => out.push_str("%%"),
+            b'\'' => out.push_str("\\x27"),
+            32..=126 => out.push(b as char),
+            _ => out.push_str(&format!("\\x{b:02x}")),
+        }
+    }
+    out
+}
+
 /// Bash $'...' quoting as Burp's Zc2z.ZX writes it.
 fn bash_ansi_c(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() + 8);
@@ -1247,7 +1349,13 @@ pub fn curl_command(req: &[u8], url: &str) -> String {
         ));
     }
     let body = &req[parts.head_len.min(req.len())..];
-    if !body.is_empty() {
+    if body.contains(&0) {
+        // An argument ends at a NUL byte, so curl reads this body from printf.
+        out.push_str(&format!(
+            "--data-binary @<(printf -- '{}') \\\n    ",
+            bash_printf(body)
+        ));
+    } else if !body.is_empty() {
         let flag = if body[0] == b'@' {
             "--data-raw"
         } else {
@@ -1277,8 +1385,8 @@ pub(crate) fn python_for_tab(req: &str, svc: &Service) -> String {
 /// The request sent before the latest one in a tab's send history.
 pub fn previous_request<E: std::borrow::Borrow<net::RepHistoryEntry>>(
     history: &[E],
-) -> Option<String> {
-    (history.iter().rev().nth(1)).map(|e| e.borrow().request.clone())
+) -> Option<Vec<u8>> {
+    (history.iter().rev().nth(1)).map(|e| sent_bytes(e.borrow()))
 }
 
 /// The response before the latest one in a tab's send history.
@@ -1383,144 +1491,6 @@ pub const INTERCEPT_COLUMNS: [(&str, bool); 20] = [
     ("Notes", false),
 ];
 
-/// WebSockets history display filter (ProjectDefaults.json
-/// web_sockets_history_display_filter).
-#[derive(Clone, Debug, Default, Hash, PartialEq)]
-pub struct WsFilter {
-    pub hide_incoming: bool,
-    pub hide_outgoing: bool,
-    pub in_scope_only: bool,
-    pub term: String,
-    pub case_sensitive: bool,
-    pub negative: bool,
-    pub regex: bool,
-    pub hide_control: bool,
-}
-
-/// Burp's `proxy.web_sockets_history_display_filter` in project options
-/// (shape and defaults from a Burp 2026.7 export,
-/// `qa/burp-comparison-2026-12-07/mcp/project-options.json`). WebProbe's
-/// own "hide control frames" switch has no Burp key and is not written.
-impl WsFilter {
-    pub fn to_burp_options(&self) -> serde_json::Value {
-        serde_json::json!({
-            "by_annotation": {
-                "show_only_commented_items": false,
-                "show_only_highlighted_items": false
-            },
-            "by_listener": { "listener_port": "" },
-            "by_request_type": {
-                "hide_incoming_messages": self.hide_incoming,
-                "hide_outgoing_messages": self.hide_outgoing,
-                "show_only_in_scope_items": self.in_scope_only
-            },
-            "by_search": {
-                "case_sensitive": self.case_sensitive,
-                "negative_search": self.negative,
-                "regex": self.regex,
-                "term": self.term
-            },
-            "filter_disabled": false,
-            "filter_mode": "SETTINGS"
-        })
-    }
-
-    /// Absent keys keep their value; settings WebProbe does not offer,
-    /// when switched on, are reported in `notes`.
-    pub fn apply_burp_options(&mut self, v: &serde_json::Value, notes: &mut Vec<String>) {
-        let flag = |path: &str| v.pointer(path).and_then(serde_json::Value::as_bool);
-        for (slot, path) in [
-            (
-                &mut self.hide_incoming,
-                "/by_request_type/hide_incoming_messages",
-            ),
-            (
-                &mut self.hide_outgoing,
-                "/by_request_type/hide_outgoing_messages",
-            ),
-            (
-                &mut self.in_scope_only,
-                "/by_request_type/show_only_in_scope_items",
-            ),
-            (&mut self.case_sensitive, "/by_search/case_sensitive"),
-            (&mut self.negative, "/by_search/negative_search"),
-            (&mut self.regex, "/by_search/regex"),
-        ] {
-            if let Some(b) = flag(path) {
-                *slot = b;
-            }
-        }
-        if let Some(t) = v
-            .pointer("/by_search/term")
-            .and_then(serde_json::Value::as_str)
-        {
-            self.term = t.to_string();
-        }
-        for path in [
-            "/by_annotation/show_only_commented_items",
-            "/by_annotation/show_only_highlighted_items",
-            "/filter_disabled",
-        ] {
-            if flag(path) == Some(true) {
-                notes.push(format!(
-                    "proxy.web_sockets_history_display_filter{} is not supported; ignored",
-                    path.replace('/', ".")
-                ));
-            }
-        }
-        if v.pointer("/by_listener/listener_port")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|p| !p.is_empty())
-        {
-            notes.push(
-                "proxy.web_sockets_history_display_filter.by_listener.listener_port is not supported; ignored"
-                    .to_string(),
-            );
-        }
-    }
-}
-
-/// Burp's direction wording in WebSockets history and the intercept table.
-pub fn ws_direction_label(direction: &str) -> &'static str {
-    match direction {
-        "client -> server" => "\u{2192} To server",
-        "server -> client" => "\u{2190} To client",
-        _ => "Handshake",
-    }
-}
-
-/// Whether one WebSockets history row passes the filter.
-pub fn ws_row_visible(f: &WsFilter, e: &net::WsEntry, in_scope: impl Fn(&str) -> bool) -> bool {
-    if f.hide_outgoing && e.direction == "client -> server" {
-        return false;
-    }
-    if f.hide_incoming && e.direction == "server -> client" {
-        return false;
-    }
-    if f.hide_control && matches!(e.opcode.as_str(), "ping" | "pong" | "close") {
-        return false;
-    }
-    if f.in_scope_only && !in_scope(&e.host) {
-        return false;
-    }
-    if f.term.is_empty() {
-        return true;
-    }
-    let hay = format!("{}\n{}", e.host, e.text());
-    let hit = if f.regex {
-        regex::RegexBuilder::new(&f.term)
-            .case_insensitive(!f.case_sensitive)
-            .build()
-            .map(|re| re.is_match(&hay))
-            .unwrap_or(false)
-    } else if f.case_sensitive {
-        hay.contains(&f.term)
-    } else {
-        hay.to_lowercase().contains(&f.term.to_lowercase())
-    };
-    hit != f.negative
-}
-
 /// Burp's "Normalize HTTP/1 line endings": every line of the request head
 /// that ends in a bare LF gets CRLF, the blank line that ends the head
 /// included. The body is left as it is, and so is an HTTP/2 request, whose
@@ -1544,16 +1514,6 @@ pub fn normalize_http1_line_endings(req: &str) -> String {
     }
     out.push_str(rest);
     out
-}
-
-/// What the WebSockets history rows were built from.
-#[derive(Clone, PartialEq)]
-pub struct WsKey {
-    pub stamp: u64,
-    pub filter: WsFilter,
-    pub bambda: u64,
-    /// The sorted column and whether ascending; `None` is arrival order.
-    pub sort: Option<(usize, bool)>,
 }
 
 /// Repeater / intercept / WebSockets UI state owned by this module.
@@ -1605,15 +1565,10 @@ pub struct State {
     pub ws_filter_open: bool,
     pub ws_sel: Option<u64>,
     pub ws_hex: bool,
-    /// WebSockets history rows passing the filter, as (row number, message
-    /// id). Redone only when the history or the filter changes.
-    pub ws_rows: crate::row_cache::RowCache<WsKey, Vec<(usize, u64)>>,
-    /// The pane under that table, by (history stamp, message id, hex,
-    /// handshake).
-    ws_detail: crate::row_cache::RowCache<(u64, u64, bool, bool), String>,
-    /// The URL of each connection in the history, from its upgrade request
-    /// (rebuilt with `ws_rows`).
-    pub ws_urls: std::collections::HashMap<u64, String>,
+    /// WebSockets history rows passing the filter.
+    pub ws_rows: WsRows,
+    /// The pane under that table.
+    ws_detail: crate::row_cache::RowCache<WsDetailKey, WsDetail>,
     /// Show the selected message's upgrade request and response (#269).
     pub ws_handshake: bool,
     /// The WebSockets history table (#269): which columns show, their
@@ -1799,7 +1754,6 @@ impl Default for State {
             ws_hex: false,
             ws_rows: Default::default(),
             ws_detail: Default::default(),
-            ws_urls: std::collections::HashMap::new(),
             ws_handshake: false,
             ws_cols: crate::table::TableState::sorted(),
             actions: Default::default(),
@@ -2416,9 +2370,16 @@ pub fn apply_tab_command(
             for id in &gone {
                 sni.remove(id);
             }
-            sel_id
+            let at = sel_id
                 .and_then(|id| reps.iter().position(|t| t.id == id))
-                .unwrap_or(fallback)
+                .unwrap_or(fallback);
+            // A request still waiting for its answer has no tab to show it.
+            // Its worker takes this lock second, so it is free by now.
+            drop(reps);
+            for id in &gone {
+                shared.rep.cancel(*id);
+            }
+            at
         }
         TabCommand::Duplicate => {
             let id = shared.rep.new_tab_id();
@@ -2877,7 +2838,8 @@ pub fn load_redirect(app: &mut crate::App) -> bool {
 /// The selected tab as a history-shaped entry (scanner, sequencer).
 pub fn tab_entry(app: &crate::App) -> Option<net::HistEntry> {
     let (req, svc, resp) = current_tab(app)?;
-    let parts = util::parse_http(req.as_bytes());
+    let req = wire_of(app, &req);
+    let parts = util::parse_http(&req);
     let status = resp
         .as_deref()
         .map(|r| {
@@ -2897,11 +2859,47 @@ pub fn tab_entry(app: &crate::App) -> Option<net::HistEntry> {
         path: request_path(&parts.path).to_string(),
         status,
         resp_len: resp.as_ref().map(|r| r.len()).unwrap_or(0),
-        req_raw: req.into_bytes().into(),
+        req_raw: req.into(),
         resp_raw: resp.map(Into::into),
         ts: util::now_secs(),
         ..Default::default()
     })
+}
+
+/// The bytes behind the selected tab's request text `req`: its own binary
+/// body, whatever another tab with the same text holds.
+fn wire_of(app: &crate::App, req: &str) -> Vec<u8> {
+    match selected_tab_id(app) {
+        Some(tab) => app.repeater.wire(tab, req),
+        None => util::restore_binary_body(req.as_bytes()),
+    }
+}
+
+/// Store the selected tab's exchange in the Organizer; false with no tab.
+pub(crate) fn tab_to_organizer(app: &crate::App) -> bool {
+    let (name, request, response, host, port, https) = {
+        let reps = app.shared.repeaters.lock();
+        let Some(tab) = reps.get(app.repeater.sel.min(reps.len().saturating_sub(1))) else {
+            return false;
+        };
+        // A tab with no usable target keeps its Host header as the only hint.
+        let (host, port, https) = Service::of_tab(&tab.host, tab.port, tab.https)
+            .map_or((String::new(), 80, false), |s| (s.host, s.port, s.https));
+        (
+            tab.request.lines().next().unwrap_or_default().to_string(),
+            app.repeater.wire(tab.id, &tab.request),
+            tab.response.clone().unwrap_or_default(),
+            host,
+            port,
+            https,
+        )
+    };
+    let organizer_slot = app.shared.organizer();
+    let mut org = organizer_slot.lock();
+    let service = (host.as_str(), port, https);
+    let id = org.add_exchange(&name, "", &request, &response, util::now_secs(), service);
+    org.set_tool(id, "Repeater");
+    true
 }
 
 /// #1334: where an editor selection sits in the request bytes, as one byte
@@ -2949,10 +2947,6 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
         toast(Level::Warn, "The Repeater tab has no request with a target");
         return true;
     };
-    let resp_text = resp
-        .as_deref()
-        .map(|r| String::from_utf8_lossy(r).into_owned())
-        .unwrap_or_default();
     match action {
         RepAction::CreateIssue | RepAction::AddToIssue => {
             if let Some(e) = tab_entry(app) {
@@ -2998,8 +2992,7 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
             }
         }
         RepAction::ToComparerRequest => {
-            app.comparer
-                .push_bytes(&crate::util::restore_binary_body(req.as_bytes()));
+            app.comparer.push_bytes(&wire_of(app, &req));
             toast(Level::Success, "Sent to Comparer");
         }
         RepAction::ToComparerResponse => {
@@ -3007,16 +3000,11 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
             toast(Level::Success, "Sent to Comparer");
         }
         RepAction::ToDecoder => {
-            app.decoder.input = req.into_bytes();
+            app.decoder.input = wire_of(app, &req);
             app.tab = Tab::Decoder;
         }
         RepAction::ToOrganizer => {
-            let first = req.lines().next().unwrap_or("").to_string();
-            let organizer_slot = app.shared.organizer();
-            let mut org = organizer_slot.lock();
-            let id = org.add(&first, "", &req, &resp_text, util::now_secs());
-            org.set_tool(id, "Repeater");
-            drop(org);
+            tab_to_organizer(app);
             toast(Level::Success, "Sent to Organizer");
         }
         RepAction::ChangeMethod => {
@@ -3216,7 +3204,7 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 .and_then(|t| previous_request(&t.history));
             match previous {
                 Some(prev) => {
-                    app.comparer.push_pair(prev.as_bytes(), req.as_bytes());
+                    app.comparer.push_pair(&prev, &wire_of(app, &req));
                     app.tab = Tab::Comparer;
                     toast(
                         Level::Success,
@@ -3238,9 +3226,9 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 .map(|t| t.id)
                 .unwrap_or(0);
             let name = format!("repeater-{id}-{}.http", util::now_secs());
-            let mut bytes = req.into_bytes();
+            let mut bytes = wire_of(app, &req);
             bytes.extend_from_slice(b"\r\n\r\n");
-            bytes.extend_from_slice(resp_text.as_bytes());
+            bytes.extend_from_slice(resp.as_deref().unwrap_or_default());
             // #1702: ask where; nothing is written until a path is chosen.
             crate::save_as::ask(vec![(name, bytes)]);
         }
@@ -3572,34 +3560,6 @@ fn row_a11y(
 
 // ====================== B-09 WebSockets history ======================
 
-/// The URL a WebSocket connection was opened on, from its upgrade request:
-/// Burp's URL column shows the whole URL, not only the host. `tls` is known
-/// only while the connection is live; without it an origin-form request
-/// gives `host/path` with no scheme. `None` when the request has no target.
-fn ws_url(host: &str, upgrade_request: &str, tls: Option<bool>) -> Option<String> {
-    let target = upgrade_request.lines().next()?.split_whitespace().nth(1)?;
-    if crate::util::is_absolute_url(target) {
-        return Some(target.to_string());
-    }
-    let authority = upgrade_request
-        .lines()
-        .skip(1)
-        .take_while(|l| !l.is_empty())
-        .find_map(|l| {
-            let (name, value) = l.split_once(':')?;
-            name.eq_ignore_ascii_case("host")
-                .then(|| value.trim().to_string())
-        })
-        .filter(|h| !h.is_empty())
-        .unwrap_or_else(|| host.to_string());
-    let scheme = match tls {
-        Some(true) => "https://",
-        Some(false) => "http://",
-        None => "",
-    };
-    Some(format!("{scheme}{authority}{target}"))
-}
-
 /// The upgrade exchange of one connection as text: the request head, then
 /// the response head. `parts` are (kind, text) with kind "request" or
 /// "response", as the proxy records them.
@@ -3617,27 +3577,6 @@ fn ws_handshake_text(parts: &[(String, String)]) -> String {
             request.unwrap_or_else(|| "(no upgrade request recorded)".into()),
             response.unwrap_or_else(|| "(no upgrade response recorded)".into())
         ),
-    }
-}
-
-/// One WebSockets history cell as a sort key: numbers sort as numbers.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-enum WsSortKey {
-    Number(u64),
-    Text(String),
-}
-
-/// The sort key of `e` for table column `col` (#, URL, Direction, Edited,
-/// Length, Opcode, Time).
-fn ws_sort_key(e: &net::WsEntry, col: usize, edited: bool) -> WsSortKey {
-    match col {
-        0 => WsSortKey::Number(e.id),
-        1 => WsSortKey::Text(e.host.to_ascii_lowercase()),
-        2 => WsSortKey::Text(ws_direction_label(&e.direction).to_string()),
-        3 => WsSortKey::Number(u64::from(edited)),
-        4 => WsSortKey::Number(e.payload.len() as u64),
-        5 => WsSortKey::Text(e.opcode.clone()),
-        _ => WsSortKey::Number(e.ts),
     }
 }
 
@@ -3671,10 +3610,9 @@ fn ws_table(
         ws_cols: state,
         ws_sel: selected,
         ws_rows,
-        ws_urls: urls,
         ..
     } = st;
-    let rows: &[(usize, u64)] = ws_rows;
+    let rows: &[(usize, u64)] = &ws_rows.rows;
     table::keyboard_select(ui.ctx(), rows, selected, state, 10, |r| r.1);
     state.empty_message = Some(
         if history.is_empty() {
@@ -3714,7 +3652,7 @@ fn ws_table(
             };
             let mut cells: Vec<Cell> = vec![
                 (0, e.id.to_string(), ink),
-                (1, urls.get(&e.socket).unwrap_or(&e.host).clone(), ink),
+                (1, ws_rows.url(e.socket).unwrap_or(&e.host).to_string(), ink),
                 (2, ws_direction_label(&e.direction).to_string(), direction),
                 (3, edited.to_string(), ink),
                 (4, e.payload.len().to_string(), ink),
@@ -3764,14 +3702,19 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
     let shared = app.shared.clone();
     let history = &shared.ws.history;
     app.bambdas.ensure_loaded();
-    let scope = |host: &str| {
-        burp_in_scope(&shared, &format!("http://{host}/"))
-            || burp_in_scope(&shared, &format!("https://{host}/"))
-    };
     let st = &mut app.rops;
     // Filter bar, as Burp's "Filter settings: ..." strip.
     let f = st.ws_filter.clone();
     let mut summary = Vec::new();
+    let search = format!(
+        "{} \"{}\"",
+        if f.negative {
+            "not containing"
+        } else {
+            "matching"
+        },
+        f.term
+    );
     if f.hide_incoming {
         summary.push("hiding incoming");
     }
@@ -3784,9 +3727,12 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
     if f.hide_control {
         summary.push("hiding control frames");
     }
+    if !f.term.is_empty() {
+        summary.push(&search);
+    }
     ui.horizontal(|ui| {
         ui.add_space(6.0);
-        let text = if summary.is_empty() && f.term.is_empty() {
+        let text = if summary.is_empty() {
             "Filter settings: Showing all items".to_string()
         } else {
             format!("Filter settings: {}", summary.join("; "))
@@ -3812,6 +3758,13 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
             );
         });
     });
+    if f.is_broken() {
+        ui.label(
+            RichText::new("That is not a valid regular expression.")
+                .size(12.0)
+                .color(theme::bad()),
+        );
+    }
     if st.ws_filter_open {
         egui::Frame::NONE
             .fill(theme::chrome())
@@ -3846,67 +3799,30 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
                 webprobe_core::bambda_rows::websocket_snapshot(
                     history,
                     webprobe_core::bambda::MAX_TABLE_ROWS,
+                    |socket| shared.ws.service_of(socket),
                 )
             },
         );
     }
     ui.add_space(2.0);
-    // The rows passing the filter, redone only when history or filter changed.
-    // A new Bambda verdict is a filter change (R-16).
+    // The rows passing the filter. A new Bambda verdict is a filter change
+    // (R-16), and so is a change of the scope while the filter asks it.
     let sort = (st.ws_cols.sort_col < WS_COLUMNS.len())
         .then_some((st.ws_cols.sort_col, st.ws_cols.sort_asc));
+    let scope = (st.ws_filter.in_scope_only).then(|| shared.scope.lock().clone());
     let key = WsKey {
-        stamp: history.stamp(),
         filter: st.ws_filter.clone(),
         bambda: app.bambdas.tables.websocket.filter_version(),
+        scope: (scope.as_ref()).map_or_else(String::new, net::ScopeRules::cache_key),
         sort,
+        // A message is marked as edited after it was recorded.
+        edited: match sort {
+            Some((3, _)) => shared.ws.edited.lock().len(),
+            _ => 0,
+        },
     };
-    if !st.ws_rows.is_current(&key) {
-        let f = st.ws_filter.clone();
-        // The sort key of each kept row, taken in the same pass that
-        // filters, so sorting never copies a payload.
-        let mut keys: Vec<WsSortKey> = Vec::new();
-        // Copied first: the history lock is never held with this one.
-        let edited_ids = shared.ws.edited.lock().clone();
-        // Live and closed connections alike: a closed socket's row still
-        // names its real scheme (#998).
-        let tls_of: std::collections::HashMap<u64, bool> = shared
-            .ws
-            .known_services()
-            .into_iter()
-            .map(|(socket, (tls, _))| (socket, tls))
-            .collect();
-        let mut urls = std::collections::HashMap::new();
-        let mut ids = Vec::new();
-        history.walk(|e| {
-            if e.direction == "handshake" && e.opcode == "request" && e.socket != 0 {
-                let tls = tls_of.get(&e.socket).copied();
-                if let Some(url) = ws_url(&e.host, &e.text(), tls) {
-                    urls.insert(e.socket, url);
-                }
-            }
-            let keep = e.direction != "handshake"
-                && ws_row_visible(&f, e, scope)
-                && app.bambdas.tables.websocket.keeps(e.id);
-            if keep {
-                ids.push(e.id);
-                if let Some((col, _)) = sort {
-                    keys.push(ws_sort_key(e, col, edited_ids.contains(&e.id)));
-                }
-            }
-            std::ops::ControlFlow::Continue(())
-        });
-        if let Some((_, ascending)) = sort {
-            let mut order: Vec<usize> = (0..ids.len()).collect();
-            order.sort_by(|a, b| keys[*a].cmp(&keys[*b]));
-            if !ascending {
-                order.reverse();
-            }
-            ids = order.into_iter().map(|i| ids[i]).collect();
-        }
-        st.ws_rows.put(&key, ids.into_iter().enumerate().collect());
-        st.ws_urls = urls;
-    }
+    let bambda = app.bambdas.tables.websocket.filter.applied().cloned();
+    st.ws_rows.update(ui.ctx(), &shared, &key, scope, bambda);
     let table_h = (ui.available_height() * 0.5).max(120.0);
     let mut cols: Vec<crate::table::Column> = WS_COLUMNS
         .iter()
@@ -3957,20 +3873,33 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
                 }
             });
         });
-        // Made again only when the history, the message or a toggle changes:
-        // the handshake and the subscription's other messages are looked for
-        // in the whole history.
-        let key = (history.stamp(), e.id, st.ws_hex, st.ws_handshake);
-        let text = st.ws_detail.rows_for(key, || {
-            ws_detail_text(history, &e, st.ws_hex, st.ws_handshake)
-        });
+        // Made again when the message or a toggle changes, and for each new
+        // message only when the text has others in it, which are looked for in
+        // the whole history.
+        let mut key = WsDetailKey {
+            history: history.start(),
+            id: e.id,
+            hex: st.ws_hex,
+            handshake: st.ws_handshake,
+            stamp: 0,
+        };
+        if st.ws_detail.looks_around || !st.ws_detail.is_current(&key) {
+            key.stamp = history.stamp();
+        }
+        if !st.ws_detail.is_current(&key) {
+            let detail = ws_detail(history, &e, st.ws_hex, st.ws_handshake);
+            if !detail.looks_around {
+                key.stamp = 0;
+            }
+            st.ws_detail.put(&key, detail);
+        }
         egui::ScrollArea::both()
             .id_salt("ws_hist_payload")
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.add(
                     egui::Label::new(
-                        RichText::new(text.as_str())
+                        RichText::new(st.ws_detail.text.as_str())
                             .monospace()
                             .size(theme::mono_size())
                             .color(theme::editor_colours().text),
@@ -3981,16 +3910,38 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
     }
 }
 
+/// What the text of the pane under the WebSockets history was made from.
+#[derive(Clone, PartialEq)]
+struct WsDetailKey {
+    /// Another one for another project's history.
+    history: webprobe_core::ws_history::WsCursor,
+    id: u64,
+    hex: bool,
+    handshake: bool,
+    /// How the history was, for a text that has other messages in it.
+    stamp: u64,
+}
+
+#[derive(Default)]
+struct WsDetail {
+    text: String,
+    /// Other messages are in it, and a new one may belong there.
+    looks_around: bool,
+}
+
 /// What the pane under the WebSockets history shows for message `e`.
-fn ws_detail_text(
+fn ws_detail(
     history: &webprobe_core::ws_history::WsHistory,
     e: &net::WsEntry,
     hex: bool,
     handshake: bool,
-) -> String {
+) -> WsDetail {
+    let mut looks_around = false;
     // Binary messages show as hex unless asked otherwise; never lossy-edited.
-    if handshake {
+    let text = if handshake {
         let rows = history.select(|r| r.socket == e.socket && r.direction == "handshake");
+        // The request and the response are all there will be.
+        looks_around = rows.len() < 2;
         ws_handshake_text(
             &rows
                 .iter()
@@ -4005,6 +3956,7 @@ fn ws_detail_text(
         // F-27 slice 2b: the other messages of this subscription, on the
         // same connection and with the same operation id.
         if let Some(op) = webprobe_core::graphql_ws::decode(&text).and_then(|m| m.id) {
+            looks_around = true;
             let rows = history.select(|r| {
                 r.socket == e.socket
                     && r.direction != "handshake"
@@ -4020,7 +3972,8 @@ fn ws_detail_text(
             }
         }
         shown
-    }
+    };
+    WsDetail { text, looks_around }
 }
 
 /// A text message as the WebSocket history pane shows it: a GraphQL
@@ -4175,7 +4128,8 @@ pub fn ws_repeater_view(app: &mut crate::App, ui: &mut Ui, session_id: u64) {
             ui.add_space(6.0);
             if ui
                 .add_enabled(
-                    session.attached.is_none() && state == WsRepState::Connected,
+                    session.attached.is_none()
+                        && matches!(state, WsRepState::Connected | WsRepState::Connecting),
                     egui::Button::new("Close"),
                 )
                 .clicked()
@@ -4300,13 +4254,19 @@ pub fn ws_repeater_view(app: &mut crate::App, ui: &mut Ui, session_id: u64) {
             }
         }
         let ui = &mut cols[1];
-        ui.label(RichText::new("History").strong().size(13.0));
-        let msgs = session.messages();
+        let (count, dropped) = session.message_count();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("History").strong().size(13.0));
+            if dropped > 0 {
+                let note = format!("{dropped} older messages are no longer kept");
+                ui.label(RichText::new(note).size(12.0).color(theme::ink_dim()));
+            }
+        });
         egui::ScrollArea::vertical()
             .id_salt(("ws_rep_hist", session_id))
             .auto_shrink([false, false])
-            .show_rows(ui, 18.0, msgs.len(), |ui, range| {
-                for m in &msgs[range] {
+            .show_rows(ui, 18.0, count, |ui, range| {
+                session.each_message(range, |m| {
                     let arrow = if m.to_server {
                         "\u{2192} server"
                     } else if m.sent {
@@ -4329,7 +4289,7 @@ pub fn ws_repeater_view(app: &mut crate::App, ui: &mut Ui, session_id: u64) {
                             theme::ink()
                         }),
                     );
-                }
+                });
             });
     });
     ui.data_mut(|d| d.insert_temp(ui_state_id, (to_server, binary)));
@@ -4513,6 +4473,14 @@ mod tests {
         );
         // "?q" and spaces; fragments never reach the wire.
         assert_eq!(
+            resolve_location(&o, "/x/y/z?q=../k", "../w/./v?u=../t"),
+            Some((o.clone(), "/x/w/v?u=../t".into()))
+        );
+        assert_eq!(
+            resolve_location(&o, "/x/y", "/a/b/../../.."),
+            Some((o.clone(), "/".into()))
+        );
+        assert_eq!(
             resolve_location(&o, "/", "/a b#frag"),
             Some((o.clone(), "/a%20b".into()))
         );
@@ -4638,6 +4606,11 @@ mod tests {
         assert!(r.contains("Cookie: a=1; b=3; c=4\r\n"), "{r}");
         let (_, off) = next_redirect(req, &o, resp, false).unwrap();
         assert!(off.contains("Cookie: a=1; b=2\r\n"), "{off}");
+        // #1883: a deleted cookie is not sent again; host names have no case.
+        let resp = b"HTTP/1.1 302 Found\r\nLocation: http://A.test/home\r\nSet-Cookie: a=; Max-Age=0\r\nSet-Cookie: b=; Expires=Thu, 01 Jan 1970 00:00:00 GMT\r\n\r\n";
+        let (next, none) = next_redirect(req, &o, resp, true).unwrap();
+        assert!(!none.contains("Cookie:"), "{none}");
+        assert!(should_follow(FollowMode::OnSite, 0, &o, &next, false));
         assert_eq!(merge_cookies(None, &["x=1".into()]), "x=1");
     }
 
@@ -5158,6 +5131,12 @@ mod tests {
             toggle_request_method(mp),
             "GET /u?f=a%26b HTTP/1.1\r\nHost: h\r\n\r\n"
         );
+        // #1883: a body in chunks is put together, and its header goes.
+        let chunked = "POST /c HTTP/1.1\r\nHost: h\r\nContent-Type: application/x-www-form-urlencoded\r\nTransfer-Encoding: chunked\r\n\r\n3\r\na=1\r\n4\r\n&b=2\r\n0\r\n\r\n";
+        assert_eq!(
+            toggle_request_method(chunked),
+            "GET /c?a=1&b=2 HTTP/1.1\r\nHost: h\r\n\r\n"
+        );
         // A JSON body has no parameters: it is dropped with its headers.
         let j = toggle_request_method(
             "PUT /j HTTP/1.1\r\nHost: h\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}",
@@ -5451,7 +5430,7 @@ mod tests {
         assert_eq!(previous_request(&[r("a")]), None);
         assert_eq!(
             previous_request(&[r("a"), r("b"), r("c")]),
-            Some("b".to_string())
+            Some(b"b".to_vec())
         );
     }
 
@@ -5465,6 +5444,15 @@ mod tests {
         );
         let raw = curl_command(b"POST / HTTP/1.1\r\nHost: h\r\n\r\n@file\x01", "http://h/");
         assert!(raw.contains("--data-raw $'@file\\x01'"), "{raw}");
+        // #1883: a NUL byte cannot be in an argument.
+        let nul = curl_command(
+            b"POST / HTTP/1.1\r\nHost: h\r\n\r\n5%\x00'\\\xff",
+            "http://h/",
+        );
+        assert!(
+            nul.contains(r"--data-binary @<(printf -- '5%%\x00\x27\\\xff') "),
+            "{nul}"
+        );
     }
 
     /// AR-09: "Copy as curl" and "Copy as Python" of a tab holding a binary
@@ -5540,6 +5528,12 @@ mod tests {
 
     #[test]
     fn plus_menu_close_all_and_ws_target() {
+        // #1883: also when there are more than the reopen list usually keeps.
+        let (mut many, mut closed) = (tabs(30), Vec::new());
+        close_tabs(&mut many, 0, CloseWhich::All, &mut closed, || 99);
+        assert_eq!(closed.len(), 30);
+        close_tabs(&mut many, 0, CloseWhich::This, &mut closed, || 100);
+        assert_eq!(closed.len(), 20);
         // #973: Close all tabs leaves one fresh tab and every tab reopens.
         let mut v = tabs(3);
         let mut closed = Vec::new();
@@ -5733,30 +5727,6 @@ mod tests {
     }
 
     #[test]
-    fn ws_url_comes_from_the_upgrade_request() {
-        let origin =
-            "GET /chat?room=1 HTTP/1.1\r\nHost: shop.test:8443\r\nUpgrade: websocket\r\n\r\n";
-        assert_eq!(
-            ws_url("shop.test", origin, Some(true)).as_deref(),
-            Some("https://shop.test:8443/chat?room=1")
-        );
-        assert_eq!(
-            ws_url("shop.test", origin, None).as_deref(),
-            Some("shop.test:8443/chat?room=1")
-        );
-        let absolute = "GET http://127.0.0.1:9/ws HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n";
-        assert_eq!(
-            ws_url("127.0.0.1", absolute, None).as_deref(),
-            Some("http://127.0.0.1:9/ws")
-        );
-        assert_eq!(
-            ws_url("h", "GET /x HTTP/1.1\r\n\r\n", Some(false)).as_deref(),
-            Some("http://h/x")
-        );
-        assert_eq!(ws_url("h", "", None), None);
-    }
-
-    #[test]
     fn ws_handshake_text_shows_request_then_response_and_says_when_missing() {
         let both = vec![
             (
@@ -5890,9 +5860,7 @@ mod tests {
             .collect();
         cols.push(crate::table::Column::new("Mine", 160.0));
         let mut st = State {
-            ws_rows: crate::row_cache::RowCache::holding(
-                (0..2000).map(|k| (k as usize, k + 1)).collect(),
-            ),
+            ws_rows: WsRows::holding((0..2000).map(|k| (k as usize, k + 1)).collect()),
             ..Default::default()
         };
         let ctx = egui::Context::default();
@@ -5974,88 +5942,6 @@ mod tests {
             rows[0].contains("http://127.0.0.1:9/chat") && rows[0].contains("text"),
             "the row's label reads its visible cells: {rows:?}"
         );
-    }
-
-    #[test]
-    fn ws_sort_keys_order_numbers_as_numbers_and_text_without_case() {
-        let entry = |id: u64, host: &str, len: usize| net::WsEntry {
-            id,
-            host: host.into(),
-            payload: vec![0; len].into(),
-            ts: 0,
-            direction: "client -> server".into(),
-            opcode: "text".into(),
-            socket: 0,
-        };
-        let (a, b) = (entry(9, "b.test", 100), entry(10, "A.test", 9));
-        assert!(ws_sort_key(&a, 0, false) < ws_sort_key(&b, 0, false));
-        assert!(ws_sort_key(&b, 1, false) < ws_sort_key(&a, 1, false));
-        assert!(ws_sort_key(&b, 4, false) < ws_sort_key(&a, 4, false));
-        assert!(ws_sort_key(&a, 3, false) < ws_sort_key(&a, 3, true));
-    }
-
-    #[test]
-    fn ws_filter_by_direction_and_search() {
-        let e = |dir: &str, op: &str, p: &str| net::WsEntry {
-            id: 1,
-            ts: 0,
-            host: "h".into(),
-            direction: dir.into(),
-            opcode: op.into(),
-            payload: p.as_bytes().into(),
-            socket: 0,
-        };
-        // Burp's export round-trips, and a fresh filter writes its defaults.
-        let text = include_str!("../../qa/burp-comparison-2026-12-07/mcp/project-options.json");
-        let json: serde_json::Value = serde_json::from_str(text).unwrap();
-        let burp = json
-            .pointer("/proxy/web_sockets_history_display_filter")
-            .unwrap();
-        let mut g = WsFilter::default();
-        let mut notes = Vec::new();
-        g.apply_burp_options(burp, &mut notes);
-        assert!(notes.is_empty(), "{notes:?}");
-        assert_eq!(&g.to_burp_options(), burp);
-        assert_eq!(&WsFilter::default().to_burp_options(), burp);
-        g.apply_burp_options(
-            &serde_json::json!({"by_request_type": {"hide_outgoing_messages": true}, "by_annotation": {"show_only_highlighted_items": true}}),
-            &mut notes,
-        );
-        assert!(g.hide_outgoing && notes.len() == 1, "{notes:?}");
-        let mut f = WsFilter::default();
-        let out = e("client -> server", "text", "Hello");
-        let inc = e("server -> client", "text", "world");
-        assert!(ws_row_visible(&f, &out, |_| true));
-        f.hide_outgoing = true;
-        assert!(!ws_row_visible(&f, &out, |_| true) && ws_row_visible(&f, &inc, |_| true));
-        f = WsFilter {
-            term: "hello".into(),
-            ..Default::default()
-        };
-        assert!(ws_row_visible(&f, &out, |_| true) && !ws_row_visible(&f, &inc, |_| true));
-        f.case_sensitive = true;
-        assert!(!ws_row_visible(&f, &out, |_| true));
-        f = WsFilter {
-            term: "w.rld".into(),
-            regex: true,
-            negative: true,
-            ..Default::default()
-        };
-        assert!(ws_row_visible(&f, &out, |_| true) && !ws_row_visible(&f, &inc, |_| true));
-        f = WsFilter {
-            hide_control: true,
-            ..Default::default()
-        };
-        assert!(!ws_row_visible(
-            &f,
-            &e("server -> client", "ping", ""),
-            |_| true
-        ));
-        f = WsFilter {
-            in_scope_only: true,
-            ..Default::default()
-        };
-        assert!(!ws_row_visible(&f, &out, |_| false));
     }
 }
 
@@ -6207,18 +6093,24 @@ mod protocol_tests {
     #[test]
     fn protocol_control_rewrites_the_version_and_picks_the_send_mode() {
         let r = "GET /a HTTP/1.1\r\nHost: h\r\n\r\n";
-        let h2 = with_protocol(r, true);
+        // As the Inspector's Protocol control does it.
+        let with_version = |request: &str, version: &str| {
+            let request = request.as_bytes();
+            let bytes = webprobe_core::inspector::with_version(request, version);
+            String::from_utf8(bytes).unwrap()
+        };
+        let h2 = with_version(r, "HTTP/2");
         assert_eq!(h2, "GET /a HTTP/2\r\nHost: h\r\n\r\n");
         assert!(is_http2(&h2) && !is_http2(r));
-        assert_eq!(with_protocol(&h2, false), r);
+        assert_eq!(with_version(&h2, "HTTP/1.1"), r);
         assert_eq!(http2_choice(&h2, false, true).want_h2, Some(true));
         assert_eq!(http2_choice(r, false, true).want_h2, Some(false));
         assert_eq!(http2_choice(r, true, true).want_h2, None);
         // #1318: WebProbe's HTTP/3 entry rewrites the version to HTTP/3 and
         // sends over HTTP/3 only, whatever the ALPN override says.
-        let h3 = crate::reqfmt::with_version(r, "HTTP/3");
+        let h3 = with_version(r, "HTTP/3");
         assert!(crate::reqfmt::is_http3(&h3) && !is_http2(&h3));
-        assert_eq!(crate::reqfmt::with_version(&h3, "HTTP/1.1"), r);
+        assert_eq!(with_version(&h3, "HTTP/1.1"), r);
         for alpn in [false, true] {
             let c = http2_choice(&h3, alpn, true);
             assert!(c.force_h3 && !c.force_h2 && c.want_h2.is_none());

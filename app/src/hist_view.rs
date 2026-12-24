@@ -38,6 +38,10 @@ pub struct HistView {
     pub cache_ids: std::collections::HashSet<u64>,
     /// The view being built for a long history.
     pub build: crate::background_view::Build<BuiltHistory>,
+    /// The new rows being searched, when their messages are long: the ones the
+    /// filter keeps (`None`: rows before them are gone), and where the history
+    /// was read to.
+    pub fresh_build: crate::background_view::Build<(Option<Vec<u64>>, Cursor)>,
     pub cache_truncated: bool,
     pub window_open: bool,
     pub window_filter: String,
@@ -64,6 +68,7 @@ impl HistView {
     /// the new one is built.
     pub fn start_over(&mut self) {
         self.build.cancel();
+        self.fresh_build.cancel();
         self.cache = Default::default();
         self.cache_ids.clear();
         self.cache_at = Cursor::default();
@@ -87,6 +92,7 @@ impl Default for HistView {
             cache_at: Cursor::default(),
             cache_ids: std::collections::HashSet::new(),
             build: Default::default(),
+            fresh_build: Default::default(),
             cache_truncated: false,
             window_open: false,
             window_filter: String::new(),

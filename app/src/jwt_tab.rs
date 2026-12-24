@@ -681,7 +681,10 @@ fn weak_secret(ui: &mut Ui, frame: &Frame<'_>, form: &mut Form, draft: &mut Draf
             let ctx = ui.ctx().clone();
             webprobe_core::util::spawn_contained("jwt-weak-secret", move || {
                 let path = (!path.is_empty()).then(|| std::path::PathBuf::from(path));
-                let done = match editor::crack(&jwt, path.as_deref()) {
+                let done = match editor::crack(&jwt, path.as_deref(), &|| {
+                    // Nobody waits for it: stopped, or another token shown.
+                    Arc::strong_count(&slot) == 1
+                }) {
                     Ok(c) => c.secret.map_or(Cracked::NotFound(c.words), Cracked::Secret),
                     Err(e) => Cracked::Failed(e.to_string()),
                 };
@@ -692,6 +695,10 @@ fn weak_secret(ui: &mut Ui, frame: &Frame<'_>, form: &mut Form, draft: &mut Draf
         if !idle {
             ui.spinner();
             ui.label("Trying secrets...");
+            if ui.button("Stop").clicked() {
+                draft.running = None;
+                draft.note = "Stopped.".into();
+            }
         }
     });
 }

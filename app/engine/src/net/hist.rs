@@ -427,8 +427,8 @@ fn organizer_browser_entry(shared: &Shared, id: u64) -> Option<HistEntry> {
         host,
         port,
         https,
-        req_raw: item.request.as_bytes().to_vec().into(),
-        resp_raw: (!item.response.is_empty()).then(|| item.response.as_bytes().to_vec().into()),
+        req_raw: item.request_bytes().to_vec().into(),
+        resp_raw: (!item.response.is_empty()).then(|| item.response_bytes().to_vec().into()),
         ..Default::default()
     })
 }

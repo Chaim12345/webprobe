@@ -9,17 +9,22 @@ pub(crate) fn mr_table(ui: &mut Ui, app: &mut App, request_side: bool) {
     } else {
         app.shared.mr.response.lock().clone()
     };
-    let mut rules = saved.rules().to_vec();
-    crate::rules_ui::rules_editor(ui, &mut rules, request_side);
-    // Recompile only on an actual edit: this runs every frame.
-    if rules != saved.rules() {
+    let fields = |ui: &mut Ui, rules: &mut Vec<webprobe_core::rules::MrRule>| {
+        crate::rules_ui::rules_editor(ui, rules, request_side);
+    };
+    let (name, shared) = match request_side {
+        true => ("mr_request_rules", app.shared.clone()),
+        false => ("mr_response_rules", app.shared.clone()),
+    };
+    // Recompiled only after an actual edit: this runs every frame.
+    crate::widgets::settled(ui, name, &saved.rules().to_vec(), fields, move |rules| {
         let compiled = std::sync::Arc::new(webprobe_core::rules::CompiledMrRules::new(rules));
         if request_side {
-            *app.shared.mr.request.lock() = compiled;
+            *shared.mr.request.lock() = compiled;
         } else {
-            *app.shared.mr.response.lock() = compiled;
+            *shared.mr.response.lock() = compiled;
         }
-    }
+    });
 }
 
 /// Burp's message area under the history table: Request over Response on the
@@ -170,10 +175,23 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
                             );
                         });
                         if let Some(e) = &entry {
-                            let mut note = e.note.clone().unwrap_or_default();
+                            // In a team project: the user's own note, below
+                            // those of the others (#1880).
+                            let team = crate::team_ui::row_map(app);
+                            let uuid = e.item_uuid.as_deref();
+                            let mut note = if team.is_active() && uuid.is_some() {
+                                team.show_others(ui, uuid);
+                                team.my_note_of(uuid).to_string()
+                            } else {
+                                e.note.clone().unwrap_or_default()
+                            };
+                            if let Some(why) = team.blocked() {
+                                ui.label(RichText::new(why).size(12.0).color(theme::bad()));
+                            }
                             let w = ui.available_width() - 16.0;
                             if ui
-                                .add(
+                                .add_enabled(
+                                    team.blocked().is_none(),
                                     egui::TextEdit::multiline(&mut note)
                                         .desired_width(w)
                                         .desired_rows(12),
@@ -718,21 +736,11 @@ pub(crate) fn run_issue_action(
         }
         return None;
     }
-    let gone: Vec<_> = if *action == crate::issue_view::IssueAction::Delete {
-        app.shared
-            .issues
-            .lock()
-            .iter()
-            .filter(|i| i.id == id)
-            .cloned()
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let report = crate::issue_view::apply_issue_action(&mut app.shared.issues.lock(), id, action);
-    // #1336 item 5: Burp's Audit log records a deleted issue.
-    crate::scan::audit_log_note_deleted(&app.shared, &gone);
-    report
+    if *action == crate::issue_view::IssueAction::Delete {
+        crate::undo::delete_issues(app, |i| i.id == id);
+        return None;
+    }
+    crate::issue_view::apply_issue_action(&mut app.shared.issues.lock(), id, action)
 }
 
 #[cfg(test)]

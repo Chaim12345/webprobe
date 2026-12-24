@@ -825,20 +825,38 @@ impl Shortcuts {
     /// way in `burp.Zfhv.Zh`) and the later one is left unbound rather than
     /// stealing a binding.
     pub fn from_json(text: &str) -> Self {
+        Self::of_saved(&serde_json::from_str(text).unwrap_or_default())
+    }
+
+    /// WebProbe's own file, which names every action of the version that
+    /// wrote it: an action it does not name is new since then and has its
+    /// default hotkey, unless another one uses that. None when damaged.
+    fn from_own_file(text: &str) -> Option<Self> {
+        let saved: Saved = serde_json::from_str(text).ok()?;
+        let mut s = Self::of_saved(&saved);
+        let known: std::collections::HashSet<&str> =
+            saved.hotkeys.iter().map(|(id, _)| id.as_str()).collect();
+        let defaults = Self::with_defaults();
+        for (idx, action) in ACTIONS.iter().enumerate() {
+            if !known.contains(action.id) && s.set(idx, defaults.bindings[idx].clone()).is_err() {
+                s.bindings[idx] = None;
+            }
+        }
+        Some(s)
+    }
+
+    fn of_saved(saved: &Saved) -> Self {
         let mut s = Self {
             bindings: vec![None; ACTIONS.len()],
             recents: Vec::new(),
         };
-        let Ok(saved) = serde_json::from_str::<Saved>(text) else {
-            return s;
-        };
-        for (id, chord) in saved.hotkeys {
-            let Some(idx) = index_of(&id) else { continue };
+        for (id, chord) in &saved.hotkeys {
+            let Some(idx) = index_of(id) else { continue };
             if chord.trim().is_empty() {
                 s.bindings[idx] = None;
                 continue;
             }
-            let Ok(parsed) = Chord::parse(&chord) else {
+            let Ok(parsed) = Chord::parse(chord) else {
                 continue;
             };
             if s.set(idx, Some(parsed)).is_err() {
@@ -860,7 +878,17 @@ impl Shortcuts {
             return Self::with_defaults();
         }
         match std::fs::read_to_string(Self::config_path()) {
-            Ok(text) => Self::from_json(&text),
+            // A damaged file is not "no hotkeys at all".
+            Ok(text) => Self::from_own_file(&text).unwrap_or_else(|| {
+                webprobe_core::notice::toast(
+                    webprobe_core::notice::Level::Warn,
+                    format!(
+                        "{} is damaged; the default hotkeys are in use",
+                        Self::config_path().display()
+                    ),
+                );
+                Self::with_defaults()
+            }),
             Err(_) => Self::with_defaults(),
         }
     }
@@ -870,7 +898,8 @@ impl Shortcuts {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("create {dir:?}: {e}"))?;
         }
-        std::fs::write(&path, self.to_json()).map_err(|e| format!("write {path:?}: {e}"))
+        webprobe_core::files::write_atomic(&path, self.to_json().as_bytes())
+            .map_err(|e| format!("write {path:?}: {e}"))
     }
 }
 
@@ -1264,6 +1293,27 @@ mod tests {
                 .format(),
             "Ctrl+R"
         );
+    }
+
+    /// #1883: an older file gives new actions their default hotkey; what the
+    /// user unbound stays unbound, and a chord in use is not taken.
+    #[test]
+    fn an_older_hotkeys_file_leaves_new_actions_their_defaults() {
+        let format = |s: &Shortcuts, id: &str| {
+            let chord = s.chord_for(index_of(id).unwrap());
+            chord.map(|c| c.format())
+        };
+        let json = r#"{"hotkeys":[["send_to_repeater",""],["switch_to_proxy","Ctrl+I"]]}"#;
+        let s = Shortcuts::from_own_file(json).unwrap();
+        assert_eq!(format(&s, "send_to_repeater"), None);
+        assert_eq!(format(&s, "switch_to_proxy").as_deref(), Some("Ctrl+I"));
+        // Its default, Ctrl+I, is in use now.
+        assert_eq!(format(&s, "send_to_intruder"), None);
+        assert_eq!(
+            format(&s, "send_to_organizer"),
+            format(&Shortcuts::with_defaults(), "send_to_organizer")
+        );
+        assert!(Shortcuts::from_own_file("{ damaged").is_none());
     }
 
     #[test]

@@ -681,8 +681,8 @@ fn organizer_list(shared: &Arc<Shared>) -> ToolReply {
                 "host": host,
                 "port": port,
                 "https": https,
-                "request_bytes": item.request.len(),
-                "response_bytes": item.response.len(),
+                "request_bytes": item.request_bytes().len(),
+                "response_bytes": item.response_bytes().len(),
             })
         })
         .collect();
@@ -702,15 +702,13 @@ fn organizer_add(shared: &Arc<Shared>, args: &Value) -> ToolReply {
     let item = {
         let slot = shared.organizer();
         let mut organizer = slot.lock();
-        let item = organizer.add_with_service(
+        let item = organizer.add_exchange(
             &name,
             note,
-            &String::from_utf8_lossy(&entry.req_raw),
-            &String::from_utf8_lossy(response),
+            &entry.req_raw,
+            response,
             webprobe_support::util::now_secs(),
-            &entry.host,
-            entry.port,
-            entry.https,
+            (&entry.host, entry.port, entry.https),
         );
         organizer.set_tool(item, "Proxy");
         item

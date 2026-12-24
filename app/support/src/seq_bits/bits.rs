@@ -257,6 +257,13 @@ pub(crate) fn compression_ratio(row: &[u8]) -> f64 {
 /// Number of tokens whose bits agree in two rows of n bits.
 pub(crate) fn matches(a: &[u8], b: &[u8], n: usize) -> i64 {
     // Bits past n are zero in both rows, so they always agree.
-    let differ: u32 = a.iter().zip(b).map(|(x, y)| (x ^ y).count_ones()).sum();
+    // Eight bytes at a time: the correlation test asks this for each pair.
+    let ((a, a_rest), (b, b_rest)) = (a.as_chunks::<8>(), b.as_chunks::<8>());
+    let words = a.iter().zip(b);
+    let differ: u32 = words
+        .map(|(x, y)| (u64::from_ne_bytes(*x) ^ u64::from_ne_bytes(*y)).count_ones())
+        .sum();
+    let rest = a_rest.iter().zip(b_rest);
+    let differ = differ + rest.map(|(x, y)| (x ^ y).count_ones()).sum::<u32>();
     n as i64 - i64::from(differ)
 }

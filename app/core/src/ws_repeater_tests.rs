@@ -242,6 +242,62 @@ fn connect_to_a_dead_port_is_an_error_not_a_hang() {
     assert!(matches!(s.state(), WsRepState::Closed(_)));
 }
 
+/// #1801: a server that is slow to answer does not hold the tab. The answer
+/// that comes after the close does not bring the session back.
+#[test]
+fn a_close_while_connecting_gives_the_connection_up() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let shared = Shared::in_memory();
+    let s = rep::new_session(&shared, "127.0.0.1", port, false, &handshake(port), None);
+    let connecting = {
+        let (shared, s) = (shared.clone(), s.clone());
+        std::thread::spawn(move || rep::connect(&shared, &s))
+    };
+    let (mut peer, _) = listener.accept().unwrap();
+    peer.set_read_timeout(Some(DEADLINE)).unwrap();
+    let mut asked = [0u8; 4096];
+    assert!(peer.read(&mut asked).unwrap() > 0);
+    assert_eq!(s.state(), WsRepState::Connecting);
+    rep::close(&s);
+    let closed = WsRepState::Closed("Closed by the user".into());
+    assert_eq!(s.state(), closed);
+    peer.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n")
+        .unwrap();
+    assert_eq!(connecting.join().unwrap(), Ok(()));
+    assert_eq!(s.state(), closed);
+    assert_eq!(
+        rep::send(&shared, &s, true, false, b"x"),
+        Err(rep::WsRepError::NotConnected)
+    );
+}
+
+/// #1801: a chatty connection does not grow a session without end.
+#[test]
+fn a_session_keeps_its_newest_messages() {
+    let shared = Shared::in_memory();
+    let s = rep::new_session(&shared, "127.0.0.1", 1, false, &handshake(1), None);
+    let message = |n: usize, payload: Vec<u8>| rep::WsRepMessage {
+        to_server: false,
+        sent: false,
+        opcode: "text".into(),
+        payload,
+        ts: n as u64,
+    };
+    for n in 0..rep::MAX_MESSAGES + 2 {
+        s.push(message(n, b"x".to_vec()));
+    }
+    assert_eq!(s.message_count(), (rep::MAX_MESSAGES, 2));
+    let mut shown = Vec::new();
+    s.each_message(0..2, |m| shown.push(m.ts));
+    assert_eq!(shown, [2, 3]);
+    // One that is over the limit by itself stays until the next arrives.
+    s.push(message(1, vec![0; rep::MAX_MESSAGE_BYTES + 1]));
+    assert_eq!(s.message_count().0, 1);
+    s.push(message(2, b"y".to_vec()));
+    assert_eq!(msgs(&s), [("text".to_string(), false, b"y".to_vec())]);
+}
+
 #[test]
 fn connect_sends_the_edited_handshake_with_crlf_line_ends() {
     let srv = ws_server(101, vec![]);
