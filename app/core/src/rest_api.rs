@@ -828,26 +828,26 @@ fn dashboard_data(
             }));
         }
     }
-    let issues = shared.issues.lock();
-    let mut sorted: Vec<&scan::ScanIssue> = issues.iter().collect();
-    let by_rank = |a: &&scan::ScanIssue, b: &&scan::ScanIssue| {
-        severity_rank(&a.sev)
-            .cmp(&severity_rank(&b.sev))
-            .then(b.ts.cmp(&a.ts))
+    // The lock is let go before the answer is written: a client that reads
+    // slowly must not hold up the scanner and the window (#1795).
+    let (snapshot, issues_total) = {
+        let issues = shared.issues.lock();
+        let mut sorted: Vec<&scan::ScanIssue> = issues.iter().collect();
+        let by_rank = |a: &&scan::ScanIssue, b: &&scan::ScanIssue| {
+            severity_rank(&a.sev)
+                .cmp(&severity_rank(&b.sev))
+                .then(b.ts.cmp(&a.ts))
+        };
+        // A poll must not sort the whole issue list under the lock: pick the
+        // snapshot's worth by rank first, then order just those.
+        if sorted.len() > DASHBOARD_MAX_ISSUES {
+            sorted.select_nth_unstable_by(DASHBOARD_MAX_ISSUES - 1, by_rank);
+            sorted.truncate(DASHBOARD_MAX_ISSUES);
+        }
+        sorted.sort_by(by_rank);
+        let snapshot: Vec<Value> = sorted.into_iter().map(dashboard_issue_summary).collect();
+        (snapshot, issues.len())
     };
-    // A poll must not sort the whole issue list under the lock: pick the
-    // snapshot's worth by rank first, then order just those.
-    if sorted.len() > DASHBOARD_MAX_ISSUES {
-        sorted.select_nth_unstable_by(DASHBOARD_MAX_ISSUES - 1, by_rank);
-        sorted.truncate(DASHBOARD_MAX_ISSUES);
-    }
-    sorted.sort_by(by_rank);
-    let issues_total = issues.len();
-    let snapshot: Vec<Value> = sorted
-        .into_iter()
-        .take(DASHBOARD_MAX_ISSUES)
-        .map(dashboard_issue_summary)
-        .collect();
     respond_no_store(
         stream,
         200,
@@ -878,8 +878,15 @@ fn dashboard_issue(stream: &mut std::net::TcpStream, shared: &Arc<net::Shared>, 
     let Ok(wanted) = id.parse::<u64>() else {
         return respond_no_store(stream, 404, "Not Found", json!({"error": "unknown issue"}));
     };
-    let issues = shared.issues.lock();
-    let Some(issue) = issues.iter().find(|issue| issue.id == wanted) else {
+    // A copy (the evidence bytes are shared), so that the lock is not held
+    // while the answer is written.
+    let found = shared
+        .issues
+        .lock()
+        .iter()
+        .find(|issue| issue.id == wanted)
+        .cloned();
+    let Some(issue) = found else {
         return respond_no_store(stream, 404, "Not Found", json!({"error": "unknown issue"}));
     };
     let evidence: Vec<Value> = issue
@@ -1589,6 +1596,46 @@ mod tests {
             None,
         );
         assert_eq!(code, 404);
+    }
+
+    /// A client that asks and does not read holds no lock (#1795).
+    #[test]
+    fn a_client_that_does_not_read_leaves_the_issues_free() {
+        let api = keyed_api();
+        let (shared, port) = start_test_server(&api);
+        let key = api.keys[0].clone();
+        // Both answers are about 25 MB, more than the socket buffers take.
+        let message = vec![b'A'; DASHBOARD_EVIDENCE_MAX];
+        for id in 0..DASHBOARD_MAX_ISSUES as u64 {
+            let mut issue = seeded_issue(id, "high", id);
+            issue.host = "h".repeat(50_000);
+            if id == 0 {
+                issue.evidence =
+                    vec![webprobe_support::issues::ScanEvidence::new(&message, None); 400];
+            }
+            shared.issues.lock().push(issue);
+        }
+        for route in ["data", "issue/0"] {
+            let mut client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+            client
+                .set_read_timeout(Some(std::time::Duration::from_secs(30)))
+                .unwrap();
+            let asked = format!(
+                "GET /{key}/v0.1/dashboard/{route} HTTP/1.1\r\nhost: 127.0.0.1\r\nconnection: close\r\n\r\n"
+            );
+            client.write_all(asked.as_bytes()).unwrap();
+            // The answer has begun, and its end cannot have been written.
+            assert_eq!(client.peek(&mut [0u8; 1]).unwrap(), 1, "{route}");
+            let (free, seen) = std::sync::mpsc::channel();
+            let issues = shared.clone();
+            std::thread::spawn(move || {
+                drop(issues.issues.lock());
+                let _ = free.send(());
+            });
+            let wait = std::time::Duration::from_secs(10);
+            assert!(seen.recv_timeout(wait).is_ok(), "{route}: the list is held");
+            drop(client);
+        }
     }
 
     /// F-28: `dashboard_only` refuses every non-GET method; GETs, dashboard
