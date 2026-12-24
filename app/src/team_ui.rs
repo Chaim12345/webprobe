@@ -428,7 +428,7 @@ pub fn connect(app: &mut App, address: &str, token: &str, project_id: &str) -> R
     std::fs::write(&tmp, attached.snapshot_bytes())
         .map_err(|e| format!("cannot stage the server snapshot: {e}"))?;
     let data = webprobe_core::project::load(&tmp);
-    let _ = std::fs::remove_file(&tmp);
+    let _ = webprobe_core::files::remove(&tmp);
     let data = data.map_err(|e| format!("the server snapshot did not parse: {e}"))?;
     crate::project_io::apply_project(app, &data, true);
 
@@ -632,7 +632,7 @@ fn write_new(path: &str, text: &str) -> Result<(), String> {
             // The file is this call's own: a part-written one is not left
             // to block the next try as "already exists".
             drop(file);
-            let _ = std::fs::remove_file(path);
+            let _ = webprobe_core::files::remove(path.as_ref());
             format!("could not write {path}: {e}")
         })
 }

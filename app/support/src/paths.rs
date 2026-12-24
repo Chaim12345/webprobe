@@ -631,7 +631,7 @@ impl Lookup {
         // Only a complete directory is renamed into place, so a compile
         // killed half-way never leaves a `classes-<key>` that looks usable.
         // Another WebProbe may have put the same classes in place first.
-        if std::fs::rename(&tmp, &out).is_err() {
+        if crate::files::replace(&tmp, &out).is_err() {
             let _ = std::fs::remove_dir_all(&tmp);
             if !out.join("MontoyaBridge.class").is_file() {
                 return Err("could not store the compiled Montoya bridge".into());
@@ -949,7 +949,7 @@ fn write_out(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = path.with_extension(format!("tmp{}-{n}", std::process::id()));
     std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
+    crate::files::replace(&tmp, path)
 }
 
 #[cfg(test)]

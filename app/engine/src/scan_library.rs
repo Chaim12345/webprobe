@@ -1181,18 +1181,12 @@ pub fn file_name_for(name: &str) -> String {
 pub fn save_to_dir(dir: &Path, cfg: &LibraryConfig) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let path = dir.join(file_name_for(&cfg.name));
-    let tmp = dir.join(format!(
-        ".{}.{}.tmp",
-        file_name_for(&cfg.name),
-        std::process::id()
-    ));
-    std::fs::write(&tmp, cfg.to_burp_json())?;
-    std::fs::rename(&tmp, &path)
+    webprobe_support::files::write_atomic(&path, cfg.to_burp_json().as_bytes())
 }
 
 /// Remove entry `name` from `dir` (no error when it is already gone).
 pub fn delete_from_dir(dir: &Path, name: &str) -> std::io::Result<()> {
-    match std::fs::remove_file(dir.join(file_name_for(name))) {
+    match webprobe_support::files::remove(&dir.join(file_name_for(name))) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         r => r,
     }

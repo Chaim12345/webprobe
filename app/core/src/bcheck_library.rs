@@ -247,7 +247,7 @@ pub fn set_enabled(dir: &Path, file: &str, on: bool) -> Result<(), LibraryError>
 
 /// Delete one check from the library.
 pub fn remove(dir: &Path, file: &str) -> Result<(), LibraryError> {
-    std::fs::remove_file(entry_path(dir, file)?)?;
+    crate::files::remove(&entry_path(dir, file)?)?;
     let mut index = index_of(dir);
     index.enabled.remove(file);
     save_index(dir, &index)

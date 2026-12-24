@@ -491,7 +491,7 @@ pub fn js_crawl(
             }
         }
     }
-    let _ = std::fs::remove_file(&ca_file);
+    let _ = crate::files::remove(&ca_file);
     Ok(out)
 }
 

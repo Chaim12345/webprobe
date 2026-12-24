@@ -1837,7 +1837,7 @@ pub(crate) fn save_project_options(app: &mut App, path: &str) {
     // Burp's layout and printing (sections under project_options).
     webprobe_core::burp_config::nest_project_options(&mut json);
     // The file holds the REST API keys: private from the first write.
-    match webprobe_core::util::write_private(
+    match webprobe_core::util::write_private_atomic(
         std::path::Path::new(path.trim()),
         webprobe_core::burp_config::burp_json(&json).as_bytes(),
     ) {
@@ -2015,7 +2015,7 @@ pub(crate) fn save_user_options(app: &mut App, path: &str) {
     }
     // The file holds the REST API keys and upstream proxy passwords:
     // private from the first write.
-    match webprobe_core::util::write_private(
+    match webprobe_core::util::write_private_atomic(
         std::path::Path::new(path.trim()),
         serde_json::to_string_pretty(&json)
             .unwrap_or_default()
@@ -2233,7 +2233,7 @@ mod tests {
             ..Default::default()
         };
         let json = webprobe_core::burp_config::export_user_options(&api);
-        webprobe_core::util::write_private(
+        webprobe_core::util::write_private_atomic(
             &path,
             serde_json::to_string_pretty(&json).unwrap().as_bytes(),
         )

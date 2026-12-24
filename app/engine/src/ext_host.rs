@@ -567,7 +567,7 @@ fn apply_prefs_delta(
     let text = prefs.unwrap_or_else(|| serde_json::json!({})).to_string();
     let tmp = dir.join(format!(".{name}.tmp"));
     std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, &path)
+    webprobe_support::files::replace(&tmp, &path)
 }
 
 /// M5 (#635, ADR 0004): one `extensionData()` change from the bridge,

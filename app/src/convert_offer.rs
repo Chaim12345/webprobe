@@ -122,7 +122,7 @@ fn finish(app: &mut App) {
     };
     if let Err(e) = saved {
         // Made by this conversion, and without a project in it.
-        let _ = std::fs::remove_file(&done.to);
+        let _ = webprobe_core::files::remove(&done.to);
         app.proj.status = format!("conversion failed: {e}");
         feedback::toast(
             Level::Error,

@@ -139,7 +139,7 @@ impl TabOrder {
     pub fn save(&self, defaults: &[&str]) {
         let path = Self::config_path();
         if self.is_default() {
-            let _ = std::fs::remove_file(&path);
+            let _ = webprobe_core::files::remove(&path);
             return;
         }
         if let Some(dir) = path.parent() {

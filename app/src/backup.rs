@@ -50,13 +50,13 @@ pub fn write_backup(path: &Path, data: SaveData, done: SaveDone) {
                 }
                 // Another WebProbe may have the last backup open as a project.
                 project::hold::check_save(&target)?;
-                std::fs::rename(&written, &target).map_err(|source| ProjectError::Replace {
+                webprobe_core::files::replace(&written, &target).map_err(|source| ProjectError::Replace {
                     path: target.clone(),
                     source,
                 })
             });
             if result.is_err() {
-                let _ = std::fs::remove_file(&written);
+                let _ = webprobe_core::files::remove(&written);
             }
             done(result);
         }),
@@ -142,7 +142,7 @@ pub fn on_exit(app: &App, saved: bool) {
         let backup = backup_path(Path::new(&app.proj.path));
         // Not one that another WebProbe works on.
         if project::hold::check_save(&backup).is_ok()
-            && let Err(e) = std::fs::remove_file(&backup)
+            && let Err(e) = webprobe_core::files::remove(&backup)
             && e.kind() != std::io::ErrorKind::NotFound
         {
             tracing::warn!(target: "webprobe", event_code = "project.backup.not_removed", error = %e, "The backup could not be removed");

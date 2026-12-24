@@ -183,7 +183,7 @@ pub fn retire_ca(dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let backup = dir.join(format!("ca.json.retired-{secs}"));
-    std::fs::rename(&file, &backup).map_err(|e| format!("Could not set the CA aside: {e}"))?;
+    crate::files::replace(&file, &backup).map_err(|e| format!("Could not set the CA aside: {e}"))?;
     Ok(backup)
 }
 
@@ -203,38 +203,15 @@ fn lock_ca(dir: &std::path::Path) -> std::io::Result<std::fs::File> {
     Ok(file)
 }
 
-/// Write a private key via a fresh, exclusive, owner-only temporary file.
-/// A stale `ca.tmp`, including a symlink, is never opened or truncated.
+/// Write a private key through a fresh, exclusive, owner-only temporary file.
+/// A stale one, including a symlink, is never opened or truncated.
 fn write_private(
     dir: &std::path::Path,
     file: &std::path::Path,
     bytes: &[u8],
 ) -> std::io::Result<()> {
-    use std::io::Write;
     std::fs::create_dir_all(dir)?;
-    let mut random = [0u8; 16];
-    rand::rngs::OsRng.fill_bytes(&mut random);
-    let suffix: String = random.iter().map(|b| format!("{b:02x}")).collect();
-    let tmp = dir.join(format!(".ca-{}-{suffix}.tmp", std::process::id()));
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut f = options.open(&tmp)?;
-    let result = f.write_all(bytes).and_then(|()| f.sync_all());
-    drop(f);
-    if let Err(e) = result {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    if let Err(e) = std::fs::rename(&tmp, file) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    Ok(())
+    crate::files::write_private_atomic(file, bytes)
 }
 
 /// Per-host TLS configurations kept in memory at most.

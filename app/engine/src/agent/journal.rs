@@ -8,7 +8,7 @@
 //! captured credentials are never journaled.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -139,14 +139,7 @@ impl AgentJournal {
 pub fn write_atomic(path: &Path, journal: &AgentJournal) -> io::Result<()> {
     let bytes = serde_json::to_vec_pretty(journal)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    let temporary = temporary_path(path)?;
-    {
-        let mut file = std::fs::File::create(&temporary)?;
-        use std::io::Write;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-    }
-    std::fs::rename(&temporary, path)?;
+    webprobe_support::files::write_atomic(path, &bytes)?;
     sync_parent(path);
     Ok(())
 }
@@ -155,24 +148,6 @@ pub fn write_atomic(path: &Path, journal: &AgentJournal) -> io::Result<()> {
 pub fn read(path: &Path) -> io::Result<AgentJournal> {
     let bytes = std::fs::read(path)?;
     serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-}
-
-/// A unique sibling of the destination, so rename stays on one
-/// filesystem.
-fn temporary_path(path: &Path) -> io::Result<PathBuf> {
-    let name = path.file_name().ok_or_else(|| {
-        io::Error::new(io::ErrorKind::InvalidInput, "the journal path has no name")
-    })?;
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    Ok(path.with_file_name(format!(
-        ".{}.{}.{}.tmp",
-        name.to_string_lossy(),
-        std::process::id(),
-        stamp
-    )))
 }
 
 /// Flush the directory entry after a rename (POSIX only; best effort).

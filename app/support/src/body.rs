@@ -490,7 +490,7 @@ impl Store {
         });
         // Unlinked at once: the mapping and the handle keep the data for this
         // process and nothing outlives it.
-        let _ = std::fs::remove_file(&path);
+        let _ = crate::files::unlink(&path);
         let seg = Segment::new(mapped?, file);
         self.current = Some((seg.clone(), 0, cap));
         Ok((seg, 0))
@@ -510,7 +510,7 @@ pub fn scratch_file() -> Option<std::fs::File> {
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     let file = private_temp_options().open(&path).ok()?;
-    let _ = std::fs::remove_file(&path);
+    let _ = crate::files::unlink(&path);
     Some(file)
 }
 

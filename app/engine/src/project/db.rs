@@ -1515,11 +1515,11 @@ fn first_read(conn: &rusqlite::Connection) -> Result<(), rusqlite::Error> {
 /// file called `from`: it is used up first, or goes along.
 pub fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
     let _ = roll_back(from);
-    std::fs::rename(from, to)?;
+    webprobe_support::files::replace(from, to)?;
     let journal = journal_of(from);
-    match std::fs::rename(&journal, journal_of(to)) {
+    match webprobe_support::files::replace(&journal, journal_of(to)) {
         Err(e) if journal.exists() => {
-            let _ = std::fs::rename(to, from);
+            let _ = webprobe_support::files::replace(to, from);
             Err(e)
         }
         _ => Ok(()),

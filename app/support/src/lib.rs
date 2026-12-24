@@ -15,6 +15,7 @@ pub mod diagnostics;
 pub mod digest_auth;
 pub mod dns;
 pub mod ext;
+pub mod files;
 pub mod graphql_ws;
 pub mod grpc;
 pub mod grpc_view;

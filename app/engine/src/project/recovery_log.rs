@@ -337,7 +337,7 @@ pub fn saved_unlogged(shared: &Shared, project: &Path, id: &str) {
 pub fn rename(from: &Path, to: &Path) {
     let (dir, prefix) = names(to);
     for (number, path) in files(from) {
-        let _ = std::fs::rename(path, dir.join(format!("{prefix}{number}")));
+        let _ = webprobe_support::files::replace(&path, &dir.join(format!("{prefix}{number}")));
     }
 }
 
@@ -351,7 +351,7 @@ fn delete(project: &Path, end: u64, id: &str) {
             read_head(&mut head).map(|head| head.id)
         };
         if number < end && !locked(&path) && own().is_none_or(|found| found == id) {
-            let _ = std::fs::remove_file(&path);
+            let _ = webprobe_support::files::remove(&path);
         }
     }
 }

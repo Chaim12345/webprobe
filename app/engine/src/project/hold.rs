@@ -33,7 +33,7 @@ impl Held {
     fn give_up(self, project: &Path) {
         // Removed while it is still locked, so nobody else's goes. The standard
         // library opens files so that Windows allows that.
-        let _ = std::fs::remove_file(lock_path(project));
+        let _ = webprobe_support::files::remove(&lock_path(project));
         if let Some(file) = self.file {
             unlock(&file);
         }
