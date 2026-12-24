@@ -6,7 +6,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[allow(dead_code)]
+#[expect(dead_code, reason = "the test needs less of the tree than the app")]
 #[path = "../src/site_nodes.rs"]
 mod site_nodes;
 
