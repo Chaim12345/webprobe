@@ -225,7 +225,7 @@ fn clear_stale_lock(profile: &std::path::Path) {
         .is_ok_and(|p| std::path::Path::new(&format!("/proc/{p}")).exists());
     if host == this_host.trim() && !alive {
         for f in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
-            let _ = std::fs::remove_file(profile.join(f));
+            let _ = webprobe_core::files::remove(&profile.join(f));
         }
     }
 }
