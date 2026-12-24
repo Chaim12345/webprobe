@@ -938,7 +938,7 @@ mod tracer_tests {
     fn the_panel_shows_whether_the_tracer_is_open() {
         let mut app = App::new(net::Shared::in_memory());
         let ctx = egui::Context::default();
-        let mut texts = |app: &mut App| {
+        let texts = |app: &mut App| {
             let out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 egui::CentralPanel::default().show(ui, |ui| tracer(app, ui));
             });

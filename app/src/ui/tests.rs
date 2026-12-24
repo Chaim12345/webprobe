@@ -574,7 +574,7 @@ mod suite {
     fn history_sorts_by_the_bambda_custom_column() {
         let history: Vec<_> = (1..=3).map(|id| row(id, "example.test")).collect();
         let mut state = TableState::new();
-        state.sort_col = 19; // the custom column is appended after the 19 built-in ones
+        state.sort_col = 20; // the custom column is appended after the 20 built-in ones
         state.sort_asc = true;
         let custom = |id: u64| match id {
             1 => "c".to_string(),
