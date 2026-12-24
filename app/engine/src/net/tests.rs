@@ -3364,38 +3364,76 @@ fn ws_messages_are_held_edited_and_forwarded_end_to_end() {
     );
 }
 
-/// An extension hears of a proxied WebSocket before the client is told the
-/// upgrade succeeded: its creation handler has run, and its message
-/// handlers are in place, before the client can send a frame or anything
-/// watching the client can see the socket open. With the client answered
-/// first, a busy machine left the socket open for most of a second before
-/// the extension knew of it.
-#[test]
-fn an_extension_hears_of_a_websocket_before_the_client_does() {
-    struct Watcher {
-        client: std::sync::Mutex<Option<TcpStream>>,
-        /// Whether the client already had its answer when the hook ran.
-        client_first: std::sync::Mutex<Option<bool>>,
+/// What a creation hook found when it was told of a WebSocket.
+#[derive(Debug, PartialEq)]
+struct WsAtCreation {
+    /// The client already had its answer.
+    client_answered: bool,
+    /// The handshake rows of the socket in WebSockets history.
+    handshake: Vec<String>,
+    /// The paths in Proxy history.
+    history: Vec<String>,
+}
+
+/// An extension that looks around when it hears of a proxied WebSocket.
+struct WsCreationWatcher {
+    shared: std::sync::Mutex<Option<Arc<Shared>>>,
+    client: std::sync::Mutex<Option<TcpStream>>,
+    found: std::sync::Mutex<Option<WsAtCreation>>,
+}
+
+impl webprobe_support::ext::ProxyHooks for WsCreationWatcher {
+    fn extension_name(&self) -> &str {
+        "ws-order"
     }
-    impl webprobe_support::ext::ProxyHooks for Watcher {
-        fn extension_name(&self) -> &str {
-            "ws-order"
+
+    fn ws_open(
+        &self,
+        socket: u64,
+        _svc: &webprobe_support::ext::HttpService,
+        _upgrade: &[u8],
+    ) -> bool {
+        let (shared, client) = (
+            self.shared.lock().unwrap().take(),
+            self.client.lock().unwrap().take(),
+        );
+        if let (Some(shared), Some(client)) = (shared, client) {
+            // An answer that comes first would be here within this time.
+            client
+                .set_read_timeout(Some(Duration::from_millis(300)))
+                .unwrap();
+            let client_answered = client.peek(&mut [0u8; 1]).is_ok_and(|n| n > 0);
+            // The timeout is the test's too: both have the one socket.
+            client
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let rows = shared.ws.history.every_row();
+            let handshake = rows
+                .iter()
+                .filter(|r| r.socket == socket && r.direction == "handshake")
+                .map(|r| r.opcode.clone())
+                .collect();
+            let history = shared
+                .history
+                .snapshot()
+                .iter()
+                .map(|e| e.path.clone())
+                .collect();
+            *self.found.lock().unwrap() = Some(WsAtCreation {
+                client_answered,
+                handshake,
+                history,
+            });
         }
-        fn ws_open(
-            &self,
-            _socket: u64,
-            _svc: &webprobe_support::ext::HttpService,
-            _upgrade: &[u8],
-        ) -> bool {
-            if let Some(c) = self.client.lock().unwrap().take() {
-                c.set_read_timeout(Some(Duration::from_millis(300)))
-                    .unwrap();
-                let answered = c.peek(&mut [0u8; 1]).is_ok_and(|n| n > 0);
-                *self.client_first.lock().unwrap() = Some(answered);
-            }
-            false
-        }
+        false
     }
+}
+
+/// A WebSocket handshake through the proxy, to a server that gives `answer`:
+/// what the creation hook found, what the client got, and the proxy.
+fn ws_handshake_watched(
+    answer: &'static [u8],
+) -> (Option<WsAtCreation>, Vec<u8>, Arc<Shared>) {
     struct Src(Vec<Arc<dyn webprobe_support::ext::ProxyHooks>>);
     impl ext_source::ExtHookSource for Src {
         fn active_hooks(&self) -> Vec<Arc<dyn webprobe_support::ext::ProxyHooks>> {
@@ -3411,7 +3449,7 @@ fn an_extension_hears_of_a_websocket_before_the_client_does() {
         let (mut s, _) = origin.accept().unwrap();
         s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         let _ = read_request_head(&mut s);
-        s.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: x\r\n\r\n").unwrap();
+        s.write_all(answer).unwrap();
         // Hold the socket until the client leaves.
         let _ = s.read(&mut [0u8; 16]);
     });
@@ -3421,12 +3459,13 @@ fn an_extension_hears_of_a_websocket_before_the_client_does() {
     client
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
-    let watcher = Arc::new(Watcher {
+    let shared = Shared::in_memory();
+    let watcher = Arc::new(WsCreationWatcher {
+        shared: std::sync::Mutex::new(Some(shared.clone())),
         client: std::sync::Mutex::new(Some(client.try_clone().unwrap())),
-        client_first: std::sync::Mutex::new(None),
+        found: std::sync::Mutex::new(None),
     });
     let hooks: Arc<dyn webprobe_support::ext::ProxyHooks> = watcher.clone();
-    let shared = Shared::in_memory();
     *shared.ext_hooks.lock() = Box::new(Src(vec![hooks]));
     let sh = shared.clone();
     std::thread::spawn(move || {
@@ -3439,22 +3478,61 @@ fn an_extension_hears_of_a_websocket_before_the_client_does() {
     )
     .unwrap();
     // Nothing is read here until the hook has looked: a read would take the
-    // answer out of the socket, and the hook would then see none.
+    // answer out of the socket, and the hook would then see none. The hook is
+    // not called for a refusal, whose answer can be read at once.
+    let upgraded = answer.starts_with(b"HTTP/1.1 101");
     let deadline = Instant::now() + Duration::from_secs(10);
-    while watcher.client_first.lock().unwrap().is_none() && Instant::now() < deadline {
+    while upgraded && watcher.found.lock().unwrap().is_none() && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(5));
     }
     let head = read_request_head(&mut client);
+    let found = watcher.found.lock().unwrap().take();
+    (found, head, shared)
+}
+
+/// An extension hears of a proxied WebSocket when its handshake is recorded
+/// and before the client is told the upgrade succeeded: a creation handler
+/// finds the connection in the history, and its message handlers are in
+/// place before the client can send a frame or anything watching the client
+/// can see the socket open. With the client answered first, a busy machine
+/// left the socket open for most of a second before the extension knew of it.
+#[test]
+fn an_extension_hears_of_a_websocket_before_the_client_does() {
+    let (found, head, _shared) = ws_handshake_watched(
+        b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: x\r\n\r\n",
+    );
     assert!(
         head.starts_with(b"HTTP/1.1 101"),
         "{}",
         String::from_utf8_lossy(&head)
     );
     assert_eq!(
-        *watcher.client_first.lock().unwrap(),
-        Some(false),
-        "the client had its answer before the extension heard of the socket"
+        found,
+        Some(WsAtCreation {
+            client_answered: false,
+            handshake: vec!["request".into(), "response".into()],
+            history: vec!["/ws".into()],
+        })
     );
+}
+
+/// An upgrade the server refuses is recorded and the client gets the answer;
+/// no extension hears of a socket.
+#[test]
+fn a_refused_websocket_is_recorded_and_no_extension_hears_of_it() {
+    let (found, head, shared) = ws_handshake_watched(
+        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    );
+    assert!(
+        head.starts_with(b"HTTP/1.1 403"),
+        "{}",
+        String::from_utf8_lossy(&head)
+    );
+    // The client has its answer, so all that comes before it has happened.
+    assert_eq!(found, None);
+    assert_eq!(shared.ws.history.every_row().len(), 2);
+    assert_eq!(shared.history.snapshot().len(), 1);
+    assert!(shared.ws.live.lock().is_empty());
 }
 
 /// B-09 over TLS: CONNECT, MITM handshake, WebSocket upgrade to a local

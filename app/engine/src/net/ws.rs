@@ -820,27 +820,57 @@ fn both_upgraded(upstream: &[u8], delivered: &[u8]) -> bool {
     util::parse_http(upstream).status == "101" && util::parse_http(delivered).status == "101"
 }
 
-/// The client's answer to its handshake, written after the extensions
-/// heard of the socket: a creation handler has run, and its message
-/// handlers are in place, before the client can send a frame or anything
-/// watching the client can see the upgrade. With the client answered first,
-/// a busy machine left the socket open for most of a second before the
-/// extension knew of it.
+/// A handshake the server has answered.
+struct Handshake<'a> {
+    host: &'a str,
+    port: u16,
+    secure: bool,
+    /// The port a Host header without one means, for the history entry.
+    default_port: u16,
+    /// The request as sent to the server.
+    req_out: &'a [u8],
+    /// The server's answer, and what the client gets of it.
+    response: &'a [u8],
+    delivered: &'a [u8],
+}
+
+/// Finish a handshake the server has answered: record it, tell the
+/// extensions of the socket, answer the client, in this order.
 ///
-/// Err: the client is gone. Ok(None): the upgrade was not accepted, and the
-/// client has the answer that says so.
-fn answer_handshake<C: ProxyIo + ?Sized>(
+/// - Recorded first, so a creation handler that looks the connection up in
+///   the history finds it. A client that is gone by now leaves it there too:
+///   the server did answer.
+/// - The extensions before the client: a creation handler has run, and its
+///   message handlers are in place, before the client can send a frame or
+///   anything watching the client can see the upgrade. With the client
+///   answered first, a busy machine left the socket open for most of a second
+///   before the extension knew of it.
+///
+/// Err: the client is gone. Ok(None): the upgrade was not accepted, no
+/// extension was told, and the client has the answer that says so.
+fn finish_handshake<C: ProxyIo>(
     shared: &Shared,
     client: &mut C,
-    socket: u64,
-    (host, port, secure): (&str, u16, bool),
-    req_out: &[u8],
-    response: &[u8],
-    delivered: &[u8],
+    h: &Handshake<'_>,
 ) -> Result<Option<WsSetup>, ()> {
-    let setup = both_upgraded(response, delivered)
-        .then(|| ws_setup(shared, socket, host, port, secure, req_out, response));
-    if client.write_all(&server_answer(delivered)).is_err() {
+    let socket = shared.ws.next_socket.fetch_add(1, Ordering::SeqCst);
+    push_ws_handshake(shared, socket, h.host, "request", h.req_out);
+    push_ws_handshake(shared, socket, h.host, "response", h.delivered);
+    record(
+        shared,
+        h.req_out,
+        Some(h.delivered.to_vec()),
+        None,
+        h.default_port,
+        h.secure,
+        listener_port(&*client, shared),
+        false,
+        &Default::default(),
+        handshake_originals(h.response, h.delivered),
+    );
+    let setup = both_upgraded(h.response, h.delivered)
+        .then(|| ws_setup(shared, socket, h.host, h.port, h.secure, h.req_out, h.response));
+    if client.write_all(&server_answer(h.delivered)).is_err() {
         if setup.is_some() {
             shared.ws.connection_ended(socket);
         }
@@ -946,32 +976,18 @@ pub fn handle_websocket<C: ProxyIo>(
         shared.log("WebSocket handshake response dropped by an extension hook");
         return;
     };
-    let socket = shared.ws.next_socket.fetch_add(1, Ordering::SeqCst);
-    let Ok(setup) = answer_handshake(
-        &shared,
-        &mut client,
-        socket,
-        (&host, port, false),
-        &req_out,
-        &response,
-        &delivered,
-    ) else {
+    let handshake = Handshake {
+        host: &host,
+        port,
+        secure: false,
+        default_port,
+        req_out: &req_out,
+        response: &response,
+        delivered: &delivered,
+    };
+    let Ok(setup) = finish_handshake(&shared, &mut client, &handshake) else {
         return;
     };
-    push_ws_handshake(&shared, socket, &host, "request", &req_out);
-    push_ws_handshake(&shared, socket, &host, "response", &delivered);
-    record(
-        &shared,
-        &req_out,
-        Some(delivered.clone()),
-        None,
-        default_port,
-        false,
-        listener_port(&client, &shared),
-        false,
-        &Default::default(),
-        handshake_originals(&response, &delivered),
-    );
     let Some(setup) = setup else {
         shared.log(&format!(
             "WebSocket upgrade for {host}:{port} was not accepted"
@@ -1355,32 +1371,18 @@ fn finish_tls_websocket<C: ProxyIo, U: ProxyIo>(
         shared.log("TLS WebSocket handshake response dropped by an extension hook");
         return false;
     };
-    let socket = shared.ws.next_socket.fetch_add(1, Ordering::SeqCst);
-    let Ok(setup) = answer_handshake(
-        shared,
-        client,
-        socket,
-        (host, port, true),
+    let handshake = Handshake {
+        host,
+        port,
+        secure: true,
+        default_port: 443,
         req_out,
-        &response,
-        &delivered,
-    ) else {
+        response: &response,
+        delivered: &delivered,
+    };
+    let Ok(setup) = finish_handshake(shared, client, &handshake) else {
         return false;
     };
-    push_ws_handshake(shared, socket, host, "request", req_out);
-    push_ws_handshake(shared, socket, host, "response", &delivered);
-    record(
-        shared,
-        req_out,
-        Some(delivered.clone()),
-        None,
-        443,
-        true,
-        listener_port(&*client, shared),
-        false,
-        &Default::default(),
-        handshake_originals(&response, &delivered),
-    );
     let Some(setup) = setup else {
         return false;
     };
