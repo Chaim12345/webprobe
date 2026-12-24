@@ -350,7 +350,7 @@ pub fn pretty_body(body: &str) -> String {
 
 /// [`pretty_body`] of a message whose `head` can name the body's type.
 fn pretty_typed(head: &str, body: &str) -> String {
-    let media = crate::body_kind::BodyKind::content_type(head);
+    let media = crate::pretty::content_type(head);
     crate::pretty::body(media, body).unwrap_or_else(|| body.to_string())
 }
 

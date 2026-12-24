@@ -60,16 +60,6 @@ impl BodyKind {
         }
     }
 
-    /// The value of the Content-Type header in a message's `head`.
-    pub fn content_type(head: &str) -> Option<&str> {
-        head.lines().skip(1).find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.trim()
-                .eq_ignore_ascii_case("content-type")
-                .then(|| value.trim())
-        })
-    }
-
     fn looks_like(start: &str) -> Self {
         let bytes = start.as_bytes();
         let next = bytes
@@ -168,12 +158,5 @@ mod tests {
         ] {
             assert_eq!(BodyKind::of(None, body), want, "{body}");
         }
-    }
-
-    #[test]
-    fn the_content_type_is_read_from_the_head() {
-        let head = "HTTP/1.1 200 OK\r\nServer: x\r\ncontent-type: text/html; charset=a\r\nA: b";
-        assert_eq!(BodyKind::content_type(head), Some("text/html; charset=a"));
-        assert_eq!(BodyKind::content_type("GET / HTTP/1.1\r\nHost: a"), None);
     }
 }

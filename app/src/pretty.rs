@@ -22,6 +22,16 @@ const MAX_INDENT: usize = 40;
 /// Multipart bodies hold multipart bodies; this many levels are followed.
 const MAX_NESTED: usize = 3;
 
+/// The value of the Content-Type header in a message's `head`.
+pub fn content_type(head: &str) -> Option<&str> {
+    head.lines().skip(1).find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.trim()
+            .eq_ignore_ascii_case("content-type")
+            .then(|| value.trim())
+    })
+}
+
 /// `text`, the body of a message of type `content_type`, laid out; `None` when
 /// it is best shown as it is. A body that stops part way, as the preview of a
 /// large message does, is laid out as far as it goes.
@@ -139,7 +149,7 @@ fn multipart(text: &str, nested: usize) -> Option<String> {
             let (head, content) = part.split_at(at);
             let end = content.trim_end_matches(['\r', '\n']).len();
             let (content, after) = content.split_at(end);
-            let laid = layout(BodyKind::content_type(head), content, nested + 1)?;
+            let laid = layout(content_type(head), content, nested + 1)?;
             Some(format!("{head}{laid}{after}"))
         });
         out.push_str(laid.as_deref().unwrap_or(part));
@@ -255,5 +265,12 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_content_type_is_read_from_the_head() {
+        let head = "HTTP/1.1 200 OK\r\nServer: x\r\ncontent-type: text/html; charset=a\r\nA: b";
+        assert_eq!(content_type(head), Some("text/html; charset=a"));
+        assert_eq!(content_type("GET / HTTP/1.1\r\nHost: a"), None);
     }
 }
