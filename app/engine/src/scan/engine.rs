@@ -1561,12 +1561,15 @@ fn crawl_run(
                         }
                     }
                 }
-                Err(_) => shared.event(
-                    Level::Error,
-                    "crawl.browser.failed",
-                    "Browser crawl unavailable; static crawl only",
-                    &[],
-                ),
+                Err(why) => {
+                    shared.event(
+                        Level::Error,
+                        "crawl.browser.failed",
+                        "Browser crawl unavailable; static crawl only",
+                        &[],
+                    );
+                    shared.log(&format!("Browser crawl of {url}: {why}"));
+                }
             }
         }
         let items = first_seen_items(&mut audited, items);

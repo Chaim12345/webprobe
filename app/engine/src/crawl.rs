@@ -2525,9 +2525,10 @@ pub type BrowserCrawl = Result<Vec<SeenRequest>, String>;
 
 /// Visit `start_url` and the same-origin links each page exposes (depth 4,
 /// 1500 locations) in a headless browser and return every same-origin
-/// request the pages made. The browser reaches only the target host
-/// (Chromium: --host-resolver-rules; Obscura: the confining proxy) and its
-/// background services are off, so nothing leaves for other hosts.
+/// request the pages made. The browser reaches only the target host, through
+/// a proxy of ours that sends as the project's network settings say
+/// (crawl_confine.rs), and its background services are off, so nothing leaves
+/// for other hosts.
 pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> BrowserCrawl {
     let engine = crate::scan_config::run_config(shared)
         .lock()
@@ -2595,9 +2596,8 @@ fn set_cookies_params(
     serde_json::json!({ "cookies": list })
 }
 
-/// [`browser_crawl`] with Obscura (`obscura`) or Chromium. Obscura is
-/// driven over the same DevTools protocol, behind a proxy that confines it
-/// to the target (crawl_confine.rs).
+/// [`browser_crawl`] with Obscura (`obscura`) or Chromium, driven over the
+/// same DevTools protocol.
 fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> BrowserCrawl {
     let limits = crate::scan_config::run_config(shared).lock().crawl.clone();
     let bin = if obscura {
@@ -2608,20 +2608,13 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
     .map_err(|m| m.to_string())?
     .display()
     .to_string();
-    let confine = if obscura {
-        Some(crate::crawl_confine::Confine::new(start_url).map_err(|e| e.to_string())?)
-    } else {
-        None
-    };
+    let confine = crate::crawl_confine::Confine::new(shared, start_url, !obscura)
+        .map_err(|e| e.to_string())?;
+    let proxy = format!("http://127.0.0.1:{}", confine.port());
     let started = std::time::Instant::now();
     let (scheme, rest) = start_url.split_once("://").unwrap_or(("http", start_url));
     let authority = rest.split('/').next().unwrap_or("").to_string();
     let origin = format!("{scheme}://{authority}");
-    let target_host = authority
-        .rsplit_once(':')
-        .map(|x| x.0)
-        .unwrap_or(&authority)
-        .to_string();
     let dport = std::net::TcpListener::bind("127.0.0.1:0")
         .map_err(|e| e.to_string())?
         .local_addr()
@@ -2630,7 +2623,7 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
     let profile = driven_browser::profile(driven_browser::Kind::Crawl, dport);
     let mut cmd = std::process::Command::new(&bin);
     webprobe_support::child_env::restore(&mut cmd);
-    if let Some(confine) = &confine {
+    if obscura {
         // Never --stealth (it fakes the fingerprint and blocks trackers);
         // private targets need --allow-private-network.
         cmd.args([
@@ -2644,7 +2637,7 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
             "--storage-dir",
             &profile.display().to_string(),
             "--proxy",
-            &format!("http://127.0.0.1:{}", confine.port()),
+            &proxy,
         ]);
         // The WebProbe build of Obscura (third_party/obscura) accepts the
         // self-signed and internal-CA certificates test targets present, as
@@ -2676,7 +2669,12 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
             // A desktop-sized page: sites lay out for it, and the live
             // view's pictures (#1665) are readable.
             "--window-size=1280,800",
-            &format!("--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE {target_host}"),
+            // #1828: everything goes through the proxy, a loopback target
+            // too, and what would go round it (WebRTC) stays in.
+            &format!("--proxy-server={proxy}"),
+            "--proxy-bypass-list=<-loopback>",
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+            "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
             &format!("--remote-debugging-port={dport}"),
             &format!("--user-data-dir={}", profile.display()),
             "about:blank",
@@ -3068,25 +3066,21 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
         }
         Ok(out)
     };
-    match &confine {
-        Some(confine) => std::thread::scope(|scope| {
-            scope.spawn(|| confine.serve());
-            let mut result = run();
-            // The browser goes first, so no tunnel it holds keeps the
-            // proxy's scope open.
-            drop(browser);
-            confine.stop();
-            if let Ok(seen) = &mut result {
-                fill_from_proxy(seen, &confine.forwarded());
-            }
-            result
-        }),
-        None => {
-            let result = run();
-            drop(browser);
-            result
+    std::thread::scope(|scope| {
+        scope.spawn(|| confine.serve());
+        let mut result = run();
+        // The browser goes first, so no tunnel it holds keeps the proxy's
+        // scope open.
+        drop(browser);
+        confine.stop();
+        if let Some(why) = confine.unreached() {
+            return Err(format!("the target was not reached: {why}"));
         }
-    }
+        if obscura && let Ok(seen) = &mut result {
+            fill_from_proxy(seen, &confine.forwarded());
+        }
+        result
+    })
 }
 
 /// Prefix of the history note on a crawl item whose browser response was not
@@ -4817,6 +4811,59 @@ mod dom_route_tests {
             "{:?}",
             second - first
         );
+    }
+
+    /// #1828: the browser's requests go where the network settings send
+    /// everything else, and a crawl that reached nothing says so.
+    #[test]
+    fn a_browser_crawl_uses_the_upstream_proxy_and_host_overrides_against_live_browser() {
+        if chromium_binary().is_none() {
+            return;
+        }
+        let crawl = |shared: &Arc<Shared>, url: &str| browser_crawl_with(shared, url, false);
+        // The upstream proxy answers for a name only it knows.
+        let (proxy, asked) = page_site(&[
+            ("http://shop.test:80/", "<a href=/second>second</a>"),
+            (
+                "http://shop.test:80/second",
+                "<script>fetch('/api')</script>",
+            ),
+        ]);
+        let shared = Shared::in_memory();
+        *shared.egress.upstream.lock() = webprobe_upstream::upstream::UpstreamConfig {
+            kind: webprobe_upstream::upstream::UpstreamKind::Http,
+            host: "127.0.0.1".into(),
+            port: proxy.to_string(),
+            ..Default::default()
+        };
+        crawl(&shared, "http://shop.test/").unwrap();
+        let requests = asked.lock().clone();
+        for wanted in ["", "second", "api"] {
+            let wanted = format!("http://shop.test:80/{wanted}");
+            assert!(
+                requests.iter().any(|(path, _)| *path == wanted),
+                "{wanted}: {requests:?}"
+            );
+        }
+
+        let (port, asked) = page_site(&[("/", "<script>fetch('/api')</script>")]);
+        let url = format!("http://crawl-1828.test:{port}/");
+        let shared = Shared::in_memory();
+        let failed = crawl(&shared, &url).unwrap_err();
+        assert!(failed.contains("not reached"), "{failed}");
+        let mut rows = webprobe_support::dns::hostname_overrides();
+        rows.push(webprobe_support::dns::HostnameOverride {
+            enabled: true,
+            hostname: "crawl-1828.test".into(),
+            ip_address: "127.0.0.1".into(),
+        });
+        webprobe_support::dns::set_hostname_overrides(rows);
+        let crawled = crawl(&shared, &url);
+        let mut rows = webprobe_support::dns::hostname_overrides();
+        rows.retain(|r| r.hostname != "crawl-1828.test");
+        webprobe_support::dns::set_hostname_overrides(rows);
+        crawled.unwrap();
+        assert!(asked.lock().iter().any(|(path, _)| path == "/api"));
     }
 
     /// #1829: a script that never ends costs one time limit, not one for
