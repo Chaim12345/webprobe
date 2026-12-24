@@ -4,7 +4,6 @@
 use crate::dialog::WindowExt as _;
 use eframe::egui;
 
-pub use webprobe_report::render;
 pub use webprobe_report::report::*;
 
 use std::path::Path;
@@ -253,15 +252,15 @@ pub fn report_window(app: &mut crate::App, ctx: &egui::Context) {
         }
         let kb = app.eng.kb.as_ref().unwrap();
         let ris = build_report_issues(&selected, &history, kb);
-        let text = render(&ris, &app.eng.report.options, crate::util::now_secs());
         let path = app.eng.report.path.clone();
-        match std::fs::write(&path, text.as_bytes()) {
-            Ok(()) => {
+        let now = crate::util::now_secs();
+        match webprobe_report::write_file(&ris, &app.eng.report.options, now, &path) {
+            Ok(bytes) => {
                 crate::save_dir::remember(&path);
                 app.eng.report.status = webprobe_core::util::plurals(format!(
                     "Wrote {} issue(s), {} bytes, to {}",
                     ris.len(),
-                    text.len(),
+                    bytes,
                     crate::save_dir::full_path(&path)
                 ));
                 crate::feedback::toast(

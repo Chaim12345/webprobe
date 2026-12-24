@@ -2797,9 +2797,9 @@ fn scan_urls(mut args: Vec<String>) {
             eprintln!("{note}");
         }
         let items = report::build_report_issues(&chosen, &known, &kb);
-        let text = webprobe_report::render(&items, &options, webprobe_core::util::now_secs());
-        match std::fs::write(&path, text) {
-            Ok(()) => eprintln!(
+        let now = webprobe_core::util::now_secs();
+        match webprobe_report::write_file(&items, &options, now, &path) {
+            Ok(_) => eprintln!(
                 "{}",
                 webprobe_core::util::plurals(format!(
                     "report of {} issue(s) written to {path}",
