@@ -465,6 +465,12 @@ pub fn startup_page(app: &mut App, ui: &mut Ui) {
             ui,
             "Applies when WebProbe starts and when it opens a project.",
         );
+        section(ui, "Unrecognized project files");
+        ui.checkbox(&mut s.trust_projects, "Always trust project files");
+        hint(
+            ui,
+            "Off: WebProbe asks before it opens a project that this computer has not saved and that would switch on an upstream proxy, listeners, rules or scans.",
+        );
     });
 }
 

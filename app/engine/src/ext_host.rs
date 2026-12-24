@@ -66,6 +66,19 @@ pub fn active_hooks(
     shared.ext_hooks.lock().active_hooks()
 }
 
+/// Whether the extension that calls through the link at `link` is in the list,
+/// switched on or not. One that is being started is not yet.
+pub fn is_listed(shared: &crate::net::Shared, link: usize) -> bool {
+    // Not `with_host`, as in `scope_changed`.
+    let mut source = shared.ext_hooks.lock();
+    let host = source.as_any_mut().downcast_mut::<ExtensionHost>();
+    host.is_some_and(|host| {
+        host.extensions
+            .iter()
+            .any(|ext| ext.hooks.calls_through() == Some(link))
+    })
+}
+
 /// Run `f` with the extension host a `Shared` carries, installing an empty
 /// host on first use (the host lived on `Shared` itself before L8).
 pub fn with_host<R>(shared: &crate::net::Shared, f: impl FnOnce(&mut ExtensionHost) -> R) -> R {
@@ -424,6 +437,11 @@ impl HandlerCounts {
         }))
     }
 
+    /// Whether the extension is known to have an HTTP handler.
+    fn has_http(self) -> bool {
+        self.0.is_some_and(|counts| counts.http > 0)
+    }
+
     /// Whether a handler waits for a "request" or "response" at this stage
     /// (`JavaSidecar::run` says which stages there are).
     fn any(self, kind: &str, stage: Option<&str>) -> bool {
@@ -477,6 +495,9 @@ pub struct SendOpts {
     pub sni: Option<String>,
     pub timeout_ms: Option<u64>,
     pub redirect: Option<RedirectMode>,
+    /// The extension has an HTTP handler, which is called once the extension
+    /// is listed: a request it sends while it starts waits for that (#1995).
+    pub for_own_handler: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -524,6 +545,7 @@ impl SendOpts {
             sni: msg["sni"].as_str().map(str::to_string),
             timeout_ms: msg["responseTimeoutMs"].as_u64(),
             redirect,
+            for_own_handler: false,
         }
     }
 }
@@ -925,7 +947,7 @@ fn needs_java<S: AsRef<str>>(jvm: impl IntoIterator<Item = S>) -> Option<u32> {
 /// without the places in the code where there are others.
 fn load_failure_lines(lines: &std::collections::VecDeque<String>) -> Vec<String> {
     let place = |l: &&String| {
-        let l = l.trim_start();
+        let l = l.strip_prefix("[error] ").unwrap_or(l).trim_start();
         l.starts_with("at ") || (l.starts_with("... ") && l.ends_with(" more"))
     };
     let last = |lines: Vec<&String>| -> Vec<String> {
@@ -1207,7 +1229,9 @@ impl JavaSidecar {
                     let caller = msg["for"].as_u64().and_then(|id| lanes.called(id));
                     match msg.get("type").and_then(|t| t.as_str()) {
                         Some("send") => {
-                            serve_send(&sends, &msg, link.clone(), back.clone(), caller)
+                            let own_handler = handlers.lock().has_http() && !life.was_asked();
+                            let msg = (&msg, own_handler);
+                            serve_send(&sends, msg, link.clone(), back.clone(), caller)
                         }
                         // {"type":"abort","sid":K}: the bridge stopped
                         // waiting for this sid's answer (its 120 s wire wait
@@ -2055,10 +2079,11 @@ fn serve_call(
 
 /// Answer one `Http.sendRequest` from the bridge off the reader thread (the
 /// extension may be waiting inside a handler), on the extension's bounded
-/// send pool: past its limit a send waits for a slot (#710).
+/// send pool: past its limit a send waits for a slot (#710). `own_handler`:
+/// the extension has an HTTP handler and is not being unloaded.
 fn serve_send(
     sends: &crate::ext_send_pool::SendPool,
-    msg: &serde_json::Value,
+    (msg, own_handler): (&serde_json::Value, bool),
     link: Option<Arc<HostLink>>,
     back: BridgeLink,
     caller: Option<Caller>,
@@ -2073,7 +2098,12 @@ fn serve_send(
         .as_str()
         .and_then(|r| webprobe_support::util::b64_decode(r).ok())
         .unwrap_or_default();
-    let send_opts = SendOpts::from_wire(msg);
+    let send_opts = SendOpts {
+        // One that initialize() itself sends cannot wait: the extension is
+        // listed after that has returned.
+        for_own_handler: own_handler && msg["initializing"] != true,
+        ..SendOpts::from_wire(msg)
+    };
     let refused = back.clone();
     let accepted = sends.submit_sid(sid, move |expired| {
         // To the end: the handler waits until the answer is written.
@@ -2141,6 +2171,10 @@ impl Drop for JavaSidecar {
 impl ProxyHooks for JavaSidecar {
     fn extension_name(&self) -> &str {
         &self.name
+    }
+
+    fn calls_through(&self) -> Option<usize> {
+        self.link.as_ref().map(|link| Arc::as_ptr(link).addr())
     }
 
     fn unload(&self) {
@@ -3009,6 +3043,20 @@ mod tests {
             text.contains("WEBPROBE_REQUIRE_JAVA") && text.ends_with("cannot run: no JDK"),
             "{text}"
         );
+    }
+
+    /// `sc` in the list of extensions, where WebProbe puts one that has started.
+    fn listed(shared: &crate::net::Shared, sc: JavaSidecar) -> Arc<JavaSidecar> {
+        let sc = Arc::new(sc);
+        with_host(shared, |h| {
+            h.extensions.push(LoadedExtension {
+                enabled: true,
+                hooks: sc.clone(),
+                source: None,
+                launch: Default::default(),
+            })
+        });
+        sc
     }
 
     /// Compile one of `sidecar/stage-tests` into a fresh class directory
@@ -5035,6 +5083,7 @@ mod tests {
             "\tat java.base/java.lang.ClassLoader.defineClass1(Native Method)",
             "\tat java.base/java.util.ServiceLoader$3.hasNext(ServiceLoader.java:1393)",
             "\t... 3 more",
+            "[error] \tat RequestEngineExtension.check(RequestEngineExtension.java:65)",
         ]
         .map(String::from)
         .into();
@@ -5043,7 +5092,7 @@ mod tests {
         assert_eq!(needs_java(&said), Some(21));
         assert_eq!(needs_java(["java.lang.NoClassDefFoundError: x"]), None);
         let only_places = lines.iter().skip(1).cloned().collect();
-        assert_eq!(load_failure_lines(&only_places).len(), 3);
+        assert_eq!(load_failure_lines(&only_places).len(), 4);
         // Starting from a jar that is not there says so (or, without a JDK
         // here, that the JVM is missing).
         match JavaSidecar::spawn("/no/such/extension.jar") {
@@ -8873,6 +8922,7 @@ mod tests {
             Some(crate::ext_calls::host_link(&shared)),
         )
         .expect("start audit extension loads");
+        let sc = listed(&shared, sc);
         let seen = |needle: &str| sc.errors().iter().any(|l| l.contains(needle));
         eventually_for(60, || seen("audit after delete:").then_some(()));
         let log = sc.errors();
@@ -8889,6 +8939,60 @@ mod tests {
             "{log:#?}"
         );
         assert!(shared.tasks.lock().is_empty(), "delete removes the task");
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #1995: a request an extension sends from a thread of its own while it
+    /// starts goes through its HTTP handler, as in Burp. One that
+    /// `initialize` itself sends does not wait for that.
+    #[test]
+    fn an_early_request_of_an_extension_goes_through_its_own_handler() {
+        let Some(dir) = stage_extension("EarlySendExtension") else {
+            skip_without_java();
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let link = crate::ext_calls::host_link(&shared);
+        let sc = JavaSidecar::spawn_with(dir.to_str().unwrap(), Some(link)).expect("loads");
+        // As when the thread that starts extensions gets no time to go on.
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let sc = listed(&shared, sc);
+        let said = |text: &str| sc.errors().iter().any(|l| l.contains(text));
+        eventually_for(60, || said("early end").then_some(()));
+        assert!(said("handled /from-thread"), "{:#?}", sc.errors());
+        assert!(said("initialize waited false"), "{:#?}", sc.errors());
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #1991: an extension is listed once its `initialize` has returned. An audit
+    /// it starts before that waits for it, and runs its checks.
+    #[test]
+    fn an_audit_from_initialize_runs_the_extensions_own_checks() {
+        let Some(dir) = stage_extension("InitAuditExtension") else {
+            skip_without_java();
+            return;
+        };
+        crate::scan::register_scan_hooks();
+        crate::scan::register_task_ops();
+        crate::scan::register_type_checks();
+        let shared = crate::net::Shared::new();
+        let link = crate::ext_calls::host_link(&shared);
+        let sc = JavaSidecar::spawn_with(dir.to_str().unwrap(), Some(link)).expect("loads");
+        let state = || shared.tasks.lock().first().map(|t| t.state);
+        assert!(state().is_some(), "{:#?}", sc.errors());
+        // As when the thread that starts extensions gets no time to go on.
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        assert!(state().is_some_and(|s| s.is_open()), "it did not wait");
+        let sc = listed(&shared, sc);
+        eventually_for(60, || {
+            let checked = sc.errors().iter().any(|l| l.contains("own check ran"));
+            checked.then_some(())
+        });
+        eventually_for(60, || {
+            (state() == Some(crate::tasks::TaskState::Finished)).then_some(())
+        });
         sc.unload();
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -8924,6 +9028,7 @@ mod tests {
             Some(crate::ext_calls::host_link(&shared)),
         )
         .expect("audit configuration extension loads");
+        let sc = listed(&shared, sc);
         let seen = |needle: &str| sc.errors().iter().any(|l| l.contains(needle));
         eventually_for(120, || {
             (seen("audit config regression done") || seen("regression failed")).then_some(())
@@ -10182,7 +10287,7 @@ mod send_panic_reply_tests {
         let (tx, rx) = BridgeLink::to_channel();
         let msg =
             serde_json::json!({"sid": 7, "host": "h", "port": 80, "secure": false, "raw": ""});
-        serve_send(&pool, &msg, Some(link), tx, None);
+        serve_send(&pool, (&msg, false), Some(link), tx, None);
         let reply = rx
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("the bridge gets a reply");

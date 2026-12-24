@@ -4,8 +4,8 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 
 | Verdict | Rows |
 |---|---:|
-| present | 347 |
-| missing | 33 |
+| present | 349 |
+| missing | 31 |
 | not planned | 46 |
 | not a control | 15 |
 
@@ -414,6 +414,8 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | present | radio | No zebra stripe | Settings [Settings] > Settings > User interface > Display | "Shade alternate table rows" |
 | present | button | Choose folder ... | Settings [Settings] > Settings > Suite > Performance | the browse button beside the path |
 | present | radio | Use default system temp directory | Settings [Settings] > Settings > Suite > Temporary files location | an empty "Temporary files location" |
+| present | label | Unrecognized project files | Settings [Settings] > Settings > Suite > Startup behavior | Suite > Startup behavior: asks before a project this computer did not save |
+| present | check box | Always trust project files | Settings [Settings] > Settings > Suite > Startup behavior | Suite > Startup behavior: asks before a project this computer did not save |
 | present | label | Load behavior | Settings [Settings] > Settings > Extensions > Core extension settings | "Automatically reload extensions on startup" |
 | present | check box | Hide dialog on reload | Settings [Settings] > Settings > Extensions > Core extension settings | "Hide the load dialog when an extension loads successfully" |
 | present | column | Support HTTP/2 | Settings [Settings] > Settings > Tools | Tools > Proxy |
@@ -490,8 +492,6 @@ Written by triage.py from the gap list and the verdicts in triage.rules.
 | missing | button | Add action or separator | Settings [Settings] > Settings > User interface > Display | UG-19 |
 | missing | label | Performance | Settings [Settings] > Settings > Suite > Performance | UG-19 |
 | missing | check box | Log performance data to a local directory: | Settings [Settings] > Settings > Suite > Performance | UG-19 |
-| missing | label | Unrecognized project files | Settings [Settings] > Settings > Suite > Startup behavior | UG-19: a project from someone else opens without a question |
-| missing | check box | Always trust project files | Settings [Settings] > Settings > Suite > Startup behavior | UG-19: a project from someone else opens without a question |
 | missing | check box | Automatically update installed BApps on startup | Settings [Settings] > Settings > Extensions > Core extension settings | UG-19 |
 | missing | label | Ruby environment | Settings [Settings] > Settings > Extensions > Core extension settings | UG-19: Ruby extensions do not load |
 | missing | label | Location of JRuby JAR file | Settings [Settings] > Settings > Extensions > Core extension settings | UG-19: Ruby extensions do not load |

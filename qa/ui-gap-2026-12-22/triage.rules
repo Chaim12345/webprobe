@@ -105,7 +105,7 @@ not planned | Settings | Performance feedback|Automatically submit feedback.*|Em
 missing | Settings | Performance|Log performance data to a local directory: | UG-19
 not planned | Settings | Maximum memory usage|Set to half of system memory|Set custom value: | there is no Java heap to size
 present | Settings | Use default system temp directory | an empty "Temporary files location"
-missing | Settings | Unrecognized project files|Always trust project files | UG-19: a project from someone else opens without a question
+present | Settings | Unrecognized project files|Always trust project files | Suite > Startup behavior: asks before a project this computer did not save
 not planned | Settings | AI features|Disable AI features | AI is off until the user gives an endpoint, and off again without one
 missing | Settings | Automatically update installed BApps on startup | UG-19
 present | Settings | Load behavior | "Automatically reload extensions on startup"

@@ -143,6 +143,7 @@ fn finish(app: &mut App) {
     project::recovery_log::stop(&app.shared);
     app.proj.restored = done.known;
     app.proj.path.clone_from(&to);
+    project_files::trust::note(&done.to, &webprobe_core::ext_calls::project_id(&app.shared));
     app.proj.convert.seen = Some(to.clone());
     app.proj.autosave_sig = Default::default();
     if !cfg!(test) {
