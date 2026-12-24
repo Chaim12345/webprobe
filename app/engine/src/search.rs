@@ -859,9 +859,9 @@ pub fn hit_entry(shared: &Shared, hit: &SearchHit) -> Option<HistEntry> {
                 https: t.https,
                 path,
                 status: t.response.as_deref().map(status_of).unwrap_or_default(),
-                resp_len: t.response.as_ref().map_or(0, Vec::len),
+                resp_len: t.response.as_deref().map_or(0, <[u8]>::len),
                 req_raw: t.request.as_bytes().to_vec().into(),
-                resp_raw: t.response.clone().map(Into::into),
+                resp_raw: t.response.as_deref().map(Into::into),
                 ..Default::default()
             })
         }
@@ -1241,7 +1241,11 @@ mod tests {
             tab.port = 8443;
             tab.https = true;
             tab.request = "GET /rep HTTP/1.1\r\nHost: r.example\r\n\r\n".into();
-            tab.response = Some(b"HTTP/1.1 302 Found\r\n\r\nneedle in repeater".to_vec());
+            tab.response = Some(
+                b"HTTP/1.1 302 Found\r\n\r\nneedle in repeater"
+                    .to_vec()
+                    .into(),
+            );
         }
         shared.issues.lock().push(ScanIssue {
             id: 9,

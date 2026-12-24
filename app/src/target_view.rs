@@ -42,6 +42,8 @@ pub struct TargetView {
     /// Target > Issues (#955): the definitions filter and the selected
     /// definition's type index.
     pub defs_filter: String,
+    /// The definitions the filter leaves, by the filter.
+    pub defs_rows: crate::row_cache::RowCache<String, Vec<crate::issue_view::DefinitionRow>>,
     pub defs_sel: Option<u64>,
     pub view: usize,
     pub node: Option<(String, String)>,
@@ -189,6 +191,7 @@ impl Default for TargetView {
             }),
             sub: 0,
             defs_filter: String::new(),
+            defs_rows: Default::default(),
             defs_sel: None,
             view: 0,
             node: None,

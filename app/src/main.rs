@@ -11,6 +11,7 @@ mod api_client;
 mod background_job;
 mod background_view;
 mod backup;
+mod compare_view;
 mod diag_state;
 mod disk_view;
 mod file_chooser;

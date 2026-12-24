@@ -921,6 +921,39 @@ pub fn cells(
     }
 }
 
+/// Leaves the place of a row that is scrolled out of view empty; the caller
+/// then draws nothing for it. For lists whose rows are `height` high.
+pub fn skip_hidden_row(ui: &mut Ui, height: f32) -> bool {
+    let size = egui::vec2(ui.available_width(), height);
+    let hidden = !ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, size));
+    if hidden {
+        ui.allocate_space(size);
+    }
+    hidden
+}
+
+/// A row of cells that a click selects; true when it was clicked.
+pub fn select_row(
+    ui: &mut Ui,
+    columns: &[Column],
+    state: &TableState,
+    row_height: f32,
+    selected: bool,
+    row: &[(usize, String, Option<eframe::egui::Color32>)],
+) -> bool {
+    if selected {
+        let size = egui::vec2(ui.available_width(), row_height);
+        let rect = egui::Rect::from_min_size(ui.cursor().min, size);
+        ui.painter().rect_filled(rect, 0.0, theme::selection_bg());
+    }
+    let row = ui
+        .horizontal(|ui| cells(ui, columns, state, row_height, row))
+        .response
+        .interact(egui::Sense::click());
+    row.context_menu(copy_menu);
+    row.clicked()
+}
+
 /// A key that moves a table's selection (Burp's JTable keys).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NavKey {

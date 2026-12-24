@@ -119,6 +119,9 @@ pub fn exchange_from_text(request: &str, response: Option<&[u8]>, https: bool) -
 /// What the user asked for that the panel cannot do itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Intent {
+    /// Run this one of the actions on the selected message, which is only
+    /// put together then.
+    Run(usize),
     /// Open the Bambda library editor on a new custom action.
     NewAction,
     /// Read the Bambda library again.
@@ -126,12 +129,12 @@ pub enum Intent {
 }
 
 /// The panel, in the Repeater side rail. `actions` are the library's custom
-/// actions; `exchange` is the selected tab's message (None: nothing to run on).
+/// actions; `has_message` says whether there is one to run them on.
 pub fn panel(
     ui: &mut Ui,
     state: &mut Panel,
-    actions: &[Script],
-    exchange: Option<Exchange>,
+    actions: &[&Script],
+    has_message: bool,
 ) -> Option<Intent> {
     state.poll();
     if state.busy() {
@@ -152,19 +155,18 @@ pub fn panel(
         );
     }
     let busy = state.busy();
-    let mut to_run: Option<&Script> = None;
-    for script in actions {
+    let mut intent = None;
+    for (n, script) in actions.iter().enumerate() {
         ui.horizontal(|ui| {
             let run = ui
-                .add_enabled(!busy && exchange.is_some(), egui::Button::new("Run"))
+                .add_enabled(!busy && has_message, egui::Button::new("Run"))
                 .on_hover_text("Run this action on the selected message");
             ui.label(RichText::new(&script.name).size(12.5).color(theme::ink()));
             if run.clicked() {
-                to_run = Some(script);
+                intent = Some(Intent::Run(n));
             }
         });
     }
-    let mut intent = None;
     ui.horizontal(|ui| {
         if ui.button("New action").clicked() {
             intent = Some(Intent::NewAction);
@@ -177,9 +179,6 @@ pub fn panel(
             intent = Some(Intent::Reload);
         }
     });
-    if let (Some(script), Some(exchange)) = (to_run, exchange) {
-        state.start(script, exchange);
-    }
     ui.separator();
     if let Some((name, _)) = &state.running {
         ui.label(

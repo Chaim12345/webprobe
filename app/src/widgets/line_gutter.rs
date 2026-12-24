@@ -55,7 +55,11 @@ pub(crate) fn paint_line_numbers(
         .rows
         .iter()
         .map(|r| (r.rect().top(), r.ends_with_newline));
+    let shown = ui.clip_rect().y_range().expand(font.size * 2.0);
     for (n, top) in line_starts(rows) {
+        if !shown.contains(galley_pos.y + top) {
+            continue;
+        }
         ui.painter().text(
             egui::pos2(rect.left() + width - 2.0, galley_pos.y + top + drop),
             egui::Align2::RIGHT_TOP,

@@ -330,7 +330,7 @@ mod repeater_fix_tests {
                 assert_eq!(tabs[0].port, pa);
                 assert!(tabs[0].result_line.starts_with("Done"));
             }
-            assert!(crate::repeater_ops::can_follow(&app));
+            assert!(crate::repeater_ops::can_follow(&mut app));
             assert!(crate::repeater_ops::load_redirect(&mut app));
             {
                 let tabs = sh.repeaters.lock();
@@ -1561,7 +1561,7 @@ fn send_to_organizer_hotkey_files_the_repeater_tab_or_the_history_selection() {
     {
         let mut reps = app.shared.repeaters.lock();
         reps[0].request = "GET /from-repeater HTTP/1.1\r\nHost: h\r\n\r\n".into();
-        reps[0].response = Some(b"HTTP/1.1 204 No Content\r\n\r\n".to_vec());
+        reps[0].response = Some(b"HTTP/1.1 204 No Content\r\n\r\n".to_vec().into());
     }
     app.tab = Tab::Repeater;
     run_shortcut(&mut app, idx);
@@ -1605,7 +1605,8 @@ fn repeater_tabs_with_the_same_text_keep_their_bytes_in_the_organizer() {
     let last = app.repeater.sel;
     for (tab, byte) in [(last - 1, 0xff), (last, 0xfe)] {
         app.repeater.sel = tab;
-        app.shared.repeaters.lock()[tab].response = Some(b"HTTP/1.1 200 OK\r\n\r\n\x89".to_vec());
+        app.shared.repeaters.lock()[tab].response =
+            Some(b"HTTP/1.1 200 OK\r\n\r\n\x89".to_vec().into());
         assert!(crate::repeater_ops::tab_to_organizer(&app));
         let entry = crate::repeater_ops::tab_entry(&app).unwrap();
         assert_eq!(entry.req_raw.to_vec(), raw(byte));
@@ -4294,11 +4295,9 @@ mod dialog_key_tests {
                 "Compare result",
                 Tab::Comparer,
                 |a, _| {
-                    a.comparer.result = Some(crate::compare::compare(
-                        b"one two",
-                        b"one three",
-                        crate::compare::Unit::Words,
-                    ));
+                    let words = crate::compare::Unit::Words;
+                    let made = crate::compare::compare(b"one two", b"one three", words);
+                    a.comparer.result = Some(made.into());
                     a.comparer.window = Some((0, 1, false));
                 },
                 |a, _| a.comparer.window.is_some(),

@@ -115,12 +115,11 @@ impl State {
         }
     }
     /// #1205: the saved custom actions, in library order.
-    pub fn custom_actions(&mut self) -> Vec<Script> {
+    pub fn custom_actions(&mut self) -> Vec<&Script> {
         self.ensure_loaded();
         self.scripts
             .iter()
             .filter(|s| s.function == Function::CustomAction)
-            .cloned()
             .collect()
     }
 
