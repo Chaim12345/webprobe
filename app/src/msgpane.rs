@@ -1564,7 +1564,7 @@ fn text_view(
         response.request_focus();
     }
     if response.triple_clicked() {
-        if let Some(at) = pointer.map(&place) {
+        if let Some(at) = pointer.map(place) {
             let end = lines[at.line].1.len();
             cache.sel = Some((
                 pretty,
@@ -1579,7 +1579,7 @@ fn text_view(
             ));
         }
     } else if response.double_clicked() {
-        if let Some(at) = pointer.map(&place) {
+        if let Some(at) = pointer.map(place) {
             let (a, b) = word_at(&lines[at.line].1, at.byte);
             cache.sel = Some((
                 pretty,
@@ -1594,7 +1594,7 @@ fn text_view(
             ));
         }
     } else if pressed {
-        if let Some(at) = pointer.map(&place) {
+        if let Some(at) = pointer.map(place) {
             let anchor = match cache.sel {
                 // Shift extends from where the selection started.
                 Some((p, anchor, _)) if p == pretty && ui.input(|i| i.modifiers.shift) => anchor,
