@@ -449,6 +449,7 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
             ui.add_space(4.0);
             crate::project_start::project_file_box(app, ui);
             crate::project_io::project_controls(app, ui);
+            crate::held_back_ui::controls(app, ui);
         }
         SettingsPane::Extensions => crate::extensions_ui::extensions(app, ui),
         SettingsPane::ConfigurationLibrary => {

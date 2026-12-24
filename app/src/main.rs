@@ -38,6 +38,7 @@ mod crawl_live_ui;
 mod dash_view;
 mod event_log_view;
 use dash_view::DashView;
+mod held_back_ui;
 mod help_guides;
 mod hist_view;
 mod macro_editor;
