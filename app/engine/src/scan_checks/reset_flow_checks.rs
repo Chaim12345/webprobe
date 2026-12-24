@@ -176,7 +176,7 @@ fn third_party_resource(resp: &[u8], own: &str) -> Option<String> {
             })
             .unwrap_or_default();
         let i = lower.find(&l.to_ascii_lowercase()).unwrap_or(0);
-        let before = &lower[i.saturating_sub(12)..i];
+        let before = &lower[lower.floor_char_boundary(i.saturating_sub(12))..i];
         !host.is_empty()
             && host != own
             && (before.contains("src=")
@@ -522,6 +522,22 @@ mod tests {
         assert!(new_mail(&v(&["a"]), &v(&[])).is_empty());
         assert!(new_mail(&v(&["a", "b"]), &v(&["a", "b"])).is_empty());
         assert_eq!(new_mail(&[], &v(&["x"])), v(&["x"]));
+    }
+
+    /// #1837: the bytes before a link may fall inside a character.
+    #[test]
+    fn a_page_in_any_script_is_searched_for_other_hosts() {
+        for pad in 0..4 {
+            let page = format!(
+                "HTTP/1.1 200 OK\r\n\r\n<p>{}\u{65e5}\u{672c}\u{8a9e}\u{1f600}{}http://cdn.other.test/a</p><img src=\"http://cdn.other.test/p.png\">",
+                "\u{e9}".repeat(4),
+                "x".repeat(pad)
+            );
+            assert_eq!(
+                third_party_resource(page.as_bytes(), "127.0.0.1").as_deref(),
+                Some("http://cdn.other.test/p.png")
+            );
+        }
     }
 
     #[test]
