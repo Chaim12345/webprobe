@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use std::ops::{Deref, Range};
 use std::sync::Arc;
 use webprobe_support::body::{Bodies, Body, Unreadable};
-use webprobe_support::hist::{HistEntry, HistSource, Listed};
+use webprobe_support::hist::{HistEntry, HistSource, Listed, Timing};
 
 #[derive(Clone)]
 struct Block {
@@ -220,6 +220,9 @@ impl Listed for Row {
     }
     fn note(&self) -> Option<String> {
         self.has_note.then(|| self.record().note()).flatten()
+    }
+    fn timing(&self) -> Option<Timing> {
+        self.record().timing()
     }
 }
 

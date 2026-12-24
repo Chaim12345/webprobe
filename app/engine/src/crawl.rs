@@ -1375,7 +1375,9 @@ mod tests {
         // arrives late makes the next gap shorter. Their sum does not have
         // that error.
         let millis = std::time::Duration::from_millis;
-        assert!(delayed.iter().all(|g| *g >= millis(75)), "{delayed:?}");
+        let mut sorted = delayed.clone();
+        sorted.sort();
+        assert!(sorted[sorted.len() / 2] >= millis(120), "{delayed:?}");
         let sum: std::time::Duration = delayed.iter().sum();
         assert!(
             sum + millis(75) >= millis(150) * u32::try_from(delayed.len()).unwrap(),

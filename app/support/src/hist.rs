@@ -17,6 +17,13 @@ pub struct Timing {
     pub end_nanos: Option<u64>,
 }
 
+impl Timing {
+    /// Milliseconds until the response began ("Start response timer").
+    pub fn start_ms(&self) -> Option<u64> {
+        Some(self.start_nanos? / 1_000_000)
+    }
+}
+
 /// Which tool an HTTP history row came from. One byte on the row: a scan
 /// adds far more rows than browsing does, so the source is never a string.
 ///
@@ -275,6 +282,7 @@ pub trait Listed {
     fn title(&self) -> String;
     fn cookies(&self) -> String;
     fn note(&self) -> Option<String>;
+    fn timing(&self) -> Option<Timing>;
 }
 
 /// A reference to an item, or a shared one, is listed as the item is.
@@ -352,6 +360,9 @@ macro_rules! listed_through {
             }
             fn note(&self) -> Option<String> {
                 T::note(self)
+            }
+            fn timing(&self) -> Option<Timing> {
+                T::timing(self)
             }
         }
     };
@@ -431,6 +442,9 @@ impl Listed for HistEntry {
     }
     fn note(&self) -> Option<String> {
         self.note.clone()
+    }
+    fn timing(&self) -> Option<Timing> {
+        self.timing
     }
 }
 

@@ -4,8 +4,8 @@ not planned | Menu bar | View > Academy | PortSwigger's own service
 present | Top bar | Open search window | Search in the top bar
 present | Top bar | Open settings window | Settings in the top bar
 present | Dashboard | Pause all tasks | "Pause task execution" in the task list's header
-missing | Dashboard/Target/Settings|Dashboard|Target | (Expand|Collapse) all | UG-19
-missing | Target | Expand | UG-19
+present | Dashboard/Target/Settings|Dashboard|Target | (Expand|Collapse) all | the Inspector's title row
+present | Target | Expand | a click on the section
 present | Dashboard | Resource | the step is called "Resource pool"
 present | Dashboard | Go to custom scan checks | Extensions > Custom scan checks
 missing | Dashboard | Check runs | UG-19
@@ -34,17 +34,18 @@ not a control | Top bar | p\.burp | the object name of an icon
 present | Dashboard | Options | the filter bar of the task's log
 present | Dashboard | Rename task | the pencil beside the task's name
 missing | Dashboard | Detection methods | UG-19
-missing | Logger|Dashboard | Query|Param count | UG-19: the Logger shows the query in Path and has no count
-missing | Logger|Dashboard|Proxy | Start response timer | UG-19: only Repeater's history has it
-missing | Organizer | Length | UG-19
-missing | Target|Settings | Include subdomains | UG-19: a scope prefix has *.host instead
-missing | Repeater | (Expand|Collapse) all|Expand | UG-19: the Inspector's sections open one by one
+present | Logger|Dashboard | Query|Param count | the Logger's columns
+present | Logger|Dashboard | Start response timer | the Logger's column
+present | Proxy | Start response timer | a column of the history, off by default
+present | Organizer | Length | the Contents table's column
+present | Target|Settings | Include subdomains | a check box on each scope prefix
+present | Repeater | (Expand|Collapse) all|Expand | the Inspector's title row; a click on one section
 not planned | Repeater | Explore request in Burp AT | Burp's AI service
 not a control | .* | Highlight > 127\.0\.0\.1 | the menu's last entry is named after the host in the table
 present | Proxy|Logger|Organizer|Extensions | Options | the settings button of the filter bar or the screen
 present | Organizer | (Move|Copy) to\.\.\. > .* | "Move to" and "Copy to" in the item's menu
 present | Extensions | Item | the first column of the extension's details
-missing | Extensions | AI enabled | UG-19: no switch for one extension
+not planned | Extensions | AI enabled | each extension asks before its first use of AI in a session
 present | Extensions | Select file \.\.\. | the browse button beside the path
 present | Extensions | Save to file:|Show in UI: | the same choices without a colon
 present | Extensions | Updated|Version | the details of the selected BApp
@@ -52,11 +53,11 @@ present | Extensions | New script | the Bambda library's "New" button
 present | Decoder | Plain | the text as it is
 present | Dashboard|Target|Proxy|Intruder|Decoder|Comparer|Logger|Organizer|Extensions | .* | the walk did not open it; the text is in the code of the interface
 
-missing | Settings | (Expand|Collapse) all | UG-19
+not planned | Settings | (Expand|Collapse) all | the list of settings pages is always open
 present | Settings | Master interception is turned off | Proxy > Intercept says it
 missing | Settings | Remove tags | UG-19: script and object tags have a switch, others do not
 present | Settings | Host / IP range|WebSocket messages|Support HTTP/2|Import / export CA certificate|Item|Edited | Tools > Proxy
-missing | Settings | Restore the settings that was selected.* | UG-19: interception starts on or off, not as it was left
+present | Settings | Restore the settings that was selected.* | Settings > Proxy: the default interception state can be the last one
 not planned | Settings | Include agent browser traffic in Proxy history | Burp's AI agent
 not a control | Settings | Manage global settings | a link from the project page to the user page; both are in one list here
 present | Settings | Select (directory|folder|file) \.\.\.|Choose folder \.\.\. | the browse button beside the path
@@ -70,7 +71,7 @@ present | Settings | Use the default Collaborator server|Use a private Collabora
 missing | Settings | Polling location \(optional\) | UG-19
 present | Settings | Schedule tasks | "Schedule task" in the engagement tools
 not planned | Settings | Show progress dialog during backups | a backup runs in the background and never stops the work
-missing | Settings | Open sessions tracer | UG-19
+present | Settings | Open sessions tracer | Sessions: what each rule did to a request, and why one did not act
 present | Settings | Description|Open cookie jar | Sessions
 missing | Settings | Prompt for credentials on platform authentication failure | UG-19
 present | Settings | Use SOCKS proxy|SOCKS proxy|No proxy configured\.|Upstream proxy servers|Domain hostname|Proxy port | Network > Connections: a rule for each destination, SOCKS5 included
@@ -79,7 +80,8 @@ not planned | Settings | .*Java (installation|TLS settings|security policy|SNI e
 not planned | Settings | Allow unsafe renegotiation.* | TLS 1.3 and rustls have none, on purpose
 present | Settings | TLS negotiation workarounds | "Legacy TLS hosts"
 present | Settings | TLS trust|Verify upstream TLS | "Verify upstream server certificates"
-missing | Settings | Subject|Issuer|Intermediate CA | UG-19: the client certificate table names the file only
+present | Settings | Subject|Issuer | the certificates page shows a certificate's name and issuer
+missing | Settings | Intermediate CA | UG-19
 present | Settings | Alias|Key | the client certificate list
 present | Settings | Allowed redirect types | "Redirections"
 present | Settings | Remove 100 Continue headers|Understand 100 Continue responses | "Keep interim responses" is the opposite of the first; they are always understood
@@ -91,7 +93,7 @@ missing | Settings | HTML rendering|Make additional HTTP requests if required to
 present | Settings | Action|Category | User interface > Hotkeys
 present | Settings | Display|Theme | "Appearance"
 present | Settings | \d+ | an entry of the font size list; here a number field
-missing | Settings | \d\.\d+|Scaling|Configure scaling settings|Use system DPI settings|Scale factor | UG-19: the size of text can be chosen, not a scale for the window
+present | Settings | \d\.\d+|Scaling|Configure scaling settings|Use system DPI settings|Scale factor | the text size in Appearance scales the whole window, on top of the system's scale
 present | Settings | Title bar appearance|Merge top-level menu with system title bar | the menu bar can be hidden and shares the title's row
 present | Settings | Table appearance|Zebra stripe|No zebra stripe | "Shade alternate table rows"
 missing | Settings | Grouped evidence|Ungrouped evidence|Evidence groups|Expanded|Collapsed|Auto | UG-19
@@ -104,8 +106,8 @@ missing | Settings | Performance|Log performance data to a local directory: | UG
 not planned | Settings | Maximum memory usage|Set to half of system memory|Set custom value: | there is no Java heap to size
 present | Settings | Use default system temp directory | an empty "Temporary files location"
 missing | Settings | Unrecognized project files|Always trust project files | UG-19: a project from someone else opens without a question
-missing | Settings | AI features|Disable AI features | UG-19: the button can be hidden, the feature not switched off
+not planned | Settings | AI features|Disable AI features | AI is off until the user gives an endpoint, and off again without one
 missing | Settings | Automatically update installed BApps on startup | UG-19
 present | Settings | Load behavior | "Automatically reload extensions on startup"
-missing | Settings | Hide dialog on reload | UG-19
+present | Settings | Hide dialog on reload | "Hide the load dialog when an extension loads successfully"
 missing | Settings | Ruby environment|Location of JRuby JAR file | UG-19: Ruby extensions do not load
