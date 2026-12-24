@@ -230,7 +230,7 @@ impl ToolJob {
             format!("Trying 403 bypasses on {url}"),
             format!("403 bypasses | {url}"),
             "Answer",
-            move |stop| match fb::run_on(shared, &u, &[], stop) {
+            move |stop| match fb::run_on(shared, &u, &[], false, stop) {
                 Ok(run) if run.found.is_empty() => vec![(
                     u.clone(),
                     format!(

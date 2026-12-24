@@ -3196,6 +3196,7 @@ fn bypass_cmd(mut args: Vec<String>) {
         extra.push((k.trim().to_string(), v.trim().to_string()));
     }
     let json = take_flag(&mut args, "--json");
+    let write_methods = take_flag(&mut args, "--write-methods");
     let certs = take_client_certs(&mut args);
     if let Some(flag) = args.iter().find(|a| a.starts_with('-')) {
         usage_because(&format!("unknown option '{flag}'"));
@@ -3210,6 +3211,7 @@ fn bypass_cmd(mut args: Vec<String>) {
         shared,
         &args[0],
         &extra,
+        write_methods,
         &std::sync::atomic::AtomicBool::new(false),
     ) {
         Ok(done) => {
