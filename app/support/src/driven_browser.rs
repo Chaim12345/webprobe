@@ -66,8 +66,8 @@ impl Drop for DrivenBrowser {
     fn drop(&mut self) {
         // The whole browser tree, not just its main process (see
         // kill_process_tree).
-        end(self.child.id(), &self.profile);
-        let _ = self.child.wait();
+        let marker = self.profile.display().to_string();
+        util::end_child(&mut self.child, Some(&marker), Duration::from_secs(2));
         let _ = std::fs::remove_dir_all(&self.profile);
         RUNNING.lock().retain(|(pid, _)| *pid != self.child.id());
     }
