@@ -7,6 +7,8 @@ capture/
 # graphify code graph (local search index)
 app/graphify-out/
 /webprobe-project.json
+# A test that saves an unnamed session writes it beside the crate it runs in.
+/app/webprobe-project.json
 __pycache__/
 
 # BApp harness run output

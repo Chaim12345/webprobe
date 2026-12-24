@@ -358,7 +358,12 @@ fn a_large_stream_is_recorded_whole_through_the_bounded_tee() {
     let mut c = client(&shared, port, "/big");
     let mut sink = Vec::new();
     let read = c.read_to_end(&mut sink);
-    eprintln!("client: {:?}, {} bytes, at {:?}", read, sink.len(), t0.elapsed());
+    eprintln!(
+        "client: {:?}, {} bytes, at {:?}",
+        read,
+        sink.len(),
+        t0.elapsed()
+    );
     let sent = done.recv_timeout(Duration::from_secs(60));
     eprintln!("server: {:?} at {:?}", sent, t0.elapsed());
     assert!(sent.unwrap());
