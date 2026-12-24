@@ -50,6 +50,7 @@ const MAX_REQUEST_BODY: usize = webprobe_codec::codec::MAX_BODY;
 const MAX_WINDOW: i64 = 0x7fff_ffff;
 
 const PROTOCOL_ERROR: u32 = 0x1;
+const INTERNAL_ERROR: u32 = 0x2;
 const FLOW_CONTROL_ERROR: u32 = 0x3;
 const STREAM_CLOSED: u32 = 0x5;
 const FRAME_SIZE_ERROR: u32 = 0x6;
@@ -128,6 +129,9 @@ struct Stream {
     /// HPACK block of the chunked body's trailer section: sent as the
     /// HEADERS frame that ends the stream (F-27 slice 1b: gRPC status).
     trailers: Option<Vec<u8>>,
+    /// The response broke off: once `pending` is sent the stream is reset,
+    /// since an ordinary end would pass what there is for the whole.
+    cut: bool,
 }
 
 /// A connection error: GOAWAY with this code, then close.
@@ -720,6 +724,7 @@ impl Conn {
                 ending: false,
                 finished: false,
                 trailers: None,
+                cut: false,
             },
         );
         if end_stream {
@@ -787,7 +792,10 @@ impl Conn {
                     self.stream_reset(id, CANCEL);
                     continue;
                 }
-                s.ending = true;
+                // A body that runs until the close ends here; any other had
+                // more to come.
+                s.cut |= matches!(&s.resp, Resp::Body(left) if !matches!(left, BodyLeft::Close));
+                s.ending = !s.cut;
             }
             // DATA within the windows.
             while !s.pending.is_empty() && self.send_window > 0 && s.send_window > 0 {
@@ -828,6 +836,11 @@ impl Conn {
                 }
                 s.finished = true;
                 moved = true;
+            }
+            if s.cut && s.pending.is_empty() {
+                self.stream_reset(id, INTERNAL_ERROR);
+                moved = true;
+                continue;
             }
             if s.finished && s.req_done {
                 self.streams.remove(&id);
@@ -928,7 +941,7 @@ fn feed_body(s: &mut Stream, input: &[u8]) {
                     s.resp = Resp::Done;
                 }
                 Fed::Malformed => {
-                    s.ending = true;
+                    s.cut = true;
                     s.resp = Resp::Done;
                 }
                 Fed::More => {}
@@ -1111,6 +1124,62 @@ mod trailer_frame_tests {
         assert_eq!(joined, block);
     }
 
+    /// #1805: a response that breaks off is reset once what there is of it is
+    /// out. With an ordinary end the browser would take it for the whole.
+    #[test]
+    fn a_response_that_breaks_off_is_reset() {
+        let whole = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi";
+        let until_close = "HTTP/1.1 200 OK\r\n\r\nhi";
+        let short = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhi";
+        let no_last_chunk = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n";
+        let bad_chunk = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\nzz\r\n";
+        for (response, cut) in [
+            (whole, false),
+            (until_close, false),
+            (short, true),
+            (no_last_chunk, true),
+            (bad_chunk, true),
+        ] {
+            let mut conn = Conn {
+                handler: Arc::new(|_, _| {}),
+                dec: hpack::Decoder::new(),
+                streams: HashMap::new(),
+                last_stream: 1,
+                opened: 1,
+                resets: 0,
+                settings_seen: true,
+                peer_initial_window: DEFAULT_WINDOW,
+                peer_max_frame: DEFAULT_MAX_FRAME,
+                send_window: DEFAULT_WINDOW,
+                recv_window: DEFAULT_WINDOW,
+                block: None,
+                goaway_received: false,
+                out: Vec::new(),
+            };
+            let (tx, rx) = mpsc::sync_channel(1);
+            let mut s = stream("GET");
+            s.rx = Some(rx);
+            conn.streams.insert(1, s);
+            tx.send(response.as_bytes().to_vec()).unwrap();
+            drop(tx);
+            while conn.pump_responses() {}
+            assert!(conn.streams.is_empty(), "{response}");
+            let sent = frames(&conn.out);
+            let body: Vec<u8> = (sent.iter())
+                .filter(|f| f.0 == FRAME_DATA)
+                .flat_map(|f| f.2.clone())
+                .collect();
+            assert_eq!(body, b"hi", "{response}");
+            let (ty, flags, payload) = sent.last().unwrap();
+            if cut {
+                assert_eq!(*ty, FRAME_RST_STREAM, "{response}");
+                assert_eq!(payload[..], INTERNAL_ERROR.to_be_bytes());
+            } else {
+                assert_eq!((*ty, *flags), (FRAME_DATA, FLAG_END_STREAM), "{response}");
+            }
+        }
+    }
+
     /// #1805: header values are bytes, in both directions.
     #[test]
     fn header_values_that_are_not_utf8_keep_their_bytes() {
@@ -1161,6 +1230,7 @@ mod trailer_frame_tests {
             ending: false,
             finished: false,
             trailers: None,
+            cut: false,
         }
     }
 
