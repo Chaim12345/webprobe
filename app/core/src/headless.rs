@@ -445,8 +445,9 @@ pub fn pick(name: Option<&str>) -> Option<Box<dyn HeadlessBrowser>> {
     all.into_iter().find(|e| e.binary().is_some())
 }
 
-/// JS-aware crawl: render each same-origin page with `engine` through the
-/// proxy (so its traffic is recorded) and follow the links of the rendered
+/// JS-aware crawl: render each same-origin page with `engine` through a proxy
+/// listener of its own (so its traffic is recorded, and what the page itself
+/// asks for keeps to the scope's exclusions) and follow the links of the rendered
 /// DOM, within the scan configuration's depth and location limits. Returns
 /// the URLs rendered, in order.
 pub fn js_crawl(
@@ -456,16 +457,17 @@ pub fn js_crawl(
 ) -> Result<Vec<String>, String> {
     let limits = crate::scan_config::run_config(shared).lock().crawl.clone();
     let started = std::time::Instant::now();
-    let proxy_port = shared
-        .listen
-        .proxy_port
-        .load(std::sync::atomic::Ordering::SeqCst);
     let (scheme, rest) = start_url.split_once("://").ok_or("not an absolute URL")?;
     let ca_file = temporary("ca", ".pem");
     std::fs::write(&ca_file, shared.mitm.ca_pem()).map_err(|e| e.to_string())?;
     let authority = rest.split('/').next().unwrap_or("");
     let origin = format!("{scheme}://{authority}");
-    let scope = crate::crawl::CrawlScope::of(shared, start_url);
+    let scope = Arc::new(crate::crawl::CrawlScope::of(shared, start_url));
+    let listener = {
+        let scope = scope.clone();
+        crate::net::GuardedListener::start(shared, move |url| !scope.refuses(url))
+            .map_err(|e| e.to_string())?
+    };
     let mut seen = BTreeSet::new();
     let mut queue = VecDeque::from([(start_url.to_string(), 0usize)]);
     let mut out = Vec::new();
@@ -483,7 +485,7 @@ pub fn js_crawl(
         if !seen.insert(url.clone()) || !scope.follows(&url) {
             continue;
         }
-        let dom = match engine.render_dom(&url, proxy_port, Some(&ca_file)) {
+        let dom = match engine.render_dom(&url, listener.port(), Some(&ca_file)) {
             Ok(d) => d,
             Err(e) => {
                 shared.log(&format!("{} could not render {url}: {e}", engine.name()));
@@ -619,6 +621,62 @@ mod tests {
         ]);
         let urls = js_crawl(&Pages, &shared, "http://h.test/app/").unwrap();
         assert_eq!(urls, ["http://h.test/app/", "http://h.test/app/ok"]);
+    }
+
+    /// #1885: what a rendered page asks for by itself is checked too, and no
+    /// proxy listener of the user has to run for it.
+    #[test]
+    fn a_rendered_page_does_not_load_what_the_scope_excludes() {
+        struct Loads;
+        impl HeadlessBrowser for Loads {
+            fn name(&self) -> &'static str {
+                "Loads"
+            }
+            fn binary(&self) -> Option<String> {
+                None
+            }
+            fn render_dom(
+                &self,
+                url: &str,
+                proxy_port: u16,
+                _ca_pem: Option<&std::path::Path>,
+            ) -> Result<String, HeadlessError> {
+                let (_, rest) = url.split_once("://").unwrap();
+                let authority = rest.split('/').next().unwrap();
+                for path in ["/api/data", "/admin/delete"] {
+                    let mut proxy =
+                        std::net::TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
+                    write!(
+                        proxy,
+                        "GET http://{authority}{path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n"
+                    )
+                    .unwrap();
+                    let _ = proxy.read_to_end(&mut Vec::new());
+                }
+                Ok(String::new())
+            }
+        }
+        let site = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", site.local_addr().unwrap());
+        let (asked, got) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for mut s in site.incoming().flatten() {
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let line = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let _ = asked.send(line.split_whitespace().nth(1).unwrap_or("").to_string());
+                let _ = s.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+            }
+        });
+        let shared = crate::net::Shared::in_memory();
+        *shared.scope.lock() = crate::net::ScopeRules::new(vec![crate::net::ScopeRule {
+            include: false,
+            ..crate::net::ScopeRule::include(&format!("{base}/admin"), false)
+        }]);
+        js_crawl(&Loads, &shared, &format!("{base}/")).unwrap();
+        assert_eq!(got.try_iter().collect::<Vec<_>>(), ["/api/data"]);
     }
 
     #[test]

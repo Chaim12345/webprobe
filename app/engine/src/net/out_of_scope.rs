@@ -111,6 +111,35 @@ pub fn out_of_scope_drop(
     })
 }
 
+/// [`out_of_scope_drop`] for a request a client sent to the proxy listener
+/// `listener`, which can have a check of its own (#1885).
+pub(super) fn proxied_drop(
+    shared: &Shared,
+    listener: u16,
+    https: bool,
+    host: &str,
+    port: u16,
+    request: &[u8],
+) -> Option<String> {
+    let scheme = if https { "https" } else { "http" };
+    let host_text = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    let port_text = match (https, port) {
+        (true, 443) | (false, 80) => String::new(),
+        _ => format!(":{port}"),
+    };
+    let url = format!("{scheme}://{host_text}{port_text}{}", request_path(request));
+    if super::engine::guard_refuses(shared, listener, &url) {
+        return Some(format!(
+            "Dropped a request of the crawl's browser to {url}: a scope rule excludes it, or it ends the session"
+        ));
+    }
+    out_of_scope_drop(shared, https, host, port, request)
+}
+
 /// The send-path check: None to go on, or the outcome a dropped send
 /// returns. The event log gets one line per dropped request.
 pub(crate) fn refuse_out_of_scope(

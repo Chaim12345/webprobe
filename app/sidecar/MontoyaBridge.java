@@ -204,6 +204,7 @@ public class MontoyaBridge {
             if (type.equals("shutdown")) break;
             if (type.equals("show")) { Ui.show(); continue; }
             if (type.equals("project-opened")) { Engine.projectOpened(); continue; }
+            if (type.equals("issues-removed")) { Engine.issuesRemoved((java.util.List<java.util.List<String>>) msg.get("issues")); continue; }
             if (type.equals("restore")) {
                 @SuppressWarnings("unchecked")
                 Map<String, Object> data = (Map<String, Object>) msg.get("data");
@@ -485,7 +486,6 @@ public class MontoyaBridge {
         boolean drop = false;
         byte[] spoof = null;
         try {
-            Bridge.setCurrent(ann[0]);
             if (isRequest) {
                 boolean proxy = tool.equalsIgnoreCase("proxy") && !stage.equals("http");
                 for (int pass = 0; proxy && pass < 2 && !drop; pass++) {
@@ -534,8 +534,6 @@ public class MontoyaBridge {
             raw = original;
             drop = false;
             spoof = null;
-        } finally {
-            Bridge.setCurrent(null);
         }
         String verdict = spoof != null ? "spoof" : drop ? "drop" : "continue";
         StringBuilder reply = new StringBuilder("{\"id\":" + id + ",\"action\":\"" + verdict + "\"");

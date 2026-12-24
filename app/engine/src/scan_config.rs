@@ -62,6 +62,10 @@ pub struct ProjectScanner {
     /// saved settings carry them: they belong to one scan, not the project.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub crawl_exclude: Vec<String>,
+    /// The origins of the call that queued a scan task (#1885), kept as
+    /// `crawl_exclude` is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crawl_within: Vec<String>,
     /// R-11: Burp's scanner.issues_reported object when the issue
     /// selection is not "everything" (absent in older projects).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -549,6 +553,7 @@ impl Default for ProjectScanner {
             crawl_max_minutes: None,
             crawl_max_requests: None,
             crawl_exclude: Vec::new(),
+            crawl_within: Vec::new(),
             issues_reported: None,
             library: Vec::new(),
             library_selection: Vec::new(),
@@ -859,6 +864,10 @@ pub struct CrawlLimits {
     /// that starts with one of them is never requested by the crawl. A
     /// prefix starting with "/" is matched against the path on any origin.
     pub exclude: Vec<String>,
+    /// The origins an agent's or API call gave for the scan it started
+    /// (#1885): the crawl follows links under these only. Empty for no such
+    /// limit. Like `exclude`, a scan's own.
+    pub within: Vec<String>,
     /// New scan > Application login (#1154): the credentials the crawl logs
     /// in with. Like `exclude`, a scan's own; never written to a project
     /// file.
@@ -910,6 +919,7 @@ impl Default for CrawlLimits {
             max_requests: 0,
             engine: String::new(),
             exclude: Vec::new(),
+            within: Vec::new(),
             login: None,
             session_cookies: None,
             timeouts: TimeoutOverrides::default(),
@@ -1121,6 +1131,7 @@ impl ScanConfig {
                 max_requests: s.crawl_max_requests.unwrap_or(d.max_requests),
                 engine: s.crawl_engine.clone().unwrap_or_default(),
                 exclude: s.crawl_exclude.clone(),
+                within: s.crawl_within.clone(),
                 login: None,
                 session_cookies: None,
                 timeouts: s.crawl_timeouts.unwrap_or_default(),

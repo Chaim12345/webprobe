@@ -307,6 +307,9 @@ pub trait ProxyHooks: Send + Sync {
     /// Another project was opened: what the extension's scan checks reported
     /// before is not in its issue list (#1854).
     fn project_opened(&self) {}
+    /// Issues the extension reported were deleted: (URL, name) of each. Its
+    /// scan checks may report them again (#1854).
+    fn issues_removed(&self, _issues: &[(String, String)]) {}
     /// Unload now: the extension's unloading handlers run and it stops
     /// (#881: at app exit, while WebProbe is still running). Calling it
     /// again does nothing.

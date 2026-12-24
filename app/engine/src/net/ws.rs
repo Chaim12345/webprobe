@@ -1108,7 +1108,10 @@ pub fn handle_websocket<C: ProxyIo>(
     }
     // #831: "Drop all out-of-scope requests" covers upgrades too; they do
     // not pass through the shared send path that enforces it.
-    if let Some(why) = super::out_of_scope_drop(&shared, false, &host, port, &req_out) {
+    let came_in_on = listener_port(&client, &shared);
+    if let Some(why) =
+        super::out_of_scope::proxied_drop(&shared, came_in_on, false, &host, port, &req_out)
+    {
         shared.log(&why);
         return;
     }
@@ -1479,7 +1482,10 @@ pub fn handle_tls_websocket<C: ProxyIo>(
         return;
     }
     // #831: "Drop all out-of-scope requests" covers upgrades too.
-    if let Some(why) = super::out_of_scope_drop(shared, true, &host, port, &req_out) {
+    let came_in_on = listener_port(&*client, shared);
+    if let Some(why) =
+        super::out_of_scope::proxied_drop(shared, came_in_on, true, &host, port, &req_out)
+    {
         shared.log(&why);
         return;
     }

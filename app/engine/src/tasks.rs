@@ -178,6 +178,7 @@ impl TaskScanSettings {
         // Not a scan's (see `install`).
         s.bchecks.clear();
         s.crawl_exclude = self.config.crawl.exclude.clone();
+        s.crawl_within = self.config.crawl.within.clone();
         s
     }
 
@@ -845,11 +846,12 @@ fn take_settings(shared: &Shared, id: u64) {
     {
         before = live_batch.then(|| TaskScanSettings::current(shared));
         own = Some(settings.config.crawl.clone());
-        // #1027, #1154, #1836: excluded URL prefixes, the login and the
-        // session cookies are this scan's only. They go to its own copy and
+        // #1027, #1154, #1836, #1885: excluded URL prefixes, a call's origins,
+        // the login and the session cookies are this scan's only. They go to its own copy and
         // are never in force, where a scan that starts now would take them.
         let crawl = &mut settings.config.crawl;
         crawl.exclude.clear();
+        crawl.within.clear();
         crawl.login = None;
         crawl.session_cookies = None;
         settings.install(shared);
@@ -1065,15 +1067,15 @@ mod tests {
         let shared = Shared::in_memory();
         let mut s = TaskScanSettings::current(&shared);
         s.config.crawl.exclude = vec!["/admin".into()];
+        s.config.crawl.within = vec!["https://a.test/app/".into()];
         let saved = s.to_saved();
         assert_eq!(saved.crawl_exclude, ["/admin"]);
-        assert_eq!(
-            TaskScanSettings::from_saved(&saved).config.crawl.exclude,
-            ["/admin"]
-        );
+        let back = TaskScanSettings::from_saved(&saved).config.crawl;
+        assert_eq!(back.exclude, ["/admin"]);
+        assert_eq!(back.within, ["https://a.test/app/"]);
         let mut project = crate::scan_config::ProjectScanner::default();
         s.config.save_into(&mut project);
-        assert!(project.crawl_exclude.is_empty());
+        assert!(project.crawl_exclude.is_empty() && project.crawl_within.is_empty());
     }
 
     /// A local site whose requests are counted.

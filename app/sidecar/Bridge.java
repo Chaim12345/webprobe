@@ -39,17 +39,6 @@ final class Bridge {
     static final List<ProxyResponseHandler> PROXY_RESPONSE = new CopyOnWriteArrayList<>();
     static volatile TaskExecutionEngine.TaskExecutionEngineState taskState = TaskExecutionEngine.TaskExecutionEngineState.RUNNING;
 
-    /** The annotations of the exchange the current thread is handling. */
-    private static final ThreadLocal<Annotations> CURRENT = new ThreadLocal<>();
-    static Annotations currentAnnotations() {
-        Annotations a = CURRENT.get();
-        return a != null ? a : Messages.annotations("", HighlightColor.NONE);
-    }
-
-    static void setCurrent(Annotations a) {
-        CURRENT.set(a);
-    }
-
     static <T> Object register(List<T> list, T item) {
         list.add(item);
         boolean messages = list == HTTP_HANDLERS || list == PROXY_REQUEST || list == PROXY_RESPONSE;

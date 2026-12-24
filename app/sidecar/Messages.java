@@ -512,34 +512,6 @@ final class Messages {
         return BurpHttp.fixContentLength(out);
     }
 
-    private static String pathOf(String absolute) {
-        int i = absolute.indexOf("://");
-        int slash = absolute.indexOf('/', i + 3);
-        return slash < 0 ? "/" : absolute.substring(slash);
-    }
-
-    interface Edit { void apply(Raw r); }
-
-    private static Raw copy(Raw r) {
-        Raw c = new Raw();
-        c.first = r.first;
-        for (String[] h : r.headers) c.headers.add(new String[] { h[0], h[1] });
-        c.body = r.body.clone();
-        return c;
-    }
-
-    private static Object editReq(Raw r, Svc svc, Edit e) {
-        Raw c = copy(r);
-        e.apply(c);
-        return request(c.build(), svc, null, HttpRequest.class);
-    }
-
-    private static Object withFirst(Raw r, Svc svc, String first) {
-        Raw c = copy(r);
-        c.first = first;
-        return request(c.build(), svc, null, HttpRequest.class);
-    }
-
     /** An HttpParameter value (HttpParameter.urlParameter(..) etc.). */
     static burp.api.montoya.http.message.params.HttpParameter parameter(String name, String value, HttpParameterType type) {
         return Api.obj()
@@ -663,12 +635,6 @@ final class Messages {
 
     private static int parseInt(String s, int dflt) {
         try { return Integer.parseInt(s.trim()); } catch (NumberFormatException e) { return dflt; }
-    }
-
-    private static Object editResp(Raw r, Edit e) {
-        Raw c = copy(r);
-        e.apply(c);
-        return response(c.build(), null, HttpResponse.class);
     }
 
     /** The bytes of any HttpRequest / HttpResponse (ours or another

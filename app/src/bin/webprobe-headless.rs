@@ -424,6 +424,10 @@ fn load_burp_configs(flags: &BurpFlags) -> RunConfig {
         config.http.read(&json);
         if let Some(s) = burp_config::scope_from_options(&json, &mut notes) {
             config.scope = Some(s);
+        } else if burp_config::names_scope(&json) {
+            // Without it the run would request more than the file allows.
+            eprintln!("{f}: the scope cannot be read: {}", notes.join("; "));
+            std::process::exit(1);
         }
         if let Some(o) = burp_config::out_of_scope_from_options(&json, &mut notes) {
             config.out_of_scope = Some(o);

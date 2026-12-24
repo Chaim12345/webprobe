@@ -2739,12 +2739,24 @@ pub fn out_of_scope_from_options(
     })
 }
 
+/// Whether a Burp options file has a scope. When it has one and
+/// [`scope_from_options`] gives None, that scope could not be read.
+pub fn names_scope(json: &Value) -> bool {
+    ["/target/scope", "/project_options/target/scope"]
+        .iter()
+        .any(|at| json.pointer(at).is_some_and(|v| !v.is_null()))
+}
+
 /// The scope a Burp options file gives in `target.scope`, or None when it
 /// has no such section. With `advanced_mode` the rules are advanced rules;
 /// without it each `prefix` becomes a simple rule that must match from the
 /// start of the URL, and `include_subdomains` also admits the host's
-/// subdomains. A rule that cannot be read is reported in `notes` and left
+/// subdomains. An include that cannot be read is reported in `notes` and left
 /// out; one with an unknown protocol is kept, with a protocol that matches no include and every exclude (as in a project file).
+///
+/// An exclude never gets lost (#1848), which would let WebProbe request what
+/// the file leaves out: a field that cannot be read leaves out every value of
+/// it, and with a rule that says nothing readable at all the scope is refused.
 pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate::net::ScopeRules> {
     use crate::net::{AdvancedScopeRule, ScopeProtocol, ScopeRule, ScopeRules};
     // A full project file nests the options under `project_options`, as
@@ -2787,6 +2799,7 @@ pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate
     // with the first and not the second, the scope would be "no includes",
     // which means everything, so it is left as it was instead.
     let (mut unread_includes, mut kept_includes) = (false, false);
+    let mut unread_excludes = false;
     for (list, include) in [("include", true), ("exclude", false)] {
         let Some(entries) = scope.get(list) else {
             continue;
@@ -2794,6 +2807,7 @@ pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate
         let Some(entries) = entries.as_array() else {
             notes.push(format!("target.scope.{list} is not a list; ignored"));
             unread_includes |= include;
+            unread_excludes |= !include;
             continue;
         };
         for (i, entry) in entries.iter().enumerate() {
@@ -2802,6 +2816,7 @@ pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate
                     "target.scope.{list}[{i}] is not an object; ignored"
                 ));
                 unread_includes |= include;
+                unread_excludes |= !include;
                 continue;
             };
             let enabled = get_bool(entry, "enabled").unwrap_or(true);
@@ -2812,11 +2827,16 @@ pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate
                     .iter()
                     .any(|k| entry.get(*k).is_some_and(|v| !v.is_string()))
                 {
+                    if include {
+                        notes.push(format!(
+                            "target.scope.{list}[{i}] has a field that is not text; ignored"
+                        ));
+                        unread_includes = true;
+                        continue;
+                    }
                     notes.push(format!(
-                        "target.scope.{list}[{i}] has a field that is not text; ignored"
+                        "target.scope.{list}[{i}] has a field that is not text; the rule excludes every value of that field"
                     ));
-                    unread_includes |= include;
-                    continue;
                 }
                 let text = |key: &str| get_str(entry, key).unwrap_or_default();
                 let protocol = ScopeProtocol::from_key(
@@ -2841,6 +2861,7 @@ pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate
             let Some(prefix) = get_str(entry, "prefix").filter(|p| !p.trim().is_empty()) else {
                 notes.push(format!("target.scope.{list}[{i}] has no prefix; ignored"));
                 unread_includes |= include;
+                unread_excludes |= !include && enabled;
                 continue;
             };
             let subdomains = get_bool(entry, "include_subdomains").unwrap_or(false);
@@ -2852,6 +2873,13 @@ pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate
             });
             kept_includes |= include;
         }
+    }
+    if unread_excludes {
+        notes.push(
+            "target.scope has an exclude rule that cannot be read; the scope is ignored, as it would be wider than the file asks for"
+                .to_string(),
+        );
+        return None;
     }
     if unread_includes && !kept_includes {
         notes.push(
@@ -4996,6 +5024,39 @@ mod tests {
                 .any(|n| n.contains("target.scope.include[0]") && n.contains("ignored")),
             "{notes:?}"
         );
+    }
+
+    /// #1848: an exclude that cannot be read never makes the scope wider.
+    #[test]
+    fn an_unreadable_exclude_rule_does_not_widen_the_scope() {
+        let read = |scope: Value| {
+            let mut notes = Vec::new();
+            let doc = json!({"target": {"scope": scope}});
+            assert!(names_scope(&doc));
+            (scope_from_options(&doc, &mut notes), notes.join("\n"))
+        };
+        let include = json!([{"prefix": "https://a.test/"}]);
+        for exclude in [json!("x"), json!([7]), json!([{"enabled": true}])] {
+            let (scope, notes) = read(json!({"include": include, "exclude": exclude}));
+            assert!(scope.is_none(), "{exclude}");
+            assert!(
+                notes.contains("exclude rule that cannot be read"),
+                "{notes}"
+            );
+        }
+        // One that is switched off excludes nothing in any case.
+        let off = json!({"include": include, "exclude": [{"enabled": false}]});
+        assert!(read(off).0.unwrap().in_scope("https://a.test/x"));
+        // What can be read of an advanced rule still limits it.
+        let (scope, notes) = read(json!({"advanced_mode": true,
+            "include": [{"protocol": "any"}],
+            "exclude": [{"protocol": "any", "host": "^a\\.test$", "file": 7}]}));
+        let scope = scope.unwrap();
+        assert!(!scope.in_scope("https://a.test/x") && scope.in_scope("https://b.test/x"));
+        assert!(notes.contains("every value of that field"), "{notes}");
+        assert!(!names_scope(
+            &json!({"target": {"scope": null}, "proxy": {}})
+        ));
     }
 
     #[test]

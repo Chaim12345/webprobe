@@ -89,6 +89,37 @@ pub fn scope_changed(shared: &crate::net::Shared) {
     }
 }
 
+/// `removed` left the issue list: what no other issue there says is news again
+/// to the scan checks that reported it (#1854). Not under the issue list's lock.
+pub fn issues_removed(
+    shared: &crate::net::Shared,
+    removed: &[webprobe_support::issues::ScanIssue],
+) {
+    // Only an extension's issue has a URL of its own.
+    fn at(issue: &webprobe_support::issues::ScanIssue) -> Option<(&str, &str)> {
+        let url = issue.base_url.as_deref()?;
+        Some((url.split(['?', '#']).next().unwrap_or(url), &issue.name))
+    }
+    let mut gone: std::collections::BTreeSet<(&str, &str)> =
+        removed.iter().filter_map(at).collect();
+    if gone.is_empty() {
+        return;
+    }
+    for issue in shared.issues.lock().iter() {
+        if let Some(still_there) = at(issue) {
+            gone.remove(&still_there);
+        }
+    }
+    let gone: Vec<(String, String)> = (gone.into_iter())
+        .map(|(url, name)| (url.to_string(), name.to_string()))
+        .collect();
+    if !gone.is_empty() {
+        for hooks in active_hooks(shared) {
+            hooks.issues_removed(&gone);
+        }
+    }
+}
+
 /// Registry the proxy pipeline runs. Extensions run in registration order;
 /// the first Drop verdict stops the chain and the message.
 #[derive(Default)]
@@ -2308,6 +2339,18 @@ impl ProxyHooks for JavaSidecar {
 
     fn project_opened(&self) {
         self.tell(serde_json::json!({"type": "project-opened"}).to_string());
+    }
+
+    fn issues_removed(&self, issues: &[(String, String)]) {
+        // The third is the bridge's key for a host its checks ran on.
+        let issues: Vec<_> = (issues.iter())
+            .map(|(url, name)| {
+                let host = crate::crawl_confine::authority_of(url).unwrap_or_default();
+                let tls = url.to_ascii_lowercase().starts_with("https:");
+                [url.clone(), name.clone(), format!("{host}:{tls}")]
+            })
+            .collect();
+        self.tell(serde_json::json!({"type": "issues-removed", "issues": issues}).to_string());
     }
 
     fn restore_data(&self, data: &serde_json::Value) {
@@ -7953,6 +7996,20 @@ mod tests {
         assert_eq!(scan("/a"), ["per host", "per request"]);
         assert_eq!(scan("/a?x=1"), Vec::<String>::new(), "known at this path");
         assert_eq!(scan("/b"), ["per request"]);
+
+        // A deleted issue is reported again, unless its like is still listed.
+        let issue = |name: &str| webprobe_support::issues::ScanIssue {
+            name: name.into(),
+            base_url: Some("http://h/a".into()),
+            ..Default::default()
+        };
+        shared.issues.lock().push(issue("per host"));
+        issues_removed(&shared, &[issue("per host"), issue("per request")]);
+        assert_eq!(scan("/a"), ["per request"]);
+        shared.issues.lock().clear();
+        issues_removed(&shared, &[issue("per host")]);
+        assert_eq!(scan("/a"), ["per host"]);
+        assert_eq!(scan("/a"), Vec::<String>::new());
 
         // The desktop app's switch, then the tool's.
         assert!(sc.extension_data().is_none());

@@ -1342,6 +1342,18 @@ final class Engine {
         Legacy.MEMORIES.forEach(Legacy.Memory::clear);
     }
 
+    /** Issues were deleted in WebProbe, each as [url, name, "host:port:tls"]
+     *  (#1854): the checks may report them again. */
+    static void issuesRemoved(List<List<String>> issues) {
+        for (List<String> i : issues) {
+            String path = Legacy.urlPath(i.get(0)), name = i.get(1);
+            synchronized (REPORTED) { REPORTED.values().forEach(seen -> seen.remove(path + "\n" + name)); }
+            HOSTS_AUDITED.remove(i.get(2));
+            try { Legacy.MEMORIES.forEach(m -> m.forget(path, name)); }
+            catch (RuntimeException e) { Logs.error("[bridge] a deleted issue may not be reported again: " + Logs.trace(e)); }
+        }
+    }
+
     /** A Montoya check's issues, consolidated as Burp does (burp.Zwf_ over
      *  ExtensionPassiveScanCheckAdapter / ExtensionActiveScanCheckAdapter):
      *  a new issue at the same origin and URL path as one this check already

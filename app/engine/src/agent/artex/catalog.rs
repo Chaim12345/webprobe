@@ -96,6 +96,17 @@ pub fn run(shared: &Arc<Shared>, caller: &Caller<'_>, name: &str, args: Value) -
         origins,
         cancel,
     } = caller;
+    // One that is left out would leave the call with fewer limits, or none.
+    let unread = |origin: &&String| crate::net::AdvancedScopeRule::from_url(origin, true).is_none();
+    if let Some(origin) = origins.iter().find(unread) {
+        return json!({
+            "ok": false,
+            "tool": name,
+            "content": format!("the origin {origin} is not a URL such as https://host:port/"),
+            "sends": 0,
+            "history": [],
+        });
+    }
     let scope = crate::agent::r#loop::build_scope(origins);
     let intents = MemoryIntentLog::default();
     let mut touched = BTreeSet::new();
@@ -114,6 +125,7 @@ pub fn run(shared: &Arc<Shared>, caller: &Caller<'_>, name: &str, args: Value) -
         task: *task,
         project,
         scope: &scope,
+        origins,
         cancel,
         deadline: Instant::now() + Duration::from_secs(60),
         max_response_bytes: 1 << 20,

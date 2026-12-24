@@ -219,8 +219,13 @@ pub fn excluded(shared: &Shared, url: &str) -> bool {
 /// before the request, so a rule added meanwhile counts.
 pub struct CrawlScope {
     shared: Arc<Shared>,
+    /// The scan's own settings: a browser's requests are looked at on threads
+    /// that belong to no scan.
+    config: Arc<webprobe_support::sync::Mutex<crate::scan_config::ScanConfig>>,
     /// The crawl began inside the Target scope and stays there (#1885).
     inside: bool,
+    /// The origins of the call that started it, which it keeps to (#1885).
+    within: Option<net::ScopeRules>,
     /// The crawl has a session, which a log out link would end.
     signed_in: bool,
     left_out: webprobe_support::sync::Mutex<BTreeSet<String>>,
@@ -232,9 +237,19 @@ impl CrawlScope {
             let scope = shared.scope.lock();
             scope.narrows() && scope.in_scope(start_url)
         };
+        let config = crate::scan_config::run_config(shared);
+        let within = (config.lock().crawl.within.iter())
+            .map(|origin| net::AdvancedScopeRule::from_url(origin, true))
+            .collect::<Vec<_>>();
         Self {
             shared: shared.clone(),
             inside,
+            config,
+            // An origin that is no URL admits nothing.
+            within: (!within.is_empty()).then(|| {
+                let rules = within.into_iter().flatten().collect();
+                net::ScopeRules::with_advanced(Vec::new(), rules, true)
+            }),
             signed_in: !start_cookies(shared, start_url).is_empty(),
             left_out: Default::default(),
         }
@@ -243,13 +258,17 @@ impl CrawlScope {
     /// `url` must not be requested at all: a rule excludes it, or it would
     /// end the session.
     pub fn refuses(&self, url: &str) -> bool {
-        excluded(&self.shared, url) || self.signed_in && crate::crawl_login::ends_session(url)
+        let by_scan = self.config.lock().crawl.excluded(url);
+        by_scan
+            || self.shared.scope.lock().excludes(url)
+            || self.signed_in && crate::crawl_login::ends_session(url)
     }
 
     /// `url` is a page for this crawl.
     pub fn follows(&self, url: &str) -> bool {
-        let follows =
-            !self.refuses(url) && (!self.inside || self.shared.scope.lock().in_scope(url));
+        let follows = !self.refuses(url)
+            && (!self.inside || self.shared.scope.lock().in_scope(url))
+            && self.within.as_ref().is_none_or(|own| own.in_scope(url));
         if !follows {
             self.left_out.lock().insert(url.to_string());
         }
@@ -258,7 +277,10 @@ impl CrawlScope {
 
     /// Whether a browser's requests have to be held and looked at.
     fn holds(&self) -> bool {
-        self.inside || self.signed_in || self.shared.scope.lock().has_excludes()
+        self.inside
+            || self.signed_in
+            || self.within.is_some()
+            || self.shared.scope.lock().has_excludes()
     }
 
     /// Say in the task's log how many links were left out.
@@ -759,6 +781,26 @@ pub fn crawl_expanding_in(
 
 #[cfg(test)]
 mod tests {
+    /// #1885: a crawl that an agent's call started keeps to the call's
+    /// origins, paths included, and not only its first URL does.
+    #[test]
+    fn a_crawl_keeps_to_the_origins_of_its_call() {
+        let shared = crate::net::Shared::in_memory();
+        let follows = |within: &[&str], url: &str| {
+            crate::scan_config::shared_config(&shared)
+                .lock()
+                .crawl
+                .within = within.iter().map(|o| o.to_string()).collect();
+            super::CrawlScope::of(&shared, "http://h.test/app/").follows(url)
+        };
+        let app = ["http://h.test/app/"];
+        assert!(follows(&app, "http://h.test/app/x"));
+        assert!(!follows(&app, "http://h.test/other/"));
+        assert!(!follows(&app, "https://h.test/app/x"));
+        assert!(follows(&[], "http://h.test/other/"));
+        assert!(!follows(&["nonsense"], "http://h.test/app/x"));
+    }
+
     /// The navigated page may end at connection close when it says so
     /// (DVWA under PHP's built-in server); a stored submission may not.
     #[test]

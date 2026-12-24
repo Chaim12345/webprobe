@@ -48,6 +48,79 @@ pub fn browser_listener(shared: &Arc<Shared>) -> Result<u16, NetError> {
     Ok(port)
 }
 
+/// Whether a request to this URL may be sent.
+type Admits = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+tool_slot!(
+    /// The check of each [`GuardedListener`], by its port.
+    Guards(Mutex<std::collections::HashMap<u16, Admits>>)
+);
+
+/// A private proxy listener for one job, such as a page that an external
+/// engine renders: like [`browser_listener`], but what its check does not
+/// admit is not sent (#1885). It ends when this is dropped; the program that
+/// uses it must have ended before.
+pub struct GuardedListener {
+    shared: Arc<Shared>,
+    port: u16,
+    stop: Arc<AtomicBool>,
+}
+
+impl GuardedListener {
+    pub fn start(
+        shared: &Arc<Shared>,
+        admits: impl Fn(&str) -> bool + Send + Sync + 'static,
+    ) -> Result<Self, NetError> {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .map_err(|source| NetError::BrowserListenerBind { source })?;
+        let port = listener
+            .local_addr()
+            .map_err(|source| NetError::BrowserListenerAddr { source })?
+            .port();
+        let guards: Guards = shared.tool_state.get_or_insert();
+        guards.lock().insert(port, Arc::new(admits));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (sh, stopped) = (shared.clone(), stop.clone());
+        webprobe_support::util::spawn_contained("net", move || {
+            for stream in listener.incoming() {
+                if stopped.load(Ordering::SeqCst) {
+                    break;
+                }
+                match stream {
+                    Ok(stream) => spawn_connection(sh.clone(), stream),
+                    Err(_) => std::thread::park_timeout(Duration::from_millis(50)),
+                }
+            }
+        });
+        Ok(Self {
+            shared: shared.clone(),
+            port,
+            stop,
+        })
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+}
+
+impl Drop for GuardedListener {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // Wakes the accept.
+        let _ = TcpStream::connect(("127.0.0.1", self.port));
+        let guards: Guards = self.shared.tool_state.get_or_insert();
+        guards.lock().remove(&self.port);
+    }
+}
+
+/// Whether the listener on `port` has a check that does not admit `url`.
+pub(super) fn guard_refuses(shared: &Shared, port: u16, url: &str) -> bool {
+    let guards: Guards = shared.tool_state.get_or_insert();
+    let admits = guards.lock().get(&port).cloned();
+    admits.is_some_and(|admits| !admits(url))
+}
+
 pub fn start_proxy(shared: Arc<Shared>) {
     // AR-05: live passive audits get their own thread from here on.
     start_passive_worker(&shared);
@@ -1644,7 +1717,10 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     // upstream, the client gets the "No response received from remote
     // server." page and Proxy history keeps the request without a
     // response. A proxy handler's own answer does not reach the client.
-    if let Some(why) = super::out_of_scope_drop(shared, use_tls, &host, port, &req_out) {
+    let came_in_on = listener_port(&*stream, shared);
+    if let Some(why) =
+        super::out_of_scope::proxied_drop(shared, came_in_on, use_tls, &host, port, &req_out)
+    {
         let page = super::error_page::error_response(
             super::error_page::NO_RESPONSE,
             !parts.method.eq_ignore_ascii_case("HEAD"),

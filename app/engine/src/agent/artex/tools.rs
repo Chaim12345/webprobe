@@ -56,6 +56,8 @@ pub struct ToolCtx<'a> {
     pub task: u64,
     pub project: &'a str,
     pub scope: &'a ScopeRules,
+    /// What `scope` was built from.
+    pub origins: &'a [String],
     pub cancel: &'a Arc<AtomicBool>,
     pub deadline: Instant,
     pub max_response_bytes: usize,

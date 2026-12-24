@@ -701,7 +701,8 @@ pub(crate) fn clear_issues_button(app: &mut App, ui: &mut Ui) {
     if crate::confirm::show(ui.ctx(), id, || {
         crate::confirm::Confirm::remove("Clear issues", n, "issue", "issues")
     }) {
-        app.shared.issues.lock().clear();
+        let removed = std::mem::take(&mut *app.shared.issues.lock());
+        webprobe_core::ext_host::issues_removed(&app.shared, &removed);
     }
 }
 
