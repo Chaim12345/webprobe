@@ -604,13 +604,18 @@ impl Run<'_> {
                     .base_url
                     .as_deref()
                     .is_none_or(|u| !u.starts_with("http://"));
+                let scope = &self.scope;
                 let in_scope = !self.opts.in_scope_only
-                    || self
-                        .scope
-                        .in_scope_exchange(true, &issue.host, 443, &issue.path)
-                    || self
-                        .scope
-                        .in_scope_exchange(false, &issue.host, 80, &issue.path);
+                    || match issue.base_url.as_deref().filter(|u| u.contains("://")) {
+                        Some(base) => {
+                            let origin = crate::crawl::origin_of(base).unwrap_or_default();
+                            scope.in_scope(&format!("{origin}{}", issue.path))
+                        }
+                        None => {
+                            scope.in_scope_exchange(true, &issue.host, 443, &issue.path)
+                                || scope.in_scope_exchange(false, &issue.host, 80, &issue.path)
+                        }
+                    };
                 if in_scope {
                     // An issue's own words are searched whatever message
                     // locations are chosen; its evidence follows them.
