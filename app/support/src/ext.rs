@@ -582,7 +582,7 @@ pub fn save_ext_settings(settings: &ExtSettings) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let text = serde_json::to_string_pretty(settings).map_err(std::io::Error::other)?;
-    std::fs::write(file, text)
+    crate::util::write_private_atomic(&file, text.as_bytes())
 }
 
 /// Montoya annotations of one exchange: the comment and highlight Proxy

@@ -465,9 +465,11 @@ pub fn origin_form(raw: &[u8]) -> std::borrow::Cow<'_, [u8]> {
         return raw.into();
     }
     let new_uri = if let Some(rest) = uri.strip_prefix("http://") {
-        match rest.find('/') {
-            Some(i) => rest[i..].to_string(),
-            None => "/".to_string(),
+        match rest.find(['/', '?', '#']) {
+            Some(i) if rest[i..].starts_with('/') => rest[i..].to_string(),
+            // A query right after the authority: the path is "/".
+            Some(i) if rest[i..].starts_with('?') => format!("/{}", &rest[i..]),
+            _ => "/".to_string(),
         }
     } else {
         return raw.into();
@@ -746,6 +748,16 @@ mod tests {
         let text = String::from_utf8_lossy(&out);
         assert!(text.starts_with("GET /path?q=1 HTTP/1.1\r\n"));
         assert!(text.contains("Host: example.com"));
+        // A query may follow the authority at once (#1793).
+        for (target, path) in [
+            ("http://h?x=/1", "/?x=/1"),
+            ("http://h:81/?x=1", "/?x=1"),
+            ("http://h", "/"),
+        ] {
+            let raw = format!("GET {target} HTTP/1.1\r\nHost: h\r\n\r\n");
+            let expected = format!("GET {path} HTTP/1.1\r\nHost: h\r\n\r\n");
+            assert_eq!(&*origin_form(raw.as_bytes()), expected.as_bytes());
+        }
         // origin-form input passes through untouched
         let direct = b"POST /submit HTTP/1.1\r\nHost: x\r\n\r\nbody";
         assert_eq!(&*origin_form(direct), &direct[..]);
@@ -1426,40 +1438,9 @@ pub fn rnd_id(n: usize) -> String {
         .collect()
 }
 
-/// Write a file only its owner can read, replacing any existing file
-/// atomically. For files that hold credentials (API keys). On Unix the mode
-/// is 0600 from creation; an existing file's looser mode is not kept. The
-/// temporary file is created exclusively; if its name is taken the write
-/// fails and nothing is touched.
+/// [`write_private_atomic`], for files that hold credentials (API keys).
 pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".tmp-{}", std::process::id()));
-    let tmp = path.with_file_name(name);
-    // Exclusive create: a name someone else planted (a symlink, say) is
-    // never opened, followed or truncated.
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(&tmp)?;
-    let result = (|| {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        }
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        std::fs::rename(&tmp, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
+    write_private_atomic(path, bytes)
 }
 
 /// Bodies that are not valid UTF-8, remembered when a captured request is
@@ -1478,6 +1459,13 @@ struct BinaryBody {
     head: Vec<u8>,
     text: String,
     body: Vec<u8>,
+}
+
+impl BinaryBody {
+    /// The bytes it takes in memory.
+    fn size(&self) -> usize {
+        self.head.len() + self.text.len() + self.body.len()
+    }
 }
 
 static BINARY_BODIES: std::sync::Mutex<std::collections::VecDeque<BinaryBody>> =
@@ -1590,12 +1578,12 @@ pub fn remember_binary_body(raw: &[u8]) {
         text,
         body: body.to_vec(),
     });
-    let mut bytes: usize = known.iter().map(|k| k.body.len() + k.head.len()).sum();
+    let mut bytes: usize = known.iter().map(BinaryBody::size).sum();
     while known.len() > BINARY_BODIES_MAX_ENTRIES
         || (bytes > BINARY_BODIES_MAX_BYTES && known.len() > 1)
     {
         if let Some(old) = known.pop_front() {
-            bytes -= old.body.len() + old.head.len();
+            bytes -= old.size();
         }
     }
 }
