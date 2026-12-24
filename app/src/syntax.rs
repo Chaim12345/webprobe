@@ -183,7 +183,7 @@ pub struct EditorTokens;
 impl EditorTokens {
     /// An editor lays out all its text at once, so each colour in a longer one
     /// would be paid for in every frame.
-    const LONGEST: usize = 256 * 1024;
+    const LONGEST: usize = 64 * 1024;
 
     /// The tokens of `text`, or `None` when it is too long to colour.
     pub fn get(ctx: &eframe::egui::Context, text: &str) -> Option<Arc<Tokens>> {
@@ -247,6 +247,8 @@ struct Reader {
     declared: bool,
     /// Scripts: whether a `/` here would divide.
     after_value: bool,
+    /// Scripts: whether a member can start here, after a `{` or a `,`.
+    member: bool,
     /// Multipart: the line between parts, and whether in a part's head.
     delimiter: Option<String>,
     part: Option<Part>,
@@ -371,6 +373,7 @@ impl Reader {
             blocks: 0,
             declared: false,
             after_value: false,
+            member: false,
             delimiter: None,
             part: None,
         }
@@ -570,7 +573,9 @@ impl Reader {
                 },
                 b'"' | b'\'' => {
                     self.after_value = true;
-                    (string_end(line, i), Token::Quoted)
+                    let end = string_end(line, i);
+                    let named = std::mem::take(&mut self.member) && line.get(end) == Some(&b':');
+                    (end, if named { Token::Name } else { Token::Quoted })
                 }
                 b'`' => {
                     self.put(i, Token::Quoted);
@@ -615,6 +620,7 @@ impl Reader {
                     }
                     if !b.is_ascii_whitespace() {
                         self.after_value = matches!(b, b')' | b']' | b'}');
+                        self.member = matches!(b, b'{' | b',');
                     }
                     (i + 1, Token::Plain)
                 }
@@ -931,6 +937,7 @@ impl Reader {
         self.blocks = 0;
         self.declared = false;
         self.after_value = false;
+        self.member = false;
     }
 }
 
@@ -1080,6 +1087,17 @@ mod tests {
                 "c‹d */› k‹return› q‹`x${›{y:q‹`z`›}.y + q‹'q'›}",
                 "q‹w`› / v‹0x1f›",
                 "a.default(k‹this›/v‹2›)"
+            ]
+        );
+        // Names of members, as JSON in a call has them, but not of a case.
+        assert_eq!(
+            marked(
+                "text/javascript",
+                "cb({\"a\":\"b\",\n'c':a?\"d\":1});case\"e\":f(1,\"g\")"
+            ),
+            [
+                "cb({n‹\"a\"›:q‹\"b\"›,",
+                "n‹'c'›:a?q‹\"d\"›:v‹1›});k‹case›q‹\"e\"›:f(v‹1›,q‹\"g\"›)"
             ]
         );
     }
