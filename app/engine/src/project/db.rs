@@ -1019,6 +1019,7 @@ fn index_blocks(meta: impl Fn(&str) -> Option<Vec<u8>>) -> Option<Vec<IndexBlock
 /// items are then to be read themselves.
 pub fn read_index(path: &Path) -> Result<Option<Vec<Chunk>>, ProjectError> {
     let err = db_error(path);
+    roll_back(path)?;
     let conn = open_to_read(path)?;
     // One state of the file for all that follows.
     let tx = conn.unchecked_transaction().map_err(&err)?;
@@ -1456,6 +1457,46 @@ fn journal_of(path: &Path) -> PathBuf {
     name.into()
 }
 
+/// Have SQLite undo a save that was cut short: the file as it is may hold half
+/// of it, and the journal beside it what was there before. A connection that
+/// only reads refuses such a file. Nothing happens while the save still runs.
+fn roll_back(path: &Path) -> Result<(), ProjectError> {
+    // SQLite keeps the journal beside the file itself, not beside a link to it.
+    let file = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    if std::fs::metadata(journal_of(&file)).map_or(0, |m| m.len()) == 0 {
+        return Ok(());
+    }
+    let err = db_error(path);
+    let conn = rusqlite::Connection::open_with_flags(
+        &file,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(&err)?;
+    conn.busy_timeout(Duration::from_secs(10)).map_err(&err)?;
+    first_read(&conn).map_err(&err)
+}
+
+/// The first look at a file, which is where SQLite says that it cannot be read.
+fn first_read(conn: &rusqlite::Connection) -> Result<(), rusqlite::Error> {
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
+}
+
+/// Give the project at `from` the name `to`. The journal of a save that was cut
+/// short is needed to read the file, and would be taken for that of the next
+/// file called `from`: it is used up first, or goes along.
+pub fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    let _ = roll_back(from);
+    std::fs::rename(from, to)?;
+    let journal = journal_of(from);
+    match std::fs::rename(&journal, journal_of(to)) {
+        Err(e) if journal.exists() => {
+            let _ = std::fs::rename(to, from);
+            Err(e)
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Save `data` to the database at `path`. With `new_only`, an existing
 /// path is an error.
 pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), ProjectError> {
@@ -1866,7 +1907,13 @@ fn open_listed(
 fn read(path: &Path, for_session: bool) -> Result<ProjectData, ProjectError> {
     let err = db_error(path);
     let label = path.display().to_string();
+    roll_back(path)?;
     let conn = open_to_read(path)?;
+    match first_read(&conn) {
+        // Said below, as of any file that is no project.
+        Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase) => {}
+        looked => looked.map_err(&err)?,
+    }
     // One state of the file for the index and what follows it.
     let _tx = (for_session.then(|| conn.unchecked_transaction()))
         .transpose()
@@ -2045,6 +2092,65 @@ mod tests {
     fn format_of(path: &Path) -> String {
         let conn = rusqlite::Connection::open(path).unwrap();
         String::from_utf8(meta_value(&conn, "format").unwrap()).unwrap()
+    }
+
+    /// Make `path` and its journal what a process killed while it saved leaves:
+    /// a copy of both in the middle of a large write.
+    fn cut_short(path: &Path) {
+        let (file, journal) = (
+            path.with_extension("cut"),
+            path.with_extension("cut-journal"),
+        );
+        let conn = rusqlite::Connection::open(path).unwrap();
+        // Next to no memory: what is written goes to the file before the commit.
+        conn.pragma_update(None, "cache_size", 1).unwrap();
+        conn.execute_batch("BEGIN; UPDATE meta SET value = zeroblob(100000)")
+            .unwrap();
+        std::fs::copy(path, &file).unwrap();
+        std::fs::copy(journal_of(path), &journal).unwrap();
+        drop(conn);
+        std::fs::rename(&file, path).unwrap();
+        std::fs::rename(&journal, journal_of(path)).unwrap();
+    }
+
+    /// #1884: the journal is what makes the file readable again.
+    #[test]
+    fn a_project_whose_save_was_cut_short_opens_as_it_was_before() {
+        let dir = TestDir::new();
+        let path = dir.0.join("p.wpdb");
+        let data = ProjectData {
+            history: items(5),
+            ..Default::default()
+        };
+        for read in [load, open] {
+            save(&path, &data, false).unwrap();
+            cut_short(&path);
+            let only_reading =
+                open_to_read(&path).and_then(|c| first_read(&c).map_err(db_error(&path)));
+            assert!(only_reading.is_err(), "the save was not cut short");
+            assert_eq!(read(&path).unwrap().history.len(), 5);
+            assert!(!journal_of(&path).exists());
+        }
+        save(&path, &data, false).unwrap();
+        cut_short(&path);
+        assert!(read_index(&path).unwrap().is_some());
+    }
+
+    /// #1866: under its new name too, and nothing of it is left for the next
+    /// project of the old name.
+    #[test]
+    fn a_project_whose_save_was_cut_short_can_be_renamed() {
+        let dir = TestDir::new();
+        let (path, moved) = (dir.0.join("p.wpdb"), dir.0.join("p.crashed-1.wpdb"));
+        let data = ProjectData {
+            history: items(5),
+            ..Default::default()
+        };
+        save(&path, &data, false).unwrap();
+        cut_short(&path);
+        rename(&path, &moved).unwrap();
+        assert!(!path.exists() && !journal_of(&path).exists());
+        assert_eq!(load(&moved).unwrap().history.len(), 5);
     }
 
     #[test]
