@@ -119,8 +119,7 @@ final class Shell {
                 reader.start();
                 Duration t = o.timeout();
                 boolean done;
-                // Duration.isPositive() is Java 18; the bridge must compile on 17.
-                if (!t.isZero() && !t.isNegative()) {
+                if (!t.isZero() && !t.isNegative()) { // isPositive() is Java 18
                     done = p.waitFor(t.toMillis(), TimeUnit.MILLISECONDS);
                 } else {
                     p.waitFor();
