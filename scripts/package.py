@@ -36,7 +36,10 @@ WINDOW_LIBRARIES = [
 
 
 def run(*cmd, **kw):
-    return subprocess.run(cmd, check=True, stdout=subprocess.PIPE, text=True, **kw).stdout
+    # Windows would read it in its own code page.
+    return subprocess.run(
+        cmd, check=True, stdout=subprocess.PIPE, encoding="utf-8", **kw
+    ).stdout
 
 
 def cargo_metadata(features):
@@ -126,7 +129,7 @@ def linux(files, bins, version, out):
         # dpkg-shlibdeps wants a source package around it.
         control = Path(work, "source/debian/control")
         control.parent.mkdir(parents=True)
-        control.write_text("Source: webprobe\n\nPackage: webprobe\nArchitecture: any\n")
+        control.write_text("Source: webprobe\n\nPackage: webprobe\nArchitecture: any\n", encoding="utf-8")
         linked = run("dpkg-shlibdeps", "-O", *map(str, bins), cwd=control.parent.parent)
         linked = re.search(r"^shlibs:Depends=(.*)$", linked, re.M).group(1).split(", ")
         names = {d.split()[0] for d in linked}
@@ -156,7 +159,7 @@ Homepage: {HOME}
 Description: web security testing workbench
  Intercepting proxy with HTTPS interception, Repeater, Intruder, a scanner
  and a crawler, as a desktop app and as a command-line program.
-""")
+""", encoding="utf-8")
         for path in [root, *root.rglob("*")]:
             if path.is_dir():
                 path.chmod(0o755)
