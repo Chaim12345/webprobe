@@ -644,7 +644,8 @@ fn serve_plain(shared: Arc<Shared>, mut stream: TcpStream, mut pending: Vec<u8>,
             return;
         }
 
-        let (req, req_state) = intercept_request(&shared, req, port, &|| !client_gone(&stream));
+        let (req, req_state) =
+            intercept_request(&shared, req, port, false, &|| !client_gone(&stream));
         let Some(req) = req else { return };
         let is_ws = util::get_header(&parts.headers, "Upgrade")
             .map(|v| v.eq_ignore_ascii_case("websocket"))
@@ -891,7 +892,7 @@ fn serve_mitm_conn<S: ProxyIo>(
             Ok(ReadOutcome::Message(req)) => req,
             Ok(ReadOutcome::Eof) => return,
             Ok(ReadOutcome::Ambiguous(why, b)) => {
-                refuse_ambiguous(&shared, &mut tls, &b, why, 443, true);
+                refuse_ambiguous(&shared, &mut tls, &b, why, port, true);
                 tls.conn.send_close_notify();
                 let _ = tls.flush();
                 return;
@@ -901,7 +902,7 @@ fn serve_mitm_conn<S: ProxyIo>(
                     &shared,
                     listener_port(&tls, &shared),
                     &b,
-                    443,
+                    port,
                     true,
                     INCOMPLETE,
                 );
@@ -912,7 +913,7 @@ fn serve_mitm_conn<S: ProxyIo>(
                     &shared,
                     listener_port(&tls, &shared),
                     &b,
-                    443,
+                    port,
                     true,
                     MALFORMED,
                 );
@@ -930,7 +931,7 @@ fn serve_mitm_conn<S: ProxyIo>(
         };
         first_request = false;
         drain_tls_plaintext(&mut tls, &mut pending);
-        let (req, req_state) = intercept_request(&shared, req, 443, &|| !client_gone(&tls));
+        let (req, req_state) = intercept_request(&shared, req, port, true, &|| !client_gone(&tls));
         let Some(req) = req else { return };
         let ws_parts = util::parse_http(&req);
         let is_ws = util::get_header(&ws_parts.headers, "Upgrade")
@@ -946,7 +947,7 @@ fn serve_mitm_conn<S: ProxyIo>(
             return;
         }
         // An extension drop page ends the connection (Connection: close).
-        if upstream_and_deliver(&shared, &mut tls, req, 443, true, req_state) {
+        if upstream_and_deliver(&shared, &mut tls, req, port, true, req_state) {
             break;
         }
     }
@@ -979,14 +980,14 @@ pub fn serve_h2_client<S: ProxyIo>(
             let _context = stream_ctx.install();
             // A reset or closed stream flips the writer's closed flag.
             let (req, state) =
-                intercept_request(&pipeline_shared, req, 443, &|| !out.peer_closed());
+                intercept_request(&pipeline_shared, req, port, true, &|| !out.peer_closed());
             let Some(req) = req else { return };
             // h2 frames each stream independently; the close flag is h1-only.
             let mut io = H2Stream {
                 out: &mut out,
                 addrs,
             };
-            let _ = upstream_and_deliver(&pipeline_shared, &mut io, req, 443, true, state);
+            let _ = upstream_and_deliver(&pipeline_shared, &mut io, req, port, true, state);
         },
     );
     webprobe_h2::h2_server::serve(&mut tls, handler);
@@ -1409,7 +1410,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     let repeated = apply_repeat_session(shared, &req, &host, port, use_tls);
     let req_in: &[u8] = repeated.as_deref().unwrap_or(&req);
     // Session rules run before match-and-replace, matching Burp's handling chain.
-    let req_session = match apply_session_rules(shared, req_in, default_port) {
+    let req_session = match apply_session_rules(shared, req_in, default_port, use_tls) {
         Ok(request) => request,
         Err(error) => {
             shared.log(&error);

@@ -331,7 +331,13 @@ fn proxy_rules_need_proxy_in_their_tool_scope() {
         rules.push(rule("set header", "X-Proxy: 1", &["Proxy"]));
     }
     let out = String::from_utf8(
-        apply_session_rules(&shared, b"GET / HTTP/1.1\r\nHost: h.test\r\n\r\n", 80).unwrap(),
+        apply_session_rules(
+            &shared,
+            b"GET / HTTP/1.1\r\nHost: h.test\r\n\r\n",
+            80,
+            false,
+        )
+        .unwrap(),
     )
     .unwrap();
     assert!(

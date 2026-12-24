@@ -296,6 +296,7 @@ pub fn apply_session_rules(
     shared: &Shared,
     req: &[u8],
     default_port: u16,
+    https: bool,
 ) -> Result<Vec<u8>, String> {
     apply_session_rules_for(
         shared,
@@ -303,7 +304,7 @@ pub fn apply_session_rules(
         "Proxy",
         req,
         default_port,
-        default_port == 443,
+        https,
     )
 }
 

@@ -893,7 +893,7 @@ pub fn handle_websocket<C: ProxyIo>(
 ) {
     let parts = util::parse_http(&req);
     let (host, port) = host_of(&parts, default_port);
-    let req_session = match apply_session_rules(&shared, &req, default_port) {
+    let req_session = match apply_session_rules(&shared, &req, default_port, false) {
         Ok(request) => request,
         Err(error) => {
             shared.log(&error);
@@ -1225,7 +1225,7 @@ pub fn handle_tls_websocket<C: ProxyIo>(
     port: u16,
 ) {
     let parts = util::parse_http(&req);
-    let req_session = match apply_session_rules(shared, &req, 443) {
+    let req_session = match apply_session_rules(shared, &req, port, true) {
         Ok(request) => request,
         Err(error) => {
             shared.log(&error);
@@ -1378,7 +1378,7 @@ fn finish_tls_websocket<C: ProxyIo, U: ProxyIo>(
         host,
         port,
         secure: true,
-        default_port: 443,
+        default_port: port,
         req_out,
         response: &response,
         delivered: &delivered,

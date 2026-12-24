@@ -29,6 +29,18 @@ pub(super) fn client_config(ca: rustls::pki_types::CertificateDer<'static>) -> A
 
 #[test]
 fn connect_intercepts_https_with_a_ca_signed_host_certificate() {
+    https_through_connect(true);
+}
+
+/// #1827: it went to port 443 of the same host.
+#[test]
+fn https_with_a_portless_host_goes_to_the_connect_port() {
+    https_through_connect(false);
+}
+
+/// One HTTPS request through a CONNECT tunnel to a server on a port of its
+/// own; `with_port` says whether its Host header names that port too.
+fn https_through_connect(with_port: bool) {
     let mut shared = Shared::new();
     // Trust our temporary CA for both sides of this isolated local test.
     let ca = shared.mitm.ca_der();
@@ -89,9 +101,14 @@ fn connect_intercepts_https_with_a_ca_signed_host_certificate() {
     )
     .unwrap();
     let mut tls = StreamOwned::new(conn, client);
+    let host = if with_port {
+        format!("localhost:{upstream_port}")
+    } else {
+        "localhost".to_string()
+    };
     write!(
         tls,
-        "GET /private HTTP/1.1\r\nHost: localhost:{upstream_port}\r\nConnection: close\r\n\r\n"
+        "GET /private HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
     )
     .unwrap();
     let mut response = Vec::new();
