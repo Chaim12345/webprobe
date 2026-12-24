@@ -87,7 +87,9 @@ Two things to know:
 `webprobe-headless mcp` (or the `webprobe-mcp` binary) serves the catalog
 over MCP's stdio transport: `initialize`, `tools/list`, `tools/call`. A
 call may carry `_origins` (a list of URLs) and `_project` in its arguments;
-they are taken out before the tool sees them. A client configuration:
+they are taken out before the tool sees them. Each origin has to be a URL, or
+the call is refused; a scan or crawl the call starts follows links under its
+origins only. A client configuration:
 
 ```json
 {"mcpServers": {"webprobe": {"command": "webprobe-mcp"}}}

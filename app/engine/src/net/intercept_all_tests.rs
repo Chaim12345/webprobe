@@ -274,6 +274,20 @@ fn release_by_id_forwards_the_selected_message_with_its_edit() {
     assert_eq!(left, vec![0]);
 }
 
+/// A request through Burp's edits and interception, as with no extension on.
+#[cfg(test)]
+fn intercept_request(
+    shared: &Shared,
+    req: Vec<u8>,
+    default_port: u16,
+    https: bool,
+) -> (Option<Vec<u8>>, ReqState) {
+    let req = incoming_request(shared, req);
+    let (host, port) = host_of(&util::parse_http(&req), default_port);
+    let service = webprobe_support::ext::HttpService::new(&host, port, https);
+    hold_request(shared, req, &service, None, &|| true)
+}
+
 /// #1827: HTTPS on another port than 443 is shown as what it is, with the
 /// port of its tunnel when the Host header names none.
 #[test]
@@ -282,7 +296,7 @@ fn a_held_https_request_on_another_port_keeps_its_scheme_and_port() {
     shared.intercept.on.store(true, Ordering::SeqCst);
     let req = b"GET /a HTTP/1.1\r\nHost: h.test\r\n\r\n".to_vec();
     std::thread::scope(|scope| {
-        let worker = scope.spawn(|| intercept_request(&shared, req, 8443, true, &|| true).0);
+        let worker = scope.spawn(|| intercept_request(&shared, req, 8443, true).0);
         let t0 = std::time::Instant::now();
         let item = loop {
             if let Some(i) = shared.intercept.queue.lock().pop() {
@@ -303,7 +317,7 @@ fn a_held_https_request_on_another_port_keeps_its_scheme_and_port() {
 #[cfg(test)]
 fn forward_edited(shared: &Shared, req: &[u8], edit: impl Fn(String) -> String) -> Vec<u8> {
     std::thread::scope(|scope| {
-        let worker = scope.spawn(|| intercept_request(shared, req.to_vec(), 80, false, &|| true).0);
+        let worker = scope.spawn(|| intercept_request(shared, req.to_vec(), 80, false).0);
         let t0 = std::time::Instant::now();
         let item = loop {
             if let Some(i) = shared.intercept.queue.lock().pop() {
@@ -354,7 +368,7 @@ fn requests_are_not_held_when_request_interception_is_off() {
     edits.intercept_requests = false;
     set_incoming_request_edits(&shared, edits);
     let req = b"GET /a HTTP/1.1\r\nHost: h\r\n\r\n".to_vec();
-    let (out, state) = intercept_request(&shared, req.clone(), 80, false, &|| true);
+    let (out, state) = intercept_request(&shared, req.clone(), 80, false);
     assert_eq!(out, Some(req));
     assert!(!state.held);
     assert!(shared.intercept.queue.lock().is_empty());

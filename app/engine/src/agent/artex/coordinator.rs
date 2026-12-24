@@ -19,6 +19,7 @@ use super::tools::{self, ToolCtx};
 pub struct Coordinator<'a> {
     pub graph: Graph,
     pub scope: ScopeRules,
+    pub origins: Vec<String>,
     pub budgets: Budgets,
     pub usage: Usage,
     pub cancel: Arc<AtomicBool>,
@@ -43,6 +44,7 @@ impl<'a> Coordinator<'a> {
         Self {
             graph,
             scope,
+            origins: origins.to_vec(),
             budgets: Budgets::default(),
             usage: Usage::new(),
             cancel: Arc::new(AtomicBool::new(false)),
@@ -178,6 +180,7 @@ impl<'a> Coordinator<'a> {
             task,
             project: &self.project,
             scope: &self.scope,
+            origins: &self.origins,
             cancel: &self.cancel,
             deadline: self.usage.started + self.budgets.wall,
             max_response_bytes: self.budgets.max_response_bytes,

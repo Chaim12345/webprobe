@@ -85,6 +85,7 @@ fn tool_ctx<'a>(
         task: 1,
         project: "test",
         scope,
+        origins: &[],
         cancel,
         deadline: Instant::now() + Duration::from_secs(60),
         max_response_bytes: 1 << 20,
@@ -2083,6 +2084,10 @@ fn logger_tools_take_expressions_rules_and_the_export_switch() {
 #[test]
 fn scans_and_crawls_start_only_in_scope() {
     let shared = Shared::in_memory();
+    // The tasks stay in the queue.
+    let mut settings = crate::tool_settings::get(&shared);
+    settings.pause_new_tasks = true;
+    crate::tool_settings::set(&shared, settings);
     for (id, host) in [(1, "in.test"), (2, "out.test")] {
         shared.history.push(crate::net::HistEntry {
             id,
@@ -2127,6 +2132,28 @@ fn scans_and_crawls_start_only_in_scope() {
     // No Target scope: the call's origins alone, when it has any.
     assert!(from("http://out.test/", &[]));
     assert!(from("http://in.test/a", &["http://in.test/"]));
+    // The task has them too, for the links its crawl finds (#1885).
+    let queued = |shared: &Shared| {
+        let id = shared.tasks.lock().last().unwrap().id;
+        let settings = crate::tasks::settings_of(shared, id).unwrap();
+        settings.config.crawl.within
+    };
+    assert_eq!(queued(&shared), ["http://in.test/"]);
+    // One that is no URL is refused, and not read as "no origins".
+    let out = super::catalog::call(
+        &shared,
+        1,
+        "test",
+        "goal",
+        &["in.test".to_string()],
+        "crawl_start",
+        json!({"urls": ["http://out.test/"]}),
+    );
+    assert_eq!(out["ok"], false, "{out}");
+    assert!(
+        out["content"].to_string().contains("in.test is not"),
+        "{out}"
+    );
     assert!(!from("http://out.test/", &["http://in.test/"]));
     assert!(row(1, &["http://in.test/"]) && !row(2, &["http://in.test/"]));
     assert!(

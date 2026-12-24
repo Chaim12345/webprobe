@@ -415,14 +415,9 @@ final class Legacy {
 
     /** A legacy IProxyListener as Montoya proxy request and response
      *  handlers (#658): it runs for each message the proxy receives, may edit
-     *  it through the IHttpRequestResponse it is given, and may set the
-     *  intercept action. Drop is honoured. Intercept and do-not-intercept are
-     *  mapped to the Montoya actions, but the sidecar reply to the engine
-     *  carries only drop or continue (true for every Montoya extension, not
-     *  just legacy ones), so they run as continue; the "and rehook" variants
-     *  (0x10 to 0x12) act as their plain form. A changed service without
-     *  changed bytes is applied to the message but is not carried back to the
-     *  engine either. */
+     *  it or its service through the IHttpRequestResponse it is given, and may
+     *  set the intercept action; the "and rehook" variants (0x10 to 0x12) act
+     *  as their plain form. */
     private static void registerProxyListener(Object listener) {
         Method process;
         try {
@@ -739,6 +734,16 @@ final class Legacy {
 
         synchronized void clear() { byPath.clear(); superseded.clear(); count = 0; }
 
+        /** The issues of this name at path were deleted in WebProbe. */
+        synchronized void forget(String path, String name) {
+            List<Object> l = byPath.get(path);
+            if (l == null) return;
+            count -= l.size();
+            l.removeIf(o -> name.equals(getter(cls("burp.IScanIssue"), o, "getIssueName")));
+            count += l.size();
+            superseded.keySet().removeIf(o -> !contains(o));
+        }
+
         /** Remembered and reserved issues at path that nothing replaced. */
         List<Object> compareSet(String path) {
             List<Object> out = new ArrayList<>();
@@ -753,16 +758,23 @@ final class Legacy {
             return false;
         }
 
+        private record Item(String path, Object issue, List<Object> replaced) {}
+
+        private void release(Item it) {
+            removeSame(reserved.get(it.path), it.issue);
+            reserved.values().removeIf(List::isEmpty);
+        }
+
         /** The issues one call accepted. */
         final class Batch {
-            private final List<Object[]> items = new ArrayList<>(); // {path, issue, replaced list}
+            private final List<Item> items = new ArrayList<>();
             private boolean done;
 
             /** Caller holds the Memory's lock. */
             void reserve(String path, Object issue, List<Object> replaced) {
                 reserved.computeIfAbsent(path, k -> new ArrayList<>()).add(issue);
                 for (Object r : replaced) superseded.put(r, Boolean.TRUE);
-                items.add(new Object[] { path, issue, replaced });
+                items.add(new Item(path, issue, replaced));
             }
 
             /** WebProbe has the issues: remember them. */
@@ -770,18 +782,14 @@ final class Legacy {
                 synchronized (Memory.this) {
                     if (done) return;
                     done = true;
-                    for (Object[] it : items) {
-                        String path = (String) it[0];
-                        removeSame(reserved.get(path), it[1]);
-                        if (reserved.containsKey(path) && reserved.get(path).isEmpty()) reserved.remove(path);
-                        @SuppressWarnings("unchecked")
-                        List<Object> replaced = (List<Object>) it[2];
-                        List<Object> l = byPath.remove(path);
+                    for (Item it : items) {
+                        release(it);
+                        List<Object> l = byPath.remove(it.path);
                         if (l == null) l = new ArrayList<>();
-                        for (Object r : replaced) if (removeSame(l, r)) count--;
-                        l.add(it[1]);
+                        for (Object r : it.replaced) if (removeSame(l, r)) count--;
+                        l.add(it.issue);
                         count++;
-                        byPath.put(path, l); // now the most recent path
+                        byPath.put(it.path, l); // now the most recent path
                     }
                     var e = byPath.entrySet().iterator();
                     while (count > MEMORY_CAP && e.hasNext()) {
@@ -804,13 +812,9 @@ final class Legacy {
                 synchronized (Memory.this) {
                     if (done) return;
                     done = true;
-                    for (Object[] it : items) {
-                        String path = (String) it[0];
-                        removeSame(reserved.get(path), it[1]);
-                        if (reserved.containsKey(path) && reserved.get(path).isEmpty()) reserved.remove(path);
-                        @SuppressWarnings("unchecked")
-                        List<Object> replaced = (List<Object>) it[2];
-                        for (Object r : replaced) superseded.remove(r);
+                    for (Item it : items) {
+                        release(it);
+                        it.replaced.forEach(superseded::remove);
                     }
                 }
             }
