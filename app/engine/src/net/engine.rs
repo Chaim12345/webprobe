@@ -103,6 +103,7 @@ pub fn start_proxy(shared: Arc<Shared>) {
                     if readiness.is_none() {
                         shared.log("Proxy readiness unavailable; using polling fallback");
                     }
+                    let mut errors = super::accept_wait::AcceptErrors::default();
                     loop {
                         if shared.listen.restart.load(Ordering::SeqCst) {
                             break;
@@ -131,7 +132,7 @@ pub fn start_proxy(shared: Arc<Shared>) {
                                     );
                                 }
                             }
-                            Err(_) => continue,
+                            Err(e) => errors.handle(&e, &|line| shared.log(line)),
                         }
                     }
                     shared.listen.bound_port.store(0, Ordering::SeqCst);
@@ -292,6 +293,7 @@ pub fn listener_worker(shared: Arc<Shared>, state: Arc<ListenerState>, r#gen: u6
                 // Wait on the listener's readiness, as the main listener
                 // does, instead of polling accept every 100 ms (AR-06).
                 let mut readiness = super::accept_wait::Readiness::new(&l).ok();
+                let mut errors = super::accept_wait::AcceptErrors::default();
                 loop {
                     if shared.listen.generation.load(Ordering::SeqCst) != r#gen {
                         break;
@@ -320,7 +322,7 @@ pub fn listener_worker(shared: Arc<Shared>, state: Arc<ListenerState>, r#gen: u6
                             }
                             continue;
                         }
-                        Err(_) => continue,
+                        Err(e) => errors.handle(&e, &|line| shared.log(line)),
                     }
                 }
                 state.running.store(false, Ordering::SeqCst);
@@ -335,7 +337,7 @@ pub fn listener_worker(shared: Arc<Shared>, state: Arc<ListenerState>, r#gen: u6
                 );
                 // Wait for a configuration change before retrying.
                 while shared.listen.generation.load(Ordering::SeqCst) == r#gen {
-                    std::thread::sleep(Duration::from_millis(500));
+                    std::thread::sleep(Duration::from_millis(100));
                 }
             }
         }
@@ -344,20 +346,27 @@ pub fn listener_worker(shared: Arc<Shared>, state: Arc<ListenerState>, r#gen: u6
 }
 
 /// Supervisor for the extra listeners: spawns workers for the current set and
-/// lets them exit when the generation changes.
+/// lets them exit when the generation changes. The new ones start when the old
+/// ones have ended: until then a port that is in both sets is taken, and the
+/// listener on it would stay down.
 pub fn start_extra_listeners(shared: Arc<Shared>) {
     webprobe_support::util::spawn_contained("net", move || {
         let mut spawned_gen = u64::MAX;
+        let mut workers: Vec<std::thread::JoinHandle<()>> = Vec::new();
         loop {
-            let r#gen = shared.listen.generation.load(Ordering::SeqCst);
-            if r#gen != spawned_gen {
+            if shared.listen.generation.load(Ordering::SeqCst) != spawned_gen {
+                for worker in workers.drain(..) {
+                    let _ = worker.join();
+                }
+                // Read again: the set may have changed meanwhile.
+                let r#gen = shared.listen.generation.load(Ordering::SeqCst);
                 spawned_gen = r#gen;
                 let specs: Vec<Arc<ListenerState>> = shared.listen.all.lock().clone();
                 for st in specs.into_iter().filter(|st| st.spec.enabled) {
                     let sh = shared.clone();
-                    webprobe_support::util::spawn_contained("net", move || {
+                    workers.push(webprobe_support::util::spawn_contained("net", move || {
                         listener_worker(sh, st, r#gen)
-                    });
+                    }));
                 }
             }
             std::thread::sleep(Duration::from_millis(250));
@@ -382,7 +391,12 @@ pub fn stream_limit_check(shared: &Shared, stream: &mut TcpStream, limit: usize)
     if taken >= limit {
         shared.conn.active.fetch_sub(1, Ordering::SeqCst);
         let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-        let _ = stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nX-WebProbe-Error: busy\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: 39\r\n\r\nWebProbe: too many connections at once");
+        let body = "WebProbe: too many connections at once";
+        let answer = format!(
+            "HTTP/1.1 503 Service Unavailable\r\nX-WebProbe-Error: busy\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(answer.as_bytes());
         return false;
     }
     true
