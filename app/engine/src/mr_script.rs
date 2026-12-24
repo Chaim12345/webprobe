@@ -17,7 +17,7 @@
 use crate::ext_host::{JavaSidecar, LoadedExtension, SidecarOptions};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use webprobe_analysis::rules::MessageContext;
 use webprobe_support::util::{b64_decode, b64_encode};
 
@@ -41,6 +41,19 @@ pub enum ScriptError {
     Compile(String),
     #[error("{0}")]
     Start(String),
+}
+
+impl ScriptError {
+    /// The kind of failure, without the text of the error.
+    fn cause(&self) -> &'static str {
+        match self {
+            Self::TooLarge => "the script is longer than 128 KiB",
+            Self::Tools(_) => "no JDK or Montoya API",
+            Self::Io(_) => "a file or the Java compiler could not be used",
+            Self::Compile(_) => "the script does not compile",
+            Self::Start(_) => "the compiled script did not load",
+        }
+    }
 }
 
 /// The SHA-256 of a script's source, as the trusted list stores it.
@@ -258,18 +271,75 @@ fn build_dir(source: &str) -> PathBuf {
         .join(&fp[..fp.len().min(24)])
 }
 
-/// The running scripts, by source fingerprint.
-fn loaded() -> &'static Mutex<HashMap<String, Arc<LoadedExtension>>> {
-    static LOADED: OnceLock<Mutex<HashMap<String, Arc<LoadedExtension>>>> = OnceLock::new();
-    LOADED.get_or_init(|| Mutex::new(HashMap::new()))
+/// What starting one script came to; empty while it is being started.
+type Start<T> = Arc<OnceLock<Result<T, ScriptError>>>;
+
+/// What starting each script came to, by source fingerprint. A failure is
+/// kept as well, so a script that cannot start is not compiled again for
+/// every message (#1859), until [`Starts::retry`].
+struct Starts<T>(Mutex<HashMap<String, Start<T>>>);
+
+impl<T: Clone> Starts<T> {
+    fn new() -> Self {
+        Self(Mutex::new(HashMap::new()))
+    }
+
+    fn by_source(&self) -> MutexGuard<'_, HashMap<String, Start<T>>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The outcome for `source`, from `start` on first use. Messages that
+    /// arrive meanwhile wait for that one start.
+    fn get_or_start(
+        &self,
+        source: &str,
+        start: impl FnOnce() -> Result<T, ScriptError>,
+    ) -> Result<T, ScriptError> {
+        let slot = self
+            .by_source()
+            .entry(fingerprint(source))
+            .or_default()
+            .clone();
+        slot.get_or_init(start).clone()
+    }
+
+    fn failure(&self, source: &str) -> Option<ScriptError> {
+        let slot = self.by_source().get(&fingerprint(source))?.clone();
+        slot.get()?.as_ref().err().cloned()
+    }
+
+    /// Forget a failure; a running script, or one being started, is kept.
+    fn retry(&self, source: &str) {
+        let mut slots = self.by_source();
+        let fp = fingerprint(source);
+        if slots
+            .get(&fp)
+            .is_some_and(|slot| matches!(slot.get(), Some(Err(_))))
+        {
+            slots.remove(&fp);
+        }
+    }
 }
 
-/// The loaded extension for `source`, compiled and started on first use.
-fn extension_for(source: &str) -> Result<Arc<LoadedExtension>, ScriptError> {
-    let fp = fingerprint(source);
-    if let Some(ext) = loaded().lock().unwrap_or_else(|p| p.into_inner()).get(&fp) {
-        return Ok(ext.clone());
-    }
+/// The scripts of this process.
+fn scripts() -> &'static Starts<Arc<LoadedExtension>> {
+    static SCRIPTS: OnceLock<Starts<Arc<LoadedExtension>>> = OnceLock::new();
+    SCRIPTS.get_or_init(Starts::new)
+}
+
+/// Why `source` did not start, if a message has reached it and it failed.
+/// It is not tried again until its text changes or [`retry`].
+pub fn failure(source: &str) -> Option<ScriptError> {
+    scripts().failure(source)
+}
+
+/// Start `source` again at the next message, if it failed to start.
+pub fn retry(source: &str) {
+    scripts().retry(source);
+}
+
+/// Compile `source` and start it in its own sidecar.
+fn start(source: &str) -> Result<Arc<LoadedExtension>, ScriptError> {
     let java =
         webprobe_support::jdk::java_fetching().map_err(|e| ScriptError::Tools(e.to_string()))?;
     let api = webprobe_support::maven::montoya_jar_fetching()
@@ -287,12 +357,24 @@ fn extension_for(source: &str) -> Result<Arc<LoadedExtension>, ScriptError> {
         SidecarOptions::for_this_session(),
     )
     .map_err(|e| ScriptError::Start(e.to_string()))?;
-    let ext = Arc::new(LoadedExtension::new(sidecar));
-    loaded()
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .insert(fp, ext.clone());
-    Ok(ext)
+    Ok(Arc::new(LoadedExtension::new(sidecar)))
+}
+
+/// The loaded extension for `source`, compiled and started on first use.
+fn extension_for(source: &str) -> Result<Arc<LoadedExtension>, ScriptError> {
+    scripts().get_or_start(source, || {
+        start(source).inspect_err(|e| {
+            // Once per failed start. The error itself may quote the script,
+            // so it goes to the rule list, not to this channel.
+            use webprobe_support::diagnostics::{Field, Level, emit};
+            emit(
+                Level::Warn,
+                "match_replace.script.not_started",
+                "A match and replace script did not start; messages pass it unchanged until its text changes or it is retried",
+                &[Field::Label("cause", e.cause())],
+            );
+        })
+    })
 }
 
 /// The service a message without context goes to: its Host header.
@@ -306,8 +388,9 @@ fn service_of(request: &[u8]) -> (String, u16, bool) {
 }
 
 /// Run `source` on `message`, once trusted. `None` leaves the message as it
-/// is: untrusted, no JDK, a compile or start failure, an exception, or a
-/// null or wrongly typed result (the sidecar logs the failure).
+/// is: untrusted, no JDK, a compile or start failure (kept: [`failure`]), an
+/// exception, or a null or wrongly typed result (the sidecar logs the
+/// failure).
 pub fn run(
     source: &str,
     message: &[u8],
@@ -438,6 +521,121 @@ mod tests {
             ),
             request.to_vec()
         );
+    }
+
+    /// #1859: messages that arrive together or later share one failed
+    /// start; another text is started; after a retry the script can work.
+    #[test]
+    fn a_failed_start_is_kept_until_the_text_changes_or_a_retry() {
+        let starts = Starts::new();
+        let count = std::sync::atomic::AtomicUsize::new(0);
+        let start = |source: &str, result: Result<u8, ScriptError>| {
+            starts.get_or_start(source, || {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                result
+            })
+        };
+        let started = || count.load(std::sync::atomic::Ordering::SeqCst);
+        let broken = ScriptError::Compile("';' expected".into());
+        assert_eq!(starts.failure("a"), None);
+        let together = std::sync::Barrier::new(8);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    together.wait();
+                    assert_eq!(start("a", Err(broken.clone())), Err(broken.clone()));
+                });
+            }
+        });
+        assert_eq!(start("a", Ok(1)), Err(broken.clone()));
+        assert_eq!(started(), 1);
+        assert_eq!(starts.failure("a"), Some(broken.clone()));
+        // The edited script is another script.
+        assert_eq!(start("a;", Ok(2)), Ok(2));
+        assert_eq!(started(), 2);
+        assert_eq!(starts.failure("a;"), None);
+        // A retry starts the failed one again, and leaves the running one.
+        starts.retry("a");
+        starts.retry("a;");
+        assert_eq!(starts.failure("a"), None);
+        assert_eq!(start("a", Ok(3)), Ok(3));
+        assert_eq!(start("a;", Ok(4)), Ok(2));
+        assert_eq!(started(), 3);
+    }
+
+    /// #1859, through the rule engine with a stand-in for `java` that counts
+    /// its runs and fails: the compiler runs once for many messages. In a
+    /// child process, for its environment; no JDK is needed or fetched.
+    #[cfg(unix)]
+    #[test]
+    fn a_script_that_does_not_compile_is_compiled_once() {
+        use std::os::unix::fs::PermissionsExt as _;
+        const CHILD: &str = "WEBPROBE_TEST_MR_SCRIPT_RUNS";
+        if let Some(runs) = std::env::var_os(CHILD) {
+            compiles_once(Path::new(&runs));
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("webprobe-mr-1859-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (java, api, runs) = (dir.join("java"), dir.join("api.jar"), dir.join("runs"));
+        std::fs::write(
+            &java,
+            format!("#!/bin/sh\necho run >> \"${CHILD}\"\necho 'error: nope' >&2\nexit 1\n"),
+        )
+        .unwrap();
+        std::fs::set_permissions(&java, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(&api, b"").unwrap();
+        std::fs::write(&runs, b"").unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "mr_script::tests::a_script_that_does_not_compile_is_compiled_once",
+                "--nocapture",
+            ])
+            .env(CHILD, &runs)
+            .env("WEBPROBE_JAVA", &java)
+            .env("WEBPROBE_BURP_JAR", &api)
+            .env("WEBPROBE_DATA_DIR", &dir)
+            .env_remove("WEBPROBE_FETCH_JAVA")
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && text.contains("1 passed"),
+            "{text}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[cfg(unix)]
+    fn compiles_once(runs: &Path) {
+        install();
+        let request = b"GET /a HTTP/1.1\r\nHost: shop.test\r\n\r\n";
+        let ctx = MessageContext {
+            host: "shop.test",
+            port: 443,
+            secure: true,
+            request: None,
+        };
+        let messages = |source: &str| {
+            trust_for_test(source);
+            let rules = CompiledMrRules::new(vec![script_rule(MrScope::RequestHeader, source)]);
+            for _ in 0..5 {
+                assert_eq!(rules.apply_in(request, &ctx), request.to_vec());
+            }
+            std::fs::read_to_string(runs).unwrap().lines().count()
+        };
+        assert_eq!(messages("return nope(;"), 1);
+        assert_eq!(
+            failure("return nope(;"),
+            Some(ScriptError::Compile("error: nope".into()))
+        );
+        assert_eq!(messages("return nope();"), 2, "the edited script is tried");
+        assert_eq!(messages("return nope(;"), 2, "the first failure is kept");
+        retry("return nope(;");
+        assert_eq!(failure("return nope(;"), None);
+        assert_eq!(messages("return nope(;"), 3, "tried once after a retry");
     }
 
     #[test]
