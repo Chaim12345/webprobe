@@ -185,7 +185,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                 };
                 let e = r.history[r.hist_pos].clone();
                 r.request = e.request.clone();
-                r.response = e.response.clone();
+                r.response = e.response.as_ref().map(|b| b.to_vec());
                 r.result_line = e.status.clone();
                 (r.id, r.request.clone(), e.request_body.clone())
             };
@@ -975,7 +975,7 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
                 r.response_sources.push(Some(source));
                 let entry = net::RepHistoryEntry {
                     request: sent_req,
-                    response: r.response.clone(),
+                    response: net::RepHistoryEntry::kept(r.response.as_deref()),
                     status: r.result_line.clone(),
                     request_body: sent_body,
                 };

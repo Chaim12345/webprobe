@@ -103,6 +103,7 @@ pub fn start_proxy(shared: Arc<Shared>) {
                     if readiness.is_none() {
                         shared.log("Proxy readiness unavailable; using polling fallback");
                     }
+                    let mut errors = super::accept_wait::AcceptErrors::default();
                     loop {
                         if shared.listen.restart.load(Ordering::SeqCst) {
                             break;
@@ -131,7 +132,7 @@ pub fn start_proxy(shared: Arc<Shared>) {
                                     );
                                 }
                             }
-                            Err(_) => continue,
+                            Err(e) => errors.handle(&e, &|line| shared.log(line)),
                         }
                     }
                     shared.listen.bound_port.store(0, Ordering::SeqCst);
@@ -292,6 +293,7 @@ pub fn listener_worker(shared: Arc<Shared>, state: Arc<ListenerState>, r#gen: u6
                 // Wait on the listener's readiness, as the main listener
                 // does, instead of polling accept every 100 ms (AR-06).
                 let mut readiness = super::accept_wait::Readiness::new(&l).ok();
+                let mut errors = super::accept_wait::AcceptErrors::default();
                 loop {
                     if shared.listen.generation.load(Ordering::SeqCst) != r#gen {
                         break;
@@ -320,7 +322,7 @@ pub fn listener_worker(shared: Arc<Shared>, state: Arc<ListenerState>, r#gen: u6
                             }
                             continue;
                         }
-                        Err(_) => continue,
+                        Err(e) => errors.handle(&e, &|line| shared.log(line)),
                     }
                 }
                 state.running.store(false, Ordering::SeqCst);
@@ -335,7 +337,7 @@ pub fn listener_worker(shared: Arc<Shared>, state: Arc<ListenerState>, r#gen: u6
                 );
                 // Wait for a configuration change before retrying.
                 while shared.listen.generation.load(Ordering::SeqCst) == r#gen {
-                    std::thread::sleep(Duration::from_millis(500));
+                    std::thread::sleep(Duration::from_millis(100));
                 }
             }
         }
@@ -344,20 +346,27 @@ pub fn listener_worker(shared: Arc<Shared>, state: Arc<ListenerState>, r#gen: u6
 }
 
 /// Supervisor for the extra listeners: spawns workers for the current set and
-/// lets them exit when the generation changes.
+/// lets them exit when the generation changes. The new ones start when the old
+/// ones have ended: until then a port that is in both sets is taken, and the
+/// listener on it would stay down.
 pub fn start_extra_listeners(shared: Arc<Shared>) {
     webprobe_support::util::spawn_contained("net", move || {
         let mut spawned_gen = u64::MAX;
+        let mut workers: Vec<std::thread::JoinHandle<()>> = Vec::new();
         loop {
-            let r#gen = shared.listen.generation.load(Ordering::SeqCst);
-            if r#gen != spawned_gen {
+            if shared.listen.generation.load(Ordering::SeqCst) != spawned_gen {
+                for worker in workers.drain(..) {
+                    let _ = worker.join();
+                }
+                // Read again: the set may have changed meanwhile.
+                let r#gen = shared.listen.generation.load(Ordering::SeqCst);
                 spawned_gen = r#gen;
                 let specs: Vec<Arc<ListenerState>> = shared.listen.all.lock().clone();
                 for st in specs.into_iter().filter(|st| st.spec.enabled) {
                     let sh = shared.clone();
-                    webprobe_support::util::spawn_contained("net", move || {
+                    workers.push(webprobe_support::util::spawn_contained("net", move || {
                         listener_worker(sh, st, r#gen)
-                    });
+                    }));
                 }
             }
             std::thread::sleep(Duration::from_millis(250));
@@ -382,7 +391,12 @@ pub fn stream_limit_check(shared: &Shared, stream: &mut TcpStream, limit: usize)
     if taken >= limit {
         shared.conn.active.fetch_sub(1, Ordering::SeqCst);
         let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-        let _ = stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nX-WebProbe-Error: busy\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: 39\r\n\r\nWebProbe: too many connections at once");
+        let body = "WebProbe: too many connections at once";
+        let answer = format!(
+            "HTTP/1.1 503 Service Unavailable\r\nX-WebProbe-Error: busy\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(answer.as_bytes());
         return false;
     }
     true
@@ -630,7 +644,8 @@ fn serve_plain(shared: Arc<Shared>, mut stream: TcpStream, mut pending: Vec<u8>,
             return;
         }
 
-        let (req, req_state) = intercept_request(&shared, req, port, &|| !client_gone(&stream));
+        let (req, req_state) =
+            intercept_request(&shared, req, port, false, &|| !client_gone(&stream));
         let Some(req) = req else { return };
         let is_ws = util::get_header(&parts.headers, "Upgrade")
             .map(|v| v.eq_ignore_ascii_case("websocket"))
@@ -877,7 +892,7 @@ fn serve_mitm_conn<S: ProxyIo>(
             Ok(ReadOutcome::Message(req)) => req,
             Ok(ReadOutcome::Eof) => return,
             Ok(ReadOutcome::Ambiguous(why, b)) => {
-                refuse_ambiguous(&shared, &mut tls, &b, why, 443, true);
+                refuse_ambiguous(&shared, &mut tls, &b, why, port, true);
                 tls.conn.send_close_notify();
                 let _ = tls.flush();
                 return;
@@ -887,7 +902,7 @@ fn serve_mitm_conn<S: ProxyIo>(
                     &shared,
                     listener_port(&tls, &shared),
                     &b,
-                    443,
+                    port,
                     true,
                     INCOMPLETE,
                 );
@@ -898,7 +913,7 @@ fn serve_mitm_conn<S: ProxyIo>(
                     &shared,
                     listener_port(&tls, &shared),
                     &b,
-                    443,
+                    port,
                     true,
                     MALFORMED,
                 );
@@ -916,7 +931,7 @@ fn serve_mitm_conn<S: ProxyIo>(
         };
         first_request = false;
         drain_tls_plaintext(&mut tls, &mut pending);
-        let (req, req_state) = intercept_request(&shared, req, 443, &|| !client_gone(&tls));
+        let (req, req_state) = intercept_request(&shared, req, port, true, &|| !client_gone(&tls));
         let Some(req) = req else { return };
         let ws_parts = util::parse_http(&req);
         let is_ws = util::get_header(&ws_parts.headers, "Upgrade")
@@ -932,7 +947,7 @@ fn serve_mitm_conn<S: ProxyIo>(
             return;
         }
         // An extension drop page ends the connection (Connection: close).
-        if upstream_and_deliver(&shared, &mut tls, req, 443, true, req_state) {
+        if upstream_and_deliver(&shared, &mut tls, req, port, true, req_state) {
             break;
         }
     }
@@ -965,14 +980,14 @@ pub fn serve_h2_client<S: ProxyIo>(
             let _context = stream_ctx.install();
             // A reset or closed stream flips the writer's closed flag.
             let (req, state) =
-                intercept_request(&pipeline_shared, req, 443, &|| !out.peer_closed());
+                intercept_request(&pipeline_shared, req, port, true, &|| !out.peer_closed());
             let Some(req) = req else { return };
             // h2 frames each stream independently; the close flag is h1-only.
             let mut io = H2Stream {
                 out: &mut out,
                 addrs,
             };
-            let _ = upstream_and_deliver(&pipeline_shared, &mut io, req, 443, true, state);
+            let _ = upstream_and_deliver(&pipeline_shared, &mut io, req, port, true, state);
         },
     );
     webprobe_h2::h2_server::serve(&mut tls, handler);
@@ -1395,7 +1410,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     let repeated = apply_repeat_session(shared, &req, &host, port, use_tls);
     let req_in: &[u8] = repeated.as_deref().unwrap_or(&req);
     // Session rules run before match-and-replace, matching Burp's handling chain.
-    let req_session = match apply_session_rules(shared, req_in, default_port) {
+    let req_session = match apply_session_rules(shared, req_in, default_port, use_tls) {
         Ok(request) => request,
         Err(error) => {
             shared.log(&error);

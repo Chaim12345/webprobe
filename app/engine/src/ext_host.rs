@@ -8773,6 +8773,7 @@ mod tests {
             &shared,
             b"GET /sess HTTP/1.1\r\nHost: s.test\r\n\r\n",
             80,
+            false,
         )
         .unwrap();
         assert!(

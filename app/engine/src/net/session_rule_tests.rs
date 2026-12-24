@@ -265,6 +265,70 @@ fn multi_step_macro_derives_a_token_and_carries_cookies() {
     assert!(run_macro(&shared, "unknown").is_none());
 }
 
+/// #1827: each request sends the token that its own macro run was given, also
+/// when another thread's run of the macro ends in between. Here an extension's
+/// session action stands for that thread.
+#[test]
+fn a_placeholder_is_filled_from_the_requests_own_macro_run() {
+    struct OtherThread(std::sync::Weak<Shared>);
+    impl webprobe_support::ext::ProxyHooks for OtherThread {
+        fn extension_name(&self) -> &str {
+            "other thread"
+        }
+        fn ui(&self) -> Option<webprobe_support::ext::ExtUi> {
+            Some(webprobe_support::ext::ExtUi {
+                session_actions: vec!["other run".into()],
+                ..Default::default()
+            })
+        }
+        fn session_action(
+            &self,
+            _: &str,
+            _: &webprobe_support::ext::HttpService,
+            request: &[u8],
+        ) -> Result<Vec<u8>, String> {
+            let shared = self.0.upgrade().ok_or("gone")?;
+            assert!(run_macro(&shared, "token").is_some());
+            Ok(request.to_vec())
+        }
+    }
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for (n, mut stream) in listener.incoming().flatten().enumerate() {
+            let _ = stream.read(&mut [0u8; 4096]);
+            let body = format!("{{\"token\":\"run-{n}\"}}");
+            let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+        }
+    });
+    let shared = Shared::in_memory();
+    shared.session.macros.lock().push(Macro {
+        name: "token".into(),
+        request: format!("GET /token HTTP/1.1\nHost: 127.0.0.1:{port}\n\n"),
+    });
+    crate::ext_host::with_host(&shared, |h| {
+        h.extensions
+            .push(crate::ext_host::LoadedExtension::new(OtherThread(
+                Arc::downgrade(&shared),
+            )))
+    });
+    *shared.session.rules.lock() = vec![
+        rule("run macro", "token", &["Intruder"]),
+        rule("invoke extension", "other run", &["Intruder"]),
+        rule("set header", "X-Token: {token}", &["Intruder"]),
+    ];
+    let send = |request: &[u8]| {
+        let ctx = SendContext::capture();
+        let out = apply_session_rules_for(&shared, &ctx, "Intruder", request, 80, false).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    let request = b"GET /a HTTP/1.1\r\nHost: h.test\r\n\r\n";
+    assert!(send(request).contains("X-Token: run-0\r\n"));
+    // Without a macro of its own a request gets the last value there is.
+    shared.session.rules.lock().drain(..2);
+    assert!(send(request).contains("X-Token: run-1\r\n"));
+}
+
 #[test]
 fn recorded_login_supplies_a_bearer_token_to_later_requests() {
     // /login returns a JSON token; /api answers only that bearer token.
@@ -331,7 +395,13 @@ fn proxy_rules_need_proxy_in_their_tool_scope() {
         rules.push(rule("set header", "X-Proxy: 1", &["Proxy"]));
     }
     let out = String::from_utf8(
-        apply_session_rules(&shared, b"GET / HTTP/1.1\r\nHost: h.test\r\n\r\n", 80).unwrap(),
+        apply_session_rules(
+            &shared,
+            b"GET / HTTP/1.1\r\nHost: h.test\r\n\r\n",
+            80,
+            false,
+        )
+        .unwrap(),
     )
     .unwrap();
     assert!(

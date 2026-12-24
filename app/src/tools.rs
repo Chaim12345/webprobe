@@ -2616,7 +2616,7 @@ mod save_restore_tests {
             history: vec![
                 net::RepHistoryEntry {
                     request: "GET /1 HTTP/1.1\r\n\r\n".into(),
-                    response: Some(b"HTTP/1.1 200\r\n\r\n".to_vec()),
+                    response: net::RepHistoryEntry::kept(Some(b"HTTP/1.1 200\r\n\r\n")),
                     status: "200".into(),
                     request_body: None,
                 }
@@ -2859,7 +2859,7 @@ mod save_restore_tests {
             history: vec![
                 net::RepHistoryEntry {
                     request: text.clone(),
-                    response: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec()),
+                    response: net::RepHistoryEntry::kept(Some(b"HTTP/1.1 200 OK\r\n\r\n")),
                     status: "200".into(),
                     request_body: None,
                 }

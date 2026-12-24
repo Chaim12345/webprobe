@@ -29,6 +29,18 @@ pub(super) fn client_config(ca: rustls::pki_types::CertificateDer<'static>) -> A
 
 #[test]
 fn connect_intercepts_https_with_a_ca_signed_host_certificate() {
+    https_through_connect(true);
+}
+
+/// #1827: it went to port 443 of the same host.
+#[test]
+fn https_with_a_portless_host_goes_to_the_connect_port() {
+    https_through_connect(false);
+}
+
+/// One HTTPS request through a CONNECT tunnel to a server on a port of its
+/// own; `with_port` says whether its Host header names that port too.
+fn https_through_connect(with_port: bool) {
     let mut shared = Shared::new();
     // Trust our temporary CA for both sides of this isolated local test.
     let ca = shared.mitm.ca_der();
@@ -89,9 +101,14 @@ fn connect_intercepts_https_with_a_ca_signed_host_certificate() {
     )
     .unwrap();
     let mut tls = StreamOwned::new(conn, client);
+    let host = if with_port {
+        format!("localhost:{upstream_port}")
+    } else {
+        "localhost".to_string()
+    };
     write!(
         tls,
-        "GET /private HTTP/1.1\r\nHost: localhost:{upstream_port}\r\nConnection: close\r\n\r\n"
+        "GET /private HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
     )
     .unwrap();
     let mut response = Vec::new();
@@ -2781,7 +2798,14 @@ fn connections_beyond_the_limit_get_a_503_and_slots_are_returned() {
     let (mut server_side, _) = listener.accept().unwrap();
     assert!(!stream_limit_check(&shared, &mut server_side, 0));
     drop(server_side);
-    assert!(client.join().unwrap().starts_with("HTTP/1.1 503"));
+    let refusal = client.join().unwrap();
+    assert!(refusal.starts_with("HTTP/1.1 503"));
+    // A client that waits for as many bytes as named must get them (#1827).
+    let (head, body) = refusal.split_once("\r\n\r\n").unwrap();
+    assert!(
+        head.contains(&format!("\r\nContent-Length: {}", body.len())),
+        "{refusal}"
+    );
     assert_eq!(
         shared.conn.active.load(Ordering::SeqCst),
         0,
@@ -3742,6 +3766,29 @@ fn listener_restart_keeps_history() {
     assert!(set_listeners(&shared, vec![ListenerSpec::new("127.0.0.1", free_port())]).is_ok());
     std::thread::sleep(Duration::from_millis(600));
     assert_eq!(shared.history.len(), 1, "history survives listener changes");
+}
+
+/// #1827: a change of the set restarts every extra listener. One that keeps
+/// its port must not find it still taken by its own predecessor.
+#[test]
+fn an_extra_listener_keeps_its_port_through_changes_of_the_set() {
+    let shared = Shared::in_memory();
+    let port = free_port();
+    start_extra_listeners(shared.clone());
+    for change in 0..8 {
+        set_listeners(&shared, vec![ListenerSpec::new("127.0.0.1", port)]).unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let (address, running, error) = listener_status(&shared).remove(1);
+            assert_eq!(error, None, "{address} after change {change}");
+            if running {
+                break;
+            }
+            assert!(std::time::Instant::now() < until, "{address} is down");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(TcpStream::connect(("127.0.0.1", port)).is_ok());
+    }
 }
 
 /// A port change moves the primary listener without waiting for a client

@@ -1167,7 +1167,9 @@ pub(crate) fn apply_project_with(
                     .map(|h| {
                         std::sync::Arc::new(net::RepHistoryEntry {
                             request: h.request.clone(),
-                            response: h.response_bytes(),
+                            response: net::RepHistoryEntry::kept(
+                                h.response_bytes().as_deref(),
+                            ),
                             status: h.status.clone(),
                             request_body: h.request_body(),
                         })

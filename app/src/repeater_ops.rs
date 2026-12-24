@@ -1283,7 +1283,7 @@ pub fn previous_response<E: std::borrow::Borrow<net::RepHistoryEntry>>(
         .iter()
         .rev()
         .skip(1)
-        .find_map(|e| e.borrow().response.clone())
+        .find_map(|e| e.borrow().response.as_ref().map(|b| b.to_vec()))
 }
 
 pub use webprobe_core::api_client::python_requests;
@@ -5247,7 +5247,7 @@ mod tests {
     fn the_saved_history_numbers_each_exchange_and_keeps_binary_bodies() {
         let entry = |request: &str, request_body: Option<Vec<u8>>| net::RepHistoryEntry {
             request: request.to_string(),
-            response: Some(b"HTTP/1.1 200 OK\r\n\r\nok".to_vec()),
+            response: net::RepHistoryEntry::kept(Some(b"HTTP/1.1 200 OK\r\n\r\nok")),
             status: "200".into(),
             request_body,
         };
@@ -5421,7 +5421,7 @@ mod tests {
     fn previous_response_is_the_one_before_the_latest() {
         let h = |r: Option<&str>| net::RepHistoryEntry {
             request: "req".to_string(),
-            response: r.map(|s| s.as_bytes().to_vec()),
+            response: net::RepHistoryEntry::kept(r.map(str::as_bytes)),
             status: String::new(),
             request_body: None,
         };

@@ -756,13 +756,22 @@ pub struct RepResponseSource {
 #[derive(Clone)]
 pub struct RepHistoryEntry {
     pub request: String,
-    pub response: Option<Vec<u8>>,
+    /// In the on-disk store, as Proxy history has its messages: a tab keeps
+    /// every response, and a long session would fill the memory with them.
+    pub response: Option<webprobe_support::body::Body>,
     pub status: String,
     /// AR-09: this entry's own body bytes when `request`'s body is a lossy
     /// text view of a binary body. Two entries can read the same text and
     /// hold different bodies (`ff` and `fe` are both U+FFFD), so saving or
     /// sending by the text alone can store or replay another entry's bytes.
     pub request_body: Option<Vec<u8>>,
+}
+
+impl RepHistoryEntry {
+    /// A response as an entry keeps it.
+    pub fn kept(response: Option<&[u8]>) -> Option<webprobe_support::body::Body> {
+        response.map(webprobe_support::body::store_slice)
+    }
 }
 
 pub struct RepTab {
@@ -791,6 +800,16 @@ pub struct RepTab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1827: a tab's old responses are not held in memory.
+    #[test]
+    fn a_response_in_a_repeater_history_is_in_the_store() {
+        let response = vec![b'x'; 100_000];
+        let kept = RepHistoryEntry::kept(Some(&response)).unwrap();
+        assert!(kept.is_stored());
+        assert_eq!(kept, response);
+        assert!(RepHistoryEntry::kept(None).is_none());
+    }
 
     /// A project file from before the table could be edited has a switch for
     /// each of the five rows; it reads as those rows (#1770).
