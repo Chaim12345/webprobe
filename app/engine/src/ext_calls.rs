@@ -457,7 +457,7 @@ fn entry_page(stores: &[(&ItemStore, Which)], args: &Value) -> Value {
                     break;
                 }
                 let mut item = entry_json(&row.entry());
-                item["row"] = format!("{name}:{loads}:{}", row.id).into();
+                item["row"] = row_name(name, *loads, row.id).into();
                 room = room.saturating_sub(message_chars(&item));
                 items.push(item);
             }
@@ -480,8 +480,14 @@ pub fn set_dark_theme(dark: bool) {
     DARK_THEME.store(dark, Ordering::SeqCst);
 }
 
+/// The name [`annotate_row`] knows an item by: its list ("history", "crawl" or
+/// "ws"), which load of that list it is of, and its id there.
+pub fn row_name(list: &str, load: u64, id: u64) -> String {
+    format!("{list}:{load}:{id}")
+}
+
 /// Set what an extension set on the annotations of a listed item: `row` is
-/// "store:load:id", and `notes` or `highlight` the new value. An item of a
+/// its [`row_name`], and `notes` or `highlight` the new value. An item of a
 /// project that is no longer open is left alone.
 fn annotate_row(shared: &Shared, args: &Value) {
     let mut row = args["row"].as_str().unwrap_or_default().split(':');
@@ -1412,7 +1418,7 @@ pub fn dispatch(
                 json!({"id": w.id, "time": w.ts, "host": w.host, "direction": w.direction, "opcode": w.opcode,
                     "payload": w.text(), "bytes": util::b64_encode(&w.payload), "socket": w.socket,
                     "upgrade": upgrade.get(&w.socket),
-                    "row": format!("ws:{loads}:{}", w.id),
+                    "row": row_name("ws", loads, w.id),
                     "secure": services.get(&w.socket).is_some_and(|(tls, _)| *tls),
                     "notes": ann.notes, "highlight": ann.colour_name()})
             });

@@ -464,6 +464,11 @@ pub struct MenuMessage {
     pub request: Vec<u8>,
     pub response: Option<Vec<u8>>,
     pub service: HttpService,
+    /// The row it is listed in, by the name the bridge's `row.annotate`
+    /// takes: what an extension sets on the annotations is set there. Empty
+    /// for a message of an editor or of a tool without such rows.
+    pub row: String,
+    pub annotations: Annotations,
 }
 
 /// Where a context menu was opened (Montoya `ContextMenuEvent`).
@@ -478,6 +483,8 @@ pub struct MenuContext {
     /// For a message editor: "REQUEST" / "RESPONSE", selection and caret
     /// (byte offsets in the message).
     pub editor: Option<(String, usize, usize, usize)>,
+    /// The issues of an issue list's menu (`ext_host::issue_json`).
+    pub issues: Vec<serde_json::Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

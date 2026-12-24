@@ -581,6 +581,7 @@ pub(crate) fn scanner_of(
                 ui.set_width(ui.available_width());
                 issue_action = crate::issue_view::grouped_list(
                     ui,
+                    &app.shared,
                     &groups,
                     grouping,
                     &mut selected,
@@ -642,6 +643,7 @@ pub(crate) fn scanner_of(
                 if let Some(a) = crate::issue_view::issue_menu(ui, iss) {
                     issue_action = Some((iss.id, a));
                 }
+                crate::ext_menu::issue_submenu(ui, &app.shared, iss, "Scanner");
             ui.separator();
 crate::table::copy_menu(ui);
 });

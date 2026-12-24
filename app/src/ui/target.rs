@@ -1781,6 +1781,7 @@ fn audit_log_tab(app: &mut App, ui: &mut Ui) {
                             if let Some(a) = crate::issue_view::issue_menu(ui, issue) {
                                 action = Some((e.issue_id, a));
                             }
+                            crate::ext_menu::issue_submenu(ui, &app.shared, issue, "Target");
                         }
                         ui.separator();
                         crate::table::copy_menu(ui);
@@ -2607,8 +2608,13 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                         Some(webprobe_core::ext_host::MenuContext {
                                             tool: "Target".into(),
                                             invocation: "SITE_MAP_TABLE".into(),
-                                            messages: vec![crate::ext_menu::message_of(&entry)],
+                                            messages: vec![crate::ext_menu::message_of(
+                                                &app.shared,
+                                                &entry,
+                                                key.0,
+                                            )],
                                             editor: None,
+                                            ..Default::default()
                                         })
                                     },
                                 );

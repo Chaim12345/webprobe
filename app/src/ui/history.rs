@@ -1493,8 +1493,9 @@ fn proxy_history_with_browser_launcher(
                     let ctx = webprobe_core::ext_host::MenuContext {
                         tool: "Proxy".into(),
                         invocation: "PROXY_HISTORY".into(),
-                        messages: vec![crate::ext_menu::message_of(e)],
+                        messages: vec![crate::ext_menu::message_of(&ext_shared, e, false)],
                         editor: None,
+                        ..Default::default()
                     };
                     crate::ext_menu::submenu(ui, &ext_shared, &ctx, None);
                 }
@@ -1699,8 +1700,9 @@ fn proxy_history_with_browser_launcher(
             Some(webprobe_core::ext_host::MenuContext {
                 tool: "Proxy".into(),
                 invocation: "PROXY_HISTORY".into(),
-                messages: vec![crate::ext_menu::message_of(&entry)],
+                messages: vec![crate::ext_menu::message_of(&ext_shared, &entry, false)],
                 editor: None,
+                ..Default::default()
             })
         });
     }

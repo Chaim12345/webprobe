@@ -2120,8 +2120,10 @@ crate::table::copy_menu(ui);
                                             service: webprobe_core::ext_host::HttpService::new(
                                                 &host, port, https,
                                             ),
+                                            ..Default::default()
                                         }],
                                         editor: None,
+                                        ..Default::default()
                                     })
                                 });
                             }

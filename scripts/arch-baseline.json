@@ -15,6 +15,6 @@
     "thread_locals": 5,
     "thread_sleeps": 25,
     "thread_spawns": 3,
-    "whole_items_in_views": 4
+    "whole_items_in_views": 3
   }
 }

@@ -325,6 +325,7 @@ fn run_macro_kept(
         request: step.request,
         response: step.response,
         service: step.service,
+        ..Default::default()
     });
     (answer, sent.collect())
 }

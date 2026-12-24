@@ -195,6 +195,7 @@ pub fn apply_issue_action(
 /// coloured by the group's worst severity. Clicking a row selects the issue.
 pub fn grouped_list(
     ui: &mut Ui,
+    shared: &Arc<webprobe_core::net::Shared>,
     groups: &[(String, Vec<ScanIssue>)],
     grouping: Grouping,
     selected: &mut Option<u64>,
@@ -276,6 +277,7 @@ pub fn grouped_list(
                         if let Some(a) = issue_menu(ui, issue) {
                             action = Some((issue.id, a));
                         }
+                        crate::ext_menu::issue_submenu(ui, shared, issue, "Scanner");
                         ui.separator();
                         crate::table::copy_menu(ui);
                     });
