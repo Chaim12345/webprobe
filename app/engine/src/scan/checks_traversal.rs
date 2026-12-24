@@ -281,6 +281,15 @@ pub fn encode_query_payload(s: &str) -> String {
     out
 }
 
+/// The answer to a negative control, asked for once more when none came.
+/// None is no evidence either way, so the caller drops its candidate.
+pub fn control_answer<F: FnMut(&str) -> Option<String>>(
+    control: &str,
+    send: &mut F,
+) -> Option<String> {
+    send(control).or_else(|| send(control))
+}
+
 pub struct FileReadHit {
     pub payload: String,
     pub file: &'static str,
@@ -304,7 +313,7 @@ pub fn run_traversal_check<F: FnMut(&str) -> Option<String>>(
         if markers.is_empty() {
             return None;
         }
-        let control = send(&traversal_control(payload)).unwrap_or_default();
+        let control = control_answer(&traversal_control(payload), send)?;
         if !file_marker_hits(&control, os, &suppressed).is_empty() {
             return None; // markers regardless of filename: not a file read
         }

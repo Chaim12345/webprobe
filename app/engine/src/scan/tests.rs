@@ -1099,6 +1099,40 @@ fn xxe_probe_joins_the_doctype_the_document_has() {
     );
 }
 
+/// #1837: no answer to the negative control is no evidence. It is asked for
+/// once more; without an answer nothing is reported.
+#[test]
+fn a_file_read_needs_an_answer_to_its_control() {
+    const PASSWD: &str = "root:x:0:0:root:/root:/bin/bash\n";
+    // The first `lost` controls get no answer, later ones `control`.
+    let answers = |lost: usize, control: &'static str| {
+        let mut controls = 0;
+        move |p: &str| {
+            if p.contains("passwdX") || p.contains("shadowX") {
+                controls += 1;
+                return (controls > lost).then(|| control.to_string());
+            }
+            Some(if p.contains("passwd") {
+                PASSWD.into()
+            } else {
+                String::new()
+            })
+        }
+    };
+    let xml = "<r><a>1</a></r>";
+    for (lost, control, reported) in [
+        (usize::MAX, "", false),
+        (1, PASSWD, false),
+        (1, "no such file", true),
+        (0, "no such file", true),
+    ] {
+        let hit = run_traversal_check("abc", "", ScanSpeed::Fast, answers(lost, control));
+        assert_eq!(hit.is_some(), reported, "traversal: {lost} {control:?}");
+        let hit = run_xxe_check(xml, "", "e", answers(lost, control));
+        assert_eq!(hit.is_some(), reported, "XXE: {lost} {control:?}");
+    }
+}
+
 #[test]
 fn sql_error_check_follows_burp_ze() {
     let quotes = |p: &str| p.chars().rev().take_while(|c| *c == '\'').count();

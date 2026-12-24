@@ -260,8 +260,10 @@ pub fn run_xxe_check<F: FnMut(&str) -> Option<String>>(
             if markers.is_empty() {
                 continue;
             }
-            let control =
-                send(&xxe_probe_at(&base, doc, point, entity, os + 2)).unwrap_or_default();
+            let control = xxe_probe_at(&base, doc, point, entity, os + 2);
+            let Some(control) = control_answer(&control, &mut send) else {
+                continue;
+            };
             if !file_marker_hits(&control, os, &suppressed).is_empty() {
                 continue;
             }
