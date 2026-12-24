@@ -3519,7 +3519,7 @@ mod confirm_and_undo_tests {
         assert_eq!(history_ids(&app), [1, 4, 6]);
         assert_eq!(app.shell.toasts.len(), 1, "the delete raises one toast");
         // Nothing comes back until Undo is pressed.
-        super::history::poll_history_undo(&mut app);
+        crate::undo::poll(&mut app);
         assert_eq!(history_ids(&app), [1, 4, 6]);
         // Traffic recorded meanwhile stays after the restored rows.
         app.shared.history.push(net::HistEntry {
@@ -3527,15 +3527,15 @@ mod confirm_and_undo_tests {
             ..Default::default()
         });
 
-        assert!(app.shell.toasts.press_action("undo_history_delete"));
-        super::history::poll_history_undo(&mut app);
+        assert!(app.shell.toasts.press_action(crate::undo::UNDO_DELETE));
+        crate::undo::poll(&mut app);
         assert_eq!(history_ids(&app), [1, 2, 3, 4, 5, 6, 7]);
         let back = app.shared.history.get(3).expect("row 3 is back");
         assert_eq!(back.host, "h3.test");
         assert_eq!(back.note.as_deref(), Some("note 3"));
         // The Undo is spent: its toast is gone and a second poll adds nothing.
-        assert!(!app.shell.toasts.press_action("undo_history_delete"));
-        super::history::poll_history_undo(&mut app);
+        assert!(!app.shell.toasts.press_action(crate::undo::UNDO_DELETE));
+        crate::undo::poll(&mut app);
         assert_eq!(history_ids(&app), [1, 2, 3, 4, 5, 6, 7]);
     }
 
@@ -3572,8 +3572,8 @@ mod confirm_and_undo_tests {
                 + crate::feedback::ACTION_TTL
                 + std::time::Duration::from_secs(3600),
         );
-        assert!(!app.shell.toasts.press_action("undo_history_delete"));
-        super::history::poll_history_undo(&mut app);
+        assert!(!app.shell.toasts.press_action(crate::undo::UNDO_DELETE));
+        crate::undo::poll(&mut app);
         assert_eq!(history_ids(&app), [1, 3]);
     }
 

@@ -1668,7 +1668,9 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
         );
     });
     ui.horizontal(|ui| {
-        if ui.button("Save project options").clicked() {
+        if ui.button("Save project options").clicked()
+            && crate::export_guard::may_write(ui.ctx(), "project-options", opts_path.trim())
+        {
             save_project_options(app, &opts_path);
         }
         if ui
@@ -1683,7 +1685,9 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
         }
     });
     ui.horizontal(|ui| {
-        if ui.button("Save user options").clicked() {
+        if ui.button("Save user options").clicked()
+            && crate::export_guard::may_write(ui.ctx(), "user-options", opts_path.trim())
+        {
             save_user_options(app, &opts_path);
         }
         if ui

@@ -543,6 +543,26 @@ impl Organizer {
         self.items.len() != before
     }
 
+    /// Remove the item with `id` and hand it back with the index it had, for
+    /// [`Self::put_back`].
+    pub fn take(&mut self, id: u64) -> Option<(usize, OrganizerItem)> {
+        let at = self.items.iter().position(|i| i.id == id)?;
+        Some((at, self.items.remove(at)))
+    }
+
+    /// Put back what [`Self::take`] returned; in the Inbox when its collection
+    /// is gone. False when its id is in use.
+    pub fn put_back(&mut self, at: usize, mut item: OrganizerItem) -> bool {
+        if self.get(item.id).is_some() {
+            return false;
+        }
+        if !self.collections.iter().any(|c| c.id == item.collection) {
+            item.collection = 0;
+        }
+        self.items.insert(at.min(self.items.len()), item);
+        true
+    }
+
     pub fn rename(&mut self, id: u64, name: &str) -> bool {
         match self.items.iter_mut().find(|i| i.id == id) {
             Some(item) => {
@@ -662,6 +682,30 @@ mod tests {
             assert!(item.response_raw.is_none(), "text is held once");
             assert_eq!(item.http_service(), ("h".to_string(), 8443, true));
         }
+    }
+
+    /// #1874: an item taken out goes back to its place, and to the Inbox when
+    /// its collection was deleted meanwhile.
+    #[test]
+    fn a_taken_item_is_put_back() {
+        let mut o = Organizer::new();
+        let coll = o.add_collection("c");
+        let ids: Vec<u64> = ["a", "b", "c"]
+            .iter()
+            .map(|name| o.add(name, "", "", "", 1))
+            .collect();
+        o.items[1].collection = coll;
+        let (at, item) = o.take(ids[1]).unwrap();
+        assert!(o.take(ids[1]).is_none());
+        assert!(o.put_back(at, item.clone()));
+        let order: Vec<u64> = o.items.iter().map(|i| i.id).collect();
+        assert_eq!(order, ids);
+        assert_eq!(o.items[1].collection, coll);
+        assert!(!o.put_back(at, item), "its id is in use");
+        let (at, item) = o.take(ids[1]).unwrap();
+        o.remove_collection(coll);
+        assert!(o.put_back(at, item));
+        assert_eq!(o.items[1].collection, 0);
     }
 
     /// #931 review: the CSV has the Contents table's columns and values,

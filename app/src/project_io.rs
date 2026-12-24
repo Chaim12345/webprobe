@@ -1027,6 +1027,9 @@ pub(crate) fn apply_project_with(
     if content {
         net::intercept_release_all(&app.shared, false);
         stop_session_work(app);
+        // What was deleted from the outgoing project does not come back into
+        // this one.
+        app.shell.toasts.drop_actions();
     }
     if content {
         // The log is the outgoing session's; `keep_recovery_log` starts one

@@ -736,21 +736,11 @@ pub(crate) fn run_issue_action(
         }
         return None;
     }
-    let gone: Vec<_> = if *action == crate::issue_view::IssueAction::Delete {
-        app.shared
-            .issues
-            .lock()
-            .iter()
-            .filter(|i| i.id == id)
-            .cloned()
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let report = crate::issue_view::apply_issue_action(&mut app.shared.issues.lock(), id, action);
-    // #1336 item 5: Burp's Audit log records a deleted issue.
-    crate::scan::audit_log_note_deleted(&app.shared, &gone);
-    report
+    if *action == crate::issue_view::IssueAction::Delete {
+        crate::undo::delete_issues(app, |i| i.id == id);
+        return None;
+    }
+    crate::issue_view::apply_issue_action(&mut app.shared.issues.lock(), id, action)
 }
 
 #[cfg(test)]

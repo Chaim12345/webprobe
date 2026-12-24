@@ -2170,6 +2170,7 @@ fn bcheck_library_table(app: &mut App, ui: &mut Ui) {
     };
     let id = egui::Id::unique("bcheck_library_ui");
     let mut st: BcheckLibraryUi = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
+    let confirm_delete = egui::Id::unique("bcheck_library_delete");
     let mut changed = false;
     let mut open_bambda_library = false;
     let report = |r: Result<String, String>| match r {
@@ -2302,25 +2303,32 @@ fn bcheck_library_table(app: &mut App, ui: &mut Ui) {
                         {
                             let path = st.export_path.trim().to_string();
                             let res = if path.is_empty() {
-                                Err("choose an export path first".to_string())
+                                Some(Err("choose an export path first".to_string()))
+                            } else if crate::export_guard::may_write(
+                                ui.ctx(),
+                                &format!("bcheck-{}", r.key),
+                                &path,
+                            ) {
+                                Some(
+                                    webprobe_core::bcheck_library::source(&dir, &r.key)
+                                        .map_err(|e| e.to_string())
+                                        .and_then(|src| {
+                                            std::fs::write(&path, src).map_err(|e| e.to_string())
+                                        }),
+                                )
                             } else {
-                                webprobe_core::bcheck_library::source(&dir, &r.key)
-                                    .map_err(|e| e.to_string())
-                                    .and_then(|src| {
-                                        std::fs::write(&path, src).map_err(|e| e.to_string())
-                                    })
+                                None
                             };
-                            report(
-                                res.map(|()| format!("Exported {} to {path}", r.key))
-                                    .map_err(|e| format!("Not exported: {e}")),
-                            );
+                            if let Some(res) = res {
+                                report(
+                                    res.map(|()| format!("Exported {} to {path}", r.key))
+                                        .map_err(|e| format!("Not exported: {e}")),
+                                );
+                            }
                         }
                         if ui.small_button("Delete").clicked() {
-                            let res = webprobe_core::bcheck_library::remove(&dir, &r.key);
-                            changed |= res.is_ok();
-                            if let Err(e) = res {
-                                report(Err(format!("Could not delete {}: {e}", r.key)));
-                            }
+                            st.deleting.clone_from(&r.key);
+                            crate::confirm::open(ui.ctx(), confirm_delete);
                         }
                     }
                     CheckKind::Bambda => {
@@ -2336,6 +2344,18 @@ fn bcheck_library_table(app: &mut App, ui: &mut Ui) {
                 g.end_row();
             }
         });
+    if crate::confirm::show(ui.ctx(), confirm_delete, || crate::confirm::Confirm {
+        title: "Delete BCheck".into(),
+        question: format!("Delete {}?", st.deleting),
+        detail: "Its file goes from the library. This cannot be undone.".into(),
+        action: "Delete".into(),
+    }) {
+        let res = webprobe_core::bcheck_library::remove(&dir, &st.deleting);
+        changed |= res.is_ok();
+        if let Err(e) = res {
+            report(Err(format!("Could not delete {}: {e}", st.deleting)));
+        }
+    }
     if rows.is_empty() && bambdas.is_empty() {
         ui.label(
             RichText::new(
@@ -2599,6 +2619,8 @@ struct BcheckLibraryUi {
     import_path: String,
     /// Where a row's Export writes the check.
     export_path: String,
+    /// The check a Delete asks about: its file.
+    deleting: String,
     /// The check open in the editor: its file and the edited text.
     editing: Option<(String, String)>,
     /// Burp's custom scan check tester: the test request, its scheme, and

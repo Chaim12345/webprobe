@@ -1449,43 +1449,22 @@ pub fn site_map_menu(
         }
         if ui.button("Delete issues").clicked() {
             let seen = SeenPaths::of(&app.shared, origin);
-            let mut issues = app.shared.issues.lock();
-            let ids = issues_in_branch(&issues, origin, branch, &seen);
-            let gone: Vec<_> = issues
-                .iter()
-                .filter(|i| ids.contains(&i.id))
-                .cloned()
-                .collect();
-            issues.retain(|i| !ids.contains(&i.id));
-            drop(issues);
-            // #1336 item 5: Burp's Audit log records each deleted issue.
-            crate::scan::audit_log_note_deleted(&app.shared, &gone);
-            crate::feedback::toast(
-                crate::feedback::Level::Success,
-                webprobe_core::util::plurals(format!("Deleted {} issue(s)", ids.len())),
-            );
+            let ids = issues_in_branch(&app.shared.issues.lock(), origin, branch, &seen);
+            if crate::undo::delete_issues(app, |i| ids.contains(&i.id)) == 0 {
+                crate::feedback::toast(
+                    crate::feedback::Level::Info,
+                    "No issues in this part of the site map",
+                );
+            }
             ui.close();
         }
     });
     ui.separator();
     if ui.button("Delete item").clicked() {
-        let removed = app
-            .shared
-            .history
-            .retain(|e| !is_in_branch(e, origin, branch))
-            + app
-                .shared
-                .crawl
-                .items
-                .retain(|e| !is_in_branch(e, origin, branch));
-        app.shared.crawl.links.lock().retain(|(o, p)| {
-            !(o == origin && webprobe_core::sitemap_compare::path_in_branch(p, branch))
-        });
-        app.hist.cache.invalidate();
-        app.target.site_cache.invalidate();
-        crate::feedback::toast(
-            crate::feedback::Level::Success,
-            webprobe_core::util::plurals(format!("Deleted {removed} item(s)")),
+        crate::undo::delete_branch(
+            app,
+            |e| is_in_branch(e, origin, branch),
+            |o, p| o == origin && webprobe_core::sitemap_compare::path_in_branch(p, branch),
         );
         ui.close();
     }

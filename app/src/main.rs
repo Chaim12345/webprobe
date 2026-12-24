@@ -152,6 +152,7 @@ mod traffic_counts;
 mod ui;
 mod ui_prefs;
 mod ui_prefs_ui;
+mod undo;
 mod widgets;
 use webprobe_core::upstream;
 use webprobe_core::util;
@@ -474,7 +475,7 @@ impl eframe::App for App {
         save_as::show(ctx);
         self.shell.toasts.show(ctx);
         // A toast's Undo, whichever tab is shown.
-        ui::poll_history_undo(self);
+        undo::poll(self);
         api_client::poll_undo(&self.shared, &mut self.shell.toasts);
         // Scripts typed for a collection or folder, if the tab was left.
         api_client::save_level_scripts(&mut self.rops.api, &self.shared, ctx);

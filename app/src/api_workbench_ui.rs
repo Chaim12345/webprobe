@@ -18,6 +18,9 @@ pub struct ApiWorkbenchView {
     pub filter: String,
     pub env_path: String,
     pub ws_path: String,
+    /// The file the workspace was last read from or saved to: saving to it
+    /// again asks nothing.
+    ws_file: String,
     /// What the last load, import or save said.
     pub status: String,
     pub tab: usize,
@@ -136,7 +139,10 @@ impl ApiWorkbenchView {
         let path = self.ws_path.trim().to_string();
         let json = serde_json::to_string_pretty(&self.ws).unwrap_or_default();
         self.status = match std::fs::write(&path, json) {
-            Ok(()) => format!("Workspace saved to {path}"),
+            Ok(()) => {
+                self.ws_file.clone_from(&path);
+                format!("Workspace saved to {path}")
+            }
             Err(e) => format!("Could not save {path}: {e}"),
         };
     }
@@ -149,6 +155,7 @@ impl ApiWorkbenchView {
         match got {
             Ok(ws) => {
                 self.ws = ws;
+                self.ws_file.clone_from(&path);
                 self.vars_bulk = None;
                 self.status = format!("Workspace loaded from {path}");
             }
@@ -236,7 +243,10 @@ pub fn show(ui: &mut Ui, v: &mut ApiWorkbenchView, def_path: &str, base: &str) {
             crate::file_chooser::Mode::Save,
         );
         let has = !v.ws_path.trim().is_empty();
-        if ui.add_enabled(has, egui::Button::new("Save")).clicked() {
+        if ui.add_enabled(has, egui::Button::new("Save")).clicked()
+            && (v.ws_path.trim() == v.ws_file
+                || crate::export_guard::may_write(ui.ctx(), "api-workspace", v.ws_path.trim()))
+        {
             v.save();
         }
         if ui.add_enabled(has, egui::Button::new("Load")).clicked() {

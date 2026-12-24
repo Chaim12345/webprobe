@@ -2154,6 +2154,8 @@ pub mod attack_config {
                 if ui
                     .add_enabled(!path.is_empty(), egui::Button::new(label))
                     .clicked()
+                    && (!dialog.save
+                        || crate::export_guard::may_write(ui.ctx(), "intruder-config", &path))
                 {
                     let result = if dialog.save {
                         save(app, &path, dialog.with_positions)

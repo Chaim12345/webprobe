@@ -343,11 +343,26 @@ pub(crate) fn ca_folder_field(ui: &mut Ui) -> String {
 }
 
 /// Write one CA export off the UI thread (a stalled network folder must not
-/// freeze the window), then toast and log the outcome.
-pub(crate) fn export_ca(app: &App, dir: &str, name: &'static str, bytes: Vec<u8>) {
+/// freeze the window), then toast and log the outcome. Another file of that
+/// name is replaced at the second click only; the same certificate again
+/// needs no question.
+pub(crate) fn export_ca(
+    app: &App,
+    ctx: &egui::Context,
+    dir: &str,
+    name: &'static str,
+    bytes: Vec<u8>,
+) {
     let shared = app.shared.clone();
+    let ctx = ctx.clone();
     let dir = dir.to_string();
     webprobe_core::util::spawn_contained("ca-export", move || {
+        let path = webprobe_core::ca_export::target(&dir, name);
+        let same = std::fs::read(&path).is_ok_and(|old| old == bytes);
+        if !same && !crate::export_guard::may_write(&ctx, name, &path.display().to_string()) {
+            shared.wake();
+            return;
+        }
         match webprobe_core::ca_export::write_ca(&dir, name, &bytes) {
             Ok(path) => {
                 crate::save_dir::remember(&path);
@@ -373,6 +388,7 @@ pub fn ca_buttons(app: &mut App, ui: &mut Ui) {
         if ui.button("Export certificate (PEM)").clicked() {
             export_ca(
                 app,
+                ui.ctx(),
                 &dir,
                 webprobe_core::ca_export::PEM_NAME,
                 app.shared.mitm.ca_pem().as_bytes().to_vec(),
@@ -381,6 +397,7 @@ pub fn ca_buttons(app: &mut App, ui: &mut Ui) {
         if ui.button("Export certificate (DER)").clicked() {
             export_ca(
                 app,
+                ui.ctx(),
                 &dir,
                 webprobe_core::ca_export::DER_NAME,
                 app.shared.mitm.ca_der().to_vec(),

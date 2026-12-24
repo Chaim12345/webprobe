@@ -17,6 +17,15 @@ type Files = Vec<(String, Vec<u8>)>;
 #[derive(Clone, Default)]
 struct Pending(Files);
 
+/// The path chosen for several files, and how many of the others would
+/// replace a file beside it: written once the user agrees (#1874).
+#[derive(Clone)]
+struct Asking(PathBuf, usize);
+
+fn asking_id() -> egui::Id {
+    egui::Id::unique("save_as_asking")
+}
+
 fn pending_id() -> egui::Id {
     egui::Id::unique("save_as_pending")
 }
@@ -57,7 +66,10 @@ fn open(ctx: &egui::Context, files: Files) {
         return;
     };
     crate::file_chooser::open_save(ctx, CHOOSER, crate::save_dir::default_dir(), first);
-    ctx.data_mut(|d| d.insert_temp(pending_id(), Pending(files)));
+    ctx.data_mut(|d| {
+        d.remove::<Asking>(asking_id());
+        d.insert_temp(pending_id(), Pending(files));
+    });
 }
 
 /// Open the chooser for a new request, draw it while it is open and write
@@ -71,7 +83,7 @@ pub fn show(ctx: &egui::Context) {
         open(ctx, files);
     }
     match crate::file_chooser::show_save(ctx, CHOOSER) {
-        crate::file_chooser::SaveChoice::Pending => {}
+        crate::file_chooser::SaveChoice::Pending => ask_others(ctx),
         crate::file_chooser::SaveChoice::Cancelled => {
             ctx.data_mut(|d| d.remove::<Pending>(pending_id()));
         }
@@ -79,13 +91,62 @@ pub fn show(ctx: &egui::Context) {
             let files = ctx
                 .data_mut(|d| d.remove_temp::<Pending>(pending_id()))
                 .unwrap_or_default();
-            let (level, message) = write_all(&path, &files.0);
-            if level == Level::Success {
-                crate::save_dir::remember(&path);
+            // The chooser asked about the file it names. The others go beside
+            // it under names the user has not seen.
+            let there = others_there(&path, &files.0);
+            if there == 0 {
+                write(&path, &files.0);
+            } else {
+                ctx.data_mut(|d| {
+                    d.insert_temp(asking_id(), Asking(path, there));
+                    d.insert_temp(pending_id(), files);
+                });
             }
-            toast(level, message);
         }
     }
+}
+
+/// How many files after the first would replace one that is there.
+fn others_there(chosen: &Path, files: &[(String, Vec<u8>)]) -> usize {
+    let others = targets(chosen, files).into_iter().skip(1);
+    others.filter(|path| path.exists()).count()
+}
+
+/// The question about the files beside the chosen one, while it is open.
+fn ask_others(ctx: &egui::Context) {
+    let Some(Asking(path, there)) = ctx.data(|d| d.get_temp(asking_id())) else {
+        return;
+    };
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let question = crate::confirm::Confirm {
+        title: "Replace files".into(),
+        question: crate::confirm::count_question(
+            "Replace",
+            there,
+            "existing file",
+            "existing files",
+        ),
+        detail: format!("{} already has files with these names.", dir.display()),
+        action: "Replace".into(),
+    };
+    let Some(yes) = crate::confirm::dialog(ctx, &question) else {
+        return;
+    };
+    let files = ctx.data_mut(|d| {
+        d.remove::<Asking>(asking_id());
+        d.remove_temp::<Pending>(pending_id())
+    });
+    if yes {
+        write(&path, &files.unwrap_or_default().0);
+    }
+}
+
+fn write(path: &Path, files: &[(String, Vec<u8>)]) {
+    let (level, message) = write_all(path, files);
+    if level == Level::Success {
+        crate::save_dir::remember(path);
+    }
+    toast(level, message);
 }
 
 /// What "Save item" writes: the request, a blank line and the response.
@@ -184,6 +245,34 @@ mod tests {
             message.contains(&missing.display().to_string()),
             "{message}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1874: only the files beside the chosen one are counted; the chooser
+    /// asked about that one itself.
+    #[test]
+    fn the_files_beside_the_chosen_one_are_asked_about() {
+        let dir = fresh_dir();
+        let files: Vec<_> = ["a", "b", "c"]
+            .iter()
+            .map(|name| (name.to_string(), b"new".to_vec()))
+            .collect();
+        let chosen = dir.join("a");
+        std::fs::write(&chosen, "old").unwrap();
+        assert_eq!(others_there(&chosen, &files), 0);
+        std::fs::write(dir.join("c"), "old").unwrap();
+        assert_eq!(others_there(&chosen, &files), 1);
+
+        // Escape at the question leaves every file as it was.
+        let ctx = egui::Context::default();
+        ctx.data_mut(|d| {
+            d.insert_temp(asking_id(), Asking(chosen.clone(), 1));
+            d.insert_temp(pending_id(), Pending(files.clone()));
+        });
+        crate::dialog::testing::frames_then_escape(&ctx, |ui| ask_others(ui.ctx()));
+        assert!(ctx.data(|d| d.get_temp::<Asking>(asking_id()).is_none()));
+        assert!(ctx.data(|d| d.get_temp::<Pending>(pending_id()).is_none()));
+        assert_eq!(std::fs::read(dir.join("c")).unwrap(), b"old");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

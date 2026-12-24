@@ -323,18 +323,20 @@ if row.clicked() {
                             .clicked()
                         {
                             let path = app.comparer.export_path.trim().to_string();
-                            match std::fs::write(
-                                &path,
-                                crate::compare::export_html(&result, &title),
-                            ) {
-                                Ok(()) => feedback::toast(
-                                    feedback::Level::Success,
-                                    format!("Comparison written to {path}"),
-                                ),
-                                Err(e) => feedback::toast(
-                                    feedback::Level::Error,
-                                    format!("Could not write {path}: {e}"),
-                                ),
+                            if crate::export_guard::may_write(ui.ctx(), "comparer", &path) {
+                                match std::fs::write(
+                                    &path,
+                                    crate::compare::export_html(&result, &title),
+                                ) {
+                                    Ok(()) => feedback::toast(
+                                        feedback::Level::Success,
+                                        format!("Comparison written to {path}"),
+                                    ),
+                                    Err(e) => feedback::toast(
+                                        feedback::Level::Error,
+                                        format!("Could not write {path}: {e}"),
+                                    ),
+                                }
                             }
                         }
                         crate::file_chooser::path_field(
@@ -764,10 +766,7 @@ pub(crate) fn organizer_item_action(app: &mut App, ctx: &egui::Context, id: u64,
             }
         }
         "delete" => {
-            app.shared.organizer().lock().remove(id);
-            if app.org.sel == Some(id) {
-                app.org.sel = None;
-            }
+            crate::undo::delete_organizer_item(app, id);
         }
         "show_browser" | "req_browser" | "req_browser_original" => {
             app.hist.browser_url = organizer_browser_url(&app.shared, id, cmd)
@@ -1863,7 +1862,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                             .add_enabled(app.org.sel.is_some(), egui::Button::new("Delete"))
                             .clicked()
                             && let Some(id) = app.org.sel.take() {
-                                app.shared.organizer().lock().remove(id);
+                                crate::undo::delete_organizer_item(app, id);
                             }
                     });
                 });
@@ -2100,7 +2099,9 @@ let view = st.view();
                                                 });
                                                 ui.label("Save to");
                                                 crate::file_chooser::path_field(ui, "organizer_item_export", &mut path, "webprobe-organizer-item.csv", 320.0, crate::file_chooser::Mode::Save);
-                                                if ui.button("Export").clicked() {
+                                                if ui.button("Export").clicked()
+                                                    && crate::export_guard::may_write(ui.ctx(), "organizer-item", path.trim())
+                                                {
                                                     send_to = Some((it.id, "export_csv"));
                                                     ui.close();
                                                 }

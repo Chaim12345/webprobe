@@ -212,6 +212,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) -> bool {
         if ui.button("Export CA certificate").clicked() {
             crate::proxy_settings::export_ca(
                 app,
+                ui.ctx(),
                 &dir,
                 webprobe_core::ca_export::PEM_NAME,
                 app.shared.mitm.ca_pem().as_bytes().to_vec(),
