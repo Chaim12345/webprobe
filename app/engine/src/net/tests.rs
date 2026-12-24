@@ -2591,6 +2591,72 @@ fn tls_bypass_relays_raw_bytes() {
     pt.join().unwrap();
 }
 
+/// Two connected sockets on loopback: (near end, far end).
+fn socket_pair() -> (TcpStream, TcpStream) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let near = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (far, _) = listener.accept().unwrap();
+    (near, far)
+}
+
+/// A running tunnel whose own sockets time out after `timeout`: (client,
+/// server, relay thread).
+fn tunnel_with_timeout(timeout: Duration) -> (TcpStream, TcpStream, std::thread::JoinHandle<()>) {
+    let (client, client_side) = socket_pair();
+    let (mut upstream_side, server) = socket_pair();
+    for s in [&client_side, &upstream_side] {
+        s.set_read_timeout(Some(timeout)).unwrap();
+        s.set_write_timeout(Some(timeout)).unwrap();
+    }
+    for s in [&client, &server] {
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    }
+    let relay = std::thread::spawn(move || relay_tunnel(&client_side, &mut upstream_side));
+    (client, server, relay)
+}
+
+/// A tunnel that is silent for longer than the read timeout stays open and
+/// then carries bytes both ways (#1822).
+#[test]
+fn a_silent_tunnel_outlives_the_read_timeout() {
+    let (mut client, mut server, relay) = tunnel_with_timeout(Duration::from_millis(100));
+    let mut buf = [0u8; 4];
+    client.write_all(b"ping").unwrap();
+    server.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"ping");
+
+    std::thread::sleep(Duration::from_millis(600));
+    server.write_all(b"push").unwrap();
+    client.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"push");
+    client.write_all(b"pong").unwrap();
+    server.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"pong");
+
+    drop(client);
+    assert_eq!(server.read(&mut buf).unwrap(), 0, "the close is passed on");
+    drop(server);
+    relay.join().unwrap();
+}
+
+/// After one side has closed, the other may still finish its answer, but a
+/// peer that stays silent and never closes does not hold the tunnel (#1822).
+#[test]
+fn a_half_closed_tunnel_ends_after_one_timeout_of_silence() {
+    let (mut client, mut server, relay) = tunnel_with_timeout(Duration::from_millis(500));
+    let mut buf = [0u8; 4];
+    client.shutdown(std::net::Shutdown::Write).unwrap();
+    assert_eq!(server.read(&mut buf).unwrap(), 0);
+    server.write_all(b"last").unwrap();
+    client.read_exact(&mut buf).unwrap();
+    assert_eq!(&buf, b"last");
+
+    // The server keeps its socket open and says nothing more.
+    assert_eq!(client.read(&mut buf).unwrap(), 0);
+    relay.join().unwrap();
+    drop(server);
+}
+
 /// A-06: a configured client certificate is presented to an upstream that
 /// requires mTLS.
 #[test]

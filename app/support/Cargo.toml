@@ -63,6 +63,8 @@ chardetng = "1"
 zeroize = "1"
 png = "0.18"
 memchr = "2"
+# TCP keep-alive with a chosen idle time, on every platform.
+socket2 = "0.6"
 
 # poll(2): wait for a socket without spinning (every Unix), and with
 # POLLRDHUP (Linux) see a peer's FIN behind unread bytes (a TLS
