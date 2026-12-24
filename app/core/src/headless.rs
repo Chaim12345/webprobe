@@ -188,13 +188,11 @@ fn run(mut cmd: Command, deadline: Duration) -> Result<String, HeadlessError> {
         }
         // Output over the cap: stop the engine now.
         if let Ok(Err(e)) = rx.try_recv() {
-            crate::util::kill_process_tree(pgid, None, Duration::from_millis(500));
-            let _ = child.wait();
+            crate::util::end_child(&mut child, None, Duration::from_millis(500));
             return Err(HeadlessError::Run(e.to_string()));
         }
         if t0.elapsed() > deadline {
-            crate::util::kill_process_tree(child.id(), None, Duration::from_millis(500));
-            let _ = child.wait();
+            crate::util::end_child(&mut child, None, Duration::from_millis(500));
             return Err(HeadlessError::Timeout(format!(
                 "no result within {} s",
                 deadline.as_secs()

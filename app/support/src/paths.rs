@@ -191,20 +191,34 @@ impl Lookup {
         self.var("HOME")
     }
 
-    /// `~/.config/webprobe` (or `$XDG_CONFIG_HOME/webprobe`).
+    /// Where settings are kept: `$XDG_CONFIG_HOME/webprobe`, else
+    /// `~/.config/webprobe`, else on Windows `%APPDATA%\\webprobe`.
     pub fn config_dir(&self) -> Option<PathBuf> {
+        self.config_dir_on(cfg!(windows))
+    }
+
+    fn config_dir_on(&self, windows: bool) -> Option<PathBuf> {
         self.var("XDG_CONFIG_HOME")
             .or_else(|| self.home().map(|h| h.join(".config")))
+            .or_else(|| self.var("APPDATA").filter(|_| windows))
             .map(|d| d.join("webprobe"))
     }
 
     /// Where WebProbe writes out its own embedded files: `$WEBPROBE_DATA_DIR`,
     /// else `$XDG_DATA_HOME/webprobe`, else `~/.local/share/webprobe`, else
-    /// the temp directory.
+    /// on Windows `%LOCALAPPDATA%\\webprobe\\data`, else the temp directory.
     pub fn data_dir(&self) -> PathBuf {
+        self.data_dir_on(cfg!(windows))
+    }
+
+    fn data_dir_on(&self, windows: bool) -> PathBuf {
         self.var("WEBPROBE_DATA_DIR")
             .or_else(|| self.var("XDG_DATA_HOME").map(|d| d.join("webprobe")))
             .or_else(|| self.home().map(|h| h.join(".local/share/webprobe")))
+            .or_else(|| {
+                let local = self.var("LOCALAPPDATA").filter(|_| windows);
+                local.map(|d| d.join("webprobe").join("data"))
+            })
             .unwrap_or_else(|| std::env::temp_dir().join("webprobe"))
     }
 
@@ -463,6 +477,39 @@ impl Lookup {
         v
     }
 
+    /// Where the installers of Chrome, Chromium and Edge put them on `os`
+    /// (`std::env::consts::OS`), for systems whose `PATH` does not name them.
+    fn installed_browsers(&self, os: &str) -> Vec<PathBuf> {
+        let (roots, names): (Vec<PathBuf>, &[&str]) = match os {
+            "windows" => (
+                ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
+                    .iter()
+                    .filter_map(|name| self.var(name))
+                    .collect(),
+                &[
+                    "Google/Chrome/Application/chrome.exe",
+                    "Chromium/Application/chrome.exe",
+                    "Microsoft/Edge/Application/msedge.exe",
+                ],
+            ),
+            "macos" => (
+                std::iter::once(PathBuf::from("/Applications"))
+                    .chain(self.home().map(|h| h.join("Applications")))
+                    .collect(),
+                &[
+                    "Google Chrome.app/Contents/MacOS/Google Chrome",
+                    "Chromium.app/Contents/MacOS/Chromium",
+                    "Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+                ],
+            ),
+            _ => return Vec::new(),
+        };
+        // Every place of one browser before the next browser.
+        (names.iter())
+            .flat_map(|name| roots.iter().map(move |root| root.join(name)))
+            .collect()
+    }
+
     /// Chromium/Chrome binaries for the crawler and headless pages:
     /// `$WEBPROBE_CHROMIUM`, the usual system locations, then Burp's bundled one.
     pub fn chromium_candidates(&self) -> Vec<PathBuf> {
@@ -477,10 +524,12 @@ impl Lookup {
                 .iter()
                 .map(PathBuf::from),
             );
+            v.extend(self.installed_browsers(std::env::consts::OS));
         }
+        let chrome = format!("chrome{}", std::env::consts::EXE_SUFFIX);
         for root in self.burp_browser_roots() {
             if let Ok(rd) = std::fs::read_dir(&root) {
-                v.extend(rd.flatten().map(|d| d.path().join("chrome")));
+                v.extend(rd.flatten().map(|d| d.path().join(&chrome)));
             }
         }
         v
@@ -737,6 +786,14 @@ pub fn burp_browser_roots() -> Vec<PathBuf> {
     Lookup::process().burp_browser_roots()
 }
 
+/// The browsers installed in this system's usual folder for programs
+/// (Windows and macOS).
+pub fn installed_browsers() -> Vec<PathBuf> {
+    let mut found = Lookup::process().installed_browsers(std::env::consts::OS);
+    found.retain(|p| p.is_file());
+    found
+}
+
 /// [`Lookup::chromium`] in the process environment.
 pub fn chromium() -> Result<PathBuf, Missing> {
     Lookup::process().chromium()
@@ -986,6 +1043,44 @@ mod tests {
         assert!(payload_list(&dir, "../etc").is_err());
         assert!(payload_list(&dir, "missing").is_err());
         assert!(payload_list(&dir, "").is_err());
+    }
+
+    /// #1791: Windows sets neither `HOME` nor `XDG_CONFIG_HOME`.
+    #[test]
+    fn windows_has_folders_of_its_own() {
+        let dir = |d: &str| PathBuf::from(d);
+        let vars = [
+            ("APPDATA", dir("roaming")),
+            ("LOCALAPPDATA", dir("local")),
+            ("ProgramFiles", dir("programs")),
+        ];
+        let lk = Lookup::with_vars(vars.clone());
+        assert_eq!(
+            lk.config_dir_on(true),
+            Some(dir("roaming").join("webprobe"))
+        );
+        assert_eq!(
+            lk.data_dir_on(true),
+            dir("local").join("webprobe").join("data")
+        );
+        assert_eq!(lk.config_dir_on(false), None);
+        assert_eq!(lk.data_dir_on(false), std::env::temp_dir().join("webprobe"));
+        // Settings saved under a home folder stay in use.
+        let home = Lookup::with_vars(vars.into_iter().chain([("HOME", dir("home"))]));
+        assert_eq!(home.config_dir_on(true), home.config_dir_on(false));
+
+        let chrome = "Google/Chrome/Application/chrome.exe";
+        let found = lk.installed_browsers("windows");
+        assert_eq!(
+            found[..2],
+            [dir("programs").join(chrome), dir("local").join(chrome)]
+        );
+        assert!(found.last().unwrap().ends_with("msedge.exe"));
+        assert_eq!(
+            home.installed_browsers("macos")[0],
+            dir("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+        );
+        assert!(lk.installed_browsers("linux").is_empty());
     }
 
     /// Every resource resolves from an override directory, and with
