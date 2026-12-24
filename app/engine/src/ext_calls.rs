@@ -299,6 +299,7 @@ pub fn apply_extension_list_processors(
                     .is_some_and(|u| u.processors.iter().any(|p| p == name))
             })
             .ok_or_else(|| PayloadError::NoProcessor(name.clone()))?;
+        spec.make_list().map_err(|e| PayloadError::Extension(e.0))?;
         match spec {
             SetSpec::List(list) => {
                 *list = ext
@@ -312,7 +313,7 @@ pub fn apply_extension_list_processors(
                         .map_err(PayloadError::Extension)?;
                 }
             }
-            SetSpec::Copy { .. } | SetSpec::Recursive { .. } => {}
+            SetSpec::Counted(_) | SetSpec::Copy { .. } | SetSpec::Recursive { .. } => {}
         }
     }
     Ok(())
@@ -350,6 +351,9 @@ pub fn apply_extension_copy_processors(
                     .is_some_and(|u| u.processors.iter().any(|p| p == name))
             })
             .ok_or_else(|| PayloadError::NoProcessor(name.clone()))?;
+        specs[src]
+            .make_list()
+            .map_err(|e| PayloadError::Extension(e.0))?;
         let SetSpec::List(source) = &specs[src] else {
             return Err(PayloadError::CopyOfRecursive {
                 name: name.clone(),

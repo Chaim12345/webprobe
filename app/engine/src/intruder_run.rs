@@ -28,6 +28,7 @@ use webprobe_support::sync::Mutex;
 
 use crate::net;
 use webprobe_intruder::byte_text;
+use webprobe_intruder::intruder::Matrix;
 use webprobe_intruder::intruder::{self, Attack, AttackType, RecursiveWalk, SetSpec, Template};
 
 // ---------- settings ----------
@@ -1124,7 +1125,8 @@ pub struct RunState {
     pub paused: AtomicBool,
     pub stop: AtomicBool,
     pub done: AtomicUsize,
-    /// Requests planned; `None` while recursive grep keeps going.
+    /// Requests planned; `None` with recursive grep, or null payloads that
+    /// continue until the attack is stopped.
     pub total: Option<usize>,
     pub rows: Mutex<Vec<Arc<ResultRow>>>,
     /// Probe tasks deliver their rows over this channel (issue #42);
@@ -1192,7 +1194,7 @@ impl RunState {
                 total.map(|t| t.to_string()).unwrap_or_else(|| "?".into())
             ),
             (true, false, Some(t)) => format!("Attack running: {done} of {t}"),
-            (true, false, None) => format!("Attack running: {done} requests (recursive grep)"),
+            (true, false, None) => format!("Attack running: {done} requests"),
             (false, _, _) if self.error.lock().is_some() => format!(
                 "Stopped: payload processor failed: {}",
                 self.error.lock().clone().unwrap_or_default()
@@ -1269,7 +1271,7 @@ impl RunState {
 /// The attack's request source: a precomputed matrix or a recursive walk.
 enum Source {
     Matrix {
-        attacks: Vec<Attack>,
+        attacks: Matrix,
         next: AtomicUsize,
     },
     Recursive {
@@ -1434,16 +1436,17 @@ pub(crate) fn start_with_processor_within(
 ) -> Result<Arc<RunState>, StartError> {
     let template = Template::for_attack(template_text)?;
     let positions = template.positions();
-    if positions == 0 {
-        return Err("no payload positions: mark at least one with §".into());
-    }
-    let sets = kind.sets_needed(positions);
+    // Without a position only null payloads work, which `Matrix::new` checks.
+    let sets = kind.sets_needed(positions).max(1);
     if specs.len() < sets {
         return Err(format!("{} needs {sets} payload set(s)", kind.label()).into());
     }
     let state_template = template.clone();
     let (source, total, workers) = match RecursiveWalk::new(kind, &specs[..sets]) {
         Some(walk) => {
+            if positions == 0 {
+                return Err(intruder::IntruderError::NoPositions.into());
+            }
             if !settings.grep_extract.enabled || settings.grep_extract.items.is_empty() {
                 return Err(
                     "\"extract grep\" items must be defined to use recursive grep payloads.".into(),
@@ -1462,10 +1465,15 @@ pub(crate) fn start_with_processor_within(
             )
         }
         None => {
-            let attacks =
-                intruder::requests_specs(&template, kind, &specs, intruder::REQUEST_LIMIT)?;
-            let total = attacks.len();
-            let workers = settings.pool.max_concurrent.clamp(1, 999).min(total.max(1));
+            // Only the sets are in memory; each request is made when it is
+            // sent. The desktop asks first about more than `REQUEST_LIMIT`.
+            let attacks = Matrix::new(&template, kind, &specs)?;
+            let total = attacks.total();
+            let workers = settings
+                .pool
+                .max_concurrent
+                .clamp(1, 999)
+                .min(total.unwrap_or(usize::MAX).max(1));
             (
                 Source::Matrix {
                     attacks,
@@ -1473,11 +1481,7 @@ pub(crate) fn start_with_processor_within(
                 },
                 // Requests planned, including the baseline (request 0) when
                 // the template's method allows one.
-                Some(if baseline_allowed(&template) {
-                    total + 1
-                } else {
-                    total
-                }),
+                total.map(|n| n + usize::from(baseline_allowed(&template))),
                 workers,
             )
         }
@@ -1511,7 +1515,7 @@ pub(crate) fn start_with_processor_within(
         kind.label(),
         total
             .map(|t| t.to_string())
-            .unwrap_or_else(|| "recursive".into())
+            .unwrap_or_else(|| "an open number of".into())
     ));
     let source = Arc::new(source);
     // Throttle: the next permitted request start time and the request count.
@@ -1831,7 +1835,7 @@ impl Dispatch<'_> {
         self.state.stop.load(Ordering::SeqCst)
     }
 
-    async fn matrix(&self, attacks: &[Attack], next: &AtomicUsize) {
+    async fn matrix(&self, attacks: &Matrix, next: &AtomicUsize) {
         let mut probes = tokio::task::JoinSet::new();
         loop {
             if self.paused_out().await {
@@ -1843,7 +1847,7 @@ impl Dispatch<'_> {
                 break;
             }
             let i = next.fetch_add(1, Ordering::SeqCst);
-            let Some(attack) = attacks.get(i).cloned() else {
+            let Some(attack) = attacks.attack(i) else {
                 break;
             };
             if self.napped(self.throttle_wait()).await {

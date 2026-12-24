@@ -32,6 +32,17 @@ pub fn from_bytes(bytes: &[u8]) -> String {
     bytes.iter().map(|&b| char_of(b)).collect()
 }
 
+/// Bytes read from a file: text where they are UTF-8, bytes where not.
+pub fn from_wire(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_string(),
+        Err(_) => bytes
+            .utf8_chunks()
+            .map(|c| format!("{}{}", c.valid(), from_bytes(c.invalid())))
+            .collect(),
+    }
+}
+
 /// Whether a payload carries bytes. Their UTF-8 form starts with 0xF4.
 pub fn has_bytes(s: &str) -> bool {
     s.as_bytes().contains(&0xF4) && s.chars().any(|c| byte_of(c).is_some())

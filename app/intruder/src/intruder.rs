@@ -10,12 +10,16 @@
 //! what the UI stores and what `requests` consumes, so the new types sit beside
 //! the existing API instead of replacing it.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 use webprobe_codec::decoder_ops::{self, Op};
 use webprobe_support::util;
 
 use crate::byte_text;
+use crate::counted::{Counted, Lines, PayloadFileError, Size};
+pub use crate::numbers::NumberBase;
+use crate::numbers::{Dec, NumberFormat};
 
 pub const MARK: char = '§';
 
@@ -144,6 +148,9 @@ pub enum IntruderError {
     },
     #[error("payload set {0} is empty")]
     EmptySet(usize),
+    /// A payload file that cannot be used (it is not an empty set).
+    #[error(transparent)]
+    PayloadFile(#[from] PayloadFileError),
     #[error("the attack is too large to count")]
     TooLargeToCount,
     #[error("{attack} would send {total} requests, over the limit of {limit}")]
@@ -559,14 +566,6 @@ const MAX_BLOCKS_BYTES: usize = 256 << 20;
 /// The longest brute forcer payload: a one-symbol charset makes a
 /// payload a length, so the length bounds the bytes of a full set.
 const MAX_BRUTE_LEN: usize = 256;
-/// The most leading zeros a number is padded to.
-const MAX_PAD_DIGITS: usize = 512;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum NumberBase {
-    Decimal,
-    Hex,
-}
 
 /// A number as typed in one of Numbers' fields. Older projects stored the
 /// bounds as integers, so both forms load.
@@ -625,184 +624,6 @@ fn max_digits_default() -> usize {
     127
 }
 
-/// An exact decimal: `mant` x 10^-`scale`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Dec {
-    mant: i128,
-    scale: u32,
-}
-
-impl Dec {
-    const ZERO: Dec = Dec { mant: 0, scale: 0 };
-
-    /// Plain decimal text ("-12", "0.25", ".5"); anything else is None.
-    fn parse(text: &str) -> Option<Dec> {
-        let t = text.trim();
-        let (neg, body) = match t.strip_prefix('-') {
-            Some(b) => (true, b),
-            None => (false, t.strip_prefix('+').unwrap_or(t)),
-        };
-        let (int, frac) = body.split_once('.').unwrap_or((body, ""));
-        if int.is_empty() && frac.is_empty()
-            || !int.bytes().chain(frac.bytes()).all(|b| b.is_ascii_digit())
-            || int.len() + frac.len() > 36
-        {
-            return None;
-        }
-        let mant: i128 = format!("{int}{frac}").parse().ok()?;
-        Some(Dec {
-            mant: if neg { -mant } else { mant },
-            scale: frac.len() as u32,
-        })
-    }
-
-    /// Hex text as Burp reads it in hex mode (BigInteger(text, 16)).
-    fn parse_hex(text: &str) -> Option<Dec> {
-        let t = text.trim();
-        let (neg, body) = match t.strip_prefix('-') {
-            Some(b) => (true, b),
-            None => (false, t.strip_prefix('+').unwrap_or(t)),
-        };
-        let v = i128::from_str_radix(body, 16).ok()?;
-        if body.is_empty() || body.starts_with(['+', '-']) {
-            return None;
-        }
-        Some(Dec {
-            mant: if neg { -v } else { v },
-            scale: 0,
-        })
-    }
-
-    fn rescale(self, scale: u32) -> Option<i128> {
-        self.mant
-            .checked_mul(10i128.checked_pow(scale.checked_sub(self.scale)?)?)
-    }
-
-    fn align(a: Dec, b: Dec) -> Option<(i128, i128, u32)> {
-        let s = a.scale.max(b.scale);
-        Some((a.rescale(s)?, b.rescale(s)?, s))
-    }
-
-    fn add(self, o: Dec) -> Option<Dec> {
-        let (a, b, s) = Dec::align(self, o)?;
-        Some(Dec {
-            mant: a.checked_add(b)?,
-            scale: s,
-        })
-    }
-
-    fn cmp(self, o: Dec) -> std::cmp::Ordering {
-        match Dec::align(self, o) {
-            Some((a, b, _)) => a.cmp(&b),
-            None => self.to_f64().total_cmp(&o.to_f64()),
-        }
-    }
-
-    fn signum(self) -> i128 {
-        self.mant.signum()
-    }
-
-    fn to_f64(self) -> f64 {
-        self.mant as f64 / 10f64.powi(self.scale as i32)
-    }
-
-    /// Integer part, cut toward zero (BigDecimal.toBigInteger).
-    fn trunc(self) -> i128 {
-        self.mant / 10i128.pow(self.scale.min(38))
-    }
-
-    fn is_integer(self) -> bool {
-        self.mant % 10i128.pow(self.scale.min(38)) == 0
-    }
-
-    fn from_f64(v: f64) -> Dec {
-        // Shortest text that reads back as v, like BigDecimal.valueOf, and
-        // without an exponent (`{v:?}` writes 1e16), which parse does not read.
-        // Text too long for parse is a whole number of 37 digits or more, or
-        // a fraction that rounds to zero in any format.
-        Dec::parse(&v.to_string()).unwrap_or(Dec {
-            mant: v as i128,
-            scale: 0,
-        })
-    }
-}
-
-/// java.text.NumberFormat with grouping off and the given digit limits,
-/// rounding HALF_EVEN (the JDK default Burp keeps).
-fn java_number_format(
-    v: Dec,
-    min_int: usize,
-    max_int: usize,
-    min_frac: usize,
-    max_frac: usize,
-) -> String {
-    let min_int = min_int.min(MAX_PAD_DIGITS);
-    let min_frac = min_frac.min(MAX_PAD_DIGITS);
-    // NumberFormat raises a maximum to a larger minimum set after it.
-    let max_int = max_int.max(min_int);
-    let max_frac = max_frac.max(min_frac);
-    let neg = v.mant < 0;
-    let mag = v.mant.unsigned_abs();
-    let max_frac = max_frac.min(38) as u32;
-    // Round to max_frac fraction digits.
-    let (digits, scale) = if v.scale > max_frac {
-        let cut = 10u128.pow(v.scale - max_frac);
-        let (q, r) = (mag / cut, mag % cut);
-        let half = cut / 2;
-        let up = r > half || (r == half && q % 2 == 1);
-        (q + up as u128, max_frac)
-    } else {
-        (mag, v.scale)
-    };
-    let mut text = digits.to_string();
-    if text.len() <= scale as usize {
-        text = format!("{}{text}", "0".repeat(scale as usize + 1 - text.len()));
-    }
-    let (int_part, frac_part) = text.split_at(text.len() - scale as usize);
-    let mut frac = frac_part.trim_end_matches('0').to_string();
-    while frac.len() < min_frac {
-        frac.push('0');
-    }
-    let mut int = int_part.trim_start_matches('0').to_string();
-    if int.len() > max_int {
-        int = int[int.len() - max_int..].to_string();
-    }
-    while int.len() < min_int {
-        int.insert(0, '0');
-    }
-    let mut out = String::new();
-    if neg {
-        out.push('-');
-    }
-    if int.is_empty() && frac.is_empty() {
-        out.push('0');
-        return out;
-    }
-    out.push_str(&int);
-    if !frac.is_empty() {
-        out.push('.');
-        out.push_str(&frac);
-    }
-    out
-}
-
-/// Burp's hex payload text (burp.Zccg.ZrC): lowercase BigInteger hex, zeros
-/// inserted at the very front up to `min`, then cut to its first `max`
-/// characters.
-fn burp_hex(v: i128, min: usize, max: usize) -> String {
-    let mut s = if v < 0 {
-        format!("-{:x}", v.unsigned_abs())
-    } else {
-        format!("{v:x}")
-    };
-    let min = min.min(MAX_PAD_DIGITS);
-    if s.len() < min {
-        s.insert_str(0, &"0".repeat(min - s.len()));
-    }
-    s.truncate(max);
-    s
-}
-
 /// A small random source for Numbers' random mode: Burp draws from
 /// Math.random, so no seed is kept.
 fn random_unit(state: &mut u64) -> f64 {
@@ -819,99 +640,38 @@ fn random_seed() -> u64 {
     h.finish() | 1
 }
 
-fn numbers_payloads(
-    random: bool,
-    from: &NumText,
-    to: &NumText,
-    step: &NumText,
-    how_many: u32,
-    base: NumberBase,
-    digits: (usize, usize, usize, usize),
-) -> Vec<String> {
-    let hex = base == NumberBase::Hex;
-    // Burp's panel stores "0" for a field it cannot read.
-    let read = |t: &NumText| {
-        if hex {
-            Dec::parse_hex(&t.0)
-        } else {
-            Dec::parse(&t.0)
-        }
-        .unwrap_or(Dec::ZERO)
-    };
-    let (from, to, step) = (read(from), read(to), read(step));
-    let (min_i, max_i, min_f, max_f) = digits;
-    let write = |v: Dec| {
-        if hex {
-            burp_hex(v.trunc(), min_i, max_i)
-        } else {
-            java_number_format(v, min_i, max_i, min_f, max_f)
-        }
-    };
-    let mut out = Vec::new();
-    if random {
-        let mut seed = random_seed();
-        let (lo, span) = (from.to_f64(), to.to_f64() - from.to_f64());
-        for _ in 0..(how_many as usize).min(MAX_PAYLOADS) {
-            let v = Dec::from_f64(lo + random_unit(&mut seed) * span);
-            out.push(write(if hex {
-                Dec {
-                    mant: v.trunc(),
-                    scale: 0,
-                }
-            } else {
-                v
-            }));
-        }
-        return out;
+/// A field of the Numbers panel; Burp's stores "0" for one it cannot read.
+fn read_number(text: &NumText, base: NumberBase) -> Dec {
+    match base {
+        NumberBase::Hex => Dec::parse_hex(&text.0),
+        NumberBase::Decimal => Dec::parse(&text.0),
     }
-    // burp.Zemz.Zl: no payloads for a zero step, a fractional hex step or a
-    // step pointing away from `to`.
-    let rising = to.cmp(from) != std::cmp::Ordering::Less;
-    if step.signum() == 0
-        || (hex && !step.is_integer())
-        || (from.cmp(to) == std::cmp::Ordering::Greater && step.signum() > 0)
-        || (to.cmp(from) == std::cmp::Ordering::Greater && step.signum() < 0)
-    {
-        return out;
+    .unwrap_or(Dec::ZERO)
+}
+
+fn random_numbers(from: Dec, to: Dec, how_many: u32, format: NumberFormat) -> Vec<String> {
+    let mut seed = random_seed();
+    let (lo, span) = (from.to_f64(), to.to_f64() - from.to_f64());
+    (0..(how_many as usize).min(MAX_PAYLOADS))
+        .map(|_| format.write(Dec::from_f64(lo + random_unit(&mut seed) * span)))
+        .collect()
+}
+
+/// burp.Zemz.Zl: no payloads for a zero step, a fractional hex step or a
+/// step pointing away from `to`.
+fn sequential_numbers(from: Dec, to: Dec, step: Dec, format: NumberFormat) -> Counted {
+    use std::cmp::Ordering::{Greater, Less};
+    let way = to.cmp(from);
+    let runs = step.signum() != 0
+        && (format.base == NumberBase::Decimal || step.is_integer())
+        && !(way == Less && step.signum() > 0)
+        && !(way == Greater && step.signum() < 0);
+    Counted::Numbers {
+        from,
+        step,
+        count: if runs { from.steps_to(to, step) } else { 0 },
+        format,
     }
-    let (mut v, step) = if hex {
-        (
-            Dec {
-                mant: from.trunc(),
-                scale: 0,
-            },
-            Dec {
-                mant: step.trunc(),
-                scale: 0,
-            },
-        )
-    } else {
-        (from, step)
-    };
-    let to = if hex {
-        Dec {
-            mant: to.trunc(),
-            scale: 0,
-        }
-    } else {
-        to
-    };
-    while out.len() < MAX_PAYLOADS {
-        let past = if rising {
-            v.cmp(to) == std::cmp::Ordering::Greater
-        } else {
-            v.cmp(to) == std::cmp::Ordering::Less
-        };
-        if past {
-            break;
-        }
-        out.push(write(v));
-        match v.add(step) {
-            Some(next) => v = next,
-            None => break,
-        }
-    }
-    out
 }
 
 /// Where a payload set comes from. `generate` is deterministic: the same source
@@ -1617,49 +1377,6 @@ fn case_forms(
     out
 }
 
-/// Burp's brute forcer (burp.Zcc1 with the start state of burp.Zup6.ZE,
-/// 2026.7.1; checked on a live 2026.7.3): a counter per position where the
-/// FIRST character varies fastest, so "ba" over lengths 1-2 gives
-/// b, a, bb, ab, ba, aa. A minimum length of 0 starts with an empty payload.
-fn brute_force(charset: &str, min_len: usize, max_len: usize) -> Vec<String> {
-    let alphabet: Vec<char> = charset.chars().collect();
-    let n = alphabet.len() as isize;
-    let max_len = max_len.min(MAX_BRUTE_LEN);
-    if n == 0 || max_len == 0 || min_len > max_len {
-        return Vec::new();
-    }
-    // -1 marks an unused position; position 0 starts one step early.
-    let mut counter: Vec<isize> = (0..max_len)
-        .map(|i| match i {
-            0 if min_len == 0 => -2,
-            0 => -1,
-            i if i < min_len => 0,
-            _ => -1,
-        })
-        .collect();
-    let mut out = Vec::new();
-    while out.len() < MAX_PAYLOADS {
-        counter[0] += 1;
-        let mut i = 0;
-        while i + 1 < max_len && counter[i] >= n {
-            counter[i] = 0;
-            counter[i + 1] += 1;
-            i += 1;
-        }
-        if counter[max_len - 1] == n {
-            break;
-        }
-        out.push(
-            counter
-                .iter()
-                .take_while(|c| **c >= 0)
-                .map(|c| alphabet[*c as usize])
-                .collect(),
-        );
-    }
-    out
-}
-
 impl PayloadSource {
     /// Burp's payload-type dropdown entries that WebProbe generates, in
     /// Burp's order (enum burp.Zg3a), each with its default configuration.
@@ -1909,50 +1626,96 @@ impl PayloadSource {
         }
     }
 
-    /// The payloads this source produces. Unreadable files and empty alphabets
-    /// yield an empty set; nothing here panics or blocks.
-    pub fn generate(&self) -> Vec<String> {
-        match self {
-            PayloadSource::SimpleList { items } => items.clone(),
+    /// The source as a set whose payloads are made one at a time, for the
+    /// types that can: brute forcer, sequential numbers, null payloads and a
+    /// file. `None` for the others.
+    pub fn counted(&self) -> Result<Option<Counted>, IntruderError> {
+        Ok(Some(match self {
             PayloadSource::RuntimeFile { path } => {
-                match webprobe_support::util::read_text_file_capped(
-                    std::path::Path::new(path),
-                    webprobe_support::util::MAX_TEXT_FILE_BYTES,
-                ) {
-                    Ok(text) => read_payload_lines(&text),
-                    Err(_) => Vec::new(),
-                }
+                Counted::Lines(std::sync::Arc::new(Lines::read(path)?))
             }
             PayloadSource::Numbers {
-                random,
+                random: false,
                 from,
                 to,
                 step,
+                base,
+                min_digits,
+                max_int_digits,
+                fraction_digits,
+                max_fraction_digits,
+                ..
+            } => sequential_numbers(
+                read_number(from, *base),
+                read_number(to, *base),
+                read_number(step, *base),
+                NumberFormat {
+                    base: *base,
+                    min_int: *min_digits,
+                    max_int: *max_int_digits,
+                    min_frac: *fraction_digits,
+                    max_frac: *max_fraction_digits,
+                },
+            ),
+            PayloadSource::BruteForcer {
+                charset,
+                min_len,
+                max_len,
+            } => {
+                let alphabet: std::sync::Arc<[char]> = charset.chars().collect();
+                let max = (*max_len).min(MAX_BRUTE_LEN);
+                if alphabet.is_empty() || max == 0 || *min_len > max {
+                    Counted::Null(Some(0))
+                } else {
+                    Counted::Brute {
+                        alphabet,
+                        min: *min_len,
+                        max,
+                    }
+                }
+            }
+            PayloadSource::NullPayloads { count, indefinite } => {
+                Counted::Null((!indefinite).then_some(*count))
+            }
+            _ => return Ok(None),
+        }))
+    }
+
+    /// The payloads this source produces, at most [`MAX_PAYLOADS`]. Unreadable
+    /// files and empty alphabets yield an empty set; nothing here panics or
+    /// blocks. An attack takes the longer sets from [`PayloadSource::counted`].
+    pub fn generate(&self) -> Vec<String> {
+        if let Some(counted) = self.counted().unwrap_or(Some(Counted::Null(Some(0)))) {
+            return counted.iter().take(MAX_PAYLOADS).collect();
+        }
+        match self {
+            PayloadSource::SimpleList { items } => items.clone(),
+            // Worked out above.
+            PayloadSource::RuntimeFile { .. }
+            | PayloadSource::BruteForcer { .. }
+            | PayloadSource::NullPayloads { .. } => Vec::new(),
+            PayloadSource::Numbers {
+                from,
+                to,
                 how_many,
                 base,
                 min_digits,
                 max_int_digits,
                 fraction_digits,
                 max_fraction_digits,
-            } => numbers_payloads(
-                *random,
-                from,
-                to,
-                step,
+                ..
+            } => random_numbers(
+                read_number(from, *base),
+                read_number(to, *base),
                 *how_many,
-                *base,
-                (
-                    *min_digits,
-                    *max_int_digits,
-                    *fraction_digits,
-                    *max_fraction_digits,
-                ),
+                NumberFormat {
+                    base: *base,
+                    min_int: *min_digits,
+                    max_int: *max_int_digits,
+                    min_frac: *fraction_digits,
+                    max_frac: *max_fraction_digits,
+                },
             ),
-            PayloadSource::BruteForcer {
-                charset,
-                min_len,
-                max_len,
-            } => brute_force(charset, *min_len, *max_len),
             PayloadSource::Dates {
                 from,
                 to,
@@ -1974,16 +1737,6 @@ impl PayloadSource {
                 max_len,
                 step,
             } => character_blocks(base, *min_len, *max_len, *step),
-            PayloadSource::NullPayloads { count, indefinite } => {
-                vec![
-                    String::new();
-                    if *indefinite {
-                        MAX_PAYLOADS
-                    } else {
-                        (*count).min(MAX_PAYLOADS)
-                    }
-                ]
-            }
             PayloadSource::Extension { payloads, .. } => {
                 payloads.iter().take(MAX_PAYLOADS).cloned().collect()
             }
@@ -2056,52 +1809,35 @@ impl PayloadSource {
         }
     }
 
-    /// How many payloads `generate` would return. Cheap except for `RuntimeFile`,
-    /// which has to read the file to count its lines.
+    /// How many payloads an attack takes from this source; `usize::MAX` when
+    /// they go on until it is stopped or cannot be counted ([`Self::size`]
+    /// tells). Cheap except for `RuntimeFile`, which has to read the file.
     pub fn len(&self) -> usize {
+        match self.size() {
+            Size::Of(n) => n,
+            Size::Endless | Size::TooMany => usize::MAX,
+        }
+    }
+
+    /// As [`PayloadSource::len`], with the two unlimited cases told apart.
+    pub fn size(&self) -> Size {
+        match self.counted() {
+            Ok(Some(counted)) => counted.size(),
+            Ok(None) => Size::Of(self.listed_len()),
+            Err(_) => Size::Of(0),
+        }
+    }
+
+    /// The length of a source that is generated as a list.
+    fn listed_len(&self) -> usize {
         match self {
             PayloadSource::SimpleList { items } => items.len(),
-            PayloadSource::RuntimeFile { path } => webprobe_support::util::read_text_file_capped(
-                std::path::Path::new(path),
-                webprobe_support::util::MAX_TEXT_FILE_BYTES,
-            )
-            .map(|text| read_payload_lines(&text).len())
-            .unwrap_or(0),
-            PayloadSource::Numbers {
-                random: true,
-                how_many,
-                ..
-            } => (*how_many as usize).min(MAX_PAYLOADS),
-            PayloadSource::Numbers { .. } => self.generate().len(),
-            PayloadSource::BruteForcer {
-                charset,
-                min_len,
-                max_len,
-            } => {
-                let n = charset.chars().count();
-                let max_len = (*max_len).min(MAX_BRUTE_LEN);
-                if n == 0 || max_len == 0 || *min_len > max_len {
-                    return 0;
-                }
-                let mut total = 0usize;
-                for len in *min_len..=max_len {
-                    let of_len = u32::try_from(len).map_or(usize::MAX, |len| n.saturating_pow(len));
-                    total = total.saturating_add(of_len);
-                    if total >= MAX_PAYLOADS {
-                        return MAX_PAYLOADS;
-                    }
-                }
-                total
-            }
+            PayloadSource::RuntimeFile { .. }
+            | PayloadSource::BruteForcer { .. }
+            | PayloadSource::NullPayloads { .. } => 0,
+            PayloadSource::Numbers { how_many, .. } => (*how_many as usize).min(MAX_PAYLOADS),
             PayloadSource::Dates { .. } => self.generate().len(),
             PayloadSource::CharacterBlocks { .. } => self.generate().len(),
-            PayloadSource::NullPayloads { count, indefinite } => {
-                if *indefinite {
-                    MAX_PAYLOADS
-                } else {
-                    (*count).min(MAX_PAYLOADS)
-                }
-            }
             PayloadSource::Extension { payloads, .. } => payloads.len().min(MAX_PAYLOADS),
             PayloadSource::CaseModification { .. } | PayloadSource::CharacterFrobber { .. } => {
                 self.generate().len()
@@ -2234,7 +1970,8 @@ impl PayloadSource {
     }
 }
 
-/// Requests one Intruder attack will send before the cap kicks in (N-04 guard).
+/// The desktop asks before an attack sends more requests than this (N-04
+/// guard). Longer sets are not listed in memory but counted.
 pub const REQUEST_LIMIT: usize = 100_000;
 
 // ---------- attack plan: sets resolved against the template ----------
@@ -2244,6 +1981,8 @@ pub const REQUEST_LIMIT: usize = 100_000;
 pub enum SetSpec {
     /// The same list for whichever position the set feeds.
     List(Vec<String>),
+    /// A set too long to list: its payloads are made as they are sent.
+    Counted(Counted),
     /// Sniper with a base-value generator: one list per position, generated
     /// from that position's base value (Burp re-runs the generator).
     PerPosition(Vec<Vec<String>>),
@@ -2262,6 +2001,60 @@ pub enum SetSpec {
         extract_index: usize,
         stop_on_duplicate: bool,
     },
+}
+
+impl SetSpec {
+    /// How many payloads it has for `position`; `None` when that is not its
+    /// own (a copy, or recursive grep).
+    pub fn size(&self, position: usize) -> Option<Size> {
+        match self {
+            SetSpec::List(l) => Some(Size::Of(l.len())),
+            SetSpec::Counted(c) => Some(c.size()),
+            SetSpec::PerPosition(v) => v.get(position).map(|l| Size::Of(l.len())),
+            SetSpec::Copy { .. } | SetSpec::Recursive { .. } => None,
+        }
+    }
+
+    /// Payload `i` for `position`.
+    fn value(&self, position: usize, i: usize) -> Option<Cow<'_, str>> {
+        let of = |l: &'_ [String]| l.get(i).cloned().map(Cow::Owned);
+        match self {
+            SetSpec::List(l) => l.get(i).map(|v| Cow::Borrowed(v.as_str())),
+            SetSpec::PerPosition(v) => of(v.get(position)?),
+            SetSpec::Counted(c) => c.get(i).map(Cow::Owned),
+            SetSpec::Copy { .. } | SetSpec::Recursive { .. } => None,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        match self {
+            SetSpec::PerPosition(v) => v.iter().all(Vec::is_empty),
+            other => other.size(0) == Some(Size::Of(0)),
+        }
+    }
+
+    /// Null payloads, which can repeat a request that marks no position.
+    fn repeats_the_request(&self) -> bool {
+        match self {
+            SetSpec::List(l) => l.iter().all(String::is_empty),
+            SetSpec::Counted(c) => matches!(c, Counted::Null(_)),
+            _ => false,
+        }
+    }
+
+    /// The set as a list, for what works on whole lists (processing rules and
+    /// extensions): at most [`MAX_PAYLOADS`], refused beyond.
+    pub fn make_list(&mut self) -> Result<(), RuleError> {
+        if let SetSpec::Counted(counted) = self {
+            if !matches!(counted.size(), Size::Of(n) if n <= MAX_PAYLOADS) {
+                return Err(RuleError(format!(
+                    "processing rules and extensions run on at most {MAX_PAYLOADS} payloads"
+                )));
+            }
+            *self = SetSpec::List(counted.iter().collect());
+        }
+        Ok(())
+    }
 }
 
 /// Expand the runtime-minted sources (Collaborator payloads) in `sources`
@@ -2310,7 +2103,8 @@ pub fn resolve_specs(
     sources: &[PayloadSource],
 ) -> Result<Vec<SetSpec>, IntruderError> {
     let n = template.positions();
-    let needed = kind.sets_needed(n).min(sources.len());
+    // Without a position null payloads still repeat the request.
+    let needed = kind.sets_needed(n).max(1).min(sources.len());
     let used = &sources[..needed];
     // An unexpanded Collaborator source would resolve to an empty set and
     // the attack would silently send nothing: refuse instead of relying on
@@ -2356,7 +2150,13 @@ pub fn resolve_specs(
                     ),
                 ),
             },
-            s => SetSpec::List(s.generate()),
+            s => match s.counted()? {
+                Some(c) if !matches!(c.size(), Size::Of(n) if n <= REQUEST_LIMIT) => {
+                    SetSpec::Counted(c)
+                }
+                Some(c) => SetSpec::List(c.iter().collect()),
+                None => SetSpec::List(s.generate()),
+            },
         });
     }
     if out
@@ -2374,60 +2174,199 @@ pub fn resolve_specs(
     Ok(out)
 }
 
-fn spec_len(spec: &SetSpec, position: usize) -> Option<usize> {
-    match spec {
-        SetSpec::List(l) => Some(l.len()),
-        SetSpec::PerPosition(v) => v.get(position).map(Vec::len),
-        SetSpec::Copy { .. } | SetSpec::Recursive { .. } => None,
+/// The request count for resolved sets: `None` when it overflows, has no end
+/// or depends on responses (recursive grep); `attack_size` tells which.
+pub fn count_specs(kind: AttackType, positions: usize, specs: &[SetSpec]) -> Option<usize> {
+    match attack_size(kind, positions, specs)? {
+        Size::Of(n) => Some(n),
+        Size::Endless | Size::TooMany => None,
     }
 }
 
-/// The request count for resolved sets: `None` when it overflows or depends
-/// on responses (recursive grep). Copy sets neither multiply a Cluster bomb
-/// nor cap a Pitchfork.
-pub fn count_specs(kind: AttackType, positions: usize, specs: &[SetSpec]) -> Option<usize> {
+/// An attack's payload sets placed as its type says. Only the sets are in
+/// memory: [`Matrix::attack`] makes request `i`.
+#[derive(Debug, Clone)]
+pub struct Matrix {
+    template: Template,
+    kind: AttackType,
+    specs: Vec<SetSpec>,
+    size: Size,
+}
+
+/// How many requests resolved sets make. `None` with a recursive-grep set,
+/// whose payloads come from the responses. A copy neither multiplies a
+/// Cluster bomb nor ends a Pitchfork.
+fn attack_size(kind: AttackType, positions: usize, specs: &[SetSpec]) -> Option<Size> {
     if specs.iter().any(|s| matches!(s, SetSpec::Recursive { .. })) {
         return None;
     }
+    if positions > 0
+        && kind == AttackType::Sniper
+        && let spec @ SetSpec::PerPosition(_) = specs.first()?
+    {
+        return Some(
+            (0..positions)
+                .filter_map(|p| spec.size(p))
+                .fold(Size::Of(0), |a, b| join(a, b, usize::checked_add)),
+        );
+    }
+    let used = specs.iter().take(kind.sets_needed(positions).max(1));
+    size_of_sets(
+        kind,
+        positions,
+        used.enumerate().filter_map(|(i, s)| s.size(i)),
+    )
+}
+
+/// How many requests sets of these sizes make.
+fn size_of_sets(
+    kind: AttackType,
+    positions: usize,
+    mut sizes: impl Iterator<Item = Size>,
+) -> Option<Size> {
     match kind {
-        AttackType::Sniper => match specs.first()? {
-            SetSpec::PerPosition(v) => v
-                .iter()
-                .take(positions)
-                .try_fold(0usize, |a, l| a.checked_add(l.len())),
-            other => positions.checked_mul(spec_len(other, 0)?),
-        },
-        AttackType::BatteringRam => spec_len(specs.first()?, 0),
-        AttackType::Pitchfork => specs
-            .iter()
-            .take(positions)
-            .enumerate()
-            .filter_map(|(i, s)| spec_len(s, i))
-            .min(),
-        AttackType::ClusterBomb => specs
-            .iter()
-            .take(positions)
-            .enumerate()
-            .filter_map(|(i, s)| spec_len(s, i))
-            .try_fold(1usize, |a, n| a.checked_mul(n)),
+        // Without a position the request itself is sent for each payload.
+        _ if positions == 0 => sizes.next(),
+        AttackType::Sniper => Some(join(Size::Of(positions), sizes.next()?, usize::checked_mul)),
+        AttackType::BatteringRam => sizes.next(),
+        // The shortest set ends it.
+        AttackType::Pitchfork => sizes.reduce(|a, b| match (a, b) {
+            (Size::Of(a), Size::Of(b)) => Size::Of(a.min(b)),
+            (Size::Of(n), _) | (_, Size::Of(n)) => Size::Of(n),
+            (Size::TooMany, _) | (_, Size::TooMany) => Size::TooMany,
+            _ => Size::Endless,
+        }),
+        AttackType::ClusterBomb => {
+            Some(sizes.fold(Size::Of(1), |a, b| join(a, b, usize::checked_mul)))
+        }
     }
 }
 
-/// Fill copy positions from their source position.
-/// `at(src)` is the index of the payload the source position is using in
-/// this request, which picks the processed copy value.
-fn apply_copies<'a>(
-    values: &mut [Option<&'a str>],
+fn join(a: Size, b: Size, f: fn(usize, usize) -> Option<usize>) -> Size {
+    match (a, b) {
+        (Size::Of(a), Size::Of(b)) => f(a, b).map_or(Size::TooMany, Size::Of),
+        (Size::TooMany, _) | (_, Size::TooMany) => Size::TooMany,
+        _ => Size::Endless,
+    }
+}
+
+impl Matrix {
+    /// Checks that the attack can run: enough sets, none of them empty, and a
+    /// marked position. Null payloads need no position, they repeat the
+    /// request.
+    pub fn new(
+        template: &Template,
+        kind: AttackType,
+        specs: &[SetSpec],
+    ) -> Result<Self, IntruderError> {
+        let n = template.positions();
+        if n == 0 && !specs.first().is_some_and(SetSpec::repeats_the_request) {
+            return Err(IntruderError::NoPositions);
+        }
+        let needed = kind.sets_needed(n).max(1);
+        if specs.len() < needed {
+            return Err(IntruderError::TooFewSets {
+                attack: kind.label(),
+                needed,
+                positions: n,
+                got: specs.len(),
+            });
+        }
+        let specs = &specs[..needed];
+        let size = attack_size(kind, n, specs).ok_or(IntruderError::RecursiveAtRuntime)?;
+        if let Some(i) = specs.iter().position(SetSpec::is_empty) {
+            return Err(IntruderError::EmptySet(i + 1));
+        }
+        if size == Size::TooMany {
+            return Err(IntruderError::TooLargeToCount);
+        }
+        Ok(Matrix {
+            template: template.clone(),
+            kind,
+            specs: specs.to_vec(),
+            size,
+        })
+    }
+
+    /// How many requests; `None` when they go on until the attack is stopped.
+    pub fn total(&self) -> Option<usize> {
+        match self.size {
+            Size::Of(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    /// Request `i`; `None` past the end.
+    pub fn attack(&self, mut i: usize) -> Option<Attack> {
+        if self.total().is_some_and(|n| i >= n) {
+            return None;
+        }
+        let n = self.template.positions();
+        let mut values: Vec<Option<Cow<'_, str>>> = vec![None; n];
+        // Which payload of its set each position uses.
+        let mut index = vec![i; n];
+        match self.kind {
+            _ if n == 0 => {}
+            AttackType::Sniper => {
+                let spec = &self.specs[0];
+                for (position, value) in values.iter_mut().enumerate() {
+                    match spec.size(position)? {
+                        Size::Of(len) if i >= len => i -= len,
+                        _ => {
+                            *value = Some(spec.value(position, i)?);
+                            break;
+                        }
+                    }
+                }
+            }
+            AttackType::BatteringRam => {
+                let value = self.specs[0].value(0, i)?;
+                values.fill(Some(value));
+            }
+            AttackType::Pitchfork | AttackType::ClusterBomb => {
+                if self.kind == AttackType::ClusterBomb {
+                    // Position 1 fastest: Burp sends all of set 1 for each
+                    // payload of set 2, and so on.
+                    for (position, spec) in self.specs.iter().enumerate() {
+                        index[position] = i;
+                        match spec.size(position) {
+                            Some(Size::Of(len)) => {
+                                index[position] = i % len;
+                                i /= len;
+                            }
+                            Some(_) => i = 0,
+                            None => {}
+                        }
+                    }
+                }
+                for (position, spec) in self.specs.iter().enumerate() {
+                    values[position] = spec.value(position, index[position]);
+                }
+                copy_values(&mut values, &self.specs, |src| index[src]);
+            }
+        }
+        let values: Vec<Option<&str>> = values.iter().map(Option::as_deref).collect();
+        Some(attack(&self.template, &values))
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = Attack> + '_ {
+        (0..).map_while(|i| self.attack(i))
+    }
+}
+
+/// Fill the copy positions from their source position. `at(src)` is the index
+/// of the payload the source uses in this request, which picks the processed
+/// value of a copy that has some.
+fn copy_values<'a>(
+    values: &mut [Option<Cow<'a, str>>],
     specs: &'a [SetSpec],
     at: impl Fn(usize) -> usize,
 ) {
-    for (i, spec) in specs.iter().enumerate() {
-        if let SetSpec::Copy { src, processed } = spec
-            && i < values.len()
-        {
+    for (i, spec) in specs.iter().enumerate().take(values.len()) {
+        if let SetSpec::Copy { src, processed } = spec {
             values[i] = match processed {
-                Some(list) => list.get(at(*src)).map(String::as_str),
-                None => values.get(*src).copied().flatten(),
+                Some(list) => list.get(at(*src)).map(|v| Cow::Borrowed(v.as_str())),
+                None => values.get(*src).cloned().flatten(),
             };
         }
     }
@@ -2441,34 +2380,8 @@ pub fn requests_specs(
     specs: &[SetSpec],
     limit: usize,
 ) -> Result<Vec<Attack>, IntruderError> {
-    let n = template.positions();
-    if n == 0 {
-        return Err(IntruderError::NoPositions);
-    }
-    let needed = kind.sets_needed(n);
-    if specs.len() < needed {
-        return Err(IntruderError::TooFewSets {
-            attack: kind.label(),
-            needed,
-            positions: n,
-            got: specs.len(),
-        });
-    }
-    let specs = &specs[..needed];
-    if specs.iter().any(|s| matches!(s, SetSpec::Recursive { .. })) {
-        return Err(IntruderError::RecursiveAtRuntime);
-    }
-    for (i, s) in specs.iter().enumerate() {
-        let empty = match s {
-            SetSpec::List(l) => l.is_empty(),
-            SetSpec::PerPosition(v) => v.iter().all(Vec::is_empty),
-            _ => false,
-        };
-        if empty {
-            return Err(IntruderError::EmptySet(i + 1));
-        }
-    }
-    let total = count_specs(kind, n, specs).ok_or(IntruderError::TooLargeToCount)?;
+    let matrix = Matrix::new(template, kind, specs)?;
+    let total = matrix.total().ok_or(IntruderError::TooLargeToCount)?;
     if total > limit {
         return Err(IntruderError::OverLimit {
             attack: kind.label(),
@@ -2476,67 +2389,7 @@ pub fn requests_specs(
             limit,
         });
     }
-    let mut out = Vec::with_capacity(total);
-    match kind {
-        AttackType::Sniper => {
-            for pos in 0..n {
-                let list: &[String] = match &specs[0] {
-                    SetSpec::PerPosition(v) => v.get(pos).map(Vec::as_slice).unwrap_or(&[]),
-                    SetSpec::List(l) => l,
-                    _ => &[],
-                };
-                for payload in list {
-                    let mut values: Vec<Option<&str>> = vec![None; n];
-                    values[pos] = Some(payload.as_str());
-                    out.push(attack(template, &values));
-                }
-            }
-        }
-        AttackType::BatteringRam => {
-            if let SetSpec::List(l) = &specs[0] {
-                for payload in l {
-                    out.push(attack(template, &vec![Some(payload.as_str()); n]));
-                }
-            }
-        }
-        AttackType::Pitchfork => {
-            for i in 0..total {
-                let mut values: Vec<Option<&str>> = (0..n)
-                    .map(|j| match &specs[j] {
-                        SetSpec::List(l) => Some(l[i].as_str()),
-                        _ => None,
-                    })
-                    .collect();
-                apply_copies(&mut values, specs, |_| i);
-                out.push(attack(template, &values));
-            }
-        }
-        AttackType::ClusterBomb => {
-            let lens: Vec<usize> = (0..n)
-                .map(|j| spec_len(&specs[j], j).unwrap_or(1))
-                .collect();
-            let mut index = vec![0usize; n];
-            for _ in 0..total {
-                let mut values: Vec<Option<&str>> = (0..n)
-                    .map(|j| match &specs[j] {
-                        SetSpec::List(l) => Some(l[index[j]].as_str()),
-                        _ => None,
-                    })
-                    .collect();
-                apply_copies(&mut values, specs, |j| index[j]);
-                out.push(attack(template, &values));
-                // Position 1 fastest (Burp's cluster bomb order).
-                for j in 0..n {
-                    index[j] += 1;
-                    if index[j] < lens[j] {
-                        break;
-                    }
-                    index[j] = 0;
-                }
-            }
-        }
-    }
-    Ok(out)
+    Ok(matrix.iter().collect())
 }
 
 /// Why a set's processing rules cannot run (#891): the message names the
@@ -2651,33 +2504,33 @@ impl RecursiveWalk {
             // over, and the processor is not shown a payload that would
             // never be sent (#708 item 3).
             if !matches!(self.kind, AttackType::Sniper | AttackType::BatteringRam)
-                && self.specs.iter().take(n).any(
-                    |spec| matches!(spec, SetSpec::List(list) if list.get(self.step).is_none()),
-                )
+                && self
+                    .specs
+                    .iter()
+                    .enumerate()
+                    .take(n)
+                    .any(|(j, spec)| spec.size(j).is_some() && spec.value(j, self.step).is_none())
             {
                 return Ok(None);
             }
             let sent = process(&payload[..], base_position)?;
-            let mut values: Vec<Option<&str>> = vec![None; n];
+            let sent = Cow::Borrowed(sent.as_str());
+            let mut values: Vec<Option<Cow<'_, str>>> = vec![None; n];
             match self.kind {
-                AttackType::Sniper => values[self.position] = Some(sent.as_str()),
-                AttackType::BatteringRam => {
-                    values.iter_mut().for_each(|v| *v = Some(sent.as_str()))
-                }
+                AttackType::Sniper => values[self.position] = Some(sent),
+                AttackType::BatteringRam => values.fill(Some(sent)),
                 _ => {
                     for (j, spec) in self.specs.iter().enumerate().take(n) {
-                        values[j] = match spec {
-                            SetSpec::List(l) => Some(match l.get(self.step) {
-                                Some(v) => v.as_str(),
-                                None => return Ok(None),
-                            }),
-                            SetSpec::Recursive { .. } if j == self.rec => Some(sent.as_str()),
-                            _ => None,
+                        values[j] = if j == self.rec {
+                            Some(sent.clone())
+                        } else {
+                            spec.value(j, self.step)
                         };
                     }
-                    apply_copies(&mut values, &self.specs, |_| self.step);
+                    copy_values(&mut values, &self.specs, |_| self.step);
                 }
             }
+            let values: Vec<Option<&str>> = values.iter().map(Option::as_deref).collect();
             let out = attack(template, &values);
             self.previous = Some(payload);
             self.next = None;
@@ -2699,16 +2552,6 @@ impl RecursiveWalk {
 /// `generate` for every source, in order — the payload sets an attack consumes.
 pub fn resolve_sets(sources: &[PayloadSource]) -> Vec<Vec<String>> {
     sources.iter().map(PayloadSource::generate).collect()
-}
-
-/// Payload lines: trailing CR stripped, empty lines dropped.
-fn read_payload_lines(text: &str) -> Vec<String> {
-    text.lines()
-        .map(|line| line.trim_end_matches('\r'))
-        .filter(|line| !line.is_empty())
-        .take(MAX_PAYLOADS)
-        .map(str::to_string)
-        .collect()
 }
 
 /// A calendar date as "YYYY-MM-DD". Older projects stored Unix seconds.
@@ -3968,11 +3811,23 @@ pub fn apply_processing_rules_in(
         })?;
         compiled.push((!on.is_empty()).then_some(c));
     }
-    for (i, (spec, c)) in specs.iter().zip(&compiled).enumerate() {
-        let Some(_) = c else { continue };
-        let too_long = match spec {
-            SetSpec::List(list) => list.len() > REQUEST_LIMIT,
-            SetSpec::PerPosition(lists) => lists.iter().any(|l| l.len() > REQUEST_LIMIT),
+    for i in 0..compiled.len() {
+        if compiled[i].is_none() {
+            continue;
+        }
+        // The rules of a copy run on the list of its source.
+        let listed = match &specs[i] {
+            SetSpec::Copy { src, .. } => *src,
+            _ => i,
+        };
+        if let Some(spec) = specs.get_mut(listed) {
+            spec.make_list()
+                .map_err(|e| RuleError(format!("Payload set {}: {}", listed + 1, e.0)))?;
+        }
+        let too_long = match &specs[i] {
+            SetSpec::List(list) => list.len() > MAX_PAYLOADS,
+            SetSpec::PerPosition(lists) => lists.iter().any(|l| l.len() > MAX_PAYLOADS),
+            SetSpec::Counted(_) => true,
             SetSpec::Copy { src, .. } => match specs.get(*src) {
                 Some(SetSpec::List(_)) => false,
                 _ => {
@@ -3987,7 +3842,7 @@ pub fn apply_processing_rules_in(
         };
         if too_long {
             return Err(RuleError(format!(
-                "Payload set {}: processing rules run on at most {REQUEST_LIMIT} payloads",
+                "Payload set {}: processing rules run on at most {MAX_PAYLOADS} payloads",
                 i + 1
             )));
         }
@@ -4022,7 +3877,7 @@ pub fn apply_processing_rules_in(
                     *list = run(c, list, i, base_of(k))?;
                 }
             }
-            SetSpec::Copy { .. } | SetSpec::Recursive { .. } => {}
+            SetSpec::Counted(_) | SetSpec::Copy { .. } | SetSpec::Recursive { .. } => {}
         }
     }
     Ok(())
@@ -4437,7 +4292,13 @@ pub fn request_count_fast(
     let Ok(template) = Template::parse(request) else {
         return Some("0".into());
     };
-    let used = &sources[..kind.sets_needed(template.positions()).min(sources.len())];
+    if template.positions() == 0
+        && !matches!(sources.first(), Some(PayloadSource::NullPayloads { .. }))
+    {
+        return Some("0".into());
+    }
+    let needed = kind.sets_needed(template.positions()).max(1);
+    let used = &sources[..needed.min(sources.len())];
     if used.iter().any(needs_resolving) {
         return None;
     }
@@ -4455,12 +4316,12 @@ pub fn request_count_fast(
     {
         return Some("unknown".into());
     }
-    let lens: Vec<usize> = used.iter().map(PayloadSource::len).collect();
-    Some(
-        count(kind, template.positions(), &lens)
-            .map(|n| n.to_string())
-            .unwrap_or_else(|| "too many".into()),
-    )
+    let sizes = used.iter().map(PayloadSource::size);
+    Some(count_text(size_of_sets(kind, template.positions(), sizes)))
+}
+
+fn count_text(size: Option<Size>) -> String {
+    size.map_or_else(|| "unknown".into(), |size| size.to_string())
 }
 
 /// The count after resolving every set: "unknown" with a recursive-grep
@@ -4474,12 +4335,7 @@ pub fn request_count_resolved(
         return "0".into();
     };
     match resolve_specs(&template, kind, sources) {
-        Ok(specs) if specs.iter().any(|s| matches!(s, SetSpec::Recursive { .. })) => {
-            "unknown".into()
-        }
-        Ok(specs) => count_specs(kind, template.positions(), &specs)
-            .map(|n| n.to_string())
-            .unwrap_or_else(|| "too many".into()),
+        Ok(specs) => count_text(attack_size(kind, template.positions(), &specs)),
         Err(_) => "-".into(),
     }
 }
@@ -4520,17 +4376,15 @@ pub fn processed_counts(
         .iter()
         .map(|s| match s {
             SetSpec::List(l) => Some(l.len()),
+            SetSpec::Counted(c) => match c.size() {
+                Size::Of(n) => Some(n),
+                Size::Endless | Size::TooMany => None,
+            },
             SetSpec::PerPosition(lists) => Some(lists.iter().map(Vec::len).sum()),
             SetSpec::Copy { .. } | SetSpec::Recursive { .. } => None,
         })
         .collect();
-    let text = if specs.iter().any(|s| matches!(s, SetSpec::Recursive { .. })) {
-        "unknown".into()
-    } else {
-        count_specs(kind, template.positions(), &specs)
-            .map(|n| n.to_string())
-            .unwrap_or_else(|| "too many".into())
-    };
+    let text = count_text(attack_size(kind, template.positions(), &specs));
     (sets, text)
 }
 
@@ -4572,6 +4426,130 @@ pub fn order_step(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::numbers::{burp_hex, java_number_format};
+
+    fn brute_forcer(charset: &str, min_len: usize, max_len: usize) -> PayloadSource {
+        PayloadSource::BruteForcer {
+            charset: charset.into(),
+            min_len,
+            max_len,
+        }
+    }
+
+    fn matrix_of(text: &str, kind: AttackType, sources: &[PayloadSource]) -> Matrix {
+        let template = Template::parse(text).unwrap();
+        let specs = resolve_specs(&template, kind, sources).unwrap();
+        Matrix::new(&template, kind, &specs).unwrap()
+    }
+
+    fn payloads_of(attack: Option<Attack>) -> Vec<Option<String>> {
+        attack.expect("a request with this number").payloads
+    }
+
+    /// #1808: the brute forcer's default settings.
+    #[test]
+    fn the_default_brute_forcer_runs_to_its_last_payload() {
+        let source = brute_forcer("abcdefghijklmnopqrstuvwxyz0123456789", 4, 4);
+        let all = matrix_of("a=\u{a7}1\u{a7}", AttackType::Sniper, &[source]);
+        assert!(matches!(all.specs[0], SetSpec::Counted(_)));
+        assert_eq!(all.total(), Some(1_679_616));
+        assert_eq!(payloads_of(all.attack(0)), [Some("aaaa".into())]);
+        assert_eq!(payloads_of(all.attack(1)), [Some("baaa".into())]);
+        let last = all.attack(1_679_615).unwrap();
+        assert_eq!(last.request, "a=9999");
+        assert_eq!(all.attack(1_679_616), None);
+    }
+
+    /// A counted set makes the same requests as the same set as a list, in
+    /// every attack type.
+    #[test]
+    fn counted_and_listed_sets_make_the_same_requests() {
+        let template = Template::parse("\u{a7}1\u{a7}-\u{a7}2\u{a7}-\u{a7}3\u{a7}").unwrap();
+        let numbers = PayloadSource::Numbers {
+            random: false,
+            from: "0.5".into(),
+            to: "-1".into(),
+            step: "-0.25".into(),
+            how_many: 0,
+            base: NumberBase::Decimal,
+            min_digits: 1,
+            max_int_digits: 9,
+            fraction_digits: 0,
+            max_fraction_digits: 2,
+        };
+        let sources = [brute_forcer("ab", 0, 2), numbers, brute_forcer("xyz", 1, 1)];
+        let listed: Vec<Vec<String>> = sources.iter().map(PayloadSource::generate).collect();
+        assert_eq!(listed[0], ["", "a", "b", "aa", "ba", "ab", "bb"]);
+        assert_eq!(
+            listed[1],
+            ["0.5", "0.25", "0", "-0.25", "-0.5", "-0.75", "-1"]
+        );
+        let counted: Vec<SetSpec> = sources
+            .iter()
+            .map(|s| SetSpec::Counted(s.counted().unwrap().unwrap()))
+            .collect();
+        for kind in [
+            AttackType::Sniper,
+            AttackType::BatteringRam,
+            AttackType::Pitchfork,
+            AttackType::ClusterBomb,
+        ] {
+            let made: Vec<Attack> = Matrix::new(&template, kind, &counted)
+                .unwrap()
+                .iter()
+                .collect();
+            let whole = requests(&template, kind, &listed, REQUEST_LIMIT).unwrap();
+            assert_eq!(made, whole, "{kind:?}");
+        }
+    }
+
+    /// #1808: "Continue indefinitely" has no last request; beside a list it
+    /// ends with the list.
+    #[test]
+    fn endless_null_payloads_do_not_end() {
+        let forever = PayloadSource::NullPayloads {
+            count: 3,
+            indefinite: true,
+        };
+        let one = matrix_of(
+            "a=\u{a7}1\u{a7}&b=\u{a7}2\u{a7}",
+            AttackType::Sniper,
+            &[forever.clone()],
+        );
+        assert_eq!(one.total(), None);
+        assert_eq!(payloads_of(one.attack(usize::MAX)), [Some("".into()), None]);
+        let list = PayloadSource::SimpleList {
+            items: vec!["x".into(), "y".into()],
+        };
+        let both = [list, forever];
+        let pitchfork = matrix_of("\u{a7}1\u{a7}\u{a7}2\u{a7}", AttackType::Pitchfork, &both);
+        assert_eq!(pitchfork.total(), Some(2));
+        let bomb = matrix_of("\u{a7}1\u{a7}\u{a7}2\u{a7}", AttackType::ClusterBomb, &both);
+        assert_eq!(bomb.total(), None);
+        assert_eq!(payloads_of(bomb.attack(5))[0], Some("y".into()));
+    }
+
+    /// #1808: the Null payloads panel offers this.
+    #[test]
+    fn null_payloads_repeat_a_request_without_a_position() {
+        for kind in [AttackType::Sniper, AttackType::ClusterBomb] {
+            let null = |count| PayloadSource::NullPayloads {
+                count,
+                indefinite: false,
+            };
+            for count in [3, REQUEST_LIMIT + 1] {
+                let same = matrix_of("GET / HTTP/1.1", kind, &[null(count)]);
+                assert_eq!(same.total(), Some(count));
+                assert_eq!(same.attack(count - 1).unwrap().request, "GET / HTTP/1.1");
+            }
+        }
+        let template = Template::parse("GET / HTTP/1.1").unwrap();
+        let list = [SetSpec::List(vec!["x".into()])];
+        assert_eq!(
+            Matrix::new(&template, AttackType::Sniper, &list).unwrap_err(),
+            IntruderError::NoPositions
+        );
+    }
 
     /// A payload as the results table shows it.
     fn shown(payload: String) -> String {
@@ -5153,13 +5131,13 @@ mod tests {
     }
 
     #[test]
-    fn brute_forcer_caps_total_payloads() {
+    fn brute_forcer_counts_all_and_lists_up_to_the_cap() {
         let source = PayloadSource::BruteForcer {
             charset: "abcdefghij".into(),
             min_len: 1,
             max_len: 7,
         };
-        assert_eq!(source.len(), MAX_PAYLOADS);
+        assert_eq!(source.len(), 11_111_110);
         assert_eq!(source.generate().len(), MAX_PAYLOADS);
     }
 
@@ -5449,7 +5427,7 @@ mod tests {
             count: 3,
             indefinite: true,
         };
-        assert_eq!(forever.len(), MAX_PAYLOADS);
+        assert_eq!(forever.size(), Size::Endless);
         // Older projects kept the frobber's base as a plain string.
         let old: PayloadSource =
             serde_json::from_str(r#"{"CharacterFrobber":{"base":"ab"}}"#).unwrap();
@@ -5964,7 +5942,7 @@ mod tests {
         .to_string();
         assert!(err.contains("set 1) is not a list"), "{err}");
 
-        let mut long = vec![SetSpec::List(vec!["x".to_string(); REQUEST_LIMIT + 1])];
+        let mut long = vec![SetSpec::List(vec!["x".to_string(); MAX_PAYLOADS + 1])];
         let err =
             apply_processing_rules(&mut long, &[vec![ProcessingRule::new(Processor::Reverse)]])
                 .unwrap_err()
@@ -6022,7 +6000,7 @@ mod tests {
     }
 
     #[test]
-    fn open_ended_number_ranges_stop_at_the_cap() {
+    fn open_ended_number_ranges_are_counted_not_listed() {
         let source = PayloadSource::Numbers {
             random: false,
             from: NumText::from(0),
@@ -6035,7 +6013,13 @@ mod tests {
             max_int_digits: 127,
             max_fraction_digits: 127,
         };
-        assert_eq!(source.len(), MAX_PAYLOADS);
+        let counted = source.counted().unwrap().unwrap();
+        assert_eq!(counted.size(), Size::Of(1 << 63));
+        assert_eq!(
+            counted.get((1 << 63) - 1).as_deref(),
+            Some("9223372036854775807")
+        );
+        assert_eq!(counted.get(1 << 63), None);
     }
 
     #[test]
@@ -7139,7 +7123,7 @@ mod tests {
             min_len,
             max_len,
         };
-        assert_eq!(brute("ab", 1, usize::MAX).len(), MAX_PAYLOADS);
+        assert_eq!(brute("ab", 1, usize::MAX).size(), Size::TooMany);
         assert_eq!(brute("ab", 4_294_967_296, 4_294_967_296).len(), 0);
         assert!(
             brute("a", 2_000_000_000, 2_000_000_000)
