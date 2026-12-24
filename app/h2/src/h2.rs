@@ -50,6 +50,8 @@ const LOCAL_MAX_STREAMS: u32 = 100;
 /// endless CONTINUATION frames must not grow memory without bound
 /// (the CVE-2024-27316 class).
 const MAX_HEADER_BLOCK: usize = 256 * 1024;
+/// The most bytes the fields of one header block may come to.
+const MAX_HEADER_LIST: usize = 512 * 1024;
 
 pub fn write_frame<W: Write>(
     w: &mut W,
@@ -386,12 +388,10 @@ impl StreamRx {
     /// decoder: it keeps the dynamic table, so blocks are fed in frame order.
     fn absorb_block(&mut self, dec: &mut Decoder<'static>) -> Result<(), StreamError> {
         let block = std::mem::take(&mut self.block);
-        // hpack 0.3 panics on some truncated encodings (e.g. a dynamic table
-        // size update cut short); a hostile server must not take the proxy
-        // thread down. The connection is dropped with the error.
-        let decoded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dec.decode(&block)))
-            .map_err(|_| StreamError::fatal("h2 decode: malformed header block"))?;
-        let fields = decoded.map_err(|e| StreamError::fatal(format!("h2 decode: {e:?}")))?;
+        // An error drops the connection.
+        let fields = crate::hpack_block::decode_block(dec, &block, MAX_HEADER_LIST)
+            .map_err(|e| StreamError::fatal(format!("h2 decode: {e}")))?
+            .ok_or_else(|| StreamError::fatal("h2: header list too large"))?;
         let mut status: Option<String> = None;
         let mut headers: Vec<(String, String)> = Vec::new();
         for (name, value) in fields {
@@ -422,6 +422,9 @@ impl StreamRx {
                 self.headers = headers;
                 self.got_headers = true;
                 Ok(())
+            }
+            None if !self.trailers.is_empty() => {
+                Err(StreamError::fatal("h2: more than one block of trailers"))
             }
             None => {
                 // Trailers follow the body: they close the chunked framing.
@@ -1978,6 +1981,17 @@ mod tests {
             (FRAME_HEADERS, FLAG_END_HEADERS, 1, &[0x3f]),
         ]);
         assert!(exchange(&mut s, &get_request(), None).is_err());
+        // A small block that stands for megabytes: a table entry of 3,900
+        // bytes and one byte for each repeat of it.
+        let mut block = vec![0x40, 1, b'a', 0x7f, 0xbd, 0x1d];
+        block.extend(vec![b'v'; 3_900]);
+        block.extend(vec![0xbe; 10_000]);
+        let mut s = scripted(&[
+            (FRAME_SETTINGS, 0, 0, &[]),
+            (FRAME_HEADERS, FLAG_END_HEADERS, 1, &block),
+        ]);
+        let err = exchange(&mut s, &get_request(), None).unwrap_err();
+        assert!(err.contains("header list too large"), "{err}");
         // Endless CONTINUATION frames: stopped at MAX_HEADER_BLOCK.
         let chunk = vec![0x40u8; 16_000];
         let mut frames: Vec<(u8, u8, u32, &[u8])> =

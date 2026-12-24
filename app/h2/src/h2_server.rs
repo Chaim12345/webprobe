@@ -27,13 +27,13 @@ use crate::h2::{
     FRAME_PUSH_PROMISE, FRAME_RST_STREAM, FRAME_SETTINGS, FRAME_WINDOW_UPDATE, PREFACE,
     data_payload, header_fragment, is_connection_header, parse_frame, write_frame,
 };
+pub use crate::hpack_block::HEADER_TABLE_SIZE;
+use crate::hpack_block::decode_block;
 use webprobe_primitives::idle_backoff::IdleBackoff;
 use webprobe_support::streaming::{Dechunker, Fed};
 
 /// Streams a client may have open at once (our SETTINGS).
 pub const MAX_CONCURRENT_STREAMS: usize = 100;
-/// Our HPACK dynamic table limit (SETTINGS_HEADER_TABLE_SIZE, default).
-pub const HEADER_TABLE_SIZE: usize = 4096;
 /// Largest decoded header list (SETTINGS_MAX_HEADER_LIST_SIZE).
 pub const MAX_HEADER_LIST: usize = 64 * 1024;
 /// Largest header block (HEADERS + CONTINUATION payloads) accepted.
@@ -288,87 +288,6 @@ pub fn serve<S: Read + Write>(io: &mut S, handler: Handler) {
     for s in conn.streams.values() {
         s.closed.store(true, Ordering::SeqCst);
     }
-}
-
-/// Why an HPACK header block is refused (RFC 7541).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-enum HpackError {
-    #[error("hpack: truncated integer")]
-    TruncatedInteger,
-    #[error("hpack: integer too large")]
-    IntegerTooLarge,
-    #[error("hpack: truncated string")]
-    TruncatedString,
-    #[error("hpack: dynamic table size update after a field")]
-    SizeUpdateAfterField,
-    #[error("hpack: dynamic table size update above SETTINGS_HEADER_TABLE_SIZE")]
-    SizeUpdateTooLarge,
-}
-
-/// HPACK size updates may only lower the dynamic table to at most what we
-/// advertised (RFC 7541 §4.2, §6.3); the decoder itself accepts any size,
-/// so the block is walked first. Also rejects truncated representations
-/// (the decoder would panic on some).
-fn check_hpack_block(block: &[u8]) -> Result<(), HpackError> {
-    fn int(b: &[u8], i: &mut usize, prefix: u8) -> Result<usize, HpackError> {
-        let first = *b.get(*i).ok_or(HpackError::TruncatedInteger)?;
-        *i += 1;
-        let max = (1usize << prefix) - 1;
-        let mut v = (first as usize) & max;
-        if v < max {
-            return Ok(v);
-        }
-        let mut shift = 0;
-        loop {
-            let byte = *b.get(*i).ok_or(HpackError::TruncatedInteger)?;
-            *i += 1;
-            if shift > 28 {
-                return Err(HpackError::IntegerTooLarge);
-            }
-            v += ((byte & 0x7f) as usize) << shift;
-            shift += 7;
-            if byte & 0x80 == 0 {
-                return Ok(v);
-            }
-        }
-    }
-    fn string(b: &[u8], i: &mut usize) -> Result<(), HpackError> {
-        let len = int(b, i, 7)?;
-        if b.len() - *i < len {
-            return Err(HpackError::TruncatedString);
-        }
-        *i += len;
-        Ok(())
-    }
-    let mut i = 0;
-    let mut fields = false;
-    while i < block.len() {
-        let b = block[i];
-        if b & 0x80 != 0 {
-            int(block, &mut i, 7)?;
-            fields = true;
-        } else if b & 0xc0 == 0x40 {
-            if int(block, &mut i, 6)? == 0 {
-                string(block, &mut i)?;
-            }
-            string(block, &mut i)?;
-            fields = true;
-        } else if b & 0xe0 == 0x20 {
-            if fields {
-                return Err(HpackError::SizeUpdateAfterField);
-            }
-            if int(block, &mut i, 5)? > HEADER_TABLE_SIZE {
-                return Err(HpackError::SizeUpdateTooLarge);
-            }
-        } else {
-            if int(block, &mut i, 4)? == 0 {
-                string(block, &mut i)?;
-            }
-            string(block, &mut i)?;
-            fields = true;
-        }
-    }
-    Ok(())
 }
 
 /// Writes a header block as one HEADERS frame and as many CONTINUATION
@@ -667,11 +586,8 @@ impl Conn {
 
     /// A complete header block for stream `id`.
     fn headers(&mut self, id: u32, end_stream: bool, block: Vec<u8>) -> Result<(), ConnError> {
-        check_hpack_block(&block).map_err(|e| ConnError(COMPRESSION_ERROR, e.to_string()))?;
-        let decoded =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.dec.decode(&block)))
-                .map_err(|_| ConnError(COMPRESSION_ERROR, "malformed header block".into()))?
-                .map_err(|e| ConnError(COMPRESSION_ERROR, format!("{e:?}")))?;
+        let decoded = decode_block(&mut self.dec, &block, MAX_HEADER_LIST)
+            .map_err(|e| ConnError(COMPRESSION_ERROR, e.to_string()))?;
         if let Some(s) = self.streams.get_mut(&id) {
             // Trailers: they must end the stream; their fields are dropped.
             if s.req_done || !end_stream {
@@ -693,11 +609,7 @@ impl Conn {
             self.stream_reset(id, REFUSED_STREAM);
             return Ok(());
         }
-        let list: usize = decoded.iter().map(|(n, v)| n.len() + v.len() + 32).sum();
-        let Some((method, head)) = (list <= MAX_HEADER_LIST)
-            .then(|| request_head(&decoded))
-            .flatten()
-        else {
+        let Some((method, head)) = decoded.as_deref().and_then(request_head) else {
             self.stream_reset(id, PROTOCOL_ERROR);
             return Ok(());
         };
@@ -1219,53 +1131,5 @@ mod trailer_frame_tests {
         assert!(f.iter().all(|x| x.2.len() <= 16));
         assert_eq!(f[3].1, FLAG_END_HEADERS);
         assert!(f[1..3].iter().all(|x| x.1 == 0));
-    }
-}
-
-#[cfg(test)]
-mod hpack_error_tests {
-    use super::*;
-
-    /// #34: a header block the walk refuses says why with a typed error, and
-    /// its text is what it always was.
-    #[test]
-    fn hpack_refusals_are_typed_and_keep_their_text() {
-        let cases: [(&[u8], HpackError, &str); 5] = [
-            (
-                &[0xff],
-                HpackError::TruncatedInteger,
-                "hpack: truncated integer",
-            ),
-            (
-                &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
-                HpackError::IntegerTooLarge,
-                "hpack: integer too large",
-            ),
-            (
-                &[0x00, 0x05],
-                HpackError::TruncatedString,
-                "hpack: truncated string",
-            ),
-            (
-                &[0x82, 0x20],
-                HpackError::SizeUpdateAfterField,
-                "hpack: dynamic table size update after a field",
-            ),
-            (
-                // A size update of 4097, one above what we advertise.
-                &[0x3f, 0xe2, 0x1f],
-                HpackError::SizeUpdateTooLarge,
-                "hpack: dynamic table size update above SETTINGS_HEADER_TABLE_SIZE",
-            ),
-        ];
-        for (block, error, text) in cases {
-            let got = check_hpack_block(block).unwrap_err();
-            assert_eq!(got, error, "{block:02x?}");
-            assert_eq!(got.to_string(), text);
-        }
-        // An indexed field, and a size update at the start within the limit.
-        assert_eq!(check_hpack_block(&[0x82]), Ok(()));
-        assert_eq!(check_hpack_block(&[0x3f, 0xe1, 0x1f, 0x82]), Ok(()));
-        assert_eq!(check_hpack_block(&[]), Ok(()));
     }
 }
