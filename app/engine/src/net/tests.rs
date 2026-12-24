@@ -2975,9 +2975,14 @@ fn listener_redirect_and_non_proxy_style_requests() {
         redirected.contains("origin saw [Host: no-such-host.invalid]"),
         "{redirected}"
     );
-    // Without the redirect the same request cannot be delivered.
+    // Without the redirect the same request cannot be delivered. The target is
+    // a closed loopback port rather than a `.invalid` name, so the refusal is
+    // immediate and does not depend on the system resolver (#1780).
     shared.listen.redirects.lock().clear();
-    let failed = ask("GET http://no-such-host.invalid/y HTTP/1.1\r\nHost: no-such-host.invalid\r\nConnection: close\r\n\r\n".to_string());
+    let closed_port = free_port();
+    let failed = ask(format!(
+        "GET http://127.0.0.1:{closed_port}/y HTTP/1.1\r\nHost: 127.0.0.1:{closed_port}\r\nConnection: close\r\n\r\n"
+    ));
     assert!(failed.starts_with("HTTP/1.1 502"), "{failed}");
 
     shared.listen.generation.fetch_add(1, Ordering::SeqCst);
