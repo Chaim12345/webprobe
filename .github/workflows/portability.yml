@@ -6,9 +6,8 @@ name: Portability (Windows, macOS)
 
 # Hosted macOS runners are scarce, so a draft gets the Windows job only. Marking
 # it ready for review starts the macOS job, and so does every later push to it.
-# Pull requests use an Intel machine: GitHub often has no Arm one free and then
-# cancels the job without a verdict ("not acquired by Runner", CI-2). A run
-# started by hand uses the Arm one (macos-latest).
+# It is an Intel machine: GitHub often has no Arm one free and then cancels the
+# job without a verdict ("not acquired by Runner", CI-2).
 
 on:
   pull_request:
@@ -47,8 +46,7 @@ jobs:
           ${{ fromJSON(
           github.event.action == 'ready_for_review' && '["macos-15-intel"]'
           || github.event.pull_request.draft && '["windows-latest"]'
-          || github.event_name == 'pull_request' && '["windows-latest", "macos-15-intel"]'
-          || '["windows-latest", "macos-latest"]') }}
+          || '["windows-latest", "macos-15-intel"]') }}
     defaults:
       run:
         working-directory: app
