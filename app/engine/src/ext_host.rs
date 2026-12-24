@@ -66,6 +66,19 @@ pub fn active_hooks(
     shared.ext_hooks.lock().active_hooks()
 }
 
+/// Whether the extension that calls through the link at `link` is in the list,
+/// switched on or not. One that is being started is not yet.
+pub fn is_listed(shared: &crate::net::Shared, link: usize) -> bool {
+    // Not `with_host`, as in `scope_changed`.
+    let mut source = shared.ext_hooks.lock();
+    let host = source.as_any_mut().downcast_mut::<ExtensionHost>();
+    host.is_some_and(|host| {
+        host.extensions
+            .iter()
+            .any(|ext| ext.hooks.calls_through() == Some(link))
+    })
+}
+
 /// Run `f` with the extension host a `Shared` carries, installing an empty
 /// host on first use (the host lived on `Shared` itself before L8).
 pub fn with_host<R>(shared: &crate::net::Shared, f: impl FnOnce(&mut ExtensionHost) -> R) -> R {
@@ -2143,6 +2156,10 @@ impl ProxyHooks for JavaSidecar {
         &self.name
     }
 
+    fn calls_through(&self) -> Option<usize> {
+        self.link.as_ref().map(|link| Arc::as_ptr(link).addr())
+    }
+
     fn unload(&self) {
         if !self.life.is_dead() {
             JavaSidecar::unload(self);
@@ -3009,6 +3026,20 @@ mod tests {
             text.contains("WEBPROBE_REQUIRE_JAVA") && text.ends_with("cannot run: no JDK"),
             "{text}"
         );
+    }
+
+    /// `sc` in the list of extensions, where WebProbe puts one that has started.
+    fn listed(shared: &crate::net::Shared, sc: JavaSidecar) -> Arc<JavaSidecar> {
+        let sc = Arc::new(sc);
+        with_host(shared, |h| {
+            h.extensions.push(LoadedExtension {
+                enabled: true,
+                hooks: sc.clone(),
+                source: None,
+                launch: Default::default(),
+            })
+        });
+        sc
     }
 
     /// Compile one of `sidecar/stage-tests` into a fresh class directory
@@ -8873,6 +8904,7 @@ mod tests {
             Some(crate::ext_calls::host_link(&shared)),
         )
         .expect("start audit extension loads");
+        let sc = listed(&shared, sc);
         let seen = |needle: &str| sc.errors().iter().any(|l| l.contains(needle));
         eventually_for(60, || seen("audit after delete:").then_some(()));
         let log = sc.errors();
@@ -8889,6 +8921,37 @@ mod tests {
             "{log:#?}"
         );
         assert!(shared.tasks.lock().is_empty(), "delete removes the task");
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #1991: an extension is listed once its `initialize` has returned. An audit
+    /// it starts before that waits for it, and runs its checks.
+    #[test]
+    fn an_audit_from_initialize_runs_the_extensions_own_checks() {
+        let Some(dir) = stage_extension("InitAuditExtension") else {
+            skip_without_java();
+            return;
+        };
+        crate::scan::register_scan_hooks();
+        crate::scan::register_task_ops();
+        crate::scan::register_type_checks();
+        let shared = crate::net::Shared::new();
+        let link = crate::ext_calls::host_link(&shared);
+        let sc = JavaSidecar::spawn_with(dir.to_str().unwrap(), Some(link)).expect("loads");
+        let state = || shared.tasks.lock().first().map(|t| t.state);
+        assert!(state().is_some(), "{:#?}", sc.errors());
+        // As when the thread that starts extensions gets no time to go on.
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        assert!(state().is_some_and(|s| s.is_open()), "it did not wait");
+        let sc = listed(&shared, sc);
+        eventually_for(60, || {
+            let checked = sc.errors().iter().any(|l| l.contains("own check ran"));
+            checked.then_some(())
+        });
+        eventually_for(60, || {
+            (state() == Some(crate::tasks::TaskState::Finished)).then_some(())
+        });
         sc.unload();
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -8924,6 +8987,7 @@ mod tests {
             Some(crate::ext_calls::host_link(&shared)),
         )
         .expect("audit configuration extension loads");
+        let sc = listed(&shared, sc);
         let seen = |needle: &str| sc.errors().iter().any(|l| l.contains(needle));
         eventually_for(120, || {
             (seen("audit config regression done") || seen("regression failed")).then_some(())

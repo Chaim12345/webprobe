@@ -202,6 +202,11 @@ pub trait ProxyHooks: Send + Sync {
     fn ended_as_asked(&self) -> bool {
         false
     }
+    /// What tells the calls this extension makes from those of others: the
+    /// address of its link to the engine. None for one that makes none.
+    fn calls_through(&self) -> Option<usize> {
+        None
+    }
     /// [`RunState::Running`] for everything but a switched-off extension's
     /// stand-in.
     fn run_state(&self) -> RunState {
