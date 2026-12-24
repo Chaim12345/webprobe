@@ -65,6 +65,8 @@ An extension's handlers of one kind run one at a time, and messages wait for the
 15 seconds for a message, from when it gets it and without the time it waits for WebProbe (its own
 `sendRequest`, say). After that the message goes on unchanged, and its history entry and the event log say
 so. A slow extension is not stopped for that; one whose handler has not returned after 45 seconds is.
+An extension that stops without being unloaded is reported in the event log and with a notice; a headless
+run writes it to standard error when it happens and again with the result.
 A request that a handler sends is not given to the handlers of its own kind in the same extension: they
 wait for it.
 

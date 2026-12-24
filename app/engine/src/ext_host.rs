@@ -211,12 +211,13 @@ impl ProxyHooks for ExampleHeaderExtension {
 // ---------- Path B: sidecar JVM for real Montoya .jar extensions ----------
 
 use std::io::BufReader;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use webprobe_support::sync::Mutex;
 
 use crate::ext_lane::{Caller, Lanes, Progress, Refused};
+use crate::ext_life::Life;
 use crate::ext_pipe::BridgeLink;
 
 /// How long a Montoya handler may take on one message; past it the message
@@ -234,6 +235,8 @@ const LONG_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The level of an event that is WebProbe's own and not the extension's.
 pub const OWN_EVENT: &str = "webprobe";
+/// The level of the event that an extension has stopped.
+pub const STOPPED_EVENT: &str = "webprobe-stopped";
 
 /// In the path of an extension whose bridge puts time stamps in its replies.
 #[cfg(test)]
@@ -498,7 +501,7 @@ impl crate::ext_ws::Host for HostLink {
 /// degrade to pass-through instead of breaking the proxy.
 pub struct JavaSidecar {
     name: String,
-    child: Mutex<Option<Child>>,
+    life: Arc<Life>,
     /// Lines to the bridge. A bridge that stops reading does not block a
     /// proxy thread on a full pipe.
     to_bridge: Mutex<Option<BridgeLink>>,
@@ -506,7 +509,6 @@ pub struct JavaSidecar {
     /// itself serves sendRequest, engine calls and events).
     router: Arc<Mutex<Router>>,
     next_id: AtomicU64,
-    dead: AtomicBool,
     link: Option<Arc<HostLink>>,
     /// The messages that wait for a handler and those that have one.
     lanes: Lanes,
@@ -915,6 +917,7 @@ impl JavaSidecar {
         let data = Arc::new(Mutex::new(opts.data.clone()));
         let handlers = Arc::new(Mutex::new(HandlerCounts::default()));
         let lanes = Lanes::default();
+        let life = Arc::new(Life::new(Some(child)));
         let own_link = link.clone();
         let prefs_home = prefs_home.clone();
         let file_label = std::path::Path::new(ext_jar)
@@ -924,6 +927,7 @@ impl JavaSidecar {
         {
             let handlers = Arc::clone(&handlers);
             let lanes = lanes.clone();
+            let life = Arc::clone(&life);
             let (errors, back, ui, data, label, router) = (
                 Arc::clone(&errors),
                 to_bridge.clone(),
@@ -1071,6 +1075,10 @@ impl JavaSidecar {
                                 msg["message"].as_str().unwrap_or(""),
                             );
                             push_line(&errors, format!("[event {level}] {text}"));
+                            if msg["unloaded"] == true {
+                                // The extension's own wish.
+                                life.ask();
+                            }
                             if let Some(l) = &link {
                                 (l.event)(level, text);
                             }
@@ -1090,15 +1098,16 @@ impl JavaSidecar {
                 r.pending.clear();
                 drop(r);
                 lanes.close();
+                // Said now, not when the next message finds out.
+                stop_bridge(&life, &errors, "stdout closed");
             });
         }
         let mut sidecar = JavaSidecar {
             name: format!("Montoya bridge ({file_label})"),
-            child: Mutex::new(Some(child)),
+            life,
             to_bridge: Mutex::new(Some(to_bridge)),
             router,
             next_id: AtomicU64::new(1),
-            dead: AtomicBool::new(false),
             link: own_link,
             lanes,
             hook_timeout: HOOK_TIMEOUT,
@@ -1135,6 +1144,16 @@ impl JavaSidecar {
                 });
             }
         }
+        if let Some(link) = sidecar.link.clone() {
+            let name = sidecar.name.clone();
+            sidecar.life.loaded(Box::new(move |why| {
+                let text = format!(
+                    "Extension {name} failed and has stopped ({why}): messages now pass it by \
+                     unchanged"
+                );
+                (link.event)(STOPPED_EVENT, &text);
+            }));
+        }
         Ok(sidecar)
     }
 
@@ -1160,25 +1179,17 @@ impl JavaSidecar {
     /// Unload the extension: its unloading handlers run, then the JVM
     /// exits (killed after 5 s).
     pub fn unload(&self) {
+        self.life.ask();
         if let Some(tx) = self.to_bridge.lock().take() {
             let _ = tx.send(r#"{"type":"shutdown"}"#.into());
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while std::time::Instant::now() < deadline {
-            let exited = self
-                .child
-                .lock()
-                .as_mut()
-                .is_none_or(|c| c.try_wait().map(|s| s.is_some()).unwrap_or(true));
-            if exited {
-                break;
-            }
+        while !self.life.exited() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         // Let the stderr reader take the last lines.
         std::thread::sleep(std::time::Duration::from_millis(200));
-        self.dead.store(true, Ordering::Relaxed);
-        self.kill();
+        self.life.stop("unloaded");
     }
 
     /// One JSON-lines round trip: `msg` goes to the bridge and its reply
@@ -1212,7 +1223,7 @@ impl JavaSidecar {
         stopped: &dyn Fn() -> bool,
     ) -> Result<serde_json::Value, SidecarError> {
         use std::sync::mpsc::RecvTimeoutError;
-        if self.dead.load(Ordering::Relaxed) {
+        if self.life.is_dead() {
             return Err(SidecarError::Dead);
         }
         let kind = msg["type"].as_str().unwrap_or("").to_string();
@@ -1227,7 +1238,7 @@ impl JavaSidecar {
             .then(|| std::time::Instant::now() + wait);
         let gave_up = || {
             stopped()
-                || self.dead.load(Ordering::Relaxed)
+                || self.life.is_dead()
                 || limit.is_some_and(|l| std::time::Instant::now() >= l)
         };
         if gated {
@@ -1390,20 +1401,7 @@ impl JavaSidecar {
 
     /// Stop the bridge: its hooks let everything through from now on.
     fn mark_dead(&self, why: &str) {
-        if !self.dead.swap(true, Ordering::Relaxed) {
-            push_line(
-                &self.errors,
-                format!("sidecar stopped ({why}); its hooks now let everything through"),
-            );
-        }
-        self.kill();
-    }
-
-    fn kill(&self) {
-        if let Some(mut c) = self.child.lock().take() {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
+        stop_bridge(&self.life, &self.errors, why);
     }
 
     /// One message through the extension's handlers: the verdict, with
@@ -1420,7 +1418,7 @@ impl JavaSidecar {
         req: Option<&[u8]>,
         ann: &mut Annotations,
     ) -> ProxyAction {
-        if self.dead.load(Ordering::Relaxed) {
+        if self.life.is_dead() {
             return ProxyAction::Continue;
         }
         let (kind, stage) = call;
@@ -1506,7 +1504,7 @@ impl JavaSidecar {
 
     /// A request/reply on the bridge's id sequence (menus, editors).
     fn ask(&self, mut line: serde_json::Value) -> Option<serde_json::Value> {
-        if self.dead.load(Ordering::Relaxed) {
+        if self.life.is_dead() {
             return None;
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -1843,14 +1841,24 @@ fn serve_send(
     }
 }
 
+/// End an extension's JVM, if it has not ended, and note why.
+fn stop_bridge(life: &Life, errors: &Mutex<std::collections::VecDeque<String>>, why: &str) {
+    if life.stop(why) {
+        push_line(
+            errors,
+            format!("sidecar stopped ({why}); its hooks now let everything through"),
+        );
+    }
+}
+
 impl Drop for JavaSidecar {
     /// Unloading runs the extension's unloading handlers and closes its
     /// window (the JVM is killed if it does not exit in time).
     fn drop(&mut self) {
-        if !self.dead.load(Ordering::Relaxed) {
+        if !self.life.is_dead() {
             self.unload();
         }
-        self.kill();
+        self.life.kill();
     }
 }
 
@@ -1860,7 +1868,7 @@ impl ProxyHooks for JavaSidecar {
     }
 
     fn unload(&self) {
-        if !self.dead.load(Ordering::Relaxed) {
+        if !self.life.is_dead() {
             JavaSidecar::unload(self);
         }
     }
@@ -1874,7 +1882,7 @@ impl ProxyHooks for JavaSidecar {
     }
 
     fn healthy(&self) -> bool {
-        !self.dead.load(Ordering::Relaxed)
+        !self.life.is_dead()
     }
 
     fn handle_request_received(
@@ -1938,7 +1946,7 @@ impl ProxyHooks for JavaSidecar {
 
     /// Fire-and-forget: the UI thread must not wait for extension code.
     fn scope_changed(&self) {
-        if !self.dead.load(Ordering::Relaxed) {
+        if !self.life.is_dead() {
             self.tell(serde_json::json!({"type": "scope-change", "id": 0}).to_string());
         }
     }
@@ -2009,7 +2017,7 @@ impl ProxyHooks for JavaSidecar {
         msg: &ScanMessage,
         helper: &dyn ScanHelper,
     ) -> Vec<webprobe_support::issues::ScanIssue> {
-        if self.ui.lock().active_checks == 0 || self.dead.load(Ordering::Relaxed) {
+        if self.ui.lock().active_checks == 0 || self.life.is_dead() {
             return Vec::new();
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -2080,7 +2088,7 @@ impl ProxyHooks for JavaSidecar {
             response: msg.response.clone(),
             service: msg.service.clone(),
         });
-        if self.dead.load(Ordering::Relaxed) {
+        if self.life.is_dead() {
             return Vec::new();
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -7932,6 +7940,11 @@ mod tests {
     #[test]
     fn montoya_the_time_of_a_handlers_own_request_is_not_its_own() {
         lane_tests::the_time_of_a_handlers_own_request_is_not_its_own();
+    }
+
+    #[test]
+    fn montoya_a_stopped_extension_is_reported_once_and_an_unloaded_one_is_not() {
+        lane_tests::a_stopped_extension_is_reported_once_and_an_unloaded_one_is_not();
     }
 
     #[test]

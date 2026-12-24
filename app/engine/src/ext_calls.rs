@@ -1113,6 +1113,30 @@ fn start_crawl(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, S
     Ok(json!(id))
 }
 
+crate::net::tool_slot!(
+    /// What was said about each extension that stopped, oldest first.
+    StoppedExtensions(webprobe_support::sync::Mutex<Vec<String>>)
+);
+
+/// Tell the user, wherever they look, that an extension stopped: the event
+/// log, a notice, and a headless run's console and result.
+fn extension_stopped(shared: &Shared, text: &str) {
+    shared.log(text);
+    webprobe_support::notice::toast(webprobe_support::notice::Level::Error, text);
+    webprobe_support::notice::on_console(text);
+    let stopped: StoppedExtensions = shared.tool_state.get_or_insert();
+    stopped.lock().push(text.to_string());
+    shared.wake();
+}
+
+/// What was said about the extensions that stopped in this run without being
+/// unloaded, oldest first.
+pub fn stopped_extensions(shared: &Shared) -> Vec<String> {
+    let stopped: StoppedExtensions = shared.tool_state.get_or_insert();
+    let texts = stopped.lock();
+    texts.clone()
+}
+
 /// The host link to a running WebProbe for a sidecar or helper process:
 /// sends with net::send_raw / send_tls_raw, events to the event log, engine
 /// calls to dispatch. Holds the engine weakly (the engine owns its
@@ -1132,7 +1156,9 @@ pub fn host_link(shared: &std::sync::Arc<Shared>) -> std::sync::Arc<crate::ext_h
         }),
         event: Box::new(move |level, msg| {
             if let Some(shared) = b.upgrade() {
-                if level == crate::ext_host::OWN_EVENT {
+                if level == crate::ext_host::STOPPED_EVENT {
+                    extension_stopped(&shared, msg);
+                } else if level == crate::ext_host::OWN_EVENT {
                     shared.log(msg);
                 } else {
                     shared.log(&format!("Extension event ({level}): {msg}"));

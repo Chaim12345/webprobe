@@ -618,6 +618,14 @@ fn load_extensions_or_exit(
     }
 }
 
+/// The end of a run names the extensions that stopped in it: what they would
+/// have found or changed after that is not in the result.
+fn report_stopped_extensions(shared: &net::Shared) {
+    for text in webprobe_core::ext_calls::stopped_extensions(shared) {
+        eprintln!("result without an extension: {text}");
+    }
+}
+
 fn take_opt(args: &mut Vec<String>, name: &str) -> Option<String> {
     let i = args.iter().position(|a| a == name)?;
     if i + 1 >= args.len() {
@@ -1978,6 +1986,7 @@ fn proxy(mut args: Vec<String>) {
         eprintln!("some items of live active audits were not audited before the run ended");
     }
     finish_logger_export(&shared);
+    report_stopped_extensions(&shared);
     let issues = shared.issues.lock().clone();
     for i in &issues {
         eprintln!("issue: {}", issue_json(i));
@@ -2729,6 +2738,7 @@ fn scan_urls(mut args: Vec<String>) {
             started.elapsed().as_secs_f32()
         ))
     );
+    report_stopped_extensions(&shared);
     // Roadmap F-24: with --baseline, compare against that project's stored
     // issues by the engine's merge key (name, host, path, pervasive id).
     let baseline_diff =

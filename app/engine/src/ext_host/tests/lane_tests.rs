@@ -132,3 +132,33 @@ pub(super) fn the_time_of_a_handlers_own_request_is_not_its_own() {
     sc.unload();
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The user hears of a JVM that ends by itself, without a message that finds
+/// it out, and not of one that was unloaded.
+pub(super) fn a_stopped_extension_is_reported_once_and_an_unloaded_one_is_not() {
+    let shared = crate::net::Shared::in_memory();
+    let Some((unloaded, dir)) = load(&shared) else {
+        return;
+    };
+    unloaded.unload();
+    let _ = std::fs::remove_dir_all(dir);
+    assert!(!unloaded.healthy());
+    let Some((sc, dir)) = load(&shared) else {
+        return;
+    };
+    let stopped = || crate::ext_calls::stopped_extensions(&shared);
+    assert_eq!(stopped(), Vec::<String>::new());
+    sc.life.crash();
+    let until = Instant::now() + 20 * SECOND;
+    while stopped().is_empty() {
+        assert!(Instant::now() < until, "nobody said so");
+        std::thread::sleep(SECOND / 50);
+    }
+    assert!(!sc.healthy());
+    // The next message finds nothing new.
+    assert_eq!(handle(&sc, "X-Sleep: 1"), (false, Vec::new()));
+    assert_eq!(stopped().len(), 1);
+    assert!(stopped()[0].contains(sc.extension_name()));
+    assert_eq!(events(&shared, "failed and has stopped"), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
