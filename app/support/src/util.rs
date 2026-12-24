@@ -262,13 +262,16 @@ pub fn html_encode(s: &str) -> String {
     out
 }
 
+/// The longest character reference looked for, with its `&` and `;`.
+const MAX_ENTITY: usize = 32;
+
 pub fn html_decode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let bytes = s.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'&'
-            && let Some(end) = s[i..].find(';')
+            && let Some(end) = bytes[i..].iter().take(MAX_ENTITY).position(|b| *b == b';')
         {
             let entity = &s[i + 1..i + end];
             let decoded = if let Some(num) = entity.strip_prefix('#') {

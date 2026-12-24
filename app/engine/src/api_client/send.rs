@@ -309,22 +309,7 @@ pub fn with_cached_auth(shared: &Shared, p: &Prepared) -> Prepared {
     p.clone()
 }
 
-/// A response's body as the server meant it: chunks joined and the content
-/// encoding undone.
-pub fn decoded_body(resp: &[u8]) -> Vec<u8> {
-    let parts = util::parse_http(resp);
-    let mut body = resp[parts.head_len.min(resp.len())..].to_vec();
-    if util::get_header(&parts.headers, "transfer-encoding")
-        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
-        && let Some((plain, _)) = webprobe_codec::codec::decode_chunked(&body)
-    {
-        body = plain;
-    }
-    if let Some(encoding) = util::get_header(&parts.headers, "content-encoding") {
-        body = webprobe_codec::codec::decode_content(&body, &encoding);
-    }
-    body
-}
+pub use crate::plain::decoded_body;
 
 /// The secret variables of every environment as (name, value), the longest
 /// value first so that one secret inside another cannot leave a part behind.

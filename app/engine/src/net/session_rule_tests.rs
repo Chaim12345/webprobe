@@ -487,3 +487,62 @@ fn post_request_macros_do_not_change_the_outer_reusable_outcome() {
         );
     }
 }
+
+/// A page is asked for as a browser asks, so it comes compressed: the check
+/// and the macro read it all the same, and what had no value is told (#1855).
+#[test]
+fn a_compressed_page_gives_its_token_and_a_missing_one_is_told() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let page = if req.starts_with("GET /form") {
+                "<input name=csrf value='T&#x2B;1'>".to_string()
+            } else {
+                format!("Please log in. {req}")
+            };
+            let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            gz.write_all(page.as_bytes()).unwrap();
+            let gz = gz.finish().unwrap();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                gz.len()
+            );
+            let _ = stream.write_all(&[head.as_bytes(), &gz].concat());
+        }
+    });
+    let shared = Shared::in_memory();
+    shared.session.macros.lock().push(Macro {
+        name: "form".into(),
+        request: format!(
+            "### derive=nonce\nGET /form?nonce=0 HTTP/1.1\nHost: 127.0.0.1:{port}\nAccept-Encoding: gzip\n"
+        ),
+    });
+    let mut check = rule("check session", "form", &["Repeater"]);
+    check.check = "please log in".into();
+    check.check_invalid_on_match = true;
+    check.params = NameFilter {
+        only: true,
+        names: vec!["csrf".into(), "id".into()],
+    };
+    shared.session.rules.lock().push(check);
+    let request = format!("GET /do?csrf=old&id=7 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    let ctx = SendContext::capture();
+    let sent = apply_session_rules_for(&shared, &ctx, "Repeater", request.as_bytes(), port, false)
+        .unwrap();
+    assert!(
+        sent.starts_with(b"GET /do?csrf=T%2b1&id=7 "),
+        "{}",
+        String::from_utf8_lossy(&sent)
+    );
+    let told: Vec<String> = event_log_rows(&shared)
+        .into_iter()
+        .map(|e| e.message)
+        .collect();
+    for want in ["no value found for nonce", "gave no value for id"] {
+        assert!(told.iter().any(|m| m.contains(want)), "{want}: {told:?}");
+    }
+}

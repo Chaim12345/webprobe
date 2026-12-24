@@ -304,7 +304,10 @@ fn actions(app: &mut App, ui: &mut Ui) {
                             }
                             format!("  {what}: {}", all.join(", "))
                         };
-                        let derived = list("filled", &r.derived) + &list("found", &r.captured);
+                        let mut derived = list("filled", &r.derived) + &list("found", &r.captured);
+                        if !r.missing.is_empty() {
+                            derived += &format!("  no value for: {}", r.missing.join(", "));
+                        }
                         TestStep {
                             line: format!(
                                 "{}. {}  ->  {status}{derived}",

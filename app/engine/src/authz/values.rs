@@ -17,9 +17,9 @@ use webprobe_support::util;
 
 use super::message::{REDACTED, redacted};
 use super::{AuthzError, Identity, header_name_is_valid};
-use crate::api_client::decoded_body;
 use crate::intruder_run::ExtractItem;
 use crate::macros;
+use crate::plain::plain;
 
 /// Rules of one identity at most.
 pub const MAX_RULES: usize = 16;
@@ -217,6 +217,15 @@ impl ValueRule {
         }
     }
 
+    /// The value of a form field or member as the page writes it, which can
+    /// have escapes that the value itself has not.
+    fn written(&self, plain: &[u8]) -> Option<String> {
+        (self.from == Source::Field)
+            .then(|| macros::find_value(plain, self.expr()))
+            .flatten()
+            .map(|found| found.written)
+    }
+
     /// `request` with `value` where this rule puts it.
     fn place(&self, request: &[u8], value: &str) -> Vec<u8> {
         let value = if self.format.is_empty() {
@@ -292,24 +301,6 @@ fn fill(request: &[u8], mark: &str, value: &str) -> Vec<u8> {
     out
 }
 
-/// A response with its body as the server meant it, so that a rule reads
-/// text and not a compressed or chunked stream.
-fn plain(response: &[u8]) -> Vec<u8> {
-    let parts = util::parse_http(response);
-    if util::get_header(&parts.headers, "Content-Encoding").is_none()
-        && util::get_header(&parts.headers, "Transfer-Encoding").is_none()
-    {
-        return response.to_vec();
-    }
-    let body = decoded_body(response);
-    let head = util::remove_header(response, "Content-Encoding");
-    let head = util::remove_header(&head, "Transfer-Encoding");
-    let head = util::replace_or_add_header(&head, "Content-Length", &body.len().to_string());
-    let mut out = head[..util::parse_http(&head).head_len.min(head.len())].to_vec();
-    out.extend_from_slice(&body);
-    out
-}
-
 /// A response with every value the rules would read from its body blanked, so
 /// that two answers that differ only in their tokens compare as the same.
 pub(super) fn masked(response: &[u8], identities: &[Identity]) -> Vec<u8> {
@@ -319,7 +310,8 @@ pub(super) fn masked(response: &[u8], identities: &[Identity]) -> Vec<u8> {
     }
     let mut out = plain(response);
     for rule in rules {
-        if let Some(value) = rule.read_body(&out).filter(|v| v.len() >= MIN_SECRET) {
+        let forms = [rule.written(&out), rule.read_body(&out)];
+        for value in forms.iter().flatten().filter(|v| v.len() >= MIN_SECRET) {
             out = replace_bytes(&out, value.as_bytes(), REDACTED.as_bytes());
         }
     }
@@ -354,6 +346,7 @@ impl Session {
         let text = plain(response);
         for rule in rules {
             if let Some(value) = rule.read(&text, &self.jar) {
+                self.seen.extend(rule.written(&text));
                 self.seen.insert(value.clone());
                 self.values.insert(rule.name.clone(), value);
             }

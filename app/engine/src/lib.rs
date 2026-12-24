@@ -50,6 +50,7 @@ pub mod mr_script;
 pub mod net;
 pub mod param_discovery;
 pub mod param_issues;
+mod plain;
 pub mod port_scan;
 pub mod project;
 pub mod project_files;

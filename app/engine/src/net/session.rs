@@ -198,6 +198,9 @@ pub struct MacroStepResult {
     pub derived: Vec<(String, String)>,
     /// The step's custom parameters found in its response.
     pub captured: Vec<(String, String)>,
+    /// Parameters to derive that no prior response had a value for: the
+    /// request kept the ones it was recorded with.
+    pub missing: Vec<String>,
 }
 
 /// Run the steps of a macro text in order (see `macros.rs` for the format).
@@ -208,6 +211,14 @@ pub struct MacroStepResult {
 /// `noaccept` turn those off per step. Stops at the first step with no
 /// response.
 pub fn run_macro_text(shared: &Shared, text: &str) -> Vec<MacroStepResult> {
+    macro_answers(shared, text).0
+}
+
+/// [`run_macro_text`], with the last step's answer.
+fn macro_answers(
+    shared: &Shared,
+    text: &str,
+) -> (Vec<MacroStepResult>, Option<crate::macros::Answer>) {
     let (results, last) = run_macro_steps(
         &crate::macros::parse(text),
         &shared.session.cookie_jar,
@@ -222,13 +233,22 @@ pub fn run_macro_text(shared: &Shared, text: &str) -> Vec<MacroStepResult> {
             }
         },
     );
-    if let Some(resp) = last {
+    for (i, step) in results.iter().enumerate() {
+        if !step.missing.is_empty() {
+            shared.log(&format!(
+                "Macro step {}: no value found for {}; the recorded one was sent",
+                i + 1,
+                step.missing.join(", ")
+            ));
+        }
+    }
+    if let Some(answer) = &last {
         *shared
             .tool_state
             .get_or_insert::<MacroLastResponse>()
-            .lock() = resp;
+            .lock() = answer.clone();
     }
-    results
+    (results, last)
 }
 
 /// How a macro step is sent: host, port, whether to use TLS and the request;
@@ -250,6 +270,13 @@ pub fn run_macro_steps(
     for step in steps {
         let prior: Vec<_> = answers.iter().map(Option::as_ref).collect();
         let (request, derived) = crate::macros::prepare_with(step, &prior);
+        let missing = step
+            .derive
+            .iter()
+            .map(|(name, _)| name)
+            .filter(|name| !derived.iter().any(|(filled, _)| filled == *name))
+            .cloned()
+            .collect();
         let p = util::parse_http(&request);
         let (host, port) = host_of(&p, if step.https { 443 } else { 80 });
         let https = step.https || port == 443;
@@ -265,7 +292,7 @@ pub fn run_macro_steps(
         }
         let failed = response.is_none();
         let answer = response
-            .clone()
+            .as_deref()
             .map(|resp| crate::macros::Answer::of(step, resp));
         let captured = answer.as_ref().map(|a| a.captured.clone());
         answers.push(answer);
@@ -274,6 +301,7 @@ pub fn run_macro_steps(
             response,
             derived,
             captured: captured.unwrap_or_default(),
+            missing,
         });
         if failed {
             break;
@@ -322,7 +350,7 @@ pub fn expand_placeholders(shared: &Shared, value: &str) -> String {
     out
 }
 
-/// Run a stored macro by name. Returns the last step's response, or `None`
+/// Run a stored macro by name. Returns the last step's answer, or `None`
 /// when the macro is unknown, empty, or a step got no response.
 pub fn run_macro(shared: &Shared, name: &str) -> Option<crate::macros::Answer> {
     let text = shared
@@ -332,11 +360,7 @@ pub fn run_macro(shared: &Shared, name: &str) -> Option<crate::macros::Answer> {
         .iter()
         .find(|m| m.name == name)
         .map(|m| m.request.clone())?;
-    let last = run_macro_text(shared, &text).pop()?;
-    Some(crate::macros::Answer {
-        response: last.response?,
-        captured: last.captured,
-    })
+    macro_answers(shared, &text).1
 }
 
 /// Apply the proxy's session rules to a request before it is sent upstream.
@@ -438,15 +462,28 @@ pub fn apply_session_rules_for(
             .then(|| run_macro(shared, &rule.value))
             .flatten();
         let mut out = from_jar(rule, out);
+        let mut missing = Vec::new();
         if let Some(last) = &last {
             for name in crate::macros::param_names(&out) {
-                if rule.params.admits(&name)
-                    && !own_param(&name)
-                    && let Some(value) = last.value(&name)
-                {
-                    out = crate::macros::substitute_param(&out, &name, &value);
+                if !rule.params.admits(&name) || own_param(&name) {
+                    continue;
+                }
+                match last.value(&name) {
+                    Some(value) => out = crate::macros::substitute_param(&out, &name, &value),
+                    // Most parameters have no value there when the rule
+                    // takes them all: only one it names is worth a word.
+                    None if rule.params.only => missing.push(name),
+                    None => {}
                 }
             }
+        }
+        if !missing.is_empty() {
+            shared.log(&format!(
+                "Session rule '{}': macro {} gave no value for {}; the request keeps its own",
+                rule.name,
+                rule.value,
+                missing.join(", ")
+            ));
         }
         (out, last.is_some())
     };
@@ -575,7 +612,7 @@ pub fn apply_session_rules_for(
                     );
                 }
                 let found = !rule.check.is_empty()
-                    && String::from_utf8_lossy(&resp)
+                    && String::from_utf8_lossy(&crate::plain::plain(&resp))
                         .to_ascii_lowercase()
                         .contains(&rule.check.to_ascii_lowercase());
                 let invalid = found == rule.check_invalid_on_match;

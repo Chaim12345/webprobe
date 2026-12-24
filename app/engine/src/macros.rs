@@ -25,6 +25,12 @@
 // rule and the request a rule updates after the macro read it by its name,
 // before a field, member or cookie of that name. `(?i)` ignores case, and
 // blanks, `,` and `%` are written as %XX.
+//
+// A body stands as it is sent, with its own line ends; the line feed before
+// the next step line is not part of it. A body line that would read as a step
+// line has a backslash before its `###`.
+
+use crate::plain::plain;
 
 /// One request of a macro.
 #[derive(Clone, Debug, PartialEq)]
@@ -51,12 +57,14 @@ pub struct Step {
 /// A step's response with the values its custom parameters took from it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Answer {
+    /// The response as [`plain`] gives it.
     pub response: Vec<u8>,
     pub captured: Vec<(String, String)>,
 }
 
 impl Answer {
-    pub fn of(step: &Step, response: Vec<u8>) -> Self {
+    pub fn of(step: &Step, response: &[u8]) -> Self {
+        let response = plain(response);
         let mut captured = Vec::new();
         if !step.capture.is_empty() {
             let text = String::from_utf8_lossy(&response);
@@ -80,10 +88,10 @@ impl Answer {
 }
 
 /// A response no custom parameters were looked for in.
-impl From<Vec<u8>> for Answer {
-    fn from(response: Vec<u8>) -> Self {
+impl From<&[u8]> for Answer {
+    fn from(response: &[u8]) -> Self {
         Self {
-            response,
+            response: plain(response),
             captured: Vec::new(),
         }
     }
@@ -102,14 +110,84 @@ fn capture(text: &str, expression: &str) -> Option<String> {
 
 const STEP_MARK: &str = "###";
 
-fn normalise(text: &str) -> Vec<u8> {
-    let text = text.replace("\r\n", "\n");
-    let text = text.trim_start_matches('\n');
-    let (head, body) = match text.split_once("\n\n") {
-        Some((h, b)) => (h, b.trim_end_matches('\n')),
-        None => (text.trim_end_matches('\n'), ""),
-    };
-    format!("{}\r\n\r\n{}", head.replace('\n', "\r\n"), body).into_bytes()
+/// The lines of a request's head without their line ends, whether one of them
+/// ended in CRLF, and the body.
+fn split_head(text: &str) -> (Vec<&str>, bool, &str) {
+    let mut lines = Vec::new();
+    let mut crlf = false;
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        at += line.len();
+        let bare = line.trim_end_matches(['\r', '\n']);
+        if bare.is_empty() {
+            break;
+        }
+        crlf |= line.ends_with("\r\n");
+        lines.push(bare);
+    }
+    (lines, crlf, &text[at..])
+}
+
+/// The request a text stands for. `closed` says that a line feed was put
+/// after the body to end it.
+fn normalise(text: &str, closed: bool) -> Vec<u8> {
+    let (lines, crlf, body) = split_head(text.trim_start_matches(['\r', '\n']));
+    let mut out = format!("{}\r\n\r\n", lines.join("\r\n")).into_bytes();
+    let body = body_of(&out, body, crlf, closed);
+    out.extend_from_slice(body.as_bytes());
+    out
+}
+
+/// `body` without the line ends that only separate it from what follows in
+/// the text. A Content-Length that leaves nothing but line ends out says
+/// where the body ends. Without one, line feeds at the end were typed, and a
+/// CRLF belongs to the body unless the whole text has such line ends.
+fn body_of<'a>(head: &[u8], body: &'a str, crlf: bool, closed: bool) -> &'a str {
+    use webprobe_support::util;
+    let mut body = body;
+    if closed && crlf {
+        body = body.strip_suffix("\r\n").unwrap_or(body);
+    } else if closed && !body.ends_with("\r\n") {
+        body = body.strip_suffix('\n').unwrap_or(body);
+    }
+    let headers = util::parse_http(head).headers;
+    if let Some(length) =
+        util::get_header(&headers, "Content-Length").and_then(|v| v.trim().parse::<usize>().ok())
+        && let Some(rest) = body.get(length..)
+        && rest.bytes().all(|b| matches!(b, b'\r' | b'\n'))
+    {
+        return &body[..length];
+    }
+    if crlf && util::get_header(&headers, "Transfer-Encoding").is_none() {
+        return body.trim_end_matches(['\r', '\n']);
+    }
+    while body.ends_with('\n') && !body.ends_with("\r\n") {
+        body = &body[..body.len() - 1];
+    }
+    body
+}
+
+/// The line reads as a step line, or would without its backslashes.
+fn looks_like_a_step(line: &str) -> bool {
+    line.trim_start_matches('\\').starts_with(STEP_MARK)
+}
+
+/// A request below its step line, ended with a line feed.
+fn block(mark: &str, request: &[u8]) -> String {
+    let text = String::from_utf8_lossy(request);
+    let (lines, _, body) = split_head(&text);
+    let mut out = format!("{mark}\n{}\n", lines.join("\n"));
+    if !body.is_empty() {
+        out.push('\n');
+        for line in body.split_inclusive('\n') {
+            if looks_like_a_step(line) {
+                out.push('\\');
+            }
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out
 }
 
 /// The options on a step line: `https`, `derive=a,b@1`, `preset=name:value`,
@@ -326,8 +404,7 @@ pub fn step_block(step: &Step) -> String {
             .collect();
         mark.push_str(&format!(" capture={}", list.join(",")));
     }
-    let body = String::from_utf8_lossy(&step.request).replace("\r\n", "\n");
-    format!("{mark}\n{}\n", body.trim_end_matches('\n'))
+    block(&mark, &step.request)
 }
 
 /// The steps of a macro text. Text without a step line is one plain step.
@@ -339,27 +416,32 @@ pub fn parse(text: &str) -> Vec<Step> {
         if let Some((mut s, body)) = current
             && !body.trim().is_empty()
         {
-            s.request = normalise(&body);
+            s.request = normalise(&body, true);
             steps.push(s);
         }
     };
-    for line in text.replace("\r\n", "\n").split('\n') {
+    let mut marked = false;
+    for line in text.split_inclusive('\n') {
         if let Some(rest) = line.strip_prefix(STEP_MARK) {
+            marked = true;
             finish(current.take(), &mut steps);
             current = Some((step_options(rest), String::new()));
-        } else if let Some((_, body)) = &mut current {
-            body.push_str(line);
-            body.push('\n');
-        } else {
-            plain.push_str(line);
-            plain.push('\n');
+            continue;
+        }
+        let line = line
+            .strip_prefix('\\')
+            .filter(|rest| looks_like_a_step(rest))
+            .unwrap_or(line);
+        match &mut current {
+            Some((_, body)) => body.push_str(line),
+            None => plain.push_str(line),
         }
     }
     finish(current, &mut steps);
     if !plain.trim().is_empty() {
         // Text before the first step line (or with none) is the first step.
         let mut s = step_options("");
-        s.request = normalise(&plain);
+        s.request = normalise(&plain, marked);
         steps.insert(0, s);
     }
     steps
@@ -374,21 +456,38 @@ pub fn step_text(request: &[u8], https: bool, derive: &[String]) -> String {
     if !derive.is_empty() {
         mark.push_str(&format!(" derive={}", derive.join(",")));
     }
-    let body = String::from_utf8_lossy(request).replace("\r\n", "\n");
-    format!("{mark}\n{}\n", body.trim_end_matches('\n'))
+    block(&mark, request)
 }
 
 /// The value of `name` in a response: a Set-Cookie of that name, a form
 /// field (`name="x" ... value="v"` in either attribute order) or a JSON
-/// string or number member.
+/// string or number member. A field and a string are given as what they stand
+/// for, without the character references of HTML and the escapes of JSON.
 pub fn extract_value(response: &[u8], name: &str) -> Option<String> {
+    find_value(response, name).map(|found| found.value)
+}
+
+/// What [`extract_value`] found.
+pub(crate) struct Found {
+    /// As it stands in the response.
+    pub written: String,
+    pub value: String,
+}
+
+/// [`extract_value`], with the value also as the response writes it.
+pub(crate) fn find_value(response: &[u8], name: &str) -> Option<Found> {
+    use webprobe_support::util::html_decode;
+    let as_is = |text: &str| Found {
+        written: text.to_string(),
+        value: text.to_string(),
+    };
     let parts = webprobe_support::util::parse_http(response);
     for (k, v) in &parts.headers {
         if k.eq_ignore_ascii_case("Set-Cookie")
             && let Some((n, val)) = v.split(';').next().and_then(|nv| nv.split_once('='))
             && n.trim() == name
         {
-            return Some(val.trim().to_string());
+            return Some(as_is(val.trim()));
         }
     }
     let body =
@@ -417,23 +516,26 @@ pub fn extract_value(response: &[u8], name: &str) -> Option<String> {
                 field_value = value;
             }
         }
-        if field_name.is_some_and(|n| n == name)
+        if field_name.is_some_and(|n| n == name || html_decode(n) == name)
             && let Some(value) = field_value
         {
-            return Some(value.to_string());
+            return Some(Found {
+                written: value.to_string(),
+                value: html_decode(value),
+            });
         }
     }
     let n = regex::escape(name);
-    let patterns = [
-        format!(r#""{n}"\s*:\s*"((?:[^"\\]|\\.)*)""#),
-        format!(r#""{n}"\s*:\s*(-?[0-9][0-9.eE+-]*|true|false)"#),
-    ];
-    for p in patterns {
-        if let Some(c) = regex::Regex::new(&p).ok().and_then(|re| re.captures(&body)) {
-            return Some(c[1].to_string());
-        }
+    let first = |pattern: &str| {
+        let found = regex::Regex::new(pattern).ok()?.captures(&body)?;
+        Some(found[1].to_string())
+    };
+    if let Some(written) = first(&format!(r#""{n}"\s*:\s*"((?:[^"\\]|\\.)*)""#)) {
+        let value =
+            serde_json::from_str(&format!("\"{written}\"")).unwrap_or_else(|_| written.clone());
+        return Some(Found { written, value });
     }
-    None
+    first(&format!(r#""{n}"\s*:\s*(-?[0-9][0-9.eE+-]*|true|false)"#)).map(|text| as_is(&text))
 }
 
 /// A derived value as Burp writes it into the request a session-handling
@@ -600,7 +702,7 @@ pub fn substitute_param(request: &[u8], name: &str, value: &str) -> Vec<u8> {
 /// The request to send for `step`, given the previous step's response, and
 /// the values that were derived (name, value).
 pub fn prepare(step: &Step, previous: Option<&[u8]>) -> (Vec<u8>, Vec<(String, String)>) {
-    let previous = previous.map(|response| Answer::from(response.to_vec()));
+    let previous = previous.map(Answer::from);
     let prior: Vec<Option<&Answer>> = previous.iter().map(Some).collect();
     prepare_with(step, &prior)
 }
@@ -637,7 +739,7 @@ mod tests {
     }
 
     fn answer(response: &[u8]) -> Answer {
-        Answer::of(&step_options(""), response.to_vec())
+        Answer::of(&step_options(""), response)
     }
 
     /// Burp's custom parameters: found by expression, read before a field of
@@ -658,7 +760,7 @@ mod tests {
 
         let response = b"HTTP/1.1 200 OK\r\nx-id: 1234\r\n\r\n\
             <input name=token value=field><b data-token='from page'>";
-        let got = Answer::of(&step, response.to_vec());
+        let got = Answer::of(&step, response);
         assert_eq!(got.value("token").as_deref(), Some("from page"));
         assert_eq!(got.value("odd: name,%").as_deref(), Some("x-id: 1234"));
         assert_eq!(got.value("none").or(got.value("bad")), None);
@@ -796,9 +898,92 @@ mod tests {
         assert_eq!(extract_value(html, "sid").as_deref(), Some("s1"));
         assert_eq!(extract_value(html, "missing"), None);
         let json = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"token\": \"abc\\\"d\", \"id\": 42, \"ok\": true}";
-        assert_eq!(extract_value(json, "token").as_deref(), Some("abc\\\"d"));
+        assert_eq!(extract_value(json, "token").as_deref(), Some("abc\"d"));
         assert_eq!(extract_value(json, "id").as_deref(), Some("42"));
         assert_eq!(extract_value(json, "ok").as_deref(), Some("true"));
+    }
+
+    #[test]
+    fn values_are_read_as_the_page_means_them() {
+        let html = b"HTTP/1.1 200 OK\r\n\r\n<input name=\"a&#91;x]\" value=\"TOK&#x2B;A&amp;B\">";
+        assert_eq!(extract_value(html, "a[x]").as_deref(), Some("TOK+A&B"));
+        let json = br#"HTTP/1.1 200 OK
+
+{"csrf":"a\/b\u002B"}"#;
+        assert_eq!(extract_value(json, "csrf").as_deref(), Some("a/b+"));
+        let found = find_value(json, "csrf").unwrap();
+        assert_eq!(found.written, r"a\/b\u002B");
+    }
+
+    #[test]
+    fn a_compressed_answer_is_read_like_a_plain_one() {
+        use std::io::Write;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(b"<input name=csrf value='fresh'> data-id='7'")
+            .unwrap();
+        let mut response =
+            b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n"
+                .to_vec();
+        let gz = gz.finish().unwrap();
+        response.extend(format!("{:x}\r\n", gz.len()).into_bytes());
+        response.extend(gz);
+        response.extend(b"\r\n0\r\n\r\n");
+        let step = step_options("capture=id:data-id='(.)'");
+        let got = Answer::of(&step, &response);
+        assert_eq!(got.value("csrf").as_deref(), Some("fresh"));
+        assert_eq!(got.value("id").as_deref(), Some("7"));
+        let next = Step {
+            request: b"GET /?csrf=old HTTP/1.1\r\nHost: h\r\n\r\n".to_vec(),
+            ..step_options("derive=csrf")
+        };
+        let (sent, _) = prepare(&next, Some(&response));
+        assert!(text(&sent).starts_with("GET /?csrf=fresh "));
+    }
+
+    #[test]
+    fn the_text_form_keeps_a_body_as_it_is() {
+        let multipart = "--b\r\nContent-Disposition: form-data; name=\"n\"\r\n\r\n### one\n\\### two\r\n--b--\r\n";
+        let requests: Vec<String> = [multipart, "{\"a\":1}\n\n", "\n", "a=1"]
+            .iter()
+            .map(|body| {
+                format!(
+                    "POST /u HTTP/1.1\r\nHost: h\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+            })
+            .chain([
+                format!("POST /u HTTP/1.1\r\nHost: h\r\n\r\n{multipart}"),
+                "POST /u HTTP/1.1\r\nHost: h\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\n\r\n".into(),
+                "GET / HTTP/1.1\r\nHost: h\r\n\r\n".into(),
+            ])
+            .collect();
+        let recorded: String = requests
+            .iter()
+            .map(|r| step_text(r.as_bytes(), true, &[]))
+            .collect();
+        let steps = parse(&recorded);
+        let kept: Vec<String> = steps.iter().map(|s| text(&s.request)).collect();
+        assert_eq!(kept, requests);
+        assert_eq!(parse(&to_text(&steps)), steps);
+        // The original format, one request without a step line.
+        assert_eq!(text(&parse(&requests[1])[0].request), requests[1]);
+    }
+
+    #[test]
+    fn line_ends_typed_after_a_body_are_not_sent() {
+        let want = "POST /u HTTP/1.1\r\nHost: h\r\n\r\na=1";
+        let typed =
+            "### https\nPOST /u HTTP/1.1\nHost: h\n\na=1\n\n### \nPOST /u HTTP/1.1\nHost: h\n\na=1";
+        for typed in [typed.to_string(), typed.replace('\n', "\r\n")] {
+            let steps = parse(&typed);
+            assert_eq!(steps.len(), 2, "{typed:?}");
+            for step in steps {
+                assert_eq!(text(&step.request), want, "{typed:?}");
+            }
+        }
+        // A length that no longer fits an edited body says nothing.
+        let edited = parse("###\nPOST /u HTTP/1.1\nHost: h\nContent-Length: 4\n\na=1\n");
+        assert!(text(&edited[0].request).ends_with("\r\n\r\na=1"));
     }
 
     #[test]
