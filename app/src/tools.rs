@@ -1581,6 +1581,7 @@ pub fn drain_tool_sends(app: &mut App) {
                 app.intr.https = https;
                 if !target.is_empty() {
                     app.intr.target = target;
+                    app.intr.keep_other_host_header();
                 }
                 crate::feedback::toast(
                     crate::feedback::Level::Success,
