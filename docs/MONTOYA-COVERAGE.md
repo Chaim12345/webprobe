@@ -6,8 +6,8 @@ Burp extensions (`.jar`, Montoya API) run in a sidecar JVM (`app/sidecar/*.java`
 once in the extension's Errors pane.
 
 Requirements: a JDK 17 or later (an installed one, or the pinned Temurin 21 that WebProbe downloads
-when the user asks: Extensions > Extensions settings, or `WEBPROBE_FETCH_JAVA=1`), and the Montoya
-API jar (`WEBPROBE_BURP_JAR`, or else fetched from Maven Central on first use). Its POM names the Burp
+on a yes: it asks when Java is first needed; also Extensions > Extensions settings, or
+`WEBPROBE_FETCH_JAVA=1` without a window), and the Montoya API jar (`WEBPROBE_BURP_JAR`, or else fetched from Maven Central on first use). Its POM names the Burp
 Suite Professional Licence Agreement, so WebProbe does not ship it.
 
 The nightly store load test (the four verified BApps plus ten more, pinned and sandboxed) is

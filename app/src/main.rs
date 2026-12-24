@@ -345,6 +345,7 @@ impl eframe::App for App {
         // Held messages (HTTP and WebSocket) go on as they are: no proxy
         // thread stays blocked waiting for a verdict.
         webprobe_core::net::intercept_release_all(&self.shared, false);
+        self.ext.java_ask.close();
         // NX-15: the continuous export writes what is left and closes.
         webprobe_core::logger_export::stop(&self.shared);
         crate::browser_launch_task::wait_for_pending_launch(&self.shared);
@@ -480,6 +481,8 @@ impl eframe::App for App {
         intruder_history::show(self, ctx);
         // F-21: an unanswered AI consent question, over whichever tab is shown.
         extensions_ui::show_ai_consent(self, ctx);
+        // #1753: Java is needed and there is none.
+        extensions_ui::show_java_ask(self, ctx);
         // #1702: the "Save as" chooser of Save item, and its write.
         save_as::show(ctx);
         self.shell.toasts.show(ctx);
@@ -1384,6 +1387,14 @@ fn main() {
         &shared,
         webprobe_core::bcheck_library::library_dir().as_deref(),
     );
+    // #1753: the first thing that needs Java on a machine without it asks
+    // whether to download one, and goes on after a yes. Before the installed
+    // extensions start: they may be the first.
+    let java_ask = extensions_ui::JavaAsk::default();
+    {
+        let shared = Arc::clone(&shared);
+        webprobe_core::jdk::set_ask_hook(java_ask.hook(move || shared.wake()));
+    }
     webprobe_core::ext_store::load_startup_extensions(&shared, disable_extensions, |k| {
         std::env::var(k).ok()
     });
@@ -1497,6 +1508,7 @@ fn main() {
         sel: 0,
     };
     let mut app = App::new(shared);
+    app.ext.java_ask = java_ask;
     // Interception state at start, tab view and Intruder panel (user settings).
     tool_pages::apply_start(&mut app);
     if let Some(p) = std::env::var("WEBPROBE_COLLAB_PORT")

@@ -963,17 +963,21 @@ impl webprobe_support::ext::ProxyHooks for StandIn {
     }
 }
 
-/// A switched-off extension as listed when it was never started: only the
-/// extension itself knows its name, so it goes by its file or command.
-fn listed_only(item: &Installed) -> LoadedExtension {
+/// What an extension that was never started goes by: only the extension
+/// itself knows its name, so it is its file or command.
+fn listed_name(item: &Installed) -> String {
     let source = item.source.trim();
     let file = std::path::Path::new(source).file_name();
-    let name = match (item.kind, file) {
+    match (item.kind, file) {
         (Kind::Java, Some(file)) => file.to_string_lossy().into_owned(),
         _ => source.to_string(),
-    };
+    }
+}
+
+/// A switched-off extension as listed when it was never started.
+fn listed_only(item: &Installed) -> LoadedExtension {
     let mut listed = LoadedExtension::new(StandIn {
-        name,
+        name: listed_name(item),
         changing: false.into(),
         stopping: Default::default(),
     });
@@ -1019,7 +1023,7 @@ pub fn set_enabled(shared: &Arc<Shared>, index: usize, on: bool) -> bool {
         let shared = Arc::clone(shared);
         crate::util::spawn_contained("ext_switch", move || {
             stop_replaced(&shared, &row, &key, saved.as_ref());
-            follow_switch(&shared, &row);
+            follow_switch(&shared, &row, false);
             shared.wake();
         });
     }
@@ -1047,7 +1051,8 @@ fn stop_replaced(shared: &Shared, row: &StandIn, key: &str, saved: Option<&serde
 
 /// Start the extension `row` stands for as long as its switch is on, until
 /// it runs, fails to start, is switched off or is gone from the list.
-fn follow_switch(shared: &Arc<Shared>, row: &Arc<StandIn>) {
+/// `startup`: as in [`start`].
+fn follow_switch(shared: &Arc<Shared>, row: &Arc<StandIn>, startup: bool) {
     let hooks: Hooks = row.clone();
     let place = |h: &crate::ext_host::ExtensionHost| {
         h.extensions
@@ -1076,7 +1081,7 @@ fn follow_switch(shared: &Arc<Shared>, row: &Arc<StandIn>) {
         }
         // A panic is a failed start too: the row must not stay "changing".
         let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            start_with(&item, shared, false, headless).map_err(|e| e.to_string())
+            start_with(&item, shared, startup, headless).map_err(|e| e.to_string())
         }))
         .unwrap_or_else(|_| Err("the loader stopped without a result".into()));
         let what = format!("{} {}", item.kind.label(), item.source);
@@ -1168,18 +1173,38 @@ pub fn load_all_with(
         shared.wake();
         return;
     }
+    let ask = crate::jdk::would_ask().then_some(|| {
+        // Each start says for itself what came of it.
+        let _ = crate::jdk::java_fetching();
+    });
+    start_all(shared, list, ask);
+}
+
+/// Start the remembered extensions in the background, one after another. With
+/// `ask`, the user is to be asked for Java first: those that need it wait in
+/// their places, and hold up neither the others nor a save (#1753).
+fn start_all(
+    shared: &Arc<Shared>,
+    list: Vec<Installed>,
+    ask: Option<impl FnOnce() + Send + 'static>,
+) {
     let shared = Arc::clone(shared);
     crate::ext_host::with_host(&shared, |h| h.startup_loading = true);
     crate::util::spawn_contained("ext_store", move || {
         // Clears the flag even if a start panics (F-25 review): saves
         // must not stay refused until WebProbe restarts.
-        let _settles = SettlesOnDrop(Arc::clone(&shared));
+        let settles = SettlesOnDrop(Arc::clone(&shared));
         if list.iter().any(|i| i.enabled && i.auto_reload) {
             watch_for_changes(&shared);
         }
+        let mut waiting = Vec::new();
         for item in list {
             if !item.enabled {
                 crate::ext_host::with_host(&shared, |h| h.extensions.push(listed_only(&item)));
+                continue;
+            }
+            if ask.is_some() && item.kind == Kind::Java {
+                waiting.push(wait_in_place(&shared, &item));
                 continue;
             }
             match start(&item, &shared, true) {
@@ -1204,7 +1229,33 @@ pub fn load_all_with(
             }
             shared.wake();
         }
+        drop(settles);
+        if let Some(ask) = ask
+            && !waiting.is_empty()
+        {
+            ask();
+            for row in waiting {
+                follow_switch(&shared, &row, true);
+                shared.wake();
+            }
+        }
     });
+}
+
+/// List `item` as an extension that is being started; [`follow_switch`] then
+/// starts it in that place.
+fn wait_in_place(shared: &Shared, item: &Installed) -> Arc<StandIn> {
+    let row = Arc::new(StandIn {
+        name: listed_name(item),
+        changing: true.into(),
+        stopping: Default::default(),
+    });
+    let hooks: Hooks = row.clone();
+    let mut listed = listed_only(item);
+    listed.hooks = hooks;
+    listed.enabled = true;
+    crate::ext_host::with_host(shared, |h| h.extensions.push(listed));
+    row
 }
 
 /// Clears the startup-loading flag when the load loop ends, however it
@@ -1400,11 +1451,19 @@ pub fn load_startup_extensions(
             startup: true,
             ..crate::ext_host::SidecarOptions::for_this_session()
         };
-        match crate::ext_host::JavaSidecar::spawn_opts(
-            &ext_jar,
-            Some(crate::ext_calls::host_link(shared)),
-            opts,
-        ) {
+        // This runs before there is a window to ask for Java in, so it must
+        // not wait for an answer (#1753).
+        let loaded = crate::jdk::java_or_ask()
+            .map_err(|e| e.to_string())
+            .and_then(|_| {
+                crate::ext_host::JavaSidecar::spawn_opts(
+                    &ext_jar,
+                    Some(crate::ext_calls::host_link(shared)),
+                    opts,
+                )
+                .map_err(|e| e.to_string())
+            });
+        match loaded {
             Ok(sidecar) => {
                 shared.log(&format!(
                     "Sidecar JVM loaded Montoya extension: {} ({})",
@@ -1716,6 +1775,39 @@ mod tests {
             assert_eq!(h.active().len(), 2);
         });
         assert_eq!(current(&shared), list);
+    }
+
+    /// #1753: an extension that waits for Java keeps its place and what is
+    /// saved of it, and holds up neither the others nor the end of the start.
+    #[test]
+    fn an_extension_that_waits_for_java_holds_up_no_other() {
+        if no_python() {
+            return;
+        }
+        let m = Marked::new("java-wait");
+        let jar = Installed {
+            kind: Kind::Java,
+            source: m.dir.join("needs.jar").display().to_string(),
+            enabled: true,
+            ..Default::default()
+        };
+        let list = vec![jar, m.item("a", true, None)];
+        let shared = Shared::in_memory();
+        let (answer, asked) = std::sync::mpsc::channel::<()>();
+        let ask = move || {
+            let _ = asked.recv();
+        };
+        start_all(&shared, list.clone(), Some(ask));
+        wait_for("the others", || !current(&shared).loading);
+        assert_eq!(names(&shared), ["needs.jar", "a"]);
+        assert_eq!(state(&shared, 0), RunState::Changing);
+        assert_eq!(current(&shared).known, list);
+        // Switched off while it waits, it is not started after the answer.
+        assert!(set_enabled(&shared, 0, false));
+        answer.send(()).unwrap();
+        wait_for("the switch", || state(&shared, 0) == RunState::Off);
+        assert_eq!(names(&shared), ["needs.jar", "a"]);
+        crate::ext_host::with_host(&shared, |h| assert!(h.not_loaded.is_empty()));
     }
 
     /// #1796: switched on it starts, switched off it stops, each time in its
