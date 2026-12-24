@@ -263,8 +263,25 @@ pub(crate) fn rule_from(
     out
 }
 
+/// Whether two rules say the same, name included.
+fn same_rule(a: &SessionRule, b: &SessionRule) -> bool {
+    a.enabled == b.enabled
+        && a.name == b.name
+        && a.action == b.action
+        && a.host_match == b.host_match
+        && a.value == b.value
+        && a.tools == b.tools
+        && a.check == b.check
+        && a.check_invalid_on_match == b.check_invalid_on_match
+        && a.named_params == b.named_params
+        && a.cookies == b.cookies
+        && a.params == b.params
+        && url_scope_json(&a.urls) == url_scope_json(&b.urls)
+}
+
 /// Put a file's session handling rules in force: one with the name of a rule
-/// that is there replaces it, the others are added in the file's order.
+/// that is there replaces it, the others are added in the file's order. A
+/// rule without a name replaces only one that is the same throughout.
 /// Burp's own cookie jar rule is left to the caller. The number of rules
 /// read, None when the file has no such section.
 pub fn apply_session_rules(
@@ -292,7 +309,11 @@ pub fn apply_session_rules(
         read.extend(made);
     }
     let mut live = shared.session.rules.lock();
-    live.retain(|old| !read.iter().any(|new| new.name == old.name));
+    live.retain(|old| {
+        !read
+            .iter()
+            .any(|new| new.name == old.name && (!new.name.is_empty() || same_rule(new, old)))
+    });
     live.append(&mut read);
     Some(count)
 }

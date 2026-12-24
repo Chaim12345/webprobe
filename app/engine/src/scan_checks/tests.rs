@@ -45,6 +45,48 @@ fn dom_xss_hash_slice_against_a_live_lab() {
     );
 }
 
+/// #1862: the wrapped `RegExp` has the static members of the real one, so a
+/// page script that uses them reaches its sink. Skipped when no Chromium is
+/// available.
+#[test]
+fn a_page_that_uses_regexp_statics_is_analysed_against_a_live_lab() {
+    if crate::crawl::chromium_binary().is_none() {
+        return;
+    }
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, |_method, _path, _raw| {
+        let body = "<html><body><script>\
+            /(\\w+)=(\\d+)/.test('key=12');\
+            var seen = RegExp.$1.toUpperCase() + RegExp.lastMatch.length;\
+            RegExp.input = 'set';\
+            class Tagged extends RegExp { tag() { return this.source; } }\
+            Tagged.count = 1;\
+            var same = /a/;\
+            if (seen === 'KEY6' && RegExp.input === 'set' && RegExp[Symbol.species]\
+                && new Tagged('b').tag() === 'b' && Tagged[Symbol.species] === Tagged\
+                && RegExp.count === undefined && RegExp(same) === same\
+                && new RegExp('c') instanceof RegExp && /d/ instanceof RegExp) {\
+              document.write('<p>' + location.hash.slice(1) + '</p>');\
+            }</script></body></html>";
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    });
+    let got = lab_scan(
+        port,
+        &["active.dom-xss"],
+        "GET",
+        "/statics",
+        format!("GET /statics HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+    );
+    assert!(
+        got.iter()
+            .any(|(n, ..)| n == "Cross-site scripting (DOM-based)"),
+        "{got:?}"
+    );
+}
+
 /// R-13 batch 1: the JavaScript-injection, open-redirection and
 /// cookie-manipulation DOM families against live lab pages driven by a
 /// real browser. Skipped when no Chromium is available.
