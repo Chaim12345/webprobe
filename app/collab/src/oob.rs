@@ -45,8 +45,8 @@ pub struct OobState {
     seen: AtomicU64,
     /// Pre-minted (id, payload domain) pairs for scans off the UI thread.
     pool: Mutex<Vec<(String, String)>>,
-    /// A scan off the UI thread wants payloads.
-    wanted: AtomicBool,
+    /// How many scans and extensions want payloads now ([`OobState::want`]).
+    wanted: std::sync::atomic::AtomicUsize,
     /// A front end with a Collaborator keeps the pool stocked.
     supplier: AtomicBool,
     /// The pooled payload domains receive mail: a Collaborator server, or
@@ -63,6 +63,17 @@ pub struct OobState {
     observed: Mutex<Vec<Interaction>>,
     /// Which scan task registers a payload (set once by the engine).
     owner_source: std::sync::OnceLock<OwnerSource>,
+}
+
+/// Payloads are wanted while this lives; see [`OobState::want`].
+#[must_use = "payloads are wanted only while this lives"]
+pub struct Wanted<'a>(&'a OobState);
+
+impl Drop for Wanted<'_> {
+    fn drop(&mut self) {
+        self.0.wanted.fetch_sub(1, Ordering::SeqCst);
+        self.0.signal();
+    }
 }
 
 impl OobState {
@@ -154,14 +165,16 @@ impl OobState {
         self.supplier.load(Ordering::SeqCst) && self.mail.load(Ordering::SeqCst)
     }
 
-    /// Ask (or stop asking) the supplier for payloads.
-    pub fn want(&self, on: bool) {
-        self.wanted.store(on, Ordering::SeqCst);
+    /// Ask the supplier for payloads for as long as the answer lives. Scans
+    /// run side by side: the pool is stocked until the last of them is done.
+    pub fn want(&self) -> Wanted<'_> {
+        self.wanted.fetch_add(1, Ordering::SeqCst);
         self.signal();
+        Wanted(self)
     }
 
     pub fn is_wanted(&self) -> bool {
-        self.wanted.load(Ordering::SeqCst)
+        self.wanted.load(Ordering::SeqCst) > 0
     }
 
     /// Block until a pool change is signalled ([`OobState::want`], a refill,
@@ -171,7 +184,7 @@ impl OobState {
     /// `true` and then signals cannot slip between the check and the wait:
     /// either the flag is already set here, or this thread is inside the
     /// wait and the signal wakes it. Callers wait with this instead of
-    /// sleeping, so a scan's `want(true)` refills on the next wake.
+    /// sleeping, so a scan's `want` refills on the next wake.
     pub fn wait_for_wake(&self, timeout: Duration, stop: &AtomicBool) {
         let guard = self
             .changed
@@ -450,7 +463,7 @@ mod tests {
         );
         assert!(t0.elapsed() < Duration::from_secs(1));
         oob.set_supplier(true);
-        oob.want(true);
+        let _wanted = oob.want();
         let t0 = Instant::now();
         assert!(oob.take(2, Duration::from_millis(200)).is_empty());
         assert!(
@@ -469,7 +482,7 @@ mod tests {
         // take's demand makes the next refill stock enough.
         let o2 = std::sync::Arc::new(OobState::default());
         o2.set_supplier(true);
-        o2.want(true);
+        let _wanted = o2.want();
         o2.stock((0..16).map(|i| (format!("s{i}"), String::new())));
         let taker = {
             let o = o2.clone();
@@ -484,6 +497,20 @@ mod tests {
             (format!("r{k}"), String::new())
         });
         assert_eq!(taker.join().unwrap(), 30, "the demand was stocked");
+    }
+
+    /// #1836: the first of two scans to end does not stop the payloads of
+    /// the other.
+    #[test]
+    fn payloads_are_wanted_until_the_last_scan_is_done() {
+        let oob = OobState::default();
+        assert!(!oob.is_wanted());
+        let long = oob.want();
+        let short = oob.want();
+        drop(short);
+        assert!(oob.is_wanted(), "the longer scan still needs them");
+        drop(long);
+        assert!(!oob.is_wanted());
     }
 
     #[test]

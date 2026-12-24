@@ -186,7 +186,7 @@ mod tests {
         ));
         // With no worker the engine must not claim a supplier, or a scan
         // would wait for payloads that never come.
-        shared.oob.want(true);
+        let _wanted = shared.oob.want();
         let t0 = Instant::now();
         assert!(shared.oob.take(1, Duration::from_secs(2)).is_empty());
         assert!(t0.elapsed() < Duration::from_millis(500));
