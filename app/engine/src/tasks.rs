@@ -198,14 +198,20 @@ impl TaskScanSettings {
     }
 }
 
-/// The settings task `id` runs with: its queued settings, or for the task
-/// running now, the settings in force.
+/// The settings task `id` runs with: its queued settings, or for a task
+/// running now, its own copy of them.
 pub fn settings_of(shared: &Shared, id: u64) -> Option<TaskScanSettings> {
     let mut settings = queued_settings(shared, id).or_else(|| {
-        shared
-            .scan
-            .is_active(id)
-            .then(|| TaskScanSettings::current(shared))
+        shared.scan.is_active(id).then(|| {
+            let mut settings = TaskScanSettings::current(shared);
+            if let Some(own) = crate::scan_config::settings_of_run(shared, id) {
+                settings.config = own.config.lock().clone();
+                settings.speed = own.speed;
+                settings.accuracy = own.accuracy;
+                settings.extra_checks = own.extra_checks;
+            }
+            settings
+        })
     })?;
     // The pool may have been changed since the task was queued.
     settings.pool = crate::resource_pool::assigned_pool(shared, id);
@@ -624,8 +630,7 @@ pub fn wait_while_paused(shared: &Shared) {
 
 crate::net::tool_slot!(
     /// Held while a starting task installs its queued settings and takes its
-    /// own copy of them, and while an ending one clears its crawl-only
-    /// settings (#1428).
+    /// own copy of them (#1428).
     SettingsHandOff(webprobe_support::sync::Mutex<()>)
 );
 
@@ -783,24 +788,84 @@ fn wait_idle(shared: &Shared) {
     shared.scan.wait_idle(None);
 }
 
+/// Run task `id` and end it.
 fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
-    // #875: the settings it was queued with, before anything is sent; a
-    // task cancelled between the claim and here leaves the settings alone.
+    run_to_the_end(shared, id, || work(shared, id, kind));
+}
+
+/// Do task `id`'s `work` and end the task, also when the work panics: it
+/// would be listed as running for ever (#1836).
+fn run_to_the_end(shared: &Shared, id: u64, work: impl FnOnce()) {
+    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_ok();
+    let run = shared
+        .scan
+        .task_run(id)
+        .unwrap_or_else(|| shared.scan.default_run());
+    if !done {
+        // What it started must not go on without it.
+        run.stop.store(true, Ordering::SeqCst);
+        shared.log_for_task(id, &format!("Task {id} stopped by an internal error"));
+    }
+    run.paused.store(false, Ordering::SeqCst);
+    shared.scan.end_task(id);
+    let found = crate::net::issue_owners::issues_owned_by(shared, id);
+    if let Some(t) = shared.tasks.lock().iter_mut().find(|t| t.id == id) {
+        t.issues_found = found;
+        t.errors = errors_of_run(shared, id);
+        if t.state.is_open() {
+            t.state = if done {
+                TaskState::Finished
+            } else {
+                TaskState::Cancelled
+            };
+            t.finished = Some(webprobe_support::util::now_secs());
+        }
+    }
+    shared.log_for_task(id, &format!("Task {id} ended: {found} issue(s)"));
+    shared.wake();
+}
+
+/// Put the settings task `id` was queued with in force, and give its run its
+/// own copy. The calling thread works for the task's run already: the copy is
+/// kept under it.
+fn take_settings(shared: &Shared, id: u64) {
+    // #875: a task cancelled between the claim and here leaves the settings
+    // alone.
     // #1428: with tasks starting side by side, installing a task's settings
     // and taking its own copy of them is one step, so another task's install
-    // (or the clean-up below) cannot land between them.
+    // cannot land between them.
     // UG-2: a live audit's scan task runs with its own settings and leaves
     // the ones in force as they were: it starts again with every new item.
     let live_batch = crate::net::live_tasks(shared).is_batch(id);
-    let mut before = None;
     let hand_off: SettingsHandOff = shared.tool_state.get_or_insert();
-    let held = hand_off.lock();
-    if let Some(settings) = take_queued_settings(shared, id)
+    let _held = hand_off.lock();
+    let mut before = None;
+    let mut own = None;
+    if let Some(mut settings) = take_queued_settings(shared, id)
         && state_of(shared, id).is_some_and(TaskState::is_open)
     {
         before = live_batch.then(|| TaskScanSettings::current(shared));
+        own = Some(settings.config.crawl.clone());
+        // #1027, #1154, #1836: excluded URL prefixes, the login and the
+        // session cookies are this scan's only. They go to its own copy and
+        // are never in force, where a scan that starts now would take them.
+        let crawl = &mut settings.config.crawl;
+        crawl.exclude.clear();
+        crawl.login = None;
+        crawl.session_cookies = None;
         settings.install(shared);
     }
+    crate::scan_config::begin_run(shared);
+    if let Some(own) = own {
+        crate::scan_config::run_config(shared).lock().crawl = own;
+    }
+    if let Some(before) = before {
+        before.install(shared);
+    }
+}
+
+/// What task `id` does, start to end; [`run_to_the_end`] ends it.
+fn work(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
     // #1428: the task works for its own run; the threads it starts carry it
     // in their send context. Entered first, so its settings below are keyed
     // to it and dropped while it is still entered.
@@ -813,12 +878,9 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
             crate::scan_config::end_run(self.0);
         }
     }
-    crate::scan_config::begin_run(shared);
     let _run = RunGuard(shared);
-    if let Some(before) = before {
-        before.install(shared);
-    }
-    drop(held);
+    // Before anything is sent.
+    take_settings(shared, id);
     // The failed sends counted on the task's own run are its own (#661).
     let errors = || errors_of_run(shared, id);
     let _tool = crate::net::tool_scope("Scanner");
@@ -850,7 +912,7 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
         TaskKind::Agent(_) => Vec::new(),
     };
     if !items.is_empty() {
-        shared.oob.want(true);
+        let _wanted = shared.oob.want();
         let mut outcomes = ItemErrors::default();
         // The audit of one item; true when it ran.
         let audit_one = |e: HistEntry, prepared: Prepared| -> bool {
@@ -925,31 +987,8 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
                 t.errors = errors();
             }
         }
-        shared.oob.want(false);
     }
     drop(stored);
-    // #1027, #1154: excluded URL prefixes and login credentials belong to
-    // this scan only.
-    if !live_batch {
-        let _held = hand_off.lock();
-        let slot = crate::scan_config::shared_config(shared);
-        let mut live = slot.lock();
-        live.crawl.exclude.clear();
-        live.crawl.login = None;
-    }
-    shared.scan.run().paused.store(false, Ordering::SeqCst);
-    shared.scan.end_task(id);
-    let found = crate::net::issue_owners::issues_owned_by(shared, id);
-    if let Some(t) = shared.tasks.lock().iter_mut().find(|t| t.id == id) {
-        t.issues_found = found;
-        t.errors = errors();
-        if t.state.is_open() {
-            t.state = TaskState::Finished;
-            t.finished = Some(webprobe_support::util::now_secs());
-        }
-    }
-    shared.log_for_task(id, &format!("Task {id} ended: {found} issue(s)"));
-    shared.wake();
 }
 
 #[cfg(test)]
@@ -1275,9 +1314,16 @@ mod tests {
                 )
             })
             .collect();
-        // Let all eight run against the pool for a while.
+        // Let all eight run against the pool for a while, counted from when
+        // the last of them has started.
+        let t0 = std::time::Instant::now();
+        while t0.elapsed() < Duration::from_secs(60) && per_task.lock().contains(&0) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let before = *per_task.lock();
         std::thread::sleep(Duration::from_secs(4));
-        let counts = *per_task.lock();
+        let after = *per_task.lock();
+        let counts: [usize; 8] = std::array::from_fn(|i| after[i] - before[i]);
         // Read before the cancel: a cancel cuts every scanner send short at
         // once, so the server's threads still count sockets the client has
         // already closed and given back to the pool.
@@ -1704,6 +1750,56 @@ mod tests {
         cancel(&shared, c);
         assert_eq!(queued_settings(&shared, c), None);
         drop(busy);
+    }
+
+    /// #1836: the excluded prefixes, login and session cookies of a scan go
+    /// to its own run. A scan that starts beside or after it does not get
+    /// them, and a project saved meanwhile still has the prefixes.
+    #[test]
+    fn what_belongs_to_one_scan_is_never_in_force() {
+        let shared = Shared::in_memory();
+        let id = parked(&shared, TaskState::Queued);
+        let mut theirs = TaskScanSettings::current(&shared);
+        theirs.config.crawl.max_depth = 2;
+        theirs.config.crawl.exclude = vec!["/admin".into()];
+        theirs.config.crawl.login = Some(crate::crawl_login::LoginCredentials {
+            username: "ana".into(),
+            password: "pw".into(),
+        });
+        theirs.config.crawl.session_cookies =
+            Some(crate::crawl_login::SessionCookies("sid=1".into()));
+        {
+            let queued: QueuedSettings = shared.tool_state.get_or_insert();
+            queued.lock().insert(id, theirs.clone());
+        }
+        assert_eq!(claim_next(&shared).map(|(id, _)| id), Some(id));
+        {
+            let run = shared.scan.task_run(id).expect("its run");
+            let _in_run = crate::net::enter_task_run(run);
+            take_settings(&shared, id);
+            let own = crate::scan_config::run_config(&shared);
+            assert_eq!(own.lock().crawl, theirs.config.crawl);
+            let next = TaskScanSettings::current(&shared).config.crawl;
+            assert_eq!(next.max_depth, 2, "the scan's configuration is in force");
+            assert!(next.exclude.is_empty());
+            assert_eq!((next.login, next.session_cookies), (None, None));
+            let saved = settings_of(&shared, id).expect("it runs").to_saved();
+            assert_eq!(saved.crawl_exclude, ["/admin"]);
+            crate::scan_config::end_run(&shared);
+        }
+    }
+
+    /// #1836: a task whose thread panics is ended, not left running.
+    #[test]
+    fn a_task_that_panics_is_ended() {
+        let shared = Shared::in_memory();
+        let id = parked(&shared, TaskState::Queued);
+        assert!(claim_next(&shared).is_some());
+        run_to_the_end(&shared, id, || panic!("a check went wrong"));
+        assert_eq!(state_of(&shared, id), Some(TaskState::Cancelled));
+        assert!(!shared.scan.is_active(id));
+        let run = shared.scan.task_run(id).expect("kept until it is removed");
+        assert!(run.stop.load(Ordering::SeqCst), "its threads stop too");
     }
 
     /// #875 review: a task cancelled after the claim and before it starts

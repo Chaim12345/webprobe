@@ -1241,20 +1241,6 @@ fn missing_scripts(
     out
 }
 
-/// Collaborator payloads are wanted while this lives.
-struct OobWanted<'a>(&'a Shared);
-impl<'a> OobWanted<'a> {
-    fn new(shared: &'a Shared) -> Self {
-        shared.oob.want(true);
-        Self(shared)
-    }
-}
-impl Drop for OobWanted<'_> {
-    fn drop(&mut self) {
-        self.0.oob.want(false);
-    }
-}
-
 pub fn crawl_and_audit(shared: &Arc<Shared>, start_urls: &[String], audit_only: bool) {
     crawl_and_audit_collecting(shared, start_urls, audit_only, 0);
 }
@@ -1348,7 +1334,7 @@ fn crawl_run(
         .enter();
     // Ask the UI thread for Collaborator payloads for the whole run, so the
     // out-of-band checks work here as they do for a scan started on one item.
-    let _wanted = OobWanted::new(shared);
+    let _wanted = shared.oob.want();
     // scanner.audit_optimization.maximum_crawl_and_audit_time: the run's
     // deadline, which the crawl's limits and the audit loop read; cleared
     // when the run ends, so it never outlives it.
@@ -2113,7 +2099,7 @@ pub fn audit_requests(shared: &Arc<Shared>, items: Vec<HistEntry>) {
         .lock()
         .audit_timeouts
         .enter();
-    let _wanted = OobWanted::new(shared);
+    let _wanted = shared.oob.want();
     audit_items(shared, items, 0, false);
 }
 

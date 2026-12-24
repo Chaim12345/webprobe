@@ -608,7 +608,11 @@ crate::net::tool_slot!(
 );
 
 fn running(shared: &crate::net::Shared) -> Option<RunSettings> {
-    let id = shared.scan.current_task();
+    settings_of_run(shared, shared.scan.current_task())
+}
+
+/// What task `id` runs with, while it runs.
+pub(crate) fn settings_of_run(shared: &crate::net::Shared, id: u64) -> Option<RunSettings> {
     if id == 0 {
         return None;
     }
