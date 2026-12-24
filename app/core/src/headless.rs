@@ -158,6 +158,7 @@ const MAX_STDOUT: usize = 64 * 1024 * 1024;
 
 /// Run an engine command with a deadline; stdout on success.
 fn run(mut cmd: Command, deadline: Duration) -> Result<String, HeadlessError> {
+    crate::child_env::restore(&mut cmd);
     crate::util::own_process_group(&mut cmd);
     let mut child = cmd
         .stdout(std::process::Stdio::piped())

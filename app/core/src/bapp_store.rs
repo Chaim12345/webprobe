@@ -443,39 +443,13 @@ fn fetch_from(shared: &Shared, store: &Source<'_>) -> Result<Vec<Bapp>, StoreErr
     result
 }
 
-/// GET `url` with curl: TLS verified, redirects followed, at most
-/// `max_bytes`, within `secs` seconds.
+/// GET `url`: at most `max_bytes`, within `secs` seconds.
 fn curl_get(url: &str, max_bytes: u64, secs: u32) -> Result<Vec<u8>, StoreError> {
-    let out = std::process::Command::new("curl")
-        // --disable must come first: it keeps the user's ~/.curlrc (insecure,
-        // a proxy) away from downloads that are loaded as code (#1676).
-        .args([
-            "--disable",
-            "--silent",
-            "--show-error",
-            "--fail",
-            "--location",
-            "--proto",
-            "=https",
-        ])
-        .args(["--max-time", &secs.to_string()])
-        .args(["--max-filesize", &max_bytes.to_string()])
-        .arg("--")
-        .arg(url)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                "curl is not installed; the BApp Store needs it to download".to_string()
-            } else {
-                format!("could not run curl: {e}")
-            }
-        })?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(err.trim().trim_start_matches("curl: ").into());
-    }
-    Ok(out.stdout)
+    let limit = webprobe_support::curl::Limit {
+        bytes: max_bytes,
+        seconds: secs,
+    };
+    webprobe_support::curl::get(url, limit).map_err(|e| StoreError(e.to_string()))
 }
 
 /// The sources of the installed extensions, those that did not load
@@ -682,11 +656,24 @@ pub fn jython_ready() -> bool {
 pub fn ensure_jython(shared: &Shared) -> Result<PathBuf, StoreError> {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(jar) = crate::ext_store::load_ext_settings()
-        .python_env()
-        .jython_jar
-        .filter(|p| p.is_file())
-    {
+    let with = JythonSetup {
+        load: &crate::ext_store::load_ext_settings,
+        save: &crate::ext_store::save_ext_settings,
+        fetch: &|| webprobe_support::maven::JYTHON_STANDALONE.ensure(),
+    };
+    set_up_jython(shared, &with)
+}
+
+/// The parts of [`ensure_jython`] a test stands in for.
+struct JythonSetup<'a> {
+    load: &'a dyn Fn() -> webprobe_support::ext::ExtSettings,
+    save: &'a dyn Fn(&webprobe_support::ext::ExtSettings) -> std::io::Result<()>,
+    fetch: &'a dyn Fn() -> Result<PathBuf, webprobe_support::maven::FetchError>,
+}
+
+fn set_up_jython(shared: &Shared, with: &JythonSetup<'_>) -> Result<PathBuf, StoreError> {
+    let set = (with.load)().python_env().jython_jar;
+    if let Some(jar) = set.filter(|p| p.is_file()) {
         return Ok(jar);
     }
     let art = webprobe_support::maven::JYTHON_STANDALONE;
@@ -697,7 +684,7 @@ pub fn ensure_jython(shared: &Shared) -> Result<PathBuf, StoreError> {
             art.url()
         ));
     }
-    let jar = art.ensure()?;
+    let jar = (with.fetch)()?;
     shared.log(&format!(
         "BApp Store: Jython {} at {} (SHA-256 {})",
         art.version,
@@ -706,10 +693,9 @@ pub fn ensure_jython(shared: &Shared) -> Result<PathBuf, StoreError> {
     ));
     // Read the settings again just before writing, so a change saved in
     // Extension settings meanwhile is kept.
-    let mut settings = crate::ext_store::load_ext_settings();
+    let mut settings = (with.load)();
     settings.jython_jar = jar.to_string_lossy().into_owned();
-    crate::ext_store::save_ext_settings(&settings)
-        .map_err(|e| format!("could not save the Jython setting: {e}"))?;
+    (with.save)(&settings).map_err(|e| format!("could not save the Jython setting: {e}"))?;
     Ok(jar)
 }
 
@@ -1467,6 +1453,51 @@ mod tests {
             !folder.0.join(UUID).join("8/files/a.py").exists(),
             "a file of the unpacking before is gone"
         );
+    }
+
+    /// #1680: Jython is fetched once and set, a jar that is set is used, and
+    /// a failed download leaves the settings alone.
+    #[test]
+    fn jython_is_fetched_when_none_is_set_and_then_kept() {
+        use webprobe_support::ext::ExtSettings;
+        let folder = Folder::new("jython");
+        let shared = Shared::in_memory();
+        let jar = folder.0.join("jython.jar");
+        std::fs::write(&jar, b"jar").unwrap();
+        // Set, but not there any more.
+        let settings = std::cell::RefCell::new(ExtSettings {
+            jython_jar: folder.0.join("gone.jar").display().to_string(),
+            java_library_dir: "/libs".into(),
+            ..ExtSettings::default()
+        });
+        let fetched = std::cell::Cell::new(0);
+        let load = || settings.borrow().clone();
+        let save = |new: &ExtSettings| {
+            *settings.borrow_mut() = new.clone();
+            Ok(())
+        };
+        let set_up = |fetch: &dyn Fn() -> Result<PathBuf, webprobe_support::maven::FetchError>| {
+            let with = JythonSetup {
+                load: &load,
+                save: &save,
+                fetch,
+            };
+            set_up_jython(&shared, &with)
+        };
+        let before = settings.borrow().jython_jar.clone();
+        let err = set_up(&|| Err("no network".into())).unwrap_err();
+        assert!(err.0.contains("no network"), "{err}");
+        assert_eq!(settings.borrow().jython_jar, before);
+
+        let fetch = || {
+            fetched.set(fetched.get() + 1);
+            Ok(jar.clone())
+        };
+        assert_eq!(set_up(&fetch).unwrap(), jar);
+        assert_eq!(set_up(&fetch).unwrap(), jar);
+        assert_eq!(fetched.get(), 1, "the second time it is set");
+        assert_eq!(settings.borrow().jython_jar, jar.display().to_string());
+        assert_eq!(settings.borrow().java_library_dir, "/libs");
     }
 
     #[test]
