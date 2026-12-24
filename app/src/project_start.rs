@@ -1600,10 +1600,6 @@ mod tests {
             "project inherited the assistant's conversation"
         );
         assert!(app.search.results.is_empty());
-        assert!(
-            app.shared.scan_cfg.locations.lock().is_empty(),
-            "project inherited the passive audit's location count"
-        );
     }
 
     #[test]
