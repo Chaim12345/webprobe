@@ -336,6 +336,23 @@ filtered as a soft 404. Other flags: `-t` threads (40), `--rate` requests per
 second, `--max-requests`, `--json`. The desktop covers the same ground in
 Intruder.
 
+## When a server refuses the requests
+
+`discover`, `params`, `vhosts` and `fuzz` do not take a server that starts
+to refuse for a list of results:
+- An answer with status 429 or 503 is waited out (`Retry-After` in seconds,
+  else 1, 2, 4 and 8 seconds) and asked for again. All threads wait.
+- Before an answer counts, a request whose answer is known goes out again.
+  When that answer has changed for good, the run stops.
+- The run also stops when the server keeps refusing, asks for a wait of more
+  than a minute, or answers none of the first ten requests.
+
+The last line gives the reason and the number of requests without an answer
+(`stopped` and `requests_failed` in the agent tools). When no request was
+answered at all, the command ends with exit code 1. A status named in
+`--mc` (`match_status`) is always taken for an answer. `fuzz` checks only
+hits whose status differs from that of a nonsense word, which it sends first.
+
 ## High-rate attacks
 
 `webprobe-headless fast`, the `fast_send_*` agent tools and the desktop's

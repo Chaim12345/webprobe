@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use webprobe_session::history::Which;
 
-use crate::discovery::Sender;
+use crate::steady::{Budget, Control, Sender, Steady, status_of};
 
 /// Where guessed parameters go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -131,6 +131,8 @@ pub struct ParamHit {
 pub struct ParamRun {
     pub hits: Vec<ParamHit>,
     pub sent: usize,
+    /// Requests that got no answer.
+    pub failed: usize,
     pub stopped: Option<String>,
 }
 
@@ -404,15 +406,6 @@ struct Shape {
     lines: usize,
 }
 
-fn status_of(resp: &[u8]) -> u16 {
-    let line = resp.split(|b| *b == b'\n').next().unwrap_or(&[]);
-    String::from_utf8_lossy(line)
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0)
-}
-
 fn body(resp: &[u8]) -> String {
     let head = webprobe_support::util::find_head_end(resp).unwrap_or(resp.len());
     String::from_utf8_lossy(&resp[head..]).into_owned()
@@ -659,10 +652,19 @@ fn add_buster(req: &[u8]) -> Vec<u8> {
     )
 }
 
+/// `req` as it is sent.
+fn busted(req: &[u8], cache_buster: bool) -> Vec<u8> {
+    if cache_buster {
+        add_buster(req)
+    } else {
+        req.to_vec()
+    }
+}
+
 struct Ctx<'a> {
     base: &'a [u8],
     loc: ParamLocation,
-    send: &'a Sender,
+    steady: Steady,
     baseline: Baseline,
     salt: u32,
     sent: AtomicUsize,
@@ -680,20 +682,26 @@ struct Answer {
 
 impl Ctx<'_> {
     fn bust(&self, req: &[u8]) -> Vec<u8> {
-        if self.cache_buster {
-            add_buster(req)
-        } else {
-            req.to_vec()
-        }
+        busted(req, self.cache_buster)
     }
 
     fn send(&self, names: &[&str], offset: usize) -> Option<Answer> {
-        if self.stop.load(Ordering::SeqCst) {
+        self.send_as(names, offset, false)
+    }
+
+    /// The answer to a request with `names`. With `sure`, one that differs
+    /// from the baseline is given only when the server still answers the
+    /// plain request as at the start.
+    fn send_as(&self, names: &[&str], offset: usize, sure: bool) -> Option<Answer> {
+        if self.stop.load(Ordering::SeqCst) || self.steady.halted() {
             return None;
         }
-        let n = self.sent.fetch_add(1, Ordering::SeqCst);
-        if self.max != 0 && n >= self.max {
-            self.sent.fetch_sub(1, Ordering::SeqCst);
+        let on = Budget {
+            stop: self.stop,
+            sent: &self.sent,
+            max: self.max,
+        };
+        if !on.take() {
             self.capped.store(true, Ordering::SeqCst);
             return None;
         }
@@ -701,8 +709,18 @@ impl Ctx<'_> {
             .map(|i| value_for(offset + i, self.salt))
             .collect();
         let req = inject(self.base, self.loc, names, &values);
-        let resp = (self.send)(&self.bust(&req)).ok()?;
-        Some(Answer { req, resp, values })
+        let sent = self.bust(&req);
+        let differs = |resp: &[u8]| self.baseline.differs(shape(resp, &values)).is_some();
+        let answer = if sure {
+            self.steady.sure(&sent, on, &differs)
+        } else {
+            self.steady.ask(&sent, on)
+        }?;
+        Some(Answer {
+            req,
+            resp: answer.resp,
+            values,
+        })
     }
 
     /// The names of `names` (numbered from `offset`) that change the
@@ -757,8 +775,9 @@ impl Ctx<'_> {
             return;
         }
         if names.len() == 1 {
-            // Confirm a lone name once: a flaky page changes on its own.
-            let Some(again) = self.send(names, offset) else {
+            // Confirm a lone name once: a flaky page changes on its own, and
+            // a server that started to refuse answers every name the same.
+            let Some(again) = self.send_as(names, offset, true) else {
                 return;
             };
             if self
@@ -873,13 +892,7 @@ pub fn run(
     }
     let existing = existing_names(base, cfg.location);
     let mut seen = BTreeSet::new();
-    let bust = |r: &[u8]| {
-        if cfg.cache_buster {
-            add_buster(r)
-        } else {
-            r.to_vec()
-        }
-    };
+    let bust = |r: &[u8]| busted(r, cfg.cache_buster);
     let first =
         send(&bust(base)).map_err(|e| ParamError(format!("baseline request failed: {e}")))?;
     let mined = if cfg.location == ParamLocation::Header {
@@ -914,16 +927,28 @@ pub fn run(
             sa.status, sb.status
         )));
     }
+    if sa.status == 429 {
+        return Err(ParamError(
+            "the server refuses requests with status 429 from the start".into(),
+        ));
+    }
     let baseline = Baseline {
         shape: sa,
         word_slack: sa.words.abs_diff(sb.words) * 2,
         line_slack: sa.lines.abs_diff(sb.lines) * 2,
     };
     let salt = (webprobe_support::util::now_secs() as u32) & 0xfffff;
+    let steady = Steady::new(send.clone(), &[]);
+    let (plain, cache_buster) = (base.to_vec(), cfg.cache_buster);
+    steady.set_control(Control {
+        request: Box::new(move || busted(&plain, cache_buster)),
+        status: sa.status,
+        same: Box::new(move |resp| baseline.differs(shape(resp, &[])).is_none()),
+    });
     let cx = Ctx {
         base,
         loc: cfg.location,
-        send,
+        steady,
         baseline,
         salt,
         sent: AtomicUsize::new(2),
@@ -965,6 +990,8 @@ pub fn run(
     hits.dedup_by(|a, b| a.name == b.name);
     let stopped = if cx.capped.load(Ordering::SeqCst) {
         Some(format!("Request cap of {} reached", cfg.max_requests))
+    } else if let Some(why) = cx.steady.why() {
+        Some(why)
     } else if stop.load(Ordering::SeqCst) {
         Some("Stopped".into())
     } else {
@@ -973,6 +1000,7 @@ pub fn run(
     Ok(ParamRun {
         hits,
         sent: cx.sent.load(Ordering::SeqCst),
+        failed: cx.steady.failed(),
         stopped,
     })
 }
@@ -1124,6 +1152,44 @@ mod tests {
         let sent = n.load(Ordering::SeqCst);
         assert!(sent < 40, "{sent} requests");
         assert_eq!(got.sent, sent);
+    }
+
+    /// [`app`] behind a limiter that answers `refusal` to the requests whose
+    /// numbers `refuses` picks.
+    fn limited(refusal: &'static str, refuses: fn(usize) -> bool) -> Sender {
+        let (inner, count) = app();
+        Arc::new(move |req: &[u8]| {
+            if refuses(count.load(Ordering::SeqCst)) {
+                count.fetch_add(1, Ordering::SeqCst);
+                return Ok(format!("HTTP/1.1 {refusal}\r\n\r\nslow down").into_bytes());
+            }
+            inner(req)
+        })
+    }
+
+    #[test]
+    fn a_rate_limit_is_waited_out_or_ends_the_run_and_is_no_name() {
+        let base = b"GET /shop HTTP/1.1\r\nHost: example.test\r\n\r\n";
+        let cfg = ParamConfig {
+            words: words(&["debug"]),
+            ..Default::default()
+        };
+        let refusal = "429 Too Many Requests\r\nRetry-After: 0";
+        let found = |refuses| {
+            let send = limited(refusal, refuses);
+            let got = run(base, &cfg, &send, &AtomicBool::new(false)).unwrap();
+            let names: Vec<String> = got.hits.iter().map(|h| h.name.clone()).collect();
+            (names, got.stopped)
+        };
+        // Two refusals in between: the same result as without them.
+        assert_eq!(
+            found(|n| (5..7).contains(&n)),
+            (vec!["debug".to_string()], None)
+        );
+        // Refused for good: no name is made up, and the reason is given.
+        let (names, stopped) = found(|n| n >= 5);
+        assert!(names.is_empty(), "{names:?}");
+        assert!(stopped.unwrap().contains("429"));
     }
 
     #[test]
