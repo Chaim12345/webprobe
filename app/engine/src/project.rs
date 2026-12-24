@@ -3994,6 +3994,20 @@ pub fn save(path: &Path, data: &ProjectData) -> Result<(), ProjectError> {
     save_impl(path, data, false)
 }
 
+/// [`save`] to the new file `path` for a backup of the project at `from`: of a
+/// database, most is copied from there.
+fn save_over_copy(from: &Path, path: &Path, data: &ProjectData) -> Result<(), ProjectError> {
+    if !db::is_db_path(from) || !db::is_db_path(path) {
+        return save(path, data);
+    }
+    hold::check_save(path)?;
+    if let Some(rows) = &data.history.session {
+        rows.read_in()
+            .map_err(|e| ProjectError::Unreadable { reason: e.0 })?;
+    }
+    db::save_over_copy(from, path, data)
+}
+
 /// Atomically install a new project without replacing an existing path. This
 /// is suitable for headless output, which does not restore the other project
 /// sections. Even a file created after an initial existence check is safe.
@@ -4132,8 +4146,16 @@ pub type SaveDone = Box<dyn FnOnce(Result<(), ProjectError>) + Send>;
 pub type SaveData = Box<dyn FnOnce() -> ProjectData + Send>;
 
 struct Saver {
-    pending: std::collections::VecDeque<(std::path::PathBuf, SaveData, SaveDone)>,
+    pending: std::collections::VecDeque<SaveJob>,
     busy: bool,
+}
+
+struct SaveJob {
+    path: std::path::PathBuf,
+    /// The project this is a backup of ([`backup_in_background`]).
+    of: Option<std::path::PathBuf>,
+    data: SaveData,
+    done: SaveDone,
 }
 
 fn saver() -> &'static (webprobe_support::sync::Mutex<Saver>, std::sync::Condvar) {
@@ -4152,13 +4174,18 @@ fn saver() -> &'static (webprobe_support::sync::Mutex<Saver>, std::sync::Condvar
 
 /// One queued save, isolated: a panic in serialization or in `done` is
 /// reported as an error and never takes the worker down.
-fn run_save(path: &std::path::Path, data: SaveData, done: SaveDone) {
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| save(path, &data())))
-        .unwrap_or_else(|_| {
-            Err(ProjectError::SavePanicked {
-                path: path.to_path_buf(),
-            })
-        });
+fn run_save(job: SaveJob) {
+    let SaveJob {
+        path,
+        of,
+        data,
+        done,
+    } = job;
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &of {
+        Some(project) => save_over_copy(project, &path, &data()),
+        None => save(&path, &data()),
+    }))
+    .unwrap_or_else(|_| Err(ProjectError::SavePanicked { path: path.clone() }));
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| done(result)));
 }
 
@@ -4172,12 +4199,41 @@ pub fn save_in_background(path: std::path::PathBuf, data: ProjectData, done: Sav
 /// [`save_in_background`] of data still to be put together, which for a
 /// long history takes longer than a frame.
 pub fn save_made_in_background(path: std::path::PathBuf, data: SaveData, done: SaveDone) {
+    queue_save(SaveJob {
+        path,
+        of: None,
+        data,
+        done,
+    });
+}
+
+/// [`save_made_in_background`] to the new file `path` of what `data` makes of
+/// the project at `project`, which is saved there or was: a backup.
+pub fn backup_in_background(
+    project: std::path::PathBuf,
+    path: std::path::PathBuf,
+    data: SaveData,
+    done: SaveDone,
+) {
+    queue_save(SaveJob {
+        path,
+        of: Some(project),
+        data,
+        done,
+    });
+}
+
+fn queue_save(job: SaveJob) {
     let (lock, cv) = saver();
     let mut s = lock.lock();
-    if let Some(slot) = s.pending.iter_mut().find(|(p, _, _)| *p == path) {
-        *slot = (path, data, done);
+    if let Some(slot) = s
+        .pending
+        .iter_mut()
+        .find(|waiting| waiting.path == job.path)
+    {
+        *slot = job;
     } else {
-        s.pending.push_back((path, data, done));
+        s.pending.push_back(job);
     }
     if s.busy {
         return;
@@ -4212,8 +4268,7 @@ pub fn save_made_in_background(path: std::path::PathBuf, data: SaveData, done: S
                     }
                 }
             };
-            let (path, data, done) = job;
-            run_save(&path, data, done);
+            run_save(job);
         }
     };
     if let Err(_e) = webprobe_support::util::try_spawn_named("project-save", worker) {
@@ -4222,7 +4277,7 @@ pub fn save_made_in_background(path: std::path::PathBuf, data: SaveData, done: S
         loop {
             let job = lock.lock().pending.pop_front();
             match job {
-                Some((path, data, done)) => run_save(&path, data, done),
+                Some(job) => run_save(job),
                 None => break,
             }
         }

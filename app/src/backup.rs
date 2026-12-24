@@ -2,7 +2,8 @@
 //! is written to `<project file name>.backup` beside it. The copy is made
 //! from the same snapshot a save takes, written under a part name and renamed
 //! into place only when complete, so a backup that fails leaves the previous
-//! one as it was.
+//! one as it was. Of a database the file is copied first, and only what is not
+//! saved yet is written to the copy.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -36,7 +37,8 @@ pub fn write_backup(path: &Path, data: SaveData, done: SaveDone) {
     let part = part_path(path);
     let target = backup_path(path);
     let written = part.clone();
-    project::save_made_in_background(
+    project::backup_in_background(
+        path.to_path_buf(),
         part,
         data,
         Box::new(move |result| {

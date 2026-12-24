@@ -888,6 +888,7 @@ fn items_with_bodies(
 /// generation then, and 16 bytes for each history row. It is held as long as
 /// the process runs, so what a row's bodies are is not in it (DL-6: that was
 /// 136 bytes more a row); a save that needs to know asks the file.
+#[derive(Clone)]
 struct Written {
     generation: String,
     /// Each history row's [`signature`], in `order`. None when the history
@@ -1959,6 +1960,64 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
         },
     );
     Ok(())
+}
+
+/// Save `data` to the new file `to`, for a backup of the project at `from`
+/// (DL-12): `from` is copied as it is, and what has changed since it was saved
+/// is saved to the copy. No message is packed again, and `from` is only read.
+/// When it is not as this process knows it, `to` is written from the start.
+pub fn save_over_copy(from: &Path, to: &Path, data: &ProjectData) -> Result<(), ProjectError> {
+    // What an earlier one left when it was cut short.
+    match webprobe_support::files::remove(to) {
+        Err(source) if source.kind() != std::io::ErrorKind::NotFound => {
+            return Err(ProjectError::Replace {
+                path: to.to_path_buf(),
+                source,
+            });
+        }
+        _ => {}
+    }
+    let known = written().lock().get(from).cloned();
+    if let Some(known) = known {
+        match copy(from, to, &known.generation) {
+            Ok(true) => {
+                written().lock().insert(to.to_path_buf(), known);
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::debug!(target: "webprobe", event_code = "project.copy.failed", %error, "The project could not be copied, its backup is written from the start");
+                let _ = webprobe_support::files::remove(to);
+            }
+        }
+    }
+    let saved = save(to, data, false);
+    // The file is given another name now.
+    written().lock().remove(to);
+    saved
+}
+
+/// Copy the database `from` to the new file `to`: one state of it, with SQLite's
+/// own means. (Closing any other handle on `from` would take the locks of this
+/// process off it.) False, and no copy, when `from` is not of `generation`.
+fn copy(from: &Path, to: &Path, generation: &str) -> Result<bool, Box<dyn std::error::Error>> {
+    let mut source = open_to_read(from)?;
+    // The state that is looked at is the one that is copied.
+    let source = source.transaction()?;
+    if meta_value(&source, "generation")?.as_deref() != Some(generation.as_bytes()) {
+        return Ok(false);
+    }
+    // Traffic, cookies and findings: private before there is any of it.
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    drop(options.open(to)?);
+    let mut target = rusqlite::Connection::open(to)?;
+    let copying = rusqlite::backup::Backup::new(&source, &mut target)?;
+    match copying.step(-1)? {
+        rusqlite::backup::StepResult::Done => Ok(true),
+        other => Err(format!("SQLite says {other:?}").into()),
+    }
 }
 
 /// Read the database at `path`, every message of it.
@@ -3874,6 +3933,60 @@ mod tests {
         save(&path, &data, false).unwrap();
         assert_eq!(indexed(&path), None);
         assert!(block_keys(&path).is_empty());
+    }
+
+    /// A backup is a copy of the project file with what is not saved yet
+    /// written to it, and the project's file is only read (DL-12). The table
+    /// that is no business of ours shows which way it was made.
+    #[test]
+    fn a_backup_is_a_copy_with_the_changes_since() {
+        for known in [true, false] {
+            let dir = TestDir::new();
+            let (path, copy) = (dir.0.join("p.wpdb"), dir.0.join("part.wpdb"));
+            let data = ProjectData {
+                history: (1..=5).map(|n| entry(n, "")).collect::<Vec<_>>().into(),
+                ..Default::default()
+            };
+            save(&path, &data, false).unwrap();
+            // As the session has it: the messages are read from the file.
+            let mut data = open(&path).unwrap();
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch("CREATE TABLE mark(x)").unwrap();
+            drop(conn);
+            if !known {
+                written().lock().remove(&path);
+            }
+            let before = std::fs::read(&path).unwrap();
+            data.history.remove(1);
+            data.history.push(entry(9, "new"));
+            data.history[0].note = Some("changed".into());
+            // What an earlier backup left there is written over.
+            std::fs::write(&copy, "cut short").unwrap();
+
+            save_over_copy(&path, &copy, &data).unwrap();
+
+            assert!(std::fs::read(&path).unwrap() == before, "only read");
+            let conn = rusqlite::Connection::open(&copy).unwrap();
+            let marks = "SELECT count(*) FROM sqlite_schema WHERE name = 'mark'";
+            let copied: bool = conn.query_row(marks, [], |r| r.get(0)).unwrap();
+            assert_eq!(copied, known);
+            let back = load(&copy).unwrap().history;
+            let ids: Vec<u64> = back.iter().map(|e| e.id).collect();
+            assert_eq!(ids, [1, 3, 4, 5, 9]);
+            assert_eq!(back[0].note.as_deref(), Some("changed"));
+            assert_eq!(body_rows(&copy), 10, "none of the deleted item");
+            for e in back.iter() {
+                let request = format!("GET /p/{} HTTP/1.1\r\n", e.id);
+                assert!(e.request.starts_with(request.as_bytes()));
+            }
+            assert!(written().lock().get(&copy).is_none());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&copy).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600);
+            }
+        }
     }
 
     /// A deletion asks the index which messages others use (DL-11). An item of
