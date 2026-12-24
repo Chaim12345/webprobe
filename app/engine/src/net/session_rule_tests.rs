@@ -159,6 +159,65 @@ fn check_session_logs_in_once_and_only_for_tools_in_scope() {
     );
 }
 
+/// #1855: a browser's recorded step accepts gzip. The macro's token and a
+/// "check session" expression are read from such an answer as from a plain
+/// one, and a token the answer does not have is named in the log.
+#[test]
+fn a_compressed_answer_gives_its_token_and_its_session_state() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let page = "Signed in <input name=csrf value=\"TOK&#x2B;A&amp;B\">";
+            let mut packed = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+            packed.write_all(page.as_bytes()).unwrap();
+            let packed = packed.finish().unwrap();
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    packed.len()
+                )
+                .as_bytes(),
+            );
+            let _ = stream.write_all(&packed);
+        }
+    });
+    let shared = Shared::in_memory();
+    let host = format!("127.0.0.1:{port}");
+    shared.session.macros.lock().push(Macro {
+        name: "form".into(),
+        request: format!("GET /form HTTP/1.1\nHost: {host}\nAccept-Encoding: gzip"),
+    });
+    let applied = |rule: SessionRule| {
+        *shared.session.rules.lock() = vec![rule];
+        let req = format!("GET /do?csrf=OLD&id=7 HTTP/1.1\r\nHost: {host}\r\n\r\n");
+        let ctx = SendContext::capture();
+        let out = apply_session_rules_for(&shared, &ctx, "Scanner", req.as_bytes(), port, false);
+        let out = String::from_utf8(out.unwrap()).unwrap();
+        out.lines().next().unwrap().to_string()
+    };
+    let updated = "GET /do?csrf=TOK%2bA%26B&id=7 HTTP/1.1";
+    assert_eq!(applied(rule("run macro", "form", &["Scanner"])), updated);
+
+    let mut named = rule("run macro", "form", &["Scanner"]);
+    named.params = NameFilter {
+        only: true,
+        names: vec!["csrf".into(), "id".into()],
+    };
+    assert_eq!(applied(named), updated);
+    let said = "could not find a value for id in the response";
+    let events = shared.events.lock().clone();
+    assert!(events.iter().any(|e| e.contains(said)), "{events:?}");
+
+    // The session is fine, so no macro runs.
+    let mut check = rule("check session", "form", &["Scanner"]);
+    check.check = "signed in".into();
+    check.check_invalid_on_match = false;
+    assert_eq!(applied(check), "GET /do?csrf=OLD&id=7 HTTP/1.1");
+}
+
 #[test]
 fn header_cookie_and_post_request_actions_apply_in_order() {
     let shared = Shared::new();
