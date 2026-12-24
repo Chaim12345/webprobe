@@ -335,7 +335,9 @@ impl RequestCheck for SessionManagement {
         let Some((first, _)) = login(None) else {
             return;
         };
-        if !util::parse_http(&first).status.starts_with('2') {
+        // Most logins redirect to the signed-in page. A refused one may do so
+        // too; the page below tells whether the session is signed in.
+        if !util::parse_http(&first).status.starts_with(['2', '3']) {
             return;
         }
         let Some((name, value, _)) = set_cookies(&first)
@@ -527,6 +529,69 @@ impl RequestCheck for SessionManagement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The issues on a login that binds the session cookie it is sent, or a
+    /// new one, and answers with `status`. A wrong password gets the same
+    /// answer but no signed-in session.
+    fn login_issues(status: &'static str, password: &str) -> Vec<String> {
+        use std::sync::Arc;
+        use webprobe_support::sync::Mutex;
+        let sessions = Arc::new(Mutex::new(std::collections::HashSet::<String>::new()));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = super::super::tests::lab_serve(listener, move |method, path, raw| {
+            let sent = raw
+                .split("Cookie: sid=")
+                .nth(1)
+                .and_then(|c| c.split("\r\n").next())
+                .map(str::to_string);
+            let mut sessions = sessions.lock();
+            let (status, extra, body) = if method == "POST" && path == "/login" {
+                let sid = sent.unwrap_or_else(|| util::rnd_id(32));
+                let extra = format!("Set-Cookie: sid={sid}; Path=/\r\nLocation: /home\r\n");
+                if raw.ends_with("password=secret") {
+                    sessions.insert(sid);
+                }
+                (status, extra, "")
+            } else if sent.is_some_and(|sid| sessions.contains(&sid)) {
+                ("200 OK", String::new(), "Hello alice")
+            } else {
+                ("200 OK", String::new(), "Please sign in")
+            };
+            format!(
+                "HTTP/1.1 {status}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        });
+        let shared = crate::net::Shared::in_memory();
+        shared
+            .scan_cfg
+            .extra_checks
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut cx = super::super::timing_gate_tests::ctx(&shared, port);
+        let body = format!("username=alice&password={password}");
+        cx.entry.method = "POST".into();
+        cx.entry.path = "/login".into();
+        cx.req = format!(
+            "POST /login HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        cx.parts = util::parse_http(cx.req.as_bytes());
+        SessionManagement.run(&cx);
+        let issues = shared.issues.lock();
+        issues.iter().map(|i| i.name.clone()).collect()
+    }
+
+    /// #1837: most logins answer with a redirect.
+    #[test]
+    fn a_login_that_redirects_is_tested_for_fixation() {
+        assert_eq!(login_issues("200 OK", "secret"), [SESSION_FIXATION_ISSUE]);
+        assert_eq!(
+            login_issues("302 Found", "secret"),
+            [SESSION_FIXATION_ISSUE]
+        );
+        // A refused login that redirects and sets a cookie as well.
+        assert!(login_issues("302 Found", "wrong").is_empty());
+    }
 
     #[test]
     fn token_patterns() {

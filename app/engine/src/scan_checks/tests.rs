@@ -5615,6 +5615,12 @@ fn os_command_output_is_found_and_an_echo_is_not() {
     );
     let ignore = |value: &str| Some((value.as_bytes().to_vec(), page("ok")));
     assert!(os_cmd_output_hit("localhost", ignore).is_none());
+
+    // A first payload the server gives no answer to does not end the check
+    // (#1837).
+    let filtered = |value: &str| (!value.contains("$(")).then(|| cmd(value)).flatten();
+    let (payload, _, _) = os_cmd_output_hit("localhost", filtered).expect("a later payload");
+    assert!(payload.contains('^'), "{payload}");
 }
 
 /// How the HTTP/2 front-end of [`h2_downgrade_lab`] writes a request out

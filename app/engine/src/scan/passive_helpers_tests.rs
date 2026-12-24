@@ -223,6 +223,11 @@ fn private_ips_are_rfc1918_only() {
     assert_eq!(find_private_ip("10.0.0.256"), None);
     assert_eq!(find_private_ip("10.0.0"), None);
     assert_eq!(find_private_ip("10.0.0.1.5"), None);
+    // At the end of a sentence.
+    assert_eq!(
+        find_private_ip("Connected to 10.0.0.5. Next..."),
+        Some("10.0.0.5".to_string())
+    );
     // The first private one wins even after a public one.
     assert_eq!(
         find_private_ip("8.8.8.8 10.1.2.3"),
@@ -302,12 +307,13 @@ fn headers_helper_is_case_insensitive() {
 }
 
 /// The byte scan agrees with the definition it replaced (split on every
-/// character that is not an ASCII digit or a dot, then four `u8` parts and
-/// at most 15 characters) on shapes that are easy to get wrong.
+/// character that is not an ASCII digit or a dot, dots at the end dropped,
+/// then four `u8` parts and at most 15 characters) on shapes that are easy to get wrong.
 #[test]
 fn private_ip_scan_matches_its_definition() {
     fn reference(text: &str) -> Option<String> {
         for tok in text.split(|c: char| !(c.is_ascii_digit() || c == '.')) {
+            let tok = tok.trim_end_matches('.');
             let parts: Vec<&str> = tok.split('.').collect();
             if parts.len() != 4 || tok.len() > 15 {
                 continue;

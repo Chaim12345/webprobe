@@ -307,12 +307,12 @@ pub fn find_private_ip(text: &str) -> Option<String> {
             continue;
         }
         let start = i;
-        let mut dots = 0;
         while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'.') {
-            dots += usize::from(b[i] == b'.');
             i += 1;
         }
-        let tok = &text[start..i];
+        // Full stops after it end a sentence, not the address (#1837).
+        let tok = text[start..i].trim_end_matches('.');
+        let dots = tok.bytes().filter(|&c| c == b'.').count();
         if dots != 3 || tok.len() > 15 {
             continue;
         }

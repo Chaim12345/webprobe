@@ -159,7 +159,9 @@ pub fn known_file_follow_up<F: FnMut(&str) -> Option<Vec<u8>>>(
     let base = String::from_utf8_lossy(baseline);
     for (name, markers) in KNOWN_FILES {
         let payload = format!("{dir}{name}");
-        let raw = send(&payload)?;
+        let Some(raw) = send(&payload) else {
+            continue;
+        };
         let body = String::from_utf8_lossy(&raw);
         let Some(&marker) = markers
             .iter()
@@ -168,10 +170,12 @@ pub fn known_file_follow_up<F: FnMut(&str) -> Option<Vec<u8>>>(
             continue;
         };
         let control = format!("{payload}X");
-        // A failed control aborts the follow-up like a failed probe:
-        // without the control there is no evidence the marker is specific
-        // to the filename, so an empty answer must not confirm.
-        let cbody = send(&control)?;
+        // A control without an answer rules this file out like a failed
+        // probe: there is no evidence the marker is specific to the
+        // filename, so an empty answer must not confirm.
+        let Some(cbody) = send(&control) else {
+            continue;
+        };
         if String::from_utf8_lossy(&cbody).contains(marker) {
             continue; // the marker shows regardless of the filename
         }
