@@ -297,8 +297,9 @@ fn extension_for(source: &str) -> Result<Arc<LoadedExtension>, Unusable<ScriptEr
 
 /// Compile `source` and start it in its own sidecar.
 fn start(source: &str) -> Result<Arc<LoadedExtension>, ScriptError> {
+    // A message waits for this: without Java it goes on, and the user is asked.
     let java =
-        webprobe_support::jdk::java_fetching().map_err(|e| ScriptError::Tools(e.to_string()))?;
+        webprobe_support::jdk::java_or_ask().map_err(|e| ScriptError::Tools(e.to_string()))?;
     let api = webprobe_support::maven::montoya_jar_fetching()
         .map_err(|e| ScriptError::Tools(e.to_string()))?;
     let dir = build_dir(source);

@@ -1400,11 +1400,19 @@ pub fn load_startup_extensions(
             startup: true,
             ..crate::ext_host::SidecarOptions::for_this_session()
         };
-        match crate::ext_host::JavaSidecar::spawn_opts(
-            &ext_jar,
-            Some(crate::ext_calls::host_link(shared)),
-            opts,
-        ) {
+        // This runs before there is a window to ask for Java in, so it must
+        // not wait for an answer (#1753).
+        let loaded = crate::jdk::java_or_ask()
+            .map_err(|e| e.to_string())
+            .and_then(|_| {
+                crate::ext_host::JavaSidecar::spawn_opts(
+                    &ext_jar,
+                    Some(crate::ext_calls::host_link(shared)),
+                    opts,
+                )
+                .map_err(|e| e.to_string())
+            });
+        match loaded {
             Ok(sidecar) => {
                 shared.log(&format!(
                     "Sidecar JVM loaded Montoya extension: {} ({})",

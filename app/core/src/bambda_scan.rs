@@ -115,7 +115,8 @@ pub fn run_enabled(shared: &crate::net::Shared, entries: &[HistEntry]) -> usize 
     if checks.is_empty() || entries.is_empty() {
         return 0;
     }
-    let tools = crate::jdk::java_fetching()
+    // A scan's end does not wait for the user to answer.
+    let tools = crate::jdk::java_or_ask()
         .map_err(|e| e.to_string())
         .and_then(|java| {
             let api = crate::maven::montoya_jar_fetching().map_err(|e| e.to_string())?;
