@@ -330,20 +330,21 @@ pub fn postman_workspace(text: &str) -> Option<ApiWorkspace> {
     })
 }
 
-/// A Postman `auth` object (`{"type": "bearer", "bearer": [{key, value}]}`).
+/// The type of a Postman auth that a scan cannot apply.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnknownAuth(pub String);
+
+/// A Postman `auth` object (`{"type": "bearer", "bearer": [{key, value}]}`),
+/// `None` for one that cannot be applied.
 pub fn postman_auth(auth: &Value) -> ApiAuth {
+    read_postman_auth(auth).unwrap_or_default()
+}
+
+/// [`postman_auth`], naming the type that cannot be applied.
+pub fn read_postman_auth(auth: &Value) -> Result<ApiAuth, UnknownAuth> {
     let kind = auth.get("type").and_then(Value::as_str).unwrap_or("noauth");
-    let field = |name: &str| -> String {
-        auth.get(kind)
-            .and_then(Value::as_array)
-            .and_then(|a| {
-                a.iter()
-                    .find(|p| p.get("key").and_then(Value::as_str) == Some(name))
-            })
-            .map(|p| scalar(p.get("value").unwrap_or(&Value::Null)))
-            .unwrap_or_default()
-    };
-    match kind {
+    let field = |name: &str| crate::api_defs::auth_field(auth, kind, name);
+    Ok(match kind {
         "bearer" => ApiAuth::Bearer {
             token: field("token"),
         },
@@ -367,8 +368,31 @@ pub fn postman_auth(auth: &Value) -> ApiAuth {
             value: field("value"),
             in_query: field("in") == "query",
         },
-        _ => ApiAuth::None,
-    }
+        // The token Postman saved with the request. Getting a new one is a
+        // login of its own.
+        "oauth2" if !field("accessToken").is_empty() => {
+            let token = field("accessToken");
+            let prefix = field("headerPrefix");
+            if field("addTokenTo") == "queryParams" {
+                ApiAuth::ApiKey {
+                    name: "access_token".into(),
+                    value: token,
+                    in_query: true,
+                }
+            } else if prefix.trim().is_empty() || prefix.trim() == "Bearer" {
+                ApiAuth::Bearer { token }
+            } else {
+                ApiAuth::ApiKey {
+                    name: "Authorization".into(),
+                    value: format!("{} {token}", prefix.trim()),
+                    in_query: false,
+                }
+            }
+        }
+        "noauth" => ApiAuth::None,
+        "oauth2" => return Err(UnknownAuth("oauth2 without a saved token".into())),
+        other => return Err(UnknownAuth(other.to_string())),
+    })
 }
 
 pub use crate::api_defs::postman_script;
@@ -750,14 +774,24 @@ pub struct Operation {
 
 impl From<crate::api_defs::ApiRequest> for Operation {
     fn from(r: crate::api_defs::ApiRequest) -> Operation {
+        let mut notes = r.notes;
+        let auth = r.auth.as_ref().and_then(|auth| {
+            read_postman_auth(auth)
+                .map_err(|UnknownAuth(kind)| {
+                    notes.push(format!(
+                        "its {kind} auth is not supported: it is sent with the auth set for the scan, or with none"
+                    ));
+                })
+                .ok()
+        });
         Operation {
-            auth: r.auth.as_ref().map(postman_auth),
+            auth,
             name: r.name,
             https: r.https,
             raw: r.raw,
             pre_request_script: r.pre_request_script,
             post_response_script: r.post_response_script,
-            notes: r.notes,
+            notes,
         }
     }
 }
@@ -934,6 +968,10 @@ pub fn load_definition(
     ws: &ApiWorkspace,
 ) -> Result<(Vec<Operation>, ApiWorkspace), crate::api_defs::ApiDefError> {
     let mut merged = postman_workspace(text).unwrap_or_default();
+    let collection_auth = serde_json::from_str::<Value>(text)
+        .ok()
+        .filter(|doc| doc.get("item").is_some())
+        .and_then(|doc| read_postman_auth(doc.get("auth")?).err());
     for v in &ws.variables {
         merged.variables.retain(|m| m.name != v.name);
         merged.variables.push(v.clone());
@@ -960,10 +998,17 @@ pub fn load_definition(
         .filter(|v| v.enabled)
         .map(|v| (v.name.clone(), v.value.clone()))
         .collect();
-    let ops = crate::api_defs::requests_with(text, base, &url_vars)?
+    let mut ops: Vec<Operation> = crate::api_defs::requests_with(text, base, &url_vars)?
         .into_iter()
         .map(Operation::from)
         .collect();
+    if let (Some(UnknownAuth(kind)), Some(first)) = (collection_auth, ops.first_mut())
+        && merged.auth == ApiAuth::None
+    {
+        first.notes.push(format!(
+            "the collection's {kind} auth is not supported, and no auth is set for the scan: requests without their own are sent signed out"
+        ));
+    }
     Ok((ops, merged))
 }
 

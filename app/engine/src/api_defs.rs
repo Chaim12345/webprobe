@@ -276,6 +276,20 @@ fn own_auth(v: &Value) -> Option<&Value> {
     })
 }
 
+/// One field of a Postman auth: v2.1 writes a list of `{key, value}`, v2.0
+/// an object.
+pub(crate) fn auth_field(auth: &Value, kind: &str, name: &str) -> String {
+    let value = match auth.get(kind) {
+        Some(Value::Array(rows)) => rows
+            .iter()
+            .find(|p| p.get("key").and_then(Value::as_str) == Some(name))
+            .and_then(|p| p.get("value")),
+        Some(fields) => fields.get(name),
+        None => None,
+    };
+    value.map(scalar).unwrap_or_default()
+}
+
 fn enc(s: &str) -> String {
     webprobe_support::util::encode_url_param(s)
 }

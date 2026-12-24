@@ -631,6 +631,9 @@ Postman:
   request. Its values may use variables. A
   collection's own auth, and a folder's or request's, is used when the
   workspace sets none. A request's `noauth` is kept.
+  From an OAuth 2.0 auth the token Postman saved is sent. A request with an
+  auth type that isn't supported (Digest, AWS, Hawk, NTLM, OAuth 1.0) is
+  sent with the workspace's auth, and the log says so.
 - **Bulk parameters.** `name=value` or `name:value` lines. Each sets that
   parameter wherever it appears: the query string, a form body, or a JSON
   body at any depth. A line starting with `//` or `#` is off.
