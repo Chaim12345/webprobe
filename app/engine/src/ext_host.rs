@@ -264,8 +264,6 @@ enum Lane {
 }
 
 impl Lane {
-    const COUNT: usize = 8;
-
     fn of(kind: &str) -> Lane {
         match kind {
             "request" | "response" => Lane::Http,
@@ -515,6 +513,8 @@ pub struct JavaSidecar {
     /// [`HOOK_TIMEOUT`] and [`LONG_WAIT`], which a test shortens.
     hook_timeout: std::time::Duration,
     long_wait: std::time::Duration,
+    /// [`UNLOAD_TIME`](crate::ext_life::UNLOAD_TIME), which a test lengthens.
+    unload_time: std::time::Duration,
     /// JVM stderr (the extension's output and errors) and bridge errors,
     /// last 200 lines, for the Errors pane.
     errors: Arc<Mutex<std::collections::VecDeque<String>>>,
@@ -1114,6 +1114,7 @@ impl JavaSidecar {
             lanes,
             hook_timeout: HOOK_TIMEOUT,
             long_wait: LONG_WAIT,
+            unload_time: crate::ext_life::UNLOAD_TIME,
             errors,
             ui,
             data,
@@ -1238,16 +1239,23 @@ impl JavaSidecar {
         // up: for these the wait for the others counts too.
         let limit = (lane == Lane::Ui || msg["tool"] == "Extensions")
             .then(|| std::time::Instant::now() + wait);
-        let gave_up = || {
-            stopped()
-                || self.life.is_dead()
-                || limit.is_some_and(|l| std::time::Instant::now() >= l)
+        let too_late = || limit.is_some_and(|l| std::time::Instant::now() >= l);
+        let gave_up = || stopped() || self.life.is_dead() || too_late();
+        let refused = |refused: Refused| {
+            if refused == Refused::GaveUp && too_late() {
+                self.own_event(&format!(
+                    "{kind} message {id} waited {} s for its handlers and passed through unchanged",
+                    wait.as_secs()
+                ));
+                return SidecarError::Timeout;
+            }
+            self.refused(refused, &kind, id, wait)
         };
         if gated {
             let waited = |since| self.report_wait(lane, since);
             self.lanes
                 .enter(lane as usize, id, wait * HANGS_AFTER, &gave_up, &waited)
-                .map_err(|refused| self.refused(refused, &kind, id, wait))?;
+                .map_err(refused)?;
         }
         let line = line_with(&msg, bodies);
         // Registered before the line goes out, so a quick reply finds it.
@@ -1321,14 +1329,14 @@ impl JavaSidecar {
                     Progress::Answered => {}
                     Progress::Queued => {
                         self.report_wait(lane, started);
-                        let refused = if self.lanes.longest(lane as usize) >= wait * HANGS_AFTER {
+                        let why = if self.lanes.longest(lane as usize) >= wait * HANGS_AFTER {
                             Refused::Stuck
                         } else if gave_up() {
                             Refused::GaveUp
                         } else {
                             continue;
                         };
-                        break Err(self.refused(refused, &kind, id, wait));
+                        break Err(refused(why));
                     }
                 },
             }
@@ -1416,7 +1424,7 @@ impl JavaSidecar {
                 let _ = tx.send(r#"{"type":"shutdown"}"#.into());
             }
         };
-        if self.life.end(why, shutdown) {
+        if self.life.end(why, self.unload_time, shutdown) {
             note_stop(&self.errors, why);
         }
     }
@@ -7954,6 +7962,11 @@ mod tests {
     #[test]
     fn montoya_only_a_handler_that_does_not_return_stops_the_extension() {
         lane_tests::only_a_handler_that_does_not_return_stops_the_extension();
+    }
+
+    #[test]
+    fn montoya_an_extensions_request_that_waits_too_long_goes_on_and_says_so() {
+        lane_tests::an_extensions_request_that_waits_too_long_goes_on_and_says_so();
     }
 
     #[test]

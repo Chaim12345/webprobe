@@ -65,10 +65,10 @@ impl Life {
 
     /// End a JVM in which a handler hangs. `shutdown` asks it to: its
     /// unloading handlers run, where an extension may save what it has, and
-    /// what still runs after [`UNLOAD_TIME`] is killed. The hooks let
+    /// what still runs after `time` is killed. The hooks let
     /// everything through at once, and nobody waits here for the end. True
     /// the first time.
-    pub fn end(self: &Arc<Self>, why: &str, shutdown: impl FnOnce()) -> bool {
+    pub fn end(self: &Arc<Self>, why: &str, time: Duration, shutdown: impl FnOnce()) -> bool {
         {
             let mut ending = self.ending.lock();
             if self.dead.swap(true, Ordering::Relaxed) {
@@ -79,7 +79,7 @@ impl Life {
         shutdown();
         let life = Arc::clone(self);
         webprobe_support::util::spawn_contained("ext_end", move || {
-            let until = Instant::now() + UNLOAD_TIME;
+            let until = Instant::now() + time;
             while !life.exited() && Instant::now() < until {
                 std::thread::park_timeout(Duration::from_millis(50));
             }
@@ -185,8 +185,8 @@ mod tests {
         let (on_stop, rx) = told();
         life.loaded(on_stop);
         let mut asked = 0;
-        assert!(life.end("it hangs", || asked += 1));
-        assert!(!life.end("again", || asked += 1));
+        assert!(life.end("it hangs", UNLOAD_TIME, || asked += 1));
+        assert!(!life.end("again", UNLOAD_TIME, || asked += 1));
         assert_eq!(asked, 1);
         assert!(life.is_dead(), "at once");
         // A caller that finds the pipe closed does not cut it short.

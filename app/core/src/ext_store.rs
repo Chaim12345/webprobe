@@ -1856,6 +1856,48 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// #1847: started again in its place, still switched off, and not at all
+    /// once it was removed.
+    #[test]
+    fn a_restarted_extension_takes_the_place_it_had() {
+        if !program_available("python3") {
+            use std::io::Write as _;
+            let _ = writeln!(std::io::stderr(), "skipping: no python3");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("wp-ext-restart-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shared = Arc::new(Shared::in_memory());
+        for name in ["one", "two"] {
+            let script = dir.join(format!("{name}.py"));
+            let body = format!(
+                "import json,sys\nprint(json.dumps({{'type':'register','name':'{name}','hooks':[]}}),flush=True)\nfor _ in sys.stdin: pass\n"
+            );
+            std::fs::write(&script, body).unwrap();
+            let item = Installed {
+                kind: Kind::Process,
+                source: format!("python3 -I {}", script.display()),
+                ..Default::default()
+            };
+            let mut ext = start_with(&item, &shared, true, true).expect("loads");
+            ext.enabled = false;
+            crate::ext_host::with_host(&shared, |h| h.extensions.push(ext));
+        }
+        let first =
+            || crate::ext_host::with_host(&shared, |h| Arc::clone(&h.extensions[0].hooks));
+        let old = first();
+        assert_eq!(restart(&shared, &old), Ok(Some("one".into())));
+        assert!(!Arc::ptr_eq(&old, &first()));
+        crate::ext_host::with_host(&shared, |h| {
+            let names: Vec<_> = h.extensions.iter().map(|e| e.hooks.extension_name()).collect();
+            assert_eq!(names, ["one", "two"]);
+            assert!(!h.extensions[0].enabled);
+        });
+        assert_eq!(restart(&shared, &old), Ok(None), "it is not in the list");
+        crate::ext_host::with_host(&shared, |h| h.extensions.clear());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// #1002 review: each loaded instance of the same file is reloaded in
     /// its own place, started the way it was first started.
     #[test]

@@ -70,7 +70,8 @@ run writes it to standard error when it happens and again with the result. When 
 unloading handlers get 5 seconds before the JVM is killed. Extensions > Restart starts a stopped extension
 again with the data it had; a headless run does that by itself, once for each extension, and exits with
 code 6 when it ends without one (`docs/HEADLESS-CI.md`).
-A request that a handler sends is not given to the handlers of its own kind in the same extension: they
+A request that an extension sends waits 15 seconds for the handlers at most, since one of them may be waiting
+for its answer. A request that a handler sends is not given to the handlers of its own kind in the same extension: they
 wait for it.
 
 Session handling: extension actions are available as the rule action "invoke extension"; they receive

@@ -289,6 +289,12 @@ impl Lanes {
         })
     }
 
+    /// How many messages of `lane` have been let through and not answered.
+    #[cfg(test)]
+    pub fn in_bridge(&self, lane: usize) -> usize {
+        self.0.lock().lanes.get(&lane).map_or(0, |l| l.through)
+    }
+
     /// The bridge has stopped: nobody waits any more.
     pub fn close(&self) {
         let mut s = self.0.lock();
@@ -372,8 +378,9 @@ mod tests {
         // Its caller leaving does not free the lane, its answer does.
         lanes.leave(10);
         assert_eq!(lanes.progress(11), Progress::Queued);
+        let before = Instant::now();
         assert_eq!(lanes.answered(10), Some(true));
-        assert!(running(&lanes, 11) < Duration::from_millis(60));
+        assert!(running(&lanes, 11) <= before.elapsed());
         assert_eq!(lanes.answered(11), Some(false));
         assert_eq!(lanes.progress(11), Progress::Answered);
         assert_eq!(lanes.answered(99), None, "not from here");
@@ -387,10 +394,10 @@ mod tests {
         }
         let (tx, rx) = mpsc::channel();
         for id in 100..105u64 {
-            let (lanes, tx) = (lanes.clone(), tx.clone());
+            let (theirs, done) = (lanes.clone(), tx.clone());
             std::thread::spawn(move || {
-                send(&lanes, 1, id);
-                tx.send(id).unwrap();
+                send(&theirs, 1, id);
+                done.send(id).unwrap();
             });
             // In line before the next one comes.
             let until = Instant::now() + LONG;
@@ -409,20 +416,24 @@ mod tests {
     #[test]
     fn time_a_handler_waits_for_webprobe_does_not_count() {
         let lanes = Lanes::default();
-        send(&lanes, 1, 10);
         let nap = Duration::from_millis(120);
+        let begin = Instant::now();
+        send(&lanes, 1, 10);
         let (one, two) = (lanes.called(10).unwrap(), lanes.called(10).unwrap());
+        let own = begin.elapsed();
         std::thread::sleep(nap);
         drop(one);
         std::thread::sleep(nap);
-        assert!(running(&lanes, 10) < nap, "two calls overlap: none counts");
+        assert!(running(&lanes, 10) <= own, "two calls overlap: none counts");
+        let answered = Instant::now();
         drop(two);
-        assert!(running(&lanes, 10) < nap);
+        assert!(running(&lanes, 10) <= own + answered.elapsed());
         std::thread::sleep(nap);
         assert!(running(&lanes, 10) >= nap, "and then it counts again");
         assert!(lanes.called(99).is_none());
+        let again = Instant::now();
         lanes.restart(10);
-        assert!(running(&lanes, 10) < nap);
+        assert!(running(&lanes, 10) <= again.elapsed());
     }
 
     /// A handler that sends a request which its own handlers would see.
@@ -454,11 +465,10 @@ mod tests {
             Err(Refused::Stuck)
         );
         assert!(lanes.longest(1) >= brief);
-        // While the lane moves, a message waits past its patience.
+        // One with more patience gets its turn when the lane moves again.
         let waiting = {
             let lanes = lanes.clone();
-            let patience = Duration::from_millis(400);
-            std::thread::spawn(move || lanes.enter(1, 52, patience, &never, &|_| {}))
+            std::thread::spawn(move || lanes.enter(1, 52, LONG, &never, &|_| {}))
         };
         for id in 0..WIDTH as u64 {
             lanes.answered(id);
