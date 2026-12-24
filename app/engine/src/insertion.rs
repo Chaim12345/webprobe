@@ -763,23 +763,25 @@ fn json_splice(text: &str, path: &[String], value: &str) -> String {
 }
 
 /// burp.Zgh2, the JSON-string encoder: `"` `/` `\` backslash-escaped,
-/// \b \f \n \r \t, and every other byte below 0x20 or above 0x7f as
-/// `\u00xx` (byte by byte, so a multi-byte character becomes several).
+/// \b \f \n \r \t, and every other character below 0x20 as `\u00xx`.
+/// Burp also writes each byte above 0x7f as `\u00xx`, so its server reads
+/// several other characters for a multi-byte one and the value is no longer
+/// the request's own (#1837); here such a character goes as it is.
 pub fn json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 8);
-    for &c in s.as_bytes() {
+    for c in s.chars() {
         match c {
-            b'"' | b'/' | b'\\' => {
+            '"' | '/' | '\\' => {
                 out.push('\\');
-                out.push(c as char);
+                out.push(c);
             }
-            8 => out.push_str("\\b"),
-            12 => out.push_str("\\f"),
-            b'\n' => out.push_str("\\n"),
-            b'\r' => out.push_str("\\r"),
-            b'\t' => out.push_str("\\t"),
-            c if !(32..=127).contains(&c) => out.push_str(&format!("\\u00{c:02x}")),
-            c => out.push(c as char),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c < ' ' => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
         }
     }
     out
@@ -1730,6 +1732,26 @@ mod tests {
         );
     }
 
+    /// #1837: a character outside ASCII keeps its meaning in a JSON value.
+    /// Burp's encoder writes each byte of it as an escape of its own, and
+    /// the server then reads other text.
+    #[test]
+    fn a_json_value_keeps_its_characters_outside_ascii() {
+        let req = "POST /j HTTP/1.1\r\nHost: h\r\nContent-Type: application/json\r\n\r\n{\"n\":\"caf\u{e9} \u{65e5}\u{1f600}\"}";
+        let p = insertion_points(req)
+            .into_iter()
+            .find(|p| matches!(p.kind, IpKind::Json(_)))
+            .unwrap();
+        for sent in [
+            inject_payload(req, &p, &format!("{}'", p.value)).into_bytes(),
+            inject_payload_bytes(req, &p, format!("{}'", p.value).as_bytes()),
+        ] {
+            let sent = String::from_utf8(sent).unwrap();
+            let v: serde_json::Value = serde_json::from_str(body_of(&sent)).unwrap();
+            assert_eq!(v["n"], "caf\u{e9} \u{65e5}\u{1f600}'");
+        }
+    }
+
     #[test]
     fn an_uploaded_files_name_is_an_insertion_point() {
         let body = "--B\r\nContent-Disposition: form-data; name=\"doc\"; filename=\"notes.txt\"\r\nContent-Type: text/plain\r\n\r\nhello\r\n--B--\r\n";
@@ -2611,19 +2633,17 @@ mod tests {
         // Only the value changes: spacing, key order and the other values
         // are sent as they were (a byte splice, not a re-serialisation).
         let r = inject_payload(&req, &pts[0], "q\"/\u{e9}");
-        assert_eq!(
-            body_of(&r),
-            body.replacen("\"a\"", "\"q\\\"\\/\\u00c3\\u00a9\"", 1)
-        );
+        assert_eq!(body_of(&r), body.replacen("\"a\"", "\"q\\\"\\/\u{e9}\"", 1));
         // A number becomes a quoted string (burp.Zuq.Zm).
         let r = inject_payload(&req, &pts[4], "x'");
         assert!(body_of(&r).contains("{\"y\": \"x'\", \"x\""), "{r}");
         let v: serde_json::Value = serde_json::from_str(body_of(&r)).unwrap();
         assert_eq!(v["m"]["y"], "x'");
-        // burp.Zgh2: `"` `/` `\` escaped, controls named, other bytes \u00xx.
+        // burp.Zgh2: `"` `/` `\` escaped, controls named; a character
+        // outside ASCII as it is (#1837).
         assert_eq!(
             json_escape("a\"/\\\n\u{1}\u{e9}"),
-            "a\\\"\\/\\\\\\n\\u0001\\u00c3\\u00a9"
+            "a\\\"\\/\\\\\\n\\u0001\u{e9}"
         );
     }
 
