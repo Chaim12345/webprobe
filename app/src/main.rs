@@ -345,6 +345,7 @@ impl eframe::App for App {
         // Held messages (HTTP and WebSocket) go on as they are: no proxy
         // thread stays blocked waiting for a verdict.
         webprobe_core::net::intercept_release_all(&self.shared, false);
+        self.ext.java_ask.close();
         // NX-15: the continuous export writes what is left and closes.
         webprobe_core::logger_export::stop(&self.shared);
         crate::browser_launch_task::wait_for_pending_launch(&self.shared);

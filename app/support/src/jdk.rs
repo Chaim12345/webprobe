@@ -85,6 +85,8 @@ pub enum JavaError {
     Missing(Missing),
     /// None found, and the download failed.
     Download { missing: Missing, error: JdkError },
+    /// None found yet: the user is being asked, or it is on its way.
+    Asked,
 }
 
 impl fmt::Display for JavaError {
@@ -94,6 +96,10 @@ impl fmt::Display for JavaError {
             JavaError::Download { missing, error } => {
                 write!(f, "{missing} The Java download failed: {error}")
             }
+            JavaError::Asked => f.write_str(
+                "Java is needed for this and not here yet. WebProbe asks whether to download it; \
+                 try again when it is there.",
+            ),
         }
     }
 }
@@ -139,11 +145,30 @@ impl Question {
         let mut answer = self.answer.lock().unwrap_or_else(|p| p.into_inner());
         *answer.get_or_insert_with(|| ask(pin))
     }
+
+    /// The download failed: not again in this run, unless the user starts it
+    /// (Extensions settings).
+    fn give_up(&self) {
+        *self.answer.lock().unwrap_or_else(|p| p.into_inner()) = Some(false);
+    }
+
+    /// Whether the answer may still be, or was, a yes. Does not wait.
+    fn is_open(&self) -> bool {
+        self.hook.get().is_some()
+            && pin().is_some()
+            && !matches!(self.answer.try_lock().as_deref(), Ok(Some(false)))
+    }
 }
 
 /// How to ask the user: set once, by the desktop app at its start.
 pub fn set_ask_hook(ask: AskHook) {
     let _ = QUESTION.hook.set(ask);
+}
+
+/// Whether [`java_fetching`] would now wait for the user: there is no Java,
+/// and a window to ask in.
+pub fn would_ask() -> bool {
+    QUESTION.is_open() && !env_allows() && crate::paths::java().is_err()
 }
 
 static DOWNLOADING: AtomicBool = AtomicBool::new(false);
@@ -216,12 +241,14 @@ pub fn ensure() -> Result<PathBuf, JdkError> {
 /// `paths::java`, which never touches the network.
 pub fn java_fetching() -> Result<PathBuf, JavaError> {
     let may_fetch = || env_allows() || QUESTION.may_fetch();
-    java_fetching_with(&Lookup::process(), may_fetch, ensure)
+    let fetch = || ensure().inspect_err(|_| QUESTION.give_up());
+    java_fetching_with(&Lookup::process(), may_fetch, fetch)
 }
 
 /// [`java_fetching`] for work that must not wait for an answer: a message on
-/// its way through the proxy, the end of a scan. Without Java it fails at
-/// once, and the question and the download go on beside it.
+/// its way through the proxy, the end of a scan, a worker the window waits
+/// for. Without Java it fails at once, and the question and the download go
+/// on beside it.
 pub fn java_or_ask() -> Result<PathBuf, JavaError> {
     let missing = match crate::paths::java() {
         Ok(java) => return Ok(java),
@@ -230,7 +257,10 @@ pub fn java_or_ask() -> Result<PathBuf, JavaError> {
     if env_allows() {
         return java_fetching();
     }
-    if QUESTION.hook.get().is_some() && !QUESTION.asked_aside.swap(true, Ordering::Relaxed) {
+    if !QUESTION.is_open() {
+        return Err(missing.into());
+    }
+    if !QUESTION.asked_aside.swap(true, Ordering::Relaxed) {
         crate::util::spawn_contained("jdk_ask", || {
             // Nobody else is there to say it.
             if let Err(JavaError::Download { error, .. }) = java_fetching() {
@@ -241,7 +271,7 @@ pub fn java_or_ask() -> Result<PathBuf, JavaError> {
             }
         });
     }
-    Err(missing.into())
+    Err(JavaError::Asked)
 }
 
 fn env_allows() -> bool {
@@ -520,6 +550,7 @@ mod tests {
         }
         // Nobody to ask: no.
         assert!(!Question::new().may_fetch());
+        assert!(!Question::new().is_open());
         for yes in [true, false] {
             let asked = std::sync::Arc::new(AtomicU64::new(0));
             let count = asked.clone();
@@ -530,6 +561,7 @@ mod tests {
                 yes
             });
             assert!(q.hook.set(hook).is_ok());
+            assert!(q.is_open());
             // Several that need it at once share one question.
             std::thread::scope(|s| {
                 let all: Vec<_> = (0..4).map(|_| s.spawn(|| q.may_fetch())).collect();
@@ -538,6 +570,10 @@ mod tests {
                 }
             });
             assert_eq!(asked.load(Ordering::SeqCst), 1);
+            assert_eq!(q.is_open(), yes);
+            // A download that failed is not tried again by itself.
+            q.give_up();
+            assert!(!q.is_open() && !q.may_fetch());
         }
         let data = scratch("found");
         let own = put_java(&data.join("own/bin"));

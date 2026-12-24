@@ -266,7 +266,9 @@ fn run(
 }
 
 fn compile(choice: &Choice, cancelled: Arc<AtomicBool>) -> Result<Program, String> {
-    let java = webprobe_core::jdk::java_fetching().map_err(|e| e.to_string())?;
+    // The window waits for this worker ([`Slot::cancel`]), so it must not wait
+    // for an answer given in the window.
+    let java = webprobe_core::jdk::java_or_ask().map_err(|e| e.to_string())?;
     let api = webprobe_core::maven::montoya_jar_fetching().map_err(|e| e.to_string())?;
     Program::compile_cancellable(
         &java,

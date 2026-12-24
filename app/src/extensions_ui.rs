@@ -80,8 +80,8 @@ pub fn show_ai_consent(app: &mut App, ctx: &egui::Context) {
 }
 
 /// The question whether Java may be downloaded, while it is unanswered
-/// (#1753). What needs Java waits for the answer on its own thread; an app
-/// that exits with the question open answers no.
+/// (#1753). What needs Java waits for the answer on its own thread. An app
+/// that exits with the question open answers no ([`JavaAsk::close`]).
 #[derive(Default)]
 pub struct JavaAsk {
     pub pending: std::sync::Arc<std::sync::Mutex<Option<std::sync::mpsc::Sender<bool>>>>,
@@ -97,6 +97,11 @@ impl JavaAsk {
             wake();
             rx.recv().unwrap_or(false)
         })
+    }
+
+    /// Answer an open question with no: the window is closing.
+    pub fn close(&self) {
+        self.pending.lock().unwrap().take();
     }
 }
 
@@ -2765,6 +2770,15 @@ mod tests {
         crate::dialog::testing::frames_then_escape(&ctx, |ui| show_java_ask(&mut app, ui.ctx()));
         assert!(!ask.join().unwrap());
         assert!(app.ext.java_ask.pending.lock().unwrap().is_none());
+
+        // Closing WebProbe is a no as well.
+        let hook = app.ext.java_ask.hook(|| {});
+        let ask = std::thread::spawn(move || hook(&pin));
+        while app.ext.java_ask.pending.lock().unwrap().is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        app.ext.java_ask.close();
+        assert!(!ask.join().unwrap());
     }
 
     /// The tester's text box may hold LF line ends and no blank line; the
