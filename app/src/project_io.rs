@@ -827,6 +827,7 @@ pub(crate) fn project_tools(app: &mut App) -> project::ProjectData {
         },
         burp_origin: webprobe_core::burp_project::origin(&app.shared),
         kept: project::kept::of(&app.shared).to_vec(),
+        held_back: app.proj.held_back.clone(),
         jwt_keys: (*webprobe_core::jwt_keys::current(&app.shared)).clone(),
         authz: (*webprobe_core::authz::current(&app.shared)).clone(),
         ..project::ProjectData::default()
@@ -1220,6 +1221,7 @@ pub(crate) fn apply_project_with(
         app.rops.api.restore(&app.shared);
         webprobe_core::burp_project::set_origin(&app.shared, data.burp_origin.clone());
         project::kept::replace(&app.shared, data.kept.clone());
+        app.proj.held_back = data.held_back.clone();
         webprobe_core::jwt_keys::replace(&app.shared, data.jwt_keys.clone());
         webprobe_core::authz::replace(&app.shared, data.authz.clone());
         // Cross-response passive state belongs to the project it was built in.

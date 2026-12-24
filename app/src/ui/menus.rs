@@ -68,6 +68,7 @@ pub fn project_window(app: &mut App, ctx: &egui::Context) {
         ui.add_space(4.0);
         crate::project_start::project_file_box(app, ui);
         crate::project_io::project_controls(app, ui);
+        crate::held_back_ui::controls(app, ui);
     });
     ctx.data_mut(|d| d.insert_temp(id, open));
 }

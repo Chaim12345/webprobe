@@ -116,6 +116,75 @@ fn everything_that_acts_by_itself_is_listed_and_held_back() {
     assert_eq!(paused, [true, false], "an ended task does not go on anyway");
 }
 
+/// What has no switch is kept in the project, through a save, until it is put
+/// back (#1999).
+#[test]
+fn what_was_taken_out_is_kept_and_can_be_put_back() {
+    let before = loaded();
+    let mut data = loaded();
+    data.tool_settings.collaborator_poll_http = true;
+    hold_back(&mut data);
+    let text = serde_json::to_string(&data).unwrap();
+    let mut data: ProjectData = serde_json::from_str(&text).unwrap();
+    assert!(risks(&data).is_empty(), "it does nothing while it is held");
+    // Held back once more, as in a copy on another computer.
+    hold_back(&mut data);
+    let kept = *data.held_back.take().unwrap();
+    let all = [
+        Risk::UpstreamProxy,
+        Risk::ListenerRedirects,
+        Risk::ResponseModification,
+        Risk::ClientCertificates,
+        Risk::SavedClientKeys,
+        Risk::CustomCa,
+        Risk::CollaboratorServer,
+        Risk::BrowserSandbox,
+    ];
+    assert_eq!(held(&kept), all);
+    kept.put_back(&mut data);
+    for risk in all.iter().filter(|risk| **risk != Risk::UpstreamProxy) {
+        assert!(risks(&data).contains(risk), "{risk:?}");
+    }
+    assert_eq!(data.upstream, before.upstream);
+    assert_eq!(data.proxy.redirects, before.proxy.redirects);
+    assert_eq!(data.collaborator.server, before.collaborator.server);
+    assert!(data.tool_settings.collaborator_poll_http);
+    assert!(!risks(&data).contains(&Risk::Tasks), "switched off is off");
+}
+
+#[test]
+fn what_the_user_set_since_wins_over_what_was_held_back() {
+    let mut data = loaded();
+    data.tool_settings.collaborator_poll_http = true;
+    hold_back(&mut data);
+    let kept = *data.held_back.take().unwrap();
+    data.upstream = json(upstream());
+    data.upstream.host = "mine.example".into();
+    data.proxy.redirects = vec![(9002, "mine.example".into(), 80)];
+    data.collaborator.server = Some("mine.example".into());
+    data.proxy.client_certificates =
+        json(serde_json::json!([{"host": "mine.example", "certificate_pem": ""}]));
+    kept.put_back(&mut data);
+    assert_eq!(data.upstream.host, "mine.example");
+    assert_eq!(
+        data.proxy.redirects,
+        [(9002, "mine.example".to_string(), 80)]
+    );
+    assert_eq!(data.collaborator.server.as_deref(), Some("mine.example"));
+    assert!(!data.tool_settings.collaborator_poll_http);
+    let hosts: Vec<&str> = (data.proxy.client_certificates.iter())
+        .map(|c| c.host.as_str())
+        .collect();
+    assert_eq!(hosts, ["mine.example", "*"], "the user's comes first");
+}
+
+#[test]
+fn a_project_with_nothing_taken_out_holds_nothing() {
+    let mut data = ProjectData::new_project();
+    hold_back(&mut data);
+    assert!(data.held_back.is_none());
+}
+
 #[test]
 fn a_project_is_known_by_its_path_and_its_id() {
     let dir = std::env::temp_dir().join(format!("wp-trust-{}", std::process::id()));

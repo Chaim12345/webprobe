@@ -5,7 +5,8 @@
 //! network, a rule changes every request, a scan goes on. That is what the
 //! user wants of their own project, and not of a file someone sent. So the
 //! desktop app remembers the projects it saved, and asks before it puts such
-//! settings of another one in force ([`risks`]); [`hold_back`] takes them out.
+//! settings of another one in force ([`risks`]); [`hold_back`] takes them out of
+//! force.
 //!
 //! What was saved is kept on this computer and never in the project: a mark in
 //! the file would come along with it. A project counts as known by its path
@@ -16,6 +17,7 @@
 //! Only the desktop app asks. A command, the API and a team server put in
 //! force what the project says.
 
+use crate::project::held_back::{self, HeldBack, private_collaborator};
 use crate::project::{ProjectData, ProjectScanTask, ProjectSessionRule};
 use std::path::{Path, PathBuf};
 use webprobe_support::sync::Mutex;
@@ -85,11 +87,6 @@ fn unfinished(task: &ProjectScanTask) -> bool {
     task.ended.is_none() && !task.paused
 }
 
-fn private_collaborator(data: &ProjectData) -> bool {
-    let server = data.collaborator.server.as_deref().unwrap_or("").trim();
-    !server.is_empty() && !webprobe_collab::interactsh::DEFAULT_SERVERS.contains(&server)
-}
-
 /// The settings of `data` that would act by themselves.
 pub fn risks(data: &ProjectData) -> Vec<Risk> {
     let proxy = &data.proxy;
@@ -153,10 +150,34 @@ pub fn risks(data: &ProjectData) -> Vec<Risk> {
     .collect()
 }
 
-/// Take out of `data` what [`risks`] lists. What has a switch of its own is
-/// switched off and stays to be looked at; the rest goes back to the default.
+/// The settings the project holds back, out of force.
+pub fn held(held: &HeldBack) -> Vec<Risk> {
+    [
+        (Risk::UpstreamProxy, held.upstream.is_some()),
+        (Risk::ListenerRedirects, !held.redirects.is_empty()),
+        (
+            Risk::ResponseModification,
+            held.response_modification.is_some(),
+        ),
+        (
+            Risk::ClientCertificates,
+            !held.client_certificates.is_empty(),
+        ),
+        (Risk::SavedClientKeys, held.embed_client_keys),
+        (Risk::CustomCa, !held.custom_ca_certificates.is_empty()),
+        (Risk::CollaboratorServer, held.collaborator_server.is_some()),
+        (Risk::BrowserSandbox, held.browser_without_sandbox),
+    ]
+    .into_iter()
+    .filter_map(|(risk, found)| found.then_some(risk))
+    .collect()
+}
+
+/// Take what [`risks`] lists out of force. What has a switch of its own is
+/// switched off and stays to be looked at; the rest goes back to the default
+/// and is kept in the project ([`held_back`]).
 pub fn hold_back(data: &mut ProjectData) {
-    data.upstream = Default::default();
+    held_back::hold(data);
     for rule in data.upstream_rules.iter_mut().filter(|rule| proxied(rule)) {
         rule.enabled = false;
     }
@@ -168,7 +189,6 @@ pub fn hold_back(data: &mut ProjectData) {
     for listener in proxy.listeners.iter_mut().filter(|l| reachable(&l.bind)) {
         listener.running = false;
     }
-    proxy.redirects.clear();
     for rule in data
         .match_request
         .iter_mut()
@@ -179,20 +199,9 @@ pub fn hold_back(data: &mut ProjectData) {
     for rule in &mut proxy.ws_match_replace_rules {
         rule.enabled = false;
     }
-    proxy.response_modification = Default::default();
     for rule in data.session_rules.iter_mut().filter(|rule| acts(rule)) {
         rule.enabled = false;
     }
-    proxy.client_certificates.clear();
-    proxy.embed_client_keys = false;
-    if let Some(network) = &mut data.network {
-        network.custom_ca_certificates.clear();
-    }
-    if private_collaborator(data) {
-        data.collaborator.server = None;
-        data.tool_settings.collaborator_poll_http = false;
-    }
-    data.tool_settings.browser_without_sandbox = false;
     for task in data.tasks.scans.iter_mut().filter(|task| unfinished(task)) {
         task.paused = true;
     }
