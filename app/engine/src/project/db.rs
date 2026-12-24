@@ -959,22 +959,62 @@ pub fn save(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proje
     Ok(())
 }
 
+/// The rollback journal SQLite keeps beside the database at `path` while it
+/// writes.
+fn journal_of(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push("-journal");
+    name.into()
+}
+
+/// A connection that only reads the project at `path`.
+fn open_to_read(path: &Path) -> Result<rusqlite::Connection, ProjectError> {
+    use rusqlite::{ErrorCode, OpenFlags};
+    let err = db_error(path);
+    let open = |access| {
+        let conn =
+            rusqlite::Connection::open_with_flags(path, access | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        conn.busy_timeout(std::time::Duration::from_secs(10))?;
+        Ok(conn)
+    };
+    let first_read = |conn: &rusqlite::Connection| {
+        conn.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))
+    };
+    let conn = open(OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(&err)?;
+    // #1884: a save that was killed leaves its journal, and the first read
+    // takes the half-written save back out of the file. Only a connection
+    // that may write can do that, and this one says so. (The journal of a
+    // save going on now is nobody's to touch, and reads work beside it.)
+    let killed_save = |e: &rusqlite::Error| e.sqlite_error_code() == Some(ErrorCode::ReadOnly);
+    if journal_of(path).exists() && first_read(&conn).is_err_and(|e| killed_save(&e)) {
+        open(OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .and_then(|conn| first_read(&conn))
+            .map_err(|source| ProjectError::InterruptedSave {
+                path: path.to_path_buf(),
+                source,
+            })?;
+    }
+    Ok(conn)
+}
+
+/// The value of `key` in the `meta` table; None when it has none, or when
+/// the file has no such table and so is no project.
+fn meta_value(conn: &rusqlite::Connection, key: &str) -> Result<Option<Vec<u8>>, rusqlite::Error> {
+    use rusqlite::OptionalExtension as _;
+    if !conn.table_exists(None, "meta")? {
+        return Ok(None);
+    }
+    conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
+        .optional()
+}
+
 /// Read the database at `path`.
 pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
     let err = db_error(path);
     let label = path.display().to_string();
-    let conn = rusqlite::Connection::open_with_flags(
-        path,
-        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(&err)?;
-    conn.busy_timeout(std::time::Duration::from_secs(10))
-        .map_err(&err)?;
-    let meta = |key: &str| -> Option<Vec<u8>> {
-        conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
-            .ok()
-    };
-    let format = meta("format");
+    let conn = open_to_read(path)?;
+    let meta = |key: &str| meta_value(&conn, key).map_err(&err);
+    let format = meta("format")?;
     let with_bodies = format.as_deref() == Some(FORMAT.as_bytes());
     let with_sections = with_bodies || format.as_deref() == Some(FORMAT_2.as_bytes());
     if !with_sections && format.as_deref() != Some(FORMAT_1.as_bytes()) {
@@ -982,7 +1022,7 @@ pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
             path: path.to_path_buf(),
         });
     }
-    let document = meta("document").ok_or_else(|| ProjectError::NotADatabase {
+    let document = meta("document")?.ok_or_else(|| ProjectError::NotADatabase {
         path: path.to_path_buf(),
     })?;
     let mut data = super::decode(&document, &label)?;
@@ -1140,6 +1180,90 @@ mod tests {
         drop(conn);
         super::super::save(&path, &data).unwrap();
         assert_eq!(super::super::load(&path).unwrap().history.len(), 5);
+    }
+
+    /// The project at `from` as a save that was killed leaves it: part of
+    /// the save is in the file, and the journal to take it out again is
+    /// beside it.
+    fn killed_in_a_save(from: &Path, to: &Path) {
+        let mut conn = rusqlite::Connection::open(from).unwrap();
+        // A small cache writes to the file before the commit.
+        conn.pragma_update(None, "cache_size", 1).unwrap();
+        let tx = conn.transaction().unwrap();
+        tx.execute("DELETE FROM history", []).unwrap();
+        for key in 0..2000 {
+            tx.execute(
+                "INSERT INTO history(key, row) VALUES (?1, zeroblob(500))",
+                [key],
+            )
+            .unwrap();
+        }
+        std::fs::copy(from, to).unwrap();
+        std::fs::copy(journal_of(from), journal_of(to)).unwrap();
+    }
+
+    /// #1884: it used to be refused as "not a WebProbe project database".
+    #[test]
+    fn a_project_whose_save_was_killed_opens_as_it_was_before_that_save() {
+        let dir = TestDir::new();
+        let (path, killed) = (dir.0.join("p.wpdb"), dir.0.join("killed.wpdb"));
+        let data = ProjectData {
+            history: (1..=300).map(|id| entry(id, "note")).collect(),
+            ..Default::default()
+        };
+        save(&path, &data, false).unwrap();
+        killed_in_a_save(&path, &killed);
+        assert_ne!(
+            std::fs::read(&killed).unwrap(),
+            std::fs::read(&path).unwrap(),
+            "part of the save is in the file"
+        );
+
+        // Where the file cannot be written to, the message says what to do.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |m| std::fs::set_permissions(&killed, PermissionsExt::from_mode(m)).unwrap();
+            mode(0o400);
+            // Root may write to it all the same.
+            if std::fs::OpenOptions::new()
+                .write(true)
+                .open(&killed)
+                .is_err()
+            {
+                let refused = load(&killed).err().unwrap().to_string();
+                assert!(refused.contains("last save was interrupted"), "{refused}");
+            }
+            mode(0o600);
+        }
+
+        let back = load(&killed).unwrap();
+        assert_eq!(back.history.len(), 300);
+        assert!(
+            back.history
+                .iter()
+                .all(|h| h.note.as_deref() == Some("note"))
+        );
+        assert!(!journal_of(&killed).exists(), "the save was taken back");
+    }
+
+    /// Another WebProbe saving right now is no interrupted save.
+    #[test]
+    fn a_project_is_read_beside_the_journal_of_a_save_going_on() {
+        let dir = TestDir::new();
+        let path = dir.0.join("p.wpdb");
+        let data = ProjectData {
+            history: vec![entry(1, "")].into(),
+            ..Default::default()
+        };
+        save(&path, &data, false).unwrap();
+        let mut other = rusqlite::Connection::open(&path).unwrap();
+        let tx = other.transaction().unwrap();
+        tx.execute("DELETE FROM history", []).unwrap();
+        assert!(journal_of(&path).exists());
+        assert_eq!(load(&path).unwrap().history.len(), 1);
+        tx.commit().unwrap();
+        assert_eq!(row_count(&path), 0);
     }
 
     #[test]
