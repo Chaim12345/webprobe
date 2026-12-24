@@ -5196,6 +5196,93 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// #1856: after a reload, a client restored by its secret key still gets
+    /// the interactions of its own payloads, with their custom data and the
+    /// address and port they came from.
+    #[test]
+    fn montoya_restored_collaborator_client_gets_its_interactions() {
+        let Some(dir) = stage_extension("CollaboratorRestoreExtension") else {
+            skip_without_java();
+            return;
+        };
+        let load = |data: Option<serde_json::Value>| {
+            let made = AtomicU64::new(0);
+            let link = Arc::new(HostLink {
+                send: Box::new(|_, _, _| Err("unused".into())),
+                event: Box::new(|_, _| {}),
+                call: Box::new(move |_, op, args| match op {
+                    "collab.payload" => {
+                        let id = format!("pay{}", made.fetch_add(1, Ordering::SeqCst) + 1);
+                        Ok(serde_json::json!({
+                            "id": id, "payload": format!("{id}.oast.test"), "server": "oast.test",
+                            "customData": args["customData"].as_str().unwrap_or_default(),
+                        }))
+                    }
+                    // As after a restart: WebProbe has no custom data left.
+                    "collab.interactions" => {
+                        let mut ids: Vec<&str> = args["ids"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .filter_map(|v| v.as_str())
+                            .collect();
+                        ids.sort_unstable();
+                        let from = ["192.0.2.1:53", "[2001:db8::7]:4711", "198.51.100.9"];
+                        Ok(ids
+                            .iter()
+                            .zip(from)
+                            .map(|(id, client)| {
+                                serde_json::json!({
+                                    "id": 1, "token": id, "time": 0, "client": client,
+                                    "type": "DNS", "qtype": 1, "query": "",
+                                })
+                            })
+                            .collect())
+                    }
+                    other => panic!("{other}"),
+                }),
+            });
+            let opts = SidecarOptions {
+                headless: true,
+                startup: false,
+                data,
+                prefs_dir: None,
+                tap: None,
+                library_jars: Vec::new(),
+                python: Default::default(),
+            };
+            let sc =
+                JavaSidecar::spawn_opts(dir.to_str().unwrap(), Some(link), opts).expect("loads");
+            eventually(|| {
+                sc.errors()
+                    .iter()
+                    .any(|l| l.contains("restore end"))
+                    .then_some(())
+            });
+            sc.unload();
+            let log: Vec<String> = sc
+                .errors()
+                .iter()
+                .filter_map(|l| l.find("restore ").map(|i| l[i + 8..].to_string()))
+                .collect();
+            (log, sc.extension_data())
+        };
+        let (log, saved) = load(None);
+        assert_eq!(log, ["made", "end"]);
+        let (log, _) = load(saved);
+        assert_eq!(
+            log,
+            [
+                "pay1 first 192.0.2.1 53",
+                "pay2 - 2001:db8:0:0:0:0:0:7 4711",
+                "filtered 1",
+                "keys []",
+                "end",
+            ]
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// R-03 stage 1: setName, the unloading handler, every logging()
     /// channel, burpSuite(), and Unsupported for what is not bridged.
     #[test]
