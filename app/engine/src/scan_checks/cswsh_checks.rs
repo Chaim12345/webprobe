@@ -154,7 +154,9 @@ fn open(cx: &ScanCtx, raw: &str) -> Option<Opened> {
 
 /// Cross-site WebSocket hijacking: the socket opens for a foreign
 /// `Origin` with the user's cookies, and without them it is refused or
-/// greets differently (so what it serves depends on the session).
+/// greets differently (so what it serves depends on the session). A greeting
+/// that is new each time even with the same cookies is compared only in what
+/// stays the same.
 pub struct CrossSiteWebSocketHijacking;
 
 impl RequestCheck for CrossSiteWebSocketHijacking {
@@ -201,10 +203,29 @@ impl RequestCheck for CrossSiteWebSocketHijacking {
                 _ => return,
             }
         }
+        let text = |greeting: &[u8]| String::from_utf8_lossy(greeting).into_owned();
+        let with_cookies = || {
+            let raw = handshake(&cx.req, &target, &origin, true);
+            match open(cx, &raw) {
+                Some(Opened::Upgraded { greeting, .. }) => Some(text(&greeting)),
+                _ => None,
+            }
+        };
+        let first = text(&greeting);
+        let Some(second) = with_cookies() else {
+            return;
+        };
         let anon = handshake(&cx.req, &target, &origin, false);
         let depends = match open(cx, &anon) {
             Some(Opened::Refused) => true,
-            Some(Opened::Upgraded { greeting: g, .. }) => g != greeting,
+            Some(Opened::Upgraded { greeting: g, .. }) => {
+                let g = text(&g);
+                noise::differs_beyond_noise(&[&first, &second], &g)
+                    // Once more after it: a clock may have moved on.
+                    && with_cookies().is_some_and(|third| {
+                        noise::differs_beyond_noise(&[&first, &second, &third], &g)
+                    })
+            }
             None => false,
         };
         if !depends {

@@ -592,10 +592,14 @@ When the original URL's path ends in a file extension (`logo.png`), a
 made-up path with the same extension (`/qhzkxwbtla.png`) is tried first.
 This catches fetchers that take only image URLs on targets that answer any
 path with a page of their own. If a line of it that the original response lacked comes back (also inside a
-JSON string), the issue is reported as "Server-side request forgery
-(in-band)" (High, Firm). Its id is `active.ssrf-in-band`.
+JSON string), the same URL is sent once more with a host name that does not
+exist. Without the line in that answer, the issue is reported as "Server-side
+request forgery (in-band)" (High, Firm). With it, the site shows the page for
+any value it does not know. The id is `active.ssrf-in-band`.
 
 Limits:
+- A fetcher that shows the target's home page when a fetch fails is found only
+  when the target has a `/robots.txt`.
 - A fetcher that accepts only certain paths is found only when the target
   answers a made-up path with that extension with a 2xx page.
 - A fetcher that returns nothing of what it fetched (blind SSRF) still needs

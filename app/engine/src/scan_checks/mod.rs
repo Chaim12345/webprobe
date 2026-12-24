@@ -46,6 +46,7 @@ mod jwt_extra_checks;
 mod llm_checks;
 mod mass_assignment;
 mod named_vuln_checks;
+mod noise;
 mod nosql_checks;
 mod oauth_checks;
 mod point_checks;
@@ -99,6 +100,8 @@ pub use time_checks::*;
 pub use tls_protocol_checks::*;
 pub use upload_checks::*;
 
+#[cfg(test)]
+mod extra_control_tests;
 #[cfg(test)]
 mod graphql_tests;
 #[cfg(test)]
