@@ -226,6 +226,7 @@ impl Default for ComparerState {
                 .to_string(),
             unit_label: "Words",
             comparing: Default::default(),
+            drawn: Default::default(),
         }
     }
 }
