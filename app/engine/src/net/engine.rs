@@ -1156,7 +1156,8 @@ pub fn serve_h2_client<S: ProxyIo>(
                 addrs,
             };
             let head = webprobe_support::util::find_head_end(&req).unwrap_or(req.len());
-            if req.len() - head > body_limit(&pipeline_shared) {
+            let limit = body_limit(&pipeline_shared).min(webprobe_codec::codec::MAX_BODY);
+            if req.len() - head > limit {
                 let needs = "a request over HTTP/2";
                 return super::large_body::refuse_request(
                     &pipeline_shared,

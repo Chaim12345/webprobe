@@ -194,6 +194,23 @@ fn forced_h3() -> crate::net::Http2Choice {
     }
 }
 
+/// #1826: a send pinned to HTTP/1 stays off HTTP/3. A large upload relies on
+/// it: its body is not in the request that an HTTP/3 send would take.
+#[test]
+fn a_send_pinned_to_http1_does_not_go_over_http3() {
+    let (h3_port, _) = webprobe_h3::test_origin::origin();
+    let tcp = closed_tcp_port();
+    let shared = advertised(tcp, h3_port, true);
+    let mut ctx = SendContext::capture();
+    ctx.http2 = Some(crate::net::Http2Choice {
+        want_h2: Some(false),
+        force_h3: false,
+        ..forced_h3()
+    });
+    let up = send_tls_raw_with(&shared, &ctx, "localhost", tcp, GET, None);
+    assert!(up.resp.is_none(), "answered over {}", up.protocol);
+}
+
 /// #1318: a forced HTTP/3 send goes over HTTP/3 with the project's switch
 /// off, to the advertised endpoint.
 #[test]
