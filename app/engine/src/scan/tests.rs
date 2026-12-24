@@ -1062,6 +1062,43 @@ fn xxe_probe_matches_burp_zge7() {
     assert!(hit.is_some());
 }
 
+/// #1837: a document keeps its one DOCTYPE: the probe's entity joins the
+/// declarations it has, or becomes them. A second DOCTYPE is not
+/// well-formed, and the parser would refuse the probe before reading it.
+#[test]
+fn xxe_probe_joins_the_doctype_the_document_has() {
+    let probe = |body: &str| {
+        let (base, doc, points) = xxe_points(body);
+        assert_eq!(points.len(), 1, "{body}");
+        xxe_probe_at(&base, doc, points[0], "e", 1)
+    };
+    // Declarations of its own, with every place a bracket can hide.
+    assert_eq!(
+        probe(
+            "<?xml version=\"1.0\"?>\n<!-- <!DOCTYPE x> -->\n<!DOCTYPE r [\n<!-- it's ]> --><!ENTITY co \"<b>]></b>\">\n]>\n<r><a>&co;1</a></r>"
+        ),
+        "<?xml version=\"1.0\"?>\n<!-- <!DOCTYPE x> -->\n<!DOCTYPE r [<!ENTITY e SYSTEM \"file:///etc/passwd\">\n<!-- it's ]> --><!ENTITY co \"<b>]></b>\">\n]>\n<r><a>&co;1&e;</a></r>"
+    );
+    // An external DTD only.
+    assert_eq!(
+        probe("<!DOCTYPE r SYSTEM \"http://h/a>b.dtd\"><r>1</r>"),
+        "<!DOCTYPE r SYSTEM \"http://h/a>b.dtd\" [<!ENTITY e SYSTEM \"file:///etc/passwd\">]><r>1&e;</r>"
+    );
+    // No element value: the added element follows the DOCTYPE.
+    assert_eq!(
+        probe("<!DOCTYPE data>"),
+        "<!DOCTYPE data [<!ENTITY e SYSTEM \"file:///etc/passwd\">]><data>&e;</data>"
+    );
+    // An unfinished one is text the check knows nothing about.
+    assert!(probe("<!DOCTYPE r [<r>1</r>").starts_with("<!DOCTYPE foo ["));
+
+    let (base, doc, points) = xxe_points("<!DOCTYPE r [<!ELEMENT r ANY>]><r>1</r>");
+    assert_eq!(
+        expansion_probe_at(&base, doc, points[0], "ab", "SEED", 1),
+        "<!DOCTYPE r [<!ENTITY ab0 \"SEED\"><!ENTITY ab1 \"&ab0;&ab0;\"><!ELEMENT r ANY>]><r>1&ab1;</r>"
+    );
+}
+
 #[test]
 fn sql_error_check_follows_burp_ze() {
     let quotes = |p: &str| p.chars().rev().take_while(|c| *c == '\'').count();
@@ -5055,11 +5092,11 @@ fn hardening_binary_sniff_preserves_text_and_nul_window_contract() {
 
 #[test]
 fn entity_expansion_depth2_confirmed_by_depth3() {
-    // The doctype: seed entity plus `depth` doublers (burp.Zgij.java:108-150).
-    let d2 = entity_expansion_doctype("ab", "SEEDSEED", 2);
+    // The declarations: seed entity plus `depth` doublers (burp.Zgij.java:108-150).
+    let d2 = entity_expansion_declarations("ab", "SEEDSEED", 2);
     assert_eq!(
         d2,
-        "<!DOCTYPE foo [<!ENTITY ab0 \"SEEDSEED\"><!ENTITY ab1 \"&ab0;&ab0;\"><!ENTITY ab2 \"&ab1;&ab1;\"> ]>"
+        "<!ENTITY ab0 \"SEEDSEED\"><!ENTITY ab1 \"&ab0;&ab0;\"><!ENTITY ab2 \"&ab1;&ab1;\">"
     );
     assert_eq!(
         entity_expansion_marker("SEEDSEED", 2),
@@ -5111,7 +5148,7 @@ fn entity_expansion_probe_is_internal_and_finite() {
     // Internal general entities only: no external entities, no parameter
     // entities, no external DTD subset, no timing anywhere in the probe.
     for depth in [2, 3] {
-        let d = entity_expansion_doctype("xeeabcde", "12345678", depth);
+        let d = entity_expansion_declarations("xeeabcde", "12345678", depth);
         assert_eq!(d.matches("<!ENTITY ").count(), depth + 1);
         for banned in ["SYSTEM", "PUBLIC", "%", "<!ATTLIST", "<!ELEMENT", "http"] {
             assert!(
