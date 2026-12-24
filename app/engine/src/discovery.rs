@@ -1097,22 +1097,35 @@ fn flip_case(path: &str) -> String {
     }
 }
 
+/// Marks the run done when its worker ends, by a panic too: the command
+/// line, the agent API and the dialog wait for `done` (#1862).
+struct DoneOnEnd(Arc<Progress>);
+
+impl Drop for DoneOnEnd {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            *self.0.error.lock() = Some("Stopped by an internal error".into());
+        }
+        self.0.done.store(true, Ordering::SeqCst);
+    }
+}
+
 /// Start a run on a background thread. `host_header` is the authority
 /// (`host[:port]`).
 pub fn start(cfg: DiscoveryConfig, host_header: String, send: Sender) -> Arc<Progress> {
     let prog = Arc::new(Progress::default());
     let p = prog.clone();
     webprobe_support::util::spawn_contained("discovery", move || {
+        let _done = DoneOnEnd(p.clone());
         let _tool = crate::net::tool_scope("Target");
         let run = Run {
             pace: Pacer::new(cfg.rate_limit, cfg.time_limit_secs),
             cfg,
             host_header,
             send,
-            prog: p.clone(),
+            prog: p,
         };
         run.run();
-        p.done.store(true, Ordering::SeqCst);
     });
     prog
 }
@@ -1320,6 +1333,24 @@ mod tests {
             seen_by_later.lock().take(),
             Some(vec!["/admin".to_string()]),
             "results at the time of the wave's last request"
+        );
+    }
+
+    /// #1862: whoever waits for the run sees it end, and why.
+    #[test]
+    fn a_run_whose_worker_panics_still_ends() {
+        let send: Sender = Arc::new(|_req: &[u8]| panic!("a fault in the sender"));
+        let prog = start(DiscoveryConfig::default(), "example.test".into(), send);
+        let t0 = std::time::Instant::now();
+        while !prog.done.load(Ordering::SeqCst) {
+            assert!(t0.elapsed().as_secs() < 10, "the run never ended");
+            std::thread::park_timeout(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            prog.error
+                .lock()
+                .as_deref()
+                .is_some_and(|e| e.contains("internal error"))
         );
     }
 }
