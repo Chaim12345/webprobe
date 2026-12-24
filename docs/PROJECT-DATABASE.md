@@ -151,9 +151,12 @@ nothing to write. A JSON project still copies its messages when it is opened.
 - `history`: one row per proxy history item: the JSON the file form writes
   for it with its messages left empty, and the hashes of its messages (the
   request, and when present the response, the original request and the
-  original response).
+  original response). Packed with a dictionary since format 5 (see
+  Dictionaries).
 - `body`: one row per distinct message: `id` (not in format 3), `hash`,
   `codec`, `raw_len` and `data`.
+- `dictionary` (since format 5): `kind` (`messages` or `rows`), `copy` (0 or 1),
+  `name` and `data`.
 - `history_order`: the order of the items.
 - `history_index` and `history_texts`: what tables show of the items, in
   blocks of up to 1,024: the index (number, time, host, path, status, length,
@@ -196,7 +199,7 @@ file once. An empty body has no row.
 `codec` 0 is the bytes as they are. `codec` 1 is raw deflate (level 6), used
 for a body of at least 256 bytes that it makes at least 10% smaller, so
 images and already compressed downloads are not slowed down for nothing.
-Higher numbers are unused.
+`codec` 2 is packed with a dictionary (below). Higher numbers are unused.
 
 A save reads only the history items it writes, some thousand at a time: their
 rows first, then the bodies those name and the file does not hold. Hashing and compression run on all
@@ -206,6 +209,33 @@ appended to when items were only added, not rewritten. When it deletes or replac
 bodies that no remaining item names are removed in the same transaction.
 The file does not shrink when that happens: SQLite reuses the free pages for
 later saves, and nothing rewrites the whole file on a save.
+
+### Dictionaries
+
+A scan leaves many thousand messages of a few hundred bytes. Deflate hardly
+shrinks one: what it repeats is in the other messages, not in itself. Since format
+5 a file has two zstd dictionaries made from its own items, one for messages
+(up to 32 KB) and one for the history rows (up to 16 KB).
+
+- They are made by the first save of 1,000 items or more, from about 4 MB of
+  messages and rows taken from all over the project. What the file held before
+  stays as it is. When the items have nothing to make one from, a save tries
+  again once there are twice as many.
+- A dictionary is never replaced, because what is packed with it cannot be read
+  without it. The file has two copies of each, and one that does not match its
+  name is passed over for the other. `name` is the first 8 bytes of the SHA-256 of
+  `data`.
+- Messages and rows of 64 bytes to 128 KB are packed, when that saves at least a
+  tenth. Longer messages are deflated. A packed message is the name of the
+  dictionary and a zstd frame; a packed row has a byte 1 before that, and any
+  other row begins with a brace. No message of codec 2 is unpacked to more than
+  128 KB, whatever its `raw_len` says.
+- A dictionary holds pieces of the messages it was made from. So neither it nor
+  anything packed with it is written to another project: Save as and a backup that
+  leaves items out unpack the messages and make their own. The exception is a full
+  backup, which is a copy of the whole file. Within one file, a piece of an item
+  that was deleted later can stay in the dictionary; Save as under a new name
+  leaves it behind.
 
 ## Opening
 
@@ -229,7 +259,7 @@ for three seconds. The check ends when the project is closed. A message that
 cannot be read is never written to another file as an empty one: a JSON save
 fails and names it, and a database keeps its hash.
 
-A file of format 3 or 4 without an index this build can use, because an earlier build
+A file since format 3 without an index this build can use, because an earlier build
 saved it or the index is damaged, opens the same way after one pass over its
 messages: what tables show of them is worked out, and they stay in the file. Its
 first save writes the index, so this happens once.
@@ -308,10 +338,11 @@ and so are the messages in the other lists.
 | 2 | as format 1 | one row per element |
 | 3 | one row per item, messages in `body`, whose key is the hash | as format 2 |
 | 4 | as format 3, with `body` an ordinary table and an index of the hashes | as format 2 |
+| 5 | as format 4, with rows and short messages packed with dictionaries | as format 2 |
 
-A file of format 1 or 2 still opens, and becomes format 4 the next time it
-is saved. One of format 3 stays format 3, which is read and saved in place; Save
-as under a new name writes format 4, and the Project file window and the start
+A file of format 1 or 2 still opens, and becomes format 5 the next time it
+is saved. One of format 3 or 4 stays that, which is read and saved in place; Save
+as under a new name writes format 5, and the Project file window and the start
 window say so. In format 3 the hash is the key of the table the messages are in, and
 SQLite compares it inside each row it passes. With a million items the format 4
 file is 41 % smaller, and storing the messages of 100 new items in a file that is
