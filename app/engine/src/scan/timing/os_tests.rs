@@ -112,20 +112,58 @@ fn the_normal_list_is_burp_2026_11_3s_byte_for_byte() {
     );
 }
 
+/// #1831: Burp never tries these on an integer. WebProbe does: a shell
+/// takes `1|ping` as it takes `london|ping`, and most parameters are ids.
 #[test]
-fn an_integer_value_is_never_tried() {
+fn an_integer_value_is_tried_like_any_other() {
     let mut sh = Shell { sent: vec![] };
-    assert!(matches!(
-        run_os_time_check(
-            &mut sh,
-            "42",
-            ScanSpeed::Thorough,
-            &Schedule::OS_PING,
-            &cfg()
-        ),
-        Outcome::Miss
-    ));
-    assert!(sh.sent.is_empty());
+    let Outcome::Hit(hit) =
+        run_os_time_check(&mut sh, "1", ScanSpeed::Normal, &Schedule::OS_PING, &cfg())
+    else {
+        panic!("expected a hit")
+    };
+    assert_eq!(hit.payload.meta, 17);
+    assert!(sh.sent[0].starts_with("1|ping -n 21 "), "{}", sh.sent[0]);
+}
+
+/// Answers everything after the same time, whatever it is sent.
+struct Steady {
+    elapsed_ms: u64,
+    sent: usize,
+}
+
+impl TimedSend for Steady {
+    type Evidence = ();
+    fn send(&mut self, _payload: &str, _t: Duration) -> Option<Sent<()>> {
+        self.sent += 1;
+        Some(Sent {
+            probe: Probe {
+                elapsed_ms: self.elapsed_ms,
+                timed_out: false,
+            },
+            evidence: (),
+        })
+    }
+}
+
+/// A server that runs nothing costs an integer value one probe per payload,
+/// and one that is slow whatever it gets is not reported.
+#[test]
+fn an_integer_value_without_a_shell_behind_it_is_not_reported() {
+    let run = |elapsed_ms, speed| {
+        let mut server = Steady {
+            elapsed_ms,
+            sent: 0,
+        };
+        let outcome = run_os_time_check(&mut server, "1", speed, &Schedule::OS_PING, &cfg());
+        assert!(matches!(outcome, Outcome::Miss));
+        server.sent
+    };
+    assert_eq!(run(50, ScanSpeed::Fast), 1);
+    assert_eq!(run(50, ScanSpeed::Normal), 6);
+    assert_eq!(run(50, ScanSpeed::Thorough), 9);
+    // The first attack is late, and so is its control.
+    assert_eq!(run(22_000, ScanSpeed::Normal), 6 * 3);
 }
 
 #[test]

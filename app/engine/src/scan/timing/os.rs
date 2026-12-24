@@ -6,8 +6,7 @@ use super::{Outcome, Placed, Schedule, Sent, TimedSend, TimingConfig, test_paylo
 use crate::scan::ScanSpeed;
 use ScanSpeed::{Fast as F, Normal as N, Thorough as T};
 
-/// One ping payload. All are quoted-style (`Zuwg`), so they are never tried
-/// on an integer value, and all are appended to the value. `meta` is the
+/// One ping payload. All are appended to the value. `meta` is the
 /// shell metacharacter the issue text names (`Zwu8`): 1 pipe, 2 ampersand,
 /// 8 newline, 32 dollar; any other value reads "various shell
 /// metacharacters".
@@ -68,8 +67,14 @@ pub struct OsTimeHit<E> {
     pub sent: Sent<E>,
 }
 
-/// The ping list in order, skipped on an integer value; the first confirmed
-/// payload wins. Encoding flags are always 0 here (`Zx8l` passes 0).
+/// The ping list in order; the first confirmed payload wins. Encoding flags
+/// are always 0 here (`Zx8l` passes 0).
+///
+/// Burp's payloads are quoted-style (`Zuwg`), so it skips an integer value.
+/// WebProbe tries them there too (#1831): a shell metacharacter works after
+/// a number as after a word, most parameters are numeric ids, and without a
+/// Collaborator nothing else would find a blind injection in one. It costs
+/// one request per payload: 1, 6 or 9 a point by speed.
 pub fn run_os_time_check<S: TimedSend>(
     s: &mut S,
     value: &str,
@@ -77,9 +82,6 @@ pub fn run_os_time_check<S: TimedSend>(
     sched: &Schedule,
     cfg: &TimingConfig,
 ) -> Outcome<OsTimeHit<S::Evidence>> {
-    if super::sql::value_is_integer(value) {
-        return Outcome::Miss;
-    }
     let cfg = TimingConfig {
         encode_flags: 0,
         ..*cfg

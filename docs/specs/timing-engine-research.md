@@ -114,7 +114,7 @@ T   Zuwg ctx1 dbcode=4         "'||pg_sleep(%%)||'"
 T   Zuwd ctx1 dbcode=4         "+nullif(0,pg_typeof(pg_sleep(%%)))"
 ```
 
-#### OS command (`Zxom.ZQ`). All are `Zuwg` (quoted-style), so they are skipped for integer-valued insertion points.
+#### OS command (`Zxom.ZQ`). All are `Zuwg` (quoted-style), so they are skipped for integer-valued insertion points. WebProbe tries them there too (#1831): a shell metacharacter works after a number as after a word, and it costs one request per payload (1, 6 or 9 a point by speed).
 
 ```text
 FNT Zuwg ctx1 meta-bits=17  "|ping -n %% 127.0.0.1||`ping -c %% 127.0.0.1` #' |ping -n %% 127.0.0.1||`ping -c %% 127.0.0.1` #\\\" |ping -n %% 127.0.0.1"
