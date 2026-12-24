@@ -7,6 +7,8 @@ pub struct ExtView {
     /// Extensions (Burp layout).
     pub sub: usize,
     pub sel: Option<usize>,
+    /// How many rows the Installed table had in the last frame.
+    pub listed: usize,
     pub table: table::TableState,
     pub detail: usize,
     pub add_open: bool,
@@ -70,6 +72,7 @@ impl Default for ExtView {
                 .filter(|n| *n < 6)
                 .unwrap_or(0),
             sel: None,
+            listed: 0,
             table: table::TableState::sorted(),
             detail: 0,
             add_open: false,

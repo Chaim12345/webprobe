@@ -981,6 +981,66 @@ pub(crate) fn set_auto_reload(
     changed
 }
 
+/// One row of the Installed table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct InstalledRow {
+    /// Its place in the host's list.
+    index: usize,
+    enabled: bool,
+    kind: String,
+    name: String,
+    hooks: String,
+    auto_reload: Option<bool>,
+}
+
+/// The Installed table's rows, in host order; a switched-off extension is
+/// one like the rest (#1796).
+pub(crate) fn installed_rows(shared: &webprobe_core::net::Shared) -> Vec<InstalledRow> {
+    webprobe_core::ext_host::with_host(shared, |h| {
+        h.extensions
+            .iter()
+            .enumerate()
+            .map(|(index, e)| {
+                let hooks = e.hooks.hooks_registered().to_string();
+                let kind = match &e.source {
+                    Some(src) => src.kind.label(),
+                    None if hooks.contains("sidecar") => "Java",
+                    None if hooks.contains("process") => "Process",
+                    None => "Rust",
+                };
+                let name = e.hooks.extension_name();
+                InstalledRow {
+                    index,
+                    enabled: e.enabled,
+                    kind: kind.to_string(),
+                    name: if e.hooks.healthy() {
+                        name.to_string()
+                    } else {
+                        format!("{name} (stopped)")
+                    },
+                    hooks: not_running_text(e.enabled, e.hooks.run_state())
+                        .map_or(hooks, str::to_string),
+                    auto_reload: e.source.as_ref().map(|s| s.auto_reload),
+                }
+            })
+            .collect()
+    })
+}
+
+/// What an extension that does not run is doing; `None` for one that runs.
+fn not_running_text(
+    enabled: bool,
+    state: webprobe_core::ext_host::RunState,
+) -> Option<&'static str> {
+    use webprobe_core::ext_host::RunState;
+    match state {
+        RunState::Running => None,
+        RunState::Off => Some("Switched off, not running"),
+        RunState::Changing if enabled => Some("Starting..."),
+        RunState::Changing => Some("Stopping..."),
+    }
+}
+
 fn extensions_installed(app: &mut App, ui: &mut Ui) {
     use std::sync::atomic::Ordering as O;
     use webprobe_core::ext_store;
@@ -990,7 +1050,14 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                 .log(&format!("Could not save the extension list: {e}"));
         }
     };
-    let n = webprobe_core::ext_host::with_host(&app.shared, |h| h.extensions.len());
+    let (listed, n) =
+        webprobe_core::ext_host::with_host(&app.shared, |h| (h.extensions.len(), h.active().len()));
+    // A row left the list on its own (a switched-on extension that did not
+    // start): the selected place may hold another extension now.
+    if listed < app.ext.listed {
+        app.ext.sel = None;
+    }
+    app.ext.listed = listed;
     ui.horizontal(|ui| {
         ui.add_space(8.0);
         ui.label(
@@ -1086,33 +1153,10 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
             crate::table::Column::new("Hooks", 300.0),
             crate::table::Column::new("Auto-reload", 90.0),
         ];
-        type Row = (usize, bool, String, String, String, Option<bool>);
-        let rows: Vec<Row> = webprobe_core::ext_host::with_host(&app.shared, |h| {
-            h.extensions
-                .iter()
-                .enumerate()
-                .map(|(i, e)| {
-                    let hooks = e.hooks.hooks_registered().to_string();
-                    let ty = match &e.source {
-                        Some(src) => src.kind.label(),
-                        None if hooks.contains("sidecar") => "Java",
-                        None if hooks.contains("process") => "Process",
-                        None => "Rust",
-                    };
-                    let name = if e.hooks.healthy() {
-                        e.hooks.extension_name().to_string()
-                    } else {
-                        format!("{} (stopped)", e.hooks.extension_name())
-                    };
-                    let auto = e.source.as_ref().map(|s| s.auto_reload);
-                    (i, e.enabled, ty.to_string(), name, hooks, auto)
-                })
-                .collect()
-        });
         let search = app.ext.search.clone();
-        let rows: Vec<Row> = rows
+        let rows: Vec<InstalledRow> = installed_rows(&app.shared)
             .into_iter()
-            .filter(|r| name_matches(&r.3, &search))
+            .filter(|r| name_matches(&r.name, &search))
             .collect();
         let mut st = app.ext.table.clone();
         let mut rows = rows;
@@ -1123,16 +1167,16 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
             "No extension matches the search.".into()
         });
         crate::table::sort_rows(&mut rows, &st, |r, col| match col {
-            0 => r.1.to_string(),
-            1 => r.2.clone(),
-            2 => r.3.clone(),
-            3 => r.4.clone(),
-            _ => format!("{:?}", r.5),
+            0 => r.enabled.to_string(),
+            1 => r.kind.clone(),
+            2 => r.name.clone(),
+            3 => r.hooks.clone(),
+            _ => format!("{:?}", r.auto_reload),
         });
         let mut pick = None;
         let mut toggle = None;
         let mut auto_toggle = None;
-        crate::table::keyboard_select(ui.ctx(), &rows, &mut app.ext.sel, &mut st, 6, |r| r.0);
+        crate::table::keyboard_select(ui.ctx(), &rows, &mut app.ext.sel, &mut st, 6, |r| r.index);
         let sel = app.ext.sel;
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width() - 16.0, 160.0),
@@ -1146,7 +1190,15 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                     &mut st,
                     19.0,
                     130.0,
-                    &mut |(i, en, ty, name, hooks, auto), ui| {
+                    &mut |row, ui| {
+                        let InstalledRow {
+                            index: i,
+                            enabled: en,
+                            kind: ty,
+                            name,
+                            hooks,
+                            auto_reload: auto,
+                        } = row;
                         let rr = egui::Rect::from_min_size(
                             ui.cursor().min,
                             egui::vec2(ui.available_width(), 19.0),
@@ -1161,7 +1213,7 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                                     egui::vec2(60.0 + crate::table::DIVIDER, 19.0),
                                     |ui| {
                                         if ui.checkbox(&mut on, "").changed() {
-                                            toggle = Some(*i);
+                                            toggle = Some((*i, on));
                                         }
                                     },
                                 );
@@ -1214,19 +1266,10 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
         {
             save(app);
         }
-        if let Some(i) = toggle {
-            {
-                webprobe_core::ext_host::with_host(&app.shared, |host| {
-                    if let Some(e) = host.extensions.get_mut(i) {
-                        e.enabled = !e.enabled;
-                        app.shared.log(&format!(
-                            "Extension {} {}",
-                            e.hooks.extension_name(),
-                            if e.enabled { "enabled" } else { "disabled" }
-                        ));
-                    }
-                });
-            }
+        // Started or stopped in the background (#1796).
+        if let Some((i, on)) = toggle
+            && ext_store::set_enabled(&app.shared, i, on)
+        {
             save(app);
         }
     });
@@ -1346,7 +1389,9 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                             ("Name", hooks.extension_name().to_string()),
                             (
                                 "Status",
-                                if hooks.healthy() {
+                                if let Some(text) = not_running_text(*en, hooks.run_state()) {
+                                    text.to_string()
+                                } else if hooks.healthy() {
                                     "Running".to_string()
                                 } else {
                                     "Stopped (hooks pass everything through); see Errors"
@@ -2809,6 +2854,45 @@ mod installed_table_tests {
                 .push(LoadedExtension::new(Named("built-in".into())))
         });
         assert!(!super::set_auto_reload(&shared, 5, true));
+    }
+
+    /// #1796: a switched-off extension is an ordinary row in its place, with
+    /// an unticked box, and says that it does not run.
+    #[test]
+    fn a_switched_off_extension_is_an_ordinary_row() {
+        use webprobe_core::ext_store::{self, InstalledList};
+        let shared = webprobe_core::net::Shared::in_memory();
+        let item = |source: &str| Installed {
+            kind: Kind::Java,
+            source: source.into(),
+            enabled: false,
+            auto_reload: true,
+            ..Default::default()
+        };
+        let list = InstalledList {
+            known: vec![item("/nonexistent/one.jar"), item("/nonexistent/two.jar")],
+            ..Default::default()
+        };
+        ext_store::load_all_with(&shared, list.clone(), &Default::default());
+        let (_keep, tick) = std::sync::mpsc::channel::<()>();
+        for _ in 0..1000 {
+            if !ext_store::current(&shared).loading {
+                break;
+            }
+            let _ = tick.recv_timeout(std::time::Duration::from_millis(10));
+        }
+        let rows = super::installed_rows(&shared);
+        let row = |index, name: &str| super::InstalledRow {
+            index,
+            enabled: false,
+            kind: "Java".into(),
+            name: name.into(),
+            hooks: "Switched off, not running".into(),
+            auto_reload: Some(true),
+        };
+        assert_eq!(rows, [row(0, "one.jar"), row(1, "two.jar")]);
+        webprobe_core::ext_host::with_host(&shared, |h| assert!(h.not_loaded.is_empty()));
+        assert_eq!(ext_store::current(&shared), list);
     }
 
     /// #1210: a raised event is not an error. InQL's "InQL Started" info

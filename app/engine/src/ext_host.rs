@@ -152,13 +152,13 @@ impl ExtensionHost {
         self.saved_data = data;
     }
 
-    /// The enabled extensions, in order. Callers run hooks on this snapshot
+    /// The enabled extensions that run, in order. Callers run hooks on this snapshot
     /// with the host unlocked, so one slow extension does not hold up every
     /// other connection waiting for the registry.
     pub fn active(&self) -> Vec<Arc<dyn ProxyHooks>> {
         self.extensions
             .iter()
-            .filter(|e| e.enabled)
+            .filter(|e| e.enabled && e.hooks.run_state() == RunState::Running)
             .map(|e| Arc::clone(&e.hooks))
             .collect()
     }
