@@ -1,14 +1,7 @@
 //! JSON laid out for the Pretty view.
 
+use super::{MAX_OUT, new_line};
 use serde::de::IgnoredAny;
-
-/// Bodies longer than this are not laid out. A message pane shows a preview of
-/// at most `msgpane::PREVIEW_MAX_BYTES`, up to three times that once decoded
-/// from a one-byte character set.
-const MAX_IN: usize = 4 << 20;
-/// Nor are the few whose layout would be far longer than they are: deep
-/// nesting with little in it is nearly all indentation.
-const MAX_OUT: usize = 32 << 20;
 
 /// What servers put before JSON so that a page cannot load it as a script.
 const GUARDS: [&str; 7] = [
@@ -28,18 +21,26 @@ const GUARDS: [&str; 7] = [
 /// the start of a large message, and a server can drop the connection. So are
 /// several objects or arrays one after another (JSON lines). A byte order mark
 /// and a guard such as `)]}'` stay in front, where the server put them.
-pub fn layout(body: &str) -> Option<String> {
+pub(super) fn layout(body: &str) -> Option<String> {
+    laid(body, is_json_so_far)
+}
+
+/// [`layout`] of `body` when it does not stop part way.
+pub(super) fn layout_whole(body: &str) -> Option<String> {
+    laid(body, |text| {
+        serde_json::from_str::<IgnoredAny>(text).is_ok() && is_json_so_far(text)
+    })
+}
+
+fn laid(body: &str, is_json: fn(&str) -> bool) -> Option<String> {
     let text = body.trim_start();
-    if text.len() > MAX_IN {
-        return None;
-    }
     let after_mark = text.trim_start_matches('\u{feff}').trim_start();
     let json = GUARDS
         .iter()
         .find_map(|g| after_mark.strip_prefix(g))
         .unwrap_or(after_mark)
         .trim_start();
-    if !is_json_so_far(json) {
+    if !is_json(json) {
         return None;
     }
     let before = &text[..text.len() - json.len()];
@@ -101,12 +102,7 @@ fn before_cut_number(text: &str) -> &str {
 /// duplicate keys stay, and numbers and escapes read exactly as on the wire.
 /// `None` when the result would be longer than [`MAX_OUT`].
 fn indent(text: &str, out: &mut String) -> Option<()> {
-    fn line(out: &mut String, depth: usize) {
-        out.push('\n');
-        for _ in 0..depth {
-            out.push_str("  ");
-        }
-    }
+    use new_line as line;
     let mut depth = 0usize;
     let mut first = true;
     let mut chars = text.chars().peekable();
@@ -270,6 +266,5 @@ mod tests {
     fn a_layout_far_longer_than_the_body_is_refused() {
         let deep = format!("{}{}", "[".repeat(120), "1,".repeat(500_000));
         assert_eq!(layout(&deep), None);
-        assert_eq!(layout(&format!("[{}", "1,".repeat(MAX_IN / 2))), None);
     }
 }
