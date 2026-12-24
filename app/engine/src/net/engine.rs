@@ -767,19 +767,23 @@ fn drain_tls_plaintext<S: Read + Write>(
     }
 }
 
-/// Copy bytes both ways until either direction closes (SSL pass-through tunnel).
+/// Copy bytes both ways until both directions have closed (SSL pass-through
+/// tunnel).
+///
+/// The sockets keep the read and write timeouts of a normal exchange, but in
+/// a tunnel silence is not a failure: a push connection or an idle WebSocket
+/// says nothing for minutes. While both directions are open a timeout only
+/// means "nothing yet". Once one side has closed, the other gets one timeout
+/// of silence to finish, so a peer that never closes does not hold the
+/// tunnel. A peer that is gone without a word is found by TCP keep-alive.
 pub fn relay_tunnel(client: &TcpStream, upstream: &mut TcpStream) {
+    webprobe_support::io_traits::keep_alive(client);
+    webprobe_support::io_traits::keep_alive(upstream);
     let up_reader = upstream.try_clone();
-    let mut client_reader = match client.try_clone() {
+    let mut client_writer = match client.try_clone() {
         Ok(c) => c,
         Err(_) => return,
     };
-    let t = webprobe_support::util::spawn_contained("net", move || {
-        if let Ok(mut up) = up_reader {
-            let _ = std::io::copy(&mut up, &mut client_reader);
-        }
-        let _ = client_reader.shutdown(std::net::Shutdown::Write);
-    });
     let mut up_writer = match upstream.try_clone() {
         Ok(u) => u,
         Err(_) => return,
@@ -788,11 +792,52 @@ pub fn relay_tunnel(client: &TcpStream, upstream: &mut TcpStream) {
         Ok(c) => c,
         Err(_) => return,
     };
-    let _ = std::io::copy(&mut client_reader, &mut up_writer);
+    let one_ended = Arc::new(AtomicBool::new(false));
+    let down_ended = one_ended.clone();
+    let t = webprobe_support::util::spawn_contained("net", move || {
+        if let Ok(mut up) = up_reader {
+            copy_until_closed(&mut up, &mut client_writer, &down_ended);
+        }
+        down_ended.store(true, Ordering::Release);
+        let _ = client_writer.shutdown(std::net::Shutdown::Write);
+    });
+    copy_until_closed(&mut client_reader, &mut up_writer, &one_ended);
+    one_ended.store(true, Ordering::Release);
     let _ = up_writer.shutdown(std::net::Shutdown::Write);
     let _ = t.join();
     let _ = upstream.shutdown(std::net::Shutdown::Both);
     let _ = client.shutdown(std::net::Shutdown::Both);
+}
+
+/// One direction of [`relay_tunnel`]: copy until `from` ends, a socket
+/// fails, or a wait that began after the other direction had ended runs out.
+fn copy_until_closed(from: &mut impl Read, to: &mut impl Write, other_ended: &AtomicBool) {
+    // Whether an I/O call that failed with `kind` is made again.
+    let again = |kind: std::io::ErrorKind, last_wait: bool| match kind {
+        std::io::ErrorKind::Interrupted => true,
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => !last_wait,
+        _ => false,
+    };
+    let mut buf = vec![0u8; 32 * 1024];
+    loop {
+        let last_wait = other_ended.load(Ordering::Acquire);
+        let n = match from.read(&mut buf) {
+            Ok(0) => return,
+            Ok(n) => n,
+            Err(e) if again(e.kind(), last_wait) => continue,
+            Err(_) => return,
+        };
+        let mut rest = &buf[..n];
+        while !rest.is_empty() {
+            let last_wait = other_ended.load(Ordering::Acquire);
+            match to.write(rest) {
+                Ok(0) => return,
+                Ok(n) => rest = &rest[n..],
+                Err(e) if again(e.kind(), last_wait) => {}
+                Err(_) => return,
+            }
+        }
+    }
 }
 
 pub fn handle_connect(shared: Arc<Shared>, stream: TcpStream, host: String, port: u16) {

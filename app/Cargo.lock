@@ -7563,6 +7563,7 @@ dependencies = [
  "similar",
  "skein-hash",
  "sm3",
+ "socket2",
  "streebog",
  "tiger",
  "time",
