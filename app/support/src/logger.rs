@@ -468,8 +468,8 @@ pub struct Logger {
     with_bodies: VecDeque<u64>,
     /// Bytes of message held by the rows in `with_bodies`.
     body_bytes: usize,
-    /// Bumped by every change made through these methods, so a view can
-    /// keep its filtered and sorted rows until the log changes.
+    /// Bumped by every change but a new row, so a view can keep its filtered
+    /// and sorted rows and add those from the `next_id` it knew (#1877).
     pub revision: u64,
 }
 
@@ -530,7 +530,6 @@ impl Logger {
     /// Append `entry`, assigning it a fresh id. Returns that id. The oldest
     /// entry is evicted when the cap is exceeded.
     pub fn push(&mut self, mut entry: LogEntry) -> u64 {
-        self.revision = self.revision.wrapping_add(1);
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         entry.id = id;
@@ -621,7 +620,14 @@ impl Logger {
 
     /// Entries matching `q`, oldest-first (same order as storage).
     pub fn filter(&self, q: &LogQuery) -> Vec<&LogEntry> {
-        self.entries.iter().filter(|e| q.matches(e)).collect()
+        self.filter_from(q, 0)
+    }
+
+    /// [`Self::filter`] over the entries with `first` or a later id.
+    pub fn filter_from(&self, q: &LogQuery, first: u64) -> Vec<&LogEntry> {
+        // Ids only grow, so `entries` is sorted by id.
+        let at = self.entries.partition_point(|e| e.id < first);
+        self.entries.range(at..).filter(|e| q.matches(e)).collect()
     }
 
     pub fn len(&self) -> usize {

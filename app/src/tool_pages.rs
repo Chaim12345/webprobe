@@ -457,7 +457,7 @@ pub(crate) fn token_summary(text: &str) -> (usize, usize, usize) {
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
-        .map(str::len);
+        .map(|l| webprobe_core::byte_text::to_bytes(l).len());
     let (mut count, mut shortest, mut longest) = (0, usize::MAX, 0);
     for n in lengths {
         count += 1;
@@ -499,6 +499,9 @@ mod tests {
     fn a_manual_load_summary_counts_tokens_and_their_lengths() {
         assert_eq!(token_summary("abc\n\n  de \nfghij\n"), (3, 2, 5));
         assert_eq!(token_summary("\n"), (0, 0, 0));
+        // #1878: a byte that is not text counts as one.
+        let latin1 = webprobe_core::byte_text::from_wire(b"caf\xe9\n");
+        assert_eq!(token_summary(&latin1), (1, 4, 4));
     }
 
     #[test]

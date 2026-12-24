@@ -31,7 +31,9 @@ use webprobe_core::steady::aside;
 pub struct State {
     pub report: crate::report::ReportDialog,
     /// Loaded on first report.
-    pub kb: Option<crate::report::KnowledgeBase>,
+    pub kb: Option<Arc<crate::report::KnowledgeBase>>,
+    /// The report being written.
+    pub report_job: crate::background_job::Job<crate::report::Written>,
     pub find: Option<FindResults>,
     /// "Guess parameters" or "Scan ports" running in the background.
     pub job: Option<ToolJob>,
@@ -525,16 +527,46 @@ impl Find {
 /// "Passively scan this host / branch": every check reads the stored
 /// messages, so it runs on a worker. It ends early when the project is
 /// replaced: its issues are not the new project's.
-fn passive_scan(shared: Arc<Shared>, entries: Vec<HistRow>) {
+pub(crate) fn passive_scan(shared: Arc<Shared>, entries: Vec<HistRow>) {
     let loads = shared.history.loads();
     webprobe_core::util::spawn_contained("passive-scan", move || {
-        if passive_check_rows(&shared, &entries, loads) {
-            let n = entries.len();
-            crate::feedback::toast(
-                crate::feedback::Level::Success,
-                webprobe_core::util::plurals(format!("Passive scan of {n} item(s) done")),
-            );
-            shared.wake();
+        passive_scan_here(&shared, &entries, loads);
+    });
+}
+
+fn passive_scan_here(shared: &Shared, entries: &[HistRow], loads: u64) {
+    if passive_check_rows(shared, entries, loads) {
+        let n = entries.len();
+        crate::feedback::toast(
+            crate::feedback::Level::Success,
+            webprobe_core::util::plurals(format!("Passive scan of {n} item(s) done")),
+        );
+        shared.wake();
+    }
+}
+
+/// "Scan" and its kin on the branch `prefix` of `origin`: its items are read
+/// from the project on a worker (#1875).
+fn scan_branch(shared: &Arc<Shared>, origin: &str, prefix: &str, active: bool) {
+    let (shared, loads) = (shared.clone(), shared.history.loads());
+    let (origin, prefix) = (origin.to_string(), prefix.to_string());
+    webprobe_core::util::spawn_contained("scan-branch", move || {
+        let entries = site_entries(&shared, |e| is_in_branch(e, &origin, &prefix));
+        if shared.history.loads() != loads {
+            return;
+        }
+        let n = entries.len();
+        let started = if active { "Active" } else { "Passive" };
+        crate::feedback::toast(
+            crate::feedback::Level::Info,
+            webprobe_core::util::plurals(format!("{started} scan of {n} item(s) started")),
+        );
+        shared.wake();
+        if active {
+            let entries = entries.iter().map(|e| (**e).clone()).collect();
+            crate::scan::audit_entries(shared, entries);
+        } else {
+            passive_scan_here(&shared, &entries, loads);
         }
     });
 }
@@ -1282,17 +1314,14 @@ pub(crate) fn run_engagement_tool(app: &mut crate::App, tool: Tool, origin: &str
             app.eng.job = Some(ToolJob::find(&app.shared, Find::References, origin, branch))
         }
         Tool::Analyze => {
-            let inside = |e: &Row| webprobe_core::target_analysis::selects(e, origin, branch);
-            let rows = site_entries(&app.shared, inside);
-            app.eng.analyze.open_for(origin, branch, rows);
+            app.eng.analyze.open_for(&app.shared, origin, branch);
         }
         Tool::Discover => app.eng.discovery.open_for(origin, branch),
         Tool::Schedule => app.eng.schedule.open_for(&url),
         // The caller has the row's request and opens these itself.
         Tool::CsrfPoc | Tool::SmugglingProbe => {}
         Tool::GraphqlOperations => {
-            let rows = site_entries(&app.shared, |e| crate::net::history_host_is(e, origin));
-            app.eng.graphql.open_for_branch(&rows, origin, branch);
+            (app.eng.graphql).open_for_branch(&app.shared, origin, branch);
         }
         Tool::GuessParameters => app.eng.job = ToolJob::guess_params(app.shared.clone(), url),
         Tool::ScanPorts => app.eng.job = Some(ToolJob::scan_ports(app.shared.clone(), origin)),
@@ -1393,17 +1422,7 @@ pub fn site_map_menu(
     }
     ui.separator();
     let scan = |ui: &mut egui::Ui, app: &mut crate::App, prefix: &str, active: bool| {
-        let entries = site_entries(&app.shared, |e| is_in_branch(e, origin, prefix));
-        let n = entries.len();
-        let started = if active {
-            let entries = entries.iter().map(|e| (**e).clone()).collect();
-            crate::scan::audit_entries(app.shared.clone(), entries);
-            webprobe_core::util::plurals(format!("Active scan of {n} item(s) started"))
-        } else {
-            passive_scan(app.shared.clone(), entries);
-            webprobe_core::util::plurals(format!("Passive scan of {n} item(s) started"))
-        };
-        crate::feedback::toast(crate::feedback::Level::Info, started);
+        scan_branch(&app.shared, origin, prefix, active);
         ui.close();
     };
     // Burp's "Scan": an audit of what the node holds.
@@ -1449,43 +1468,22 @@ pub fn site_map_menu(
         }
         if ui.button("Delete issues").clicked() {
             let seen = SeenPaths::of(&app.shared, origin);
-            let mut issues = app.shared.issues.lock();
-            let ids = issues_in_branch(&issues, origin, branch, &seen);
-            let gone: Vec<_> = issues
-                .iter()
-                .filter(|i| ids.contains(&i.id))
-                .cloned()
-                .collect();
-            issues.retain(|i| !ids.contains(&i.id));
-            drop(issues);
-            // #1336 item 5: Burp's Audit log records each deleted issue.
-            crate::scan::audit_log_note_deleted(&app.shared, &gone);
-            crate::feedback::toast(
-                crate::feedback::Level::Success,
-                webprobe_core::util::plurals(format!("Deleted {} issue(s)", ids.len())),
-            );
+            let ids = issues_in_branch(&app.shared.issues.lock(), origin, branch, &seen);
+            if crate::undo::delete_issues(app, |i| ids.contains(&i.id)) == 0 {
+                crate::feedback::toast(
+                    crate::feedback::Level::Info,
+                    "No issues in this part of the site map",
+                );
+            }
             ui.close();
         }
     });
     ui.separator();
     if ui.button("Delete item").clicked() {
-        let removed = app
-            .shared
-            .history
-            .retain(|e| !is_in_branch(e, origin, branch))
-            + app
-                .shared
-                .crawl
-                .items
-                .retain(|e| !is_in_branch(e, origin, branch));
-        app.shared.crawl.links.lock().retain(|(o, p)| {
-            !(o == origin && webprobe_core::sitemap_compare::path_in_branch(p, branch))
-        });
-        app.hist.cache.invalidate();
-        app.target.site_cache.invalidate();
-        crate::feedback::toast(
-            crate::feedback::Level::Success,
-            webprobe_core::util::plurals(format!("Deleted {removed} item(s)")),
+        crate::undo::delete_branch(
+            app,
+            |e| is_in_branch(e, origin, branch),
+            |o, p| o == origin && webprobe_core::sitemap_compare::path_in_branch(p, branch),
         );
         ui.close();
     }

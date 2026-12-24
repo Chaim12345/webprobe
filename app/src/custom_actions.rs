@@ -80,8 +80,10 @@ pub fn run(source: &str, exchange: Exchange, cancelled: Arc<AtomicBool>) -> Resu
 }
 
 /// A tab with no target: the message as typed, its service read from the
-/// Host header (port 80 when it names none). None for an empty request.
-pub fn exchange_from_text(request: &str, response: Option<&[u8]>) -> Option<Exchange> {
+/// Host header, and its protocol from the tab's own setting. A header that
+/// names no port means the protocol's. None for an empty request.
+pub fn exchange_from_text(request: &str, response: Option<&[u8]>, https: bool) -> Option<Exchange> {
+    let default = if https { 443 } else { 80 };
     if request.trim().is_empty() {
         return None;
     }
@@ -99,15 +101,15 @@ pub fn exchange_from_text(request: &str, response: Option<&[u8]>) -> Option<Exch
     let (host, port) = match host_line.rsplit_once(':') {
         Some((h, p)) if !h.ends_with(']') || h.starts_with('[') => match p.parse::<u16>() {
             Ok(port) => (h.to_string(), port),
-            Err(_) => (host_line.clone(), 80),
+            Err(_) => (host_line.clone(), default),
         },
-        _ => (host_line.clone(), 80),
+        _ => (host_line.clone(), default),
     };
     Some(Exchange {
         id: 1,
         host,
         port,
-        secure: port == 443,
+        secure: https || port == 443,
         item: None,
         request: request.as_bytes().to_vec(),
         response: response.map(<[u8]>::to_vec),
@@ -217,12 +219,22 @@ mod tests {
 
     #[test]
     fn a_tab_without_target_takes_its_service_from_the_host_header() {
-        let e =
-            exchange_from_text("GET /a HTTP/1.1\r\nHost: example.test:8443\r\n\r\n", None).unwrap();
-        assert_eq!((e.host.as_str(), e.port), ("example.test", 8443));
+        let e = exchange_from_text(
+            "GET /a HTTP/1.1\r\nHost: example.test:8443\r\n\r\n",
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            (e.host.as_str(), e.port, e.secure),
+            ("example.test", 8443, true)
+        );
+        let https = exchange_from_text("GET / HTTP/1.1\r\nHost: a.test\r\n\r\n", None, true);
+        assert_eq!(https.unwrap().port, 443);
         let plain = exchange_from_text(
             "GET / HTTP/1.1\nhost: example.test\n\n",
             Some(b"HTTP/1.1 200 OK\r\n\r\n"),
+            false,
         )
         .unwrap();
         assert_eq!(
@@ -230,6 +242,6 @@ mod tests {
             ("example.test", 80, false)
         );
         assert!(plain.response.is_some());
-        assert!(exchange_from_text("   ", None).is_none());
+        assert!(exchange_from_text("   ", None, false).is_none());
     }
 }

@@ -6,12 +6,51 @@ use crate::App;
 use crate::net;
 use crate::theme::{self};
 use crate::tools::hint;
+use webprobe_core::byte_text;
 
 // ================= Sequencer =================
 
+/// The `<input>` fields of an HTML response with their values, whatever the
+/// order and the quotes of their attributes. The values are decoded: what a
+/// browser would send.
+fn input_fields(resp: &[u8]) -> Vec<(String, String)> {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static INPUT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?is)<input\b((?:[^>"']|"[^"]*"|'[^']*')*)>"#).expect("a valid pattern")
+    });
+    static ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?s)([^\s"'<>/=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))"#)
+            .expect("a valid pattern")
+    });
+    let parts = crate::util::parse_http(resp);
+    let body = String::from_utf8_lossy(&resp[parts.head_len.min(resp.len())..]);
+    let fields = INPUT.captures_iter(&body).filter_map(|input| {
+        let (mut name, mut value) = (None, String::new());
+        for attribute in ATTRIBUTE.captures_iter(&input[1]) {
+            let text = (2..=4)
+                .find_map(|i| attribute.get(i))
+                .map_or("", |m| m.as_str());
+            if attribute[1].eq_ignore_ascii_case("name") {
+                name = Some(crate::util::html_decode(text));
+            } else if attribute[1].eq_ignore_ascii_case("value") {
+                value = crate::util::html_decode(text);
+            }
+        }
+        Some((name.filter(|n| !n.is_empty())?, value))
+    });
+    fields.collect()
+}
+
+/// The token in a response: the header `selector` (0), the cookie (1), what
+/// the expression matches (2) or the form field (3).
 fn extract_token(response: &[u8], mode: usize, selector: &str) -> Option<Vec<u8>> {
     let parts = crate::util::parse_http(response);
     match mode {
+        3 => input_fields(response)
+            .into_iter()
+            .find(|(name, _)| name == selector)
+            .map(|(_, value)| value.into_bytes()),
         0 => crate::util::get_header(&parts.headers, selector).map(|v| v.into_bytes()),
         1 => parts
             .headers
@@ -36,6 +75,14 @@ fn extract_token(response: &[u8], mode: usize, selector: &str) -> Option<Vec<u8>
                 .map(|m| m.as_str().as_bytes().to_vec())
         }
     }
+}
+
+/// A token file for the editor. Bytes that are not UTF-8 stay, and are
+/// analysed, as they are in the file.
+fn read_tokens(path: &str) -> std::io::Result<String> {
+    let cap = crate::util::MAX_TEXT_FILE_BYTES;
+    let bytes = crate::util::read_capped(&mut std::fs::File::open(path)?, cap, path)?;
+    Ok(byte_text::from_wire(&bytes))
 }
 
 fn add_sequencer_sample(app: &mut App, sample: Vec<u8>) {
@@ -92,10 +139,7 @@ fn set_cookie_names(resp: &[u8]) -> Vec<String> {
 
 /// Hidden/form input names in an HTML response (Sequencer's "Form field:").
 fn form_field_names(resp: &[u8]) -> Vec<String> {
-    let parts = crate::util::parse_http(resp);
-    let body = String::from_utf8_lossy(&resp[parts.head_len.min(resp.len())..]).to_string();
-    let re = regex::Regex::new(r#"(?i)<input[^>]*\bname=["']?([^"' >]+)"#).unwrap();
-    let mut v: Vec<String> = re.captures_iter(&body).map(|c| c[1].to_string()).collect();
+    let mut v: Vec<String> = input_fields(resp).into_iter().map(|(n, _)| n).collect();
     v.dedup();
     v
 }
@@ -524,11 +568,11 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                         )
                         .clicked()
                     {
-                        match std::fs::read_to_string(app.sequencer.load_path.trim()) {
+                        match read_tokens(app.sequencer.load_path.trim()) {
                             Ok(t) => app.sequencer.manual.push_str(&t),
-                            Err(_) => crate::feedback::toast(
+                            Err(e) => crate::feedback::toast(
                                 crate::feedback::Level::Error,
-                                "Could not read the token file",
+                                format!("Could not read the token file: {e}"),
                             ),
                         }
                     }
@@ -568,14 +612,37 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.add_space(28.0);
-                if ui
+                let analyze = ui
                     .add_enabled(
-                        !app.sequencer.manual.trim().is_empty(),
+                        !live_running && !app.sequencer.manual.trim().is_empty(),
                         egui::Button::new(RichText::new("Analyze now").strong()),
                     )
-                    .clicked()
+                    .on_disabled_hover_text(if live_running {
+                        "Stop the live capture first: its tokens go into the same analysis"
+                    } else {
+                        "Load, paste or type the tokens first"
+                    })
+                    .clicked();
+                // The captured tokens cost requests: they can be shown again.
+                let kept = app.sequencer.captured.len();
+                if kept > 0
+                    && !live_running
+                    && ui
+                        .button(webprobe_core::util::plurals(format!(
+                            "Back to the {kept} captured token(s)"
+                        )))
+                        .clicked()
                 {
-                    app.sequencer.samples.clear();
+                    app.sequencer.samples = std::mem::take(&mut app.sequencer.captured);
+                    app.sequencer.samples_live = true;
+                    crate::sequencer_run::start_afresh(app);
+                }
+                if analyze {
+                    let samples = std::mem::take(&mut app.sequencer.samples);
+                    if app.sequencer.samples_live {
+                        app.sequencer.captured = samples;
+                    }
+                    app.sequencer.samples_live = false;
                     for line in app
                         .sequencer
                         .manual
@@ -583,7 +650,7 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                         .lines()
                         .filter(|l| !l.trim().is_empty())
                     {
-                        add_sequencer_sample(app, line.trim().as_bytes().to_vec());
+                        add_sequencer_sample(app, byte_text::to_bytes(line.trim()).into_owned());
                     }
                     crate::sequencer_run::start_afresh(app);
                 }
@@ -710,13 +777,7 @@ fn analysis_settings(ui: &mut Ui, s: &mut crate::seq_bits::Settings) {
 fn start_live_capture(app: &mut App, e: net::HistEntry) {
     let (mode, selector) = match app.sequencer.loc {
         0 => (1, app.sequencer.selector.clone()),
-        1 => (
-            2,
-            format!(
-                r#"(?i)name=["']?{}["']?[^>]*value=["']?([^"' >]*)"#,
-                regex::escape(&app.sequencer.field)
-            ),
-        ),
+        1 => (3, app.sequencer.field.clone()),
         _ => (2, app.sequencer.custom.clone()),
     };
     if selector.trim().is_empty() {
@@ -747,6 +808,8 @@ fn start_live_capture(app: &mut App, e: net::HistEntry) {
     app.sequencer.live_counts = Some(counts.clone());
     app.sequencer.live_outcome = Some(outcome.clone());
     app.sequencer.samples.clear();
+    app.sequencer.captured.clear();
+    app.sequencer.samples_live = true;
     // A run of the tokens that were just cleared.
     app.sequencer.analysis = Default::default();
     app.sequencer.status = "live capture running".into();
@@ -769,6 +832,7 @@ fn start_live_capture(app: &mut App, e: net::HistEntry) {
         next_start: crate::sync::Mutex::new(std::time::Instant::now()),
         tokens: Default::default(),
         misses: Default::default(),
+        failures: Default::default(),
         left: std::sync::atomic::AtomicUsize::new(threads),
         why: Default::default(),
         buf,
@@ -782,6 +846,9 @@ fn start_live_capture(app: &mut App, e: net::HistEntry) {
         webprobe_core::util::spawn_contained("tools", move || run.work());
     }
 }
+
+/// Failed requests in a row that end a live capture.
+const MOST_FAILURES: usize = 5;
 
 /// What the threads of one live capture share.
 struct CaptureRun {
@@ -799,6 +866,8 @@ struct CaptureRun {
     tokens: std::sync::atomic::AtomicUsize,
     /// Responses in a row without a token.
     misses: std::sync::atomic::AtomicUsize,
+    /// Requests in a row that failed.
+    failures: std::sync::atomic::AtomicUsize,
     /// Threads still running; the last one publishes the outcome.
     left: std::sync::atomic::AtomicUsize,
     /// Why the first thread to stop did.
@@ -859,8 +928,19 @@ impl CaptureRun {
             };
             if let Some(err) = &up.error {
                 self.counts.1.fetch_add(1, SeqCst);
-                return format!("live capture stopped: request failed ({err})");
+                // One lost connection does not end a long capture; a target
+                // that is gone does.
+                let failed = self.failures.fetch_add(1, SeqCst) + 1;
+                if failed >= MOST_FAILURES {
+                    return format!(
+                        "live capture stopped: {failed} requests in a row failed ({err})"
+                    );
+                }
+                let pause = std::time::Duration::from_millis(200 * failed as u64);
+                (self.pause).wait_until(std::time::Instant::now() + pause, &self.stop);
+                continue;
             }
+            self.failures.store(0, SeqCst);
             // Requests count successful sends; a failed send is an error,
             // not another request (#593).
             self.counts.0.fetch_add(1, SeqCst);
@@ -1008,7 +1088,7 @@ mod seq_tests {
         use std::io::{Read, Write};
         use std::sync::atomic::Ordering;
         // Three good token responses, then the listener goes away so the
-        // fourth send is refused: 4 sends, 3 successes, 1 error.
+        // next sends are refused: 3 successes, then the errors that end it.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || {
@@ -1056,7 +1136,7 @@ mod seq_tests {
         start_live_capture(&mut app, entry);
         let counts = app.sequencer.live_counts.clone().unwrap();
         wait_for_outcome(&app);
-        assert_eq!(counts.1.load(Ordering::SeqCst), 1, "errors");
+        assert_eq!(counts.1.load(Ordering::SeqCst), MOST_FAILURES, "errors");
         assert_eq!(
             counts.0.load(Ordering::SeqCst),
             3,
@@ -1159,6 +1239,21 @@ mod seq_tests {
             add_sequencer_sample(&mut app, token.as_bytes().to_vec());
         }
         assert_eq!(app.sequencer.samples.len(), 2);
+    }
+
+    /// #1883: the field is found whatever the order of its attributes.
+    #[test]
+    fn a_form_field_token_does_not_depend_on_the_attribute_order() {
+        let page = r#"<input data-name="no" value='x>y' type=hidden name=csrf><INPUT NAME='other' value="a &amp; b"/><input name="empty">"#;
+        let page = format!("HTTP/1.1 200 OK\r\n\r\n{page}");
+        let page = page.as_bytes();
+        assert_eq!(form_field_names(page), ["csrf", "other", "empty"]);
+        let token =
+            |name: &str| extract_token(page, 3, name).map(|t| String::from_utf8(t).unwrap());
+        assert_eq!(token("csrf").as_deref(), Some("x>y"));
+        assert_eq!(token("other").as_deref(), Some("a & b"));
+        assert_eq!(token("empty").as_deref(), Some(""));
+        assert_eq!(token("no"), None);
     }
 
     #[test]

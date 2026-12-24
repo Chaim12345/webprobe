@@ -41,7 +41,7 @@ pub const SSE_QUEUE_DEPTH: usize = 256;
 const FRAME_HEAD: usize = 8; // u32 length + u32 checksum
 
 /// An operation as a client POSTs it.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum OpRequest {
     AddComment {

@@ -11,6 +11,15 @@ use eframe::egui::{self, RichText, Ui};
 use crate::collaborator::{CollaboratorState, Interaction, InteractionDetail, MAX_PAYLOADS};
 use crate::theme::{self, c};
 
+/// The interaction table as last drawn: its rows in the order shown.
+#[derive(Clone, Default)]
+struct Rows {
+    revision: u64,
+    /// The column and direction they are sorted by; `None` when not yet.
+    order: Option<(usize, bool)>,
+    rows: std::sync::Arc<Vec<Interaction>>,
+}
+
 fn hint(ui: &mut Ui, text: &str) {
     ui.add(
         egui::Label::new(RichText::new(text).size(12.0).color(theme::ink_dim()))
@@ -116,7 +125,17 @@ pub fn show(state: &mut CollaboratorState, ui: &mut egui::Ui, shared: &webprobe_
         });
         return;
     }
-    let interactions: Vec<Interaction> = state.interactions();
+    // Copied and sorted when they or the order change, not at every frame.
+    let rows_id = egui::Id::unique("collaborator-interactions-rows");
+    let mut table_rows: Rows = ui.data(|d| d.get_temp(rows_id)).unwrap_or_default();
+    if let Some((revision, mut fresh)) = state.interactions_since(table_rows.revision) {
+        fresh.reverse();
+        table_rows = Rows {
+            revision,
+            order: None,
+            rows: std::sync::Arc::new(fresh),
+        };
+    }
     ui.horizontal(|ui| {
         let copy = egui::Button::new(
             RichText::new("Copy to clipboard")
@@ -147,7 +166,7 @@ pub fn show(state: &mut CollaboratorState, ui: &mut egui::Ui, shared: &webprobe_
             .on_hover_text("Copy the interactions table as CSV")
             .clicked()
         {
-            let csv = interactions_csv(&interactions, &state.comments);
+            let csv = interactions_csv(&state.interactions(), &state.comments);
             ui.ctx().copy_text(csv);
             crate::feedback::toast(
                 crate::feedback::Level::Success,
@@ -229,20 +248,29 @@ pub fn show(state: &mut CollaboratorState, ui: &mut egui::Ui, shared: &webprobe_
     let tbl_id = egui::Id::unique("collaborator-interactions-table");
     let mut tbl: crate::table::TableState = ui.data_mut(|d| d.get_temp(tbl_id)).unwrap_or_default();
     tbl.sortable = true;
+    let order = Some((tbl.sort_col, tbl.sort_asc));
+    if table_rows.order != order {
+        let rows = std::sync::Arc::make_mut(&mut table_rows.rows);
+        // The unsorted order is the newest first; ids go up.
+        rows.sort_by_key(|i| std::cmp::Reverse(i.id));
+        crate::table::sort_rows(rows, &tbl, |i, col| match col {
+            0 => format!("{:020}", i.id),
+            1 => format!("{:020}", i.at),
+            2 => i.kind().label().to_string(),
+            3 => i.token.clone().unwrap_or_default(),
+            4 => i.source.clone(),
+            // The column shows the note of the user, so that is its order.
+            _ => state.comments.get(&i.id).cloned().unwrap_or_default(),
+        });
+        table_rows.order = order;
+    }
+    ui.data_mut(|d| d.insert_temp(rows_id, table_rows.clone()));
+    let rows = table_rows.rows;
     egui_extras::StripBuilder::new(ui)
         .size(egui_extras::Size::relative(0.45))
         .size(egui_extras::Size::remainder())
         .vertical(|mut col| {
             col.cell(|ui| {
-                let mut rows: Vec<Interaction> = interactions.iter().rev().cloned().collect();
-                crate::table::sort_rows(&mut rows, &tbl, |i, col| match col {
-                    0 => format!("{:020}", i.id),
-                    1 => format!("{:020}", i.at),
-                    2 => i.kind().label().to_string(),
-                    3 => i.token.clone().unwrap_or_default(),
-                    4 => i.source.clone(),
-                    _ => i.headline(),
-                });
                 crate::table::keyboard_select(ui.ctx(), &rows, &mut selected, &mut tbl, 20, |i| i.id);
                 let h = ui.available_height();
                 let view = tbl.view();
@@ -276,8 +304,8 @@ pub fn show(state: &mut CollaboratorState, ui: &mut egui::Ui, shared: &webprobe_
                 });
             });
             col.cell(|ui| {
-                let Some(i) = selected.and_then(|id| interactions.iter().find(|x| x.id == id)) else {
-                    if interactions.is_empty() {
+                let Some(i) = selected.and_then(|id| rows.iter().find(|x| x.id == id)) else {
+                    if rows.is_empty() {
                         ui.add_space(10.0);
                         ui.label(RichText::new(if state.remote_server().is_some() { format!("No interactions yet. The server is polled every {} s; click Poll now to check immediately.", state.poll_secs()) } else { "No interactions yet. Copy a payload, use it in a request, then poll. Configure a server with the gear.".to_string() }).size(12.5).color(theme::ink_dim()));
                     }

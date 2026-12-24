@@ -2317,6 +2317,8 @@ fn organizer_item(request: &str) -> ProjectOrganizerItem {
         path: String::new(),
         request: request.into(),
         response: Some("HTTP/1.1 404 Not Found\r\n\r\nnone".into()),
+        request_b64: None,
+        response_b64: None,
         comment: "look again".into(),
         collection: 0,
         status: "POSTPONED".into(),
@@ -2386,9 +2388,24 @@ fn organizer_items_read_back_and_are_written_once() {
     let (data, _) = into_project(burp);
     let mut items = data.organizer.clone();
     items.push(organizer_item("GET /c HTTP/1.1\r\n\r\n"));
+    // #1878: one whose messages are not text goes out, and comes back, as its
+    // bytes; it is not another item than the one with the same text.
+    let request = b"POST /up HTTP/1.1\r\nHost: shop.test\r\n\r\n\xff\xfe";
+    let response = b"HTTP/1.1 200 OK\r\n\r\n\x89PNG";
+    let mut binary = organizer_item("");
+    (binary.request, binary.request_b64) = encode_message(request);
+    let (text, bytes) = encode_message(response);
+    (binary.response, binary.response_b64) = (Some(text), bytes);
+    items.push(binary);
     let origin = data.burp_origin.unwrap();
     let (report, burp) = run(&items, &origin, "two.burp", "three.burp");
-    assert_eq!((report.organizer, burp.organizer.len()), (1, 3));
+    assert_eq!((report.organizer, burp.organizer.len()), (2, 4));
+    let (data, _) = into_project(burp);
+    let back = data.organizer.last().unwrap();
+    assert_eq!(back.request_bytes(), request);
+    assert_eq!(back.response_bytes().as_deref(), Some(&response[..]));
+    assert_eq!(back.comment, "look again");
+    assert_eq!(write::organizer_key(back), write::organizer_key(&items[3]));
 }
 
 /// What a session holds beside its history goes out with it.

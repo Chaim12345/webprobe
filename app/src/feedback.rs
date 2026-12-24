@@ -148,6 +148,13 @@ impl Toasts {
         true
     }
 
+    /// Take back every offer: what they would act on is gone, as when another
+    /// project is opened.
+    pub fn drop_actions(&mut self) {
+        self.items.retain(|t| t.action.is_none());
+        self.pressed.clear();
+    }
+
     fn press(&mut self, i: usize) {
         if let Some(a) = self.items.remove(i).action {
             self.pressed.push((a.key, a.payload));

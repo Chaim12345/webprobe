@@ -9,7 +9,7 @@ use super::{
 };
 use crate::net::{RepHistoryEntry, RepTab, Shared};
 use webprobe_support::organizer::{Collection, OrganizerItem, Status};
-use webprobe_support::util::b64_encode;
+use webprobe_support::util::{b64_decode, b64_encode};
 
 /// The session's tabs, without the empty one it starts with. Of a WebSocket
 /// tab only its target is known here. `responses`: with those of each tab's
@@ -66,27 +66,30 @@ fn saved_tab(tab: &RepTab, responses: bool) -> ProjectRepeater {
 pub(crate) fn organizer_of(shared: &Shared) -> Vec<ProjectOrganizerItem> {
     let slot = shared.organizer();
     let organizer = slot.lock();
-    organizer
-        .items
-        .iter()
-        .map(|item| ProjectOrganizerItem {
-            id: item.id,
-            timestamp: item.created,
-            title: item.name.clone(),
-            host: String::new(),
-            path: String::new(),
-            request: item.request.to_string(),
-            response: Some(item.response.to_string()),
-            comment: item.note.clone(),
-            collection: item.collection,
-            status: item.status.name().to_string(),
-            highlight: item.highlight,
-            service_host: item.service_host.clone(),
-            service_port: item.service_port,
-            service_https: item.service_https,
-            tool: item.tool.clone(),
-        })
-        .collect()
+    organizer.items.iter().map(saved_organizer_item).collect()
+}
+
+/// An Organizer item as a project file holds it.
+pub fn saved_organizer_item(item: &OrganizerItem) -> ProjectOrganizerItem {
+    ProjectOrganizerItem {
+        id: item.id,
+        timestamp: item.created,
+        title: item.name.clone(),
+        host: String::new(),
+        path: String::new(),
+        request: item.request.to_string(),
+        response: Some(item.response.to_string()),
+        request_b64: item.request_raw.as_deref().map(b64_encode),
+        response_b64: item.response_raw.as_deref().map(b64_encode),
+        comment: item.note.clone(),
+        collection: item.collection,
+        status: item.status.name().to_string(),
+        highlight: item.highlight,
+        service_host: item.service_host.clone(),
+        service_port: item.service_port,
+        service_https: item.service_https,
+        tool: item.tool.clone(),
+    }
 }
 
 pub(super) fn collections_of(shared: &Shared) -> Vec<ProjectOrganizerCollection> {
@@ -142,13 +145,17 @@ fn session_tab(shared: &Shared, tab: &ProjectRepeater) -> Option<RepTab> {
     })
 }
 
-fn session_item(item: &ProjectOrganizerItem) -> OrganizerItem {
+/// A project's Organizer item as the session holds it.
+pub fn session_organizer_item(item: &ProjectOrganizerItem) -> OrganizerItem {
+    let bytes = |b64: &Option<String>| b64_decode(b64.as_deref()?).ok().map(Into::into);
     OrganizerItem {
         id: item.id,
         name: item.title.clone(),
         note: item.comment.clone(),
         request: item.request.as_str().into(),
         response: item.response.as_deref().unwrap_or_default().into(),
+        request_raw: bytes(&item.request_b64),
+        response_raw: bytes(&item.response_b64),
         created: item.timestamp,
         collection: item.collection,
         status: Status::from_name(&item.status),
@@ -166,7 +173,7 @@ pub(super) fn replace(shared: &Shared, data: &ProjectData) {
     *shared.repeaters.lock() = tabs;
     let slot = shared.organizer();
     let mut organizer = slot.lock();
-    organizer.items = data.organizer.iter().map(session_item).collect();
+    organizer.items = data.organizer.iter().map(session_organizer_item).collect();
     organizer.collections = data
         .organizer_collections
         .iter()
@@ -201,7 +208,7 @@ pub(crate) fn add(
             id,
             // Its collection is one of another project.
             collection: 0,
-            ..session_item(item)
+            ..session_organizer_item(item)
         });
     }
 }

@@ -146,6 +146,11 @@ impl RulesUi {
     /// about to be gone through again, so nothing waits for now.
     pub(crate) fn forget_before(&mut self, oldest: u64) {
         self.waiting.clear();
+        self.forget_gone(oldest);
+    }
+
+    /// Forget the verdicts of rows older than `oldest`.
+    pub(crate) fn forget_gone(&mut self, oldest: u64) {
         self.verdicts.retain(|id, _| *id >= oldest);
     }
 
@@ -470,6 +475,53 @@ mod tests {
         assert!(texts.lines().any(|l| l == "Order"), "{texts}");
         assert!(texts.lines().any(|l| l == "4711"), "{texts}");
         assert_eq!(app.log.rules_ui.verdict(1).and_then(|v| v.colour), Some(4));
+    }
+
+    /// #1877: new rows are added to the table, whatever its order, and only a
+    /// change of a row makes it anew.
+    #[test]
+    fn new_rows_join_the_table_and_gone_ones_leave_it() {
+        for (col, ascending) in [(usize::MAX, false), (5, true), (5, false), (10, true)] {
+            let mut app = App::new(net::Shared::in_memory());
+            let rules = LoggerRules {
+                expression: "status == 200".into(),
+                columns: vec![RegexColumn {
+                    name: "Order".into(),
+                    field: "path".into(),
+                    pattern: "id=(\\d+)".into(),
+                }],
+                ..Default::default()
+            };
+            set_rules(&app.log.store, rules);
+            app.log.store.lock().logger.cap = 12;
+            (app.log.table.sort_col, app.log.table.sort_asc) = (col, ascending);
+            let push = |app: &App, n: u64| {
+                let entry = LogEntry {
+                    status: if n.is_multiple_of(4) { "404" } else { "200" }.into(),
+                    path: format!("/a?id={}", n * 7 % 5),
+                    ..Default::default()
+                };
+                app.log.store.lock().logger.push(entry);
+            };
+            push(&app, 1);
+            painted(&mut app);
+            let built = app.log.rows_cache.rebuilds();
+            for n in 2..=20 {
+                push(&app, n);
+                if n % 3 == 0 {
+                    painted(&mut app);
+                }
+            }
+            painted(&mut app);
+            assert_eq!(app.log.rows_cache.rebuilds(), built, "column {col}");
+            let grown = app.log.rows_cache.to_vec();
+            assert_eq!(grown.len(), 9, "of the 12 rows kept");
+            // A row with a new note: all of them are gone through again.
+            (app.log.store.lock().logger).annotate(20, |e| e.note = "n".into());
+            painted(&mut app);
+            assert_eq!(app.log.rows_cache.rebuilds(), built + 1);
+            assert_eq!(app.log.rows_cache.to_vec(), grown, "column {col}");
+        }
     }
 
     #[test]

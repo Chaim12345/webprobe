@@ -192,8 +192,10 @@ fn settle(app: &mut App, ctx: &egui::Context) -> (f64, f64, f64) {
     let mut worst = first;
     let busy = |app: &App| {
         app.hist.build.is_running()
+            || app.hist.fresh_build.is_running()
             || app.target.site_build.is_running()
             || app.target.site_rows_build.is_running()
+            || app.rops.ws_rows.is_building()
     };
     while busy(app) {
         assert!(t.elapsed().as_secs() < 60, "a view is never ready");
@@ -203,6 +205,41 @@ fn settle(app: &mut App, ctx: &egui::Context) -> (f64, f64, f64) {
     // One more: what follows from the new view, such as its sorted rows.
     worst = worst.max(cost(frame(app, ctx)));
     (first, worst, t.elapsed().as_secs_f64() * 1e3)
+}
+
+/// #1877: the search looks inside the messages, those of new rows too, and
+/// long ones are not looked through in a frame.
+#[test]
+fn the_history_search_finds_what_is_inside_new_messages() {
+    let mut app = full_app(50);
+    let ctx = egui::Context::default();
+    app.tab = Tab::Proxy;
+    app.hist.proxy_sub = 1;
+    app.hist.filter.text = "\"ID\":7,".into();
+    settle(&mut app, &ctx);
+    assert_eq!(app.hist.cache.to_vec(), [7]);
+
+    let row = |app: &App, id: u64, body: &str| {
+        let mut row = app.shared.history.get(1).unwrap();
+        row.id = id;
+        row.resp_raw = Some(format!("HTTP/1.1 200 OK\r\n\r\n{body}").into_bytes().into());
+        app.shared.history.push(row);
+    };
+    row(&app, 51, "nothing");
+    row(&app, 52, "{\"id\":7,}");
+    frame(&mut app, &ctx);
+    assert_eq!(app.hist.cache.to_vec(), [52, 7]);
+
+    row(&app, 53, &format!("{}\"id\":7,", "word ".repeat(1 << 20)));
+    frame(&mut app, &ctx);
+    assert!(app.hist.fresh_build.is_running(), "searched in a frame");
+    settle(&mut app, &ctx);
+    assert_eq!(app.hist.cache.to_vec(), [53, 52, 7]);
+
+    app.hist.filter.negative = true;
+    settle(&mut app, &ctx);
+    let others = (1..=51).rev().filter(|id| *id != 7);
+    assert_eq!(app.hist.cache.to_vec(), others.collect::<Vec<u64>>());
 }
 
 /// Opening a tab on a long history does not go through it in that frame,
@@ -510,7 +547,8 @@ fn the_messages_of_an_opened_project_are_read_by_a_worker() {
     {
         frame(&mut app, &ctx);
     }
-    let kept: Vec<_> = app.log.rows_cache.iter().map(|row| row.hist_id).collect();
+    let hist_id = |id: &u64| app.log.store.lock().logger.get(*id).unwrap().hist_id;
+    let kept: Vec<_> = app.log.rows_cache.iter().map(hist_id).collect();
     assert_eq!(kept, [Some(7)]);
     assert_eq!(
         project::db::reads_here(),
@@ -774,8 +812,11 @@ fn guard_render_screens(app: &mut App, ctx: &egui::Context, page: u64) {
             "Logger",
             Tab::Logger,
             |a, e| {
-                let row = a.log.rows_cache.iter().find(|r| r.hist_id == Some(e.id));
-                a.log.sel = Some(row.expect("the Logger mirrors the row").id);
+                let store = a.log.store.clone();
+                let mirrors =
+                    |id: &&u64| store.lock().logger.get(**id).unwrap().hist_id == Some(e.id);
+                let row = a.log.rows_cache.iter().find(mirrors).copied();
+                a.log.sel = Some(row.expect("the Logger mirrors the row"));
             },
             |a| &mut a.log.resp_pane,
         ),

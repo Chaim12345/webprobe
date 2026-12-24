@@ -330,7 +330,11 @@ fn weak_secret(t: &Jwt, args: &Value) -> Result<Value, ToolError> {
         .map(|w| w.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
     let done = if words.is_empty() {
-        editor::crack(t, arg(args, "wordlist_path").map(std::path::Path::new))?
+        editor::crack(
+            t,
+            arg(args, "wordlist_path").map(std::path::Path::new),
+            &|| false,
+        )?
     } else {
         if !t.alg().starts_with("HS") {
             return Err(editor::JwtError::NotHmac(t.alg()).into());

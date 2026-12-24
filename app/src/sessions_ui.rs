@@ -3,6 +3,7 @@
 use eframe::egui::{self, RichText, Ui};
 
 use crate::App;
+use crate::background_job::Job;
 use crate::net;
 use crate::theme::{self};
 use crate::tools::hint;
@@ -12,6 +13,9 @@ use crate::widgets::{RowAct, RowMenu, settled, typed};
 pub struct MacroEditor {
     pub name: String,
     pub request: String,
+    /// "Test macro", and "run" on a macro of the list.
+    pub test: crate::macro_editor::TestRun,
+    pub run: Job<()>,
 }
 
 impl Default for MacroEditor {
@@ -20,6 +24,8 @@ impl Default for MacroEditor {
             name: "Macro 1".to_string(),
             // Empty: a prefilled example host would get real traffic from Test macro.
             request: String::new(),
+            test: Default::default(),
+            run: Job::default(),
         }
     }
 }
@@ -662,6 +668,8 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
             .strong(),
     );
     let macros = app.shared.session.macros.lock().clone();
+    let run = &mut app.shell.macro_ed.run;
+    run.take();
     let mut menu = RowMenu::new("macros");
     egui::Grid::new("macros")
         .striped(crate::ui_prefs::striped())
@@ -673,15 +681,22 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                         .size(12.0)
                         .color(theme::ink_dim()),
                 );
-                if ui.button("run").clicked() {
-                    let steps = net::run_macro_text(&app.shared, &m.request);
-                    let ok = steps.last().is_some_and(|s| s.response.is_some());
-                    app.shared.log(&webprobe_core::util::plurals(format!(
-                        "Macro {} {} ({} step(s))",
-                        m.name,
-                        if ok { "completed" } else { "failed" },
-                        steps.len()
-                    )));
+                if ui
+                    .add_enabled(!run.is_running(), egui::Button::new("run"))
+                    .on_disabled_hover_text("A macro is running")
+                    .clicked()
+                {
+                    let (shared, m) = (app.shared.clone(), m.clone());
+                    run.start(&app.shared, "macro-run", move || {
+                        let steps = net::run_macro_text(&shared, &m.request);
+                        let ok = steps.last().is_some_and(|s| s.response.is_some());
+                        shared.log(&webprobe_core::util::plurals(format!(
+                            "Macro {} {} ({} step(s))",
+                            m.name,
+                            if ok { "completed" } else { "failed" },
+                            steps.len()
+                        )));
+                    });
                 }
                 if ui.button("load into editor").clicked() {
                     app.shell.macro_ed.name = m.name.clone();

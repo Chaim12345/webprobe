@@ -1836,25 +1836,19 @@ pub fn into_project(mut burp: BurpProject) -> (ProjectData, ImportSummary) {
 
     for item in &burp.organizer {
         let (request, request_b64) = encode_message(&item.request);
-        let response = item.response.as_ref().map(|r| encode_message(r));
-        let lossy = request_b64.is_some() || response.as_ref().is_some_and(|r| r.1.is_some());
+        let (response, response_b64) = match &item.response {
+            Some(response) => {
+                let (text, b64) = encode_message(response);
+                (Some(text), b64)
+            }
+            None => (None, None),
+        };
         let (_, line_path) = first_line(&item.request);
         let path = if item.path.is_empty() {
             line_path
         } else {
             item.path.clone()
         };
-        let mut comment = item.comment.clone().unwrap_or_default();
-        if lossy {
-            // Organizer items are text only.
-            rows.keep(
-                &item.service,
-                &item.request,
-                item.response.as_ref(),
-                format!("Exact bytes of an Organizer item: {path}"),
-            );
-            comment.push_str(" [binary: the exact bytes are in Proxy history]");
-        }
         data.organizer.push(ProjectOrganizerItem {
             id: data.organizer.len() as u64 + 1,
             timestamp: secs(item.time_ms),
@@ -1862,8 +1856,10 @@ pub fn into_project(mut burp: BurpProject) -> (ProjectData, ImportSummary) {
             host: item.service.host.clone(),
             path,
             request,
-            response: response.map(|r| r.0),
-            comment,
+            response,
+            request_b64,
+            response_b64,
+            comment: item.comment.clone().unwrap_or_default(),
             collection: 0,
             status: match item.status {
                 2 => "IN_PROGRESS",

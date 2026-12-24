@@ -719,13 +719,15 @@ fn asks_before_closing(confirm: bool, agreed: bool, restarting: bool, unattended
 pub(crate) fn confirm_close(app: &App, ctx: &egui::Context) {
     let id = egui::Id::unique("confirm_close_window");
     let agreed_id = egui::Id::unique("close_agreed");
+    let unsent = app.proj.team.as_ref().map_or(0, |t| t.unsent());
     if ctx.input(|i| i.viewport().close_requested()) {
         let agreed = ctx.data(|d| d.get_temp(agreed_id)).unwrap_or(false);
         let unattended = crate::TERMINATE.load(std::sync::atomic::Ordering::SeqCst)
             || app.diag.screenshot.is_some()
             || std::env::var_os("WEBPROBE_TAB").is_some()
             || std::env::var_os("WEBPROBE_NO_START_SCREEN").is_some();
-        let confirm = ui_prefs::with(|p| p.suite.confirm_close);
+        // Changes the team server has not got are only here.
+        let confirm = ui_prefs::with(|p| p.suite.confirm_close) || unsent > 0;
         if asks_before_closing(confirm, agreed, app.shell.restart.is_some(), unattended) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             crate::confirm::open(ctx, id);
@@ -734,7 +736,12 @@ pub(crate) fn confirm_close(app: &App, ctx: &egui::Context) {
     if crate::confirm::show(ctx, id, || crate::confirm::Confirm {
         title: "Exit".to_string(),
         question: "Close WebProbe?".to_string(),
-        detail: "The project is saved as usual.".to_string(),
+        detail: match unsent {
+            0 => "The project is saved as usual.".to_string(),
+            n => webprobe_core::util::plurals(format!(
+                "{n} change(s) have not reached the team server and are lost."
+            )),
+        },
         action: "Close".to_string(),
     }) {
         ctx.data_mut(|d| d.insert_temp(agreed_id, true));

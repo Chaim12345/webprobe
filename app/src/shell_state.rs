@@ -30,6 +30,8 @@ pub struct ShellState {
     /// The session macro editor's name and request text (Settings >
     /// Sessions).
     pub macro_ed: sessions_ui::MacroEditor,
+    /// "Load settings": the file being read.
+    pub settings_load: background_job::Job<settings_dialog::SettingsRead>,
     /// Menu > Restart was confirmed: the arguments `on_exit` starts the
     /// next instance with.
     pub restart: Option<Vec<std::ffi::OsString>>,
@@ -58,6 +60,7 @@ impl Default for ShellState {
             event_log: crate::event_log_view::EventLogView::default(),
             port_txt: String::new(),
             macro_ed: Default::default(),
+            settings_load: Default::default(),
             restart: None,
             scope_had_entry: None,
         }

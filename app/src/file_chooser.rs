@@ -56,6 +56,8 @@ struct State {
     error: Option<String>,
     hidden: bool,
     loading: Option<Pending>,
+    /// The existing file the user was asked about replacing.
+    replace: Option<PathBuf>,
 }
 
 impl State {
@@ -99,6 +101,16 @@ impl State {
                 }
             }
         }
+    }
+
+    /// `path` when nothing is there, or when the user was asked about
+    /// replacing it and picks it again. Otherwise the window asks (#1874).
+    fn agreed(&mut self, path: PathBuf) -> Option<PathBuf> {
+        if !path.exists() || self.replace.as_ref() == Some(&path) {
+            return Some(path);
+        }
+        self.replace = Some(path);
+        None
     }
 
     /// The path for the typed name: a listed entry's on-disk name when the
@@ -250,12 +262,14 @@ pub fn names_a_file(ui: &Ui, id: &str, path: &str) -> bool {
 }
 
 /// Draw an open chooser's window. Returns the path picked this frame, and
-/// whether the window was cancelled or closed.
+/// whether the window was cancelled or closed. With `ask` a file that is
+/// there is handed back only once the user agreed to replace it.
 fn window(
     ctx: &egui::Context,
     state_id: egui::Id,
     st: &mut State,
     mode: Mode,
+    ask: bool,
 ) -> (Option<PathBuf>, bool) {
     st.poll();
     let mut window_open = true;
@@ -341,9 +355,18 @@ fn window(
             ui.label("File name:");
             ui.add(egui::TextEdit::singleline(&mut st.name).desired_width(320.0));
         });
+        let asked = st.replace.is_some() && st.replace == st.target();
+        if asked {
+            ui.label(
+                RichText::new(format!("{} already exists. Replace it?", st.name.trim()))
+                    .size(12.5)
+                    .color(theme::warn()),
+            );
+        }
         ui.horizontal(|ui| {
             let label = match mode {
                 Mode::Open => "Open",
+                Mode::Save if asked => "Replace",
                 Mode::Save => "Save",
                 Mode::Any => "Select",
             };
@@ -358,12 +381,15 @@ fn window(
             }
         });
         if pick_now {
-            picked = chosen(st.target(), mode);
-            if picked.is_none() {
-                st.error = Some(match mode {
-                    Mode::Open => format!("No such file: {}", st.name.trim()),
-                    _ => format!("{} is a folder", st.name.trim()),
-                });
+            match chosen(st.target(), mode) {
+                Some(path) if ask => picked = st.agreed(path),
+                Some(path) => picked = Some(path),
+                None => {
+                    st.error = Some(match mode {
+                        Mode::Open => format!("No such file: {}", st.name.trim()),
+                        _ => format!("{} is a folder", st.name.trim()),
+                    });
+                }
             }
         }
     });
@@ -376,6 +402,7 @@ pub fn open_save(ctx: &egui::Context, id: &str, dir: PathBuf, name: &str) {
     let state_id = state_id(id);
     let mut st: State = ctx.data_mut(|d| d.get_temp(state_id)).unwrap_or_default();
     st.name = name.to_string();
+    st.replace = None;
     st.open = true;
     st.enter(ctx, dir);
     ctx.data_mut(|d| d.insert_temp(state_id, st));
@@ -390,7 +417,8 @@ pub enum SaveChoice {
     Cancelled,
 }
 
-/// Draw the chooser [`open_save`] opened, if it is open.
+/// Draw the chooser [`open_save`] opened, if it is open. The caller writes
+/// the path it hands back: the window has asked about a file that is there.
 pub fn show_save(ctx: &egui::Context, id: &str) -> SaveChoice {
     show_alone(ctx, id, Mode::Save)
 }
@@ -409,7 +437,7 @@ fn show_alone(ctx: &egui::Context, id: &str, mode: Mode) -> SaveChoice {
     if !st.open {
         return SaveChoice::Pending;
     }
-    let (picked, closed) = window(ctx, state_id, &mut st, mode);
+    let (picked, closed) = window(ctx, state_id, &mut st, mode, mode == Mode::Save);
     let out = match picked {
         Some(p) => SaveChoice::Picked(p),
         None if closed => SaveChoice::Cancelled,
@@ -464,7 +492,9 @@ pub fn path_field(
         })
         .inner;
     if st.open {
-        let (picked, closed) = window(ui.ctx(), state_id, &mut st, mode);
+        // Nothing is written yet: the button that writes to the field's path
+        // asks (`export_guard`).
+        let (picked, closed) = window(ui.ctx(), state_id, &mut st, mode, false);
         if let Some(p) = picked {
             *path = p.display().to_string();
             resp.mark_changed();
@@ -508,6 +538,24 @@ mod tests {
             }
         }
         unreachable!()
+    }
+
+    /// #1874: a file that is there is handed back at the second try, a name
+    /// that is free at the first, and each file is asked about by itself.
+    #[test]
+    fn an_existing_file_is_asked_about_before_it_is_replaced() {
+        let dir = fresh_dir();
+        let (one, two) = (dir.join("one.txt"), dir.join("two.txt"));
+        std::fs::write(&one, b"1").unwrap();
+        std::fs::write(&two, b"2").unwrap();
+        let mut st = State::default();
+        let free = dir.join("free.txt");
+        assert_eq!(st.agreed(free.clone()), Some(free));
+        assert_eq!(st.agreed(one.clone()), None);
+        assert_eq!(st.agreed(two.clone()), None);
+        assert_eq!(st.agreed(one.clone()), None);
+        assert_eq!(st.agreed(one.clone()), Some(one));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// #991: folders first, names without case, dot files only on request;

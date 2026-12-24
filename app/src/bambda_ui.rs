@@ -210,11 +210,10 @@ impl State {
                         }
                         // A test run: once against the newest recorded
                         // request, sending real requests to its host.
-                        let newest = shared.history.newest(Which::All, 1, |_| true);
-                        let entry = newest
-                            .first()
-                            .ok_or("HTTP history is empty: there is no request to test against")?;
-                        let run = webprobe_core::bambda_active::test_run(&shared, &script, entry)
+                        let entry = test_target(&shared).ok_or(
+                            "HTTP history has no request in scope to test the check against",
+                        )?;
+                        let run = webprobe_core::bambda_active::test_run(&shared, &script, &entry)
                             .map_err(|e| e.to_string())?;
                         let raised = run.issues.len();
                         webprobe_core::scan::add_issues(&shared, run.issues);
@@ -546,7 +545,12 @@ pub fn show(app: &mut crate::App, ui: &mut Ui) {
                 let label = if active { "Check that it compiles" } else { "Compile and preview recent HTTP history" };
                 if ui.add_enabled(state.trusted, egui::Button::new(label)).on_hover_text(if active { "An active check sends requests during a scan, so it cannot be previewed on history. This compiles it and shows the compiler's messages." } else { "Compiles the script and runs it on recent HTTP history." }).clicked() { state.preview(shared.clone(), ui.ctx().clone(), false); }
                 if active
-                    && ui.add_enabled(state.trusted, egui::Button::new("Test run against the newest HTTP history request")).on_hover_text("Runs the check once on the newest request in HTTP history. It sends real requests to that request's host (at most 200) and adds what it raises to the issue list.").clicked()
+                    && ui.add_enabled(state.trusted, egui::Button::new("Test run against the newest HTTP history request")).on_hover_ui(|ui| {
+                        ui.label(match test_target(&shared) {
+                            Some(e) => format!("Runs the check once on the newest request in scope: {} {}:{}{}. It sends real requests to that host (at most 200) and adds what it raises to the issue list.", e.method, e.host, e.port, e.path),
+                            None => "HTTP history has no request in scope to test the check against.".to_string(),
+                        });
+                    }).clicked()
                 { state.preview(shared.clone(), ui.ctx().clone(), true); }
                 if state.editor.as_ref().is_some_and(|s| s.function == Function::ScanCheckPassive)
                     && ui.add_enabled(state.trusted, egui::Button::new("Run check on HTTP history and report issues")).on_hover_text("Runs the check on the newest 200 exchanges and adds what it raises to the issue list as \"Bambda generated issue\".").clicked()
@@ -605,9 +609,47 @@ pub fn show(app: &mut crate::App, ui: &mut Ui) {
     });
 }
 
+/// The request a test run of an active check uses: the newest one in scope,
+/// or the newest while no scope is set. The run sends to its host.
+fn test_target(shared: &net::Shared) -> Option<Arc<net::HistEntry>> {
+    let scope = shared.scope.lock();
+    let mut newest = shared.history.newest(Which::All, 1, |e| {
+        !scope.narrows() || scope.in_scope_exchange(e.https, e.host(), e.port, e.path())
+    });
+    newest.pop()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1883: a test run of an active check does not go to a host outside the
+    /// scope because its request came last.
+    #[test]
+    fn a_test_run_takes_the_newest_request_in_scope() {
+        let shared = net::Shared::in_memory();
+        for (id, host) in [(1, "in.test"), (2, "in.test"), (3, "out.test")] {
+            shared.history.push(net::HistEntry {
+                id,
+                host: host.into(),
+                port: 80,
+                req_raw: b"GET / HTTP/1.1\r\n\r\n".to_vec().into(),
+                ..Default::default()
+            });
+        }
+        let host = |shared: &net::Shared| test_target(shared).map(|e| e.host.to_string());
+        assert_eq!(
+            host(&shared).as_deref(),
+            Some("out.test"),
+            "no scope is set"
+        );
+        // A URL list fills the advanced list, which counts once it is on.
+        assert!(shared.scope.lock().turn_advanced_on().is_ok());
+        let list = shared.scope.lock().import_url_list("http://in.test/", true);
+        assert_eq!(list.added, 1);
+        assert_eq!(host(&shared).as_deref(), Some("in.test"));
+    }
+
     #[test]
     fn failed_worker_keeps_the_last_good_snapshot_and_success_clears_diagnostics() {
         let mut preview = Preview::default();

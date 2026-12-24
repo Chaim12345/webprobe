@@ -206,6 +206,7 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
             if let (Some(index), Some(p)) = (extra, parsed) {
                 let mut specs = net::listener_specs(&app.shared);
                 if index < specs.len() {
+                    let was = specs[index].port;
                     specs[index] = net::ListenerSpec {
                         bind: bind.trim().to_string(),
                         port: p,
@@ -216,6 +217,7 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
                         specs,
                         format!("Listener changed to {}:{p}", bind.trim()),
                     );
+                    move_redirect(&app.shared, was, Some(p));
                 }
             } else {
                 feedback::toast(Level::Error, "Port must be 1-65535");
@@ -228,8 +230,9 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
         {
             let mut specs = net::listener_specs(&app.shared);
             if index < specs.len() {
-                specs.remove(index);
+                let was = specs.remove(index).port;
                 apply(app, specs, "Listener removed".to_string());
+                move_redirect(&app.shared, was, None);
                 selected = None;
             }
         }
@@ -290,6 +293,24 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
     });
 }
 
+/// A listener left port `was`, for port `now` or for good: its redirect goes
+/// with it, unless another listener still has the old port.
+fn move_redirect(shared: &std::sync::Arc<net::Shared>, was: u16, now: Option<u16>) {
+    let used = net::listener_specs(shared).iter().any(|s| s.port == was)
+        || shared
+            .listen
+            .proxy_port
+            .load(std::sync::atomic::Ordering::SeqCst)
+            == was;
+    if used || now == Some(was) {
+        return;
+    }
+    let mut redirects = shared.listen.redirects.lock();
+    if let (Some(target), Some(now)) = (redirects.remove(&was), now) {
+        redirects.insert(now, target);
+    }
+}
+
 /// `host:port` of a redirect target.
 pub fn parse_target(text: &str) -> Option<(String, u16)> {
     let (host, port) = text.trim().rsplit_once(':')?;
@@ -322,11 +343,26 @@ pub(crate) fn ca_folder_field(ui: &mut Ui) -> String {
 }
 
 /// Write one CA export off the UI thread (a stalled network folder must not
-/// freeze the window), then toast and log the outcome.
-pub(crate) fn export_ca(app: &App, dir: &str, name: &'static str, bytes: Vec<u8>) {
+/// freeze the window), then toast and log the outcome. Another file of that
+/// name is replaced at the second click only; the same certificate again
+/// needs no question.
+pub(crate) fn export_ca(
+    app: &App,
+    ctx: &egui::Context,
+    dir: &str,
+    name: &'static str,
+    bytes: Vec<u8>,
+) {
     let shared = app.shared.clone();
+    let ctx = ctx.clone();
     let dir = dir.to_string();
     webprobe_core::util::spawn_contained("ca-export", move || {
+        let path = webprobe_core::ca_export::target(&dir, name);
+        let same = std::fs::read(&path).is_ok_and(|old| old == bytes);
+        if !same && !crate::export_guard::may_write(&ctx, name, &path.display().to_string()) {
+            shared.wake();
+            return;
+        }
         match webprobe_core::ca_export::write_ca(&dir, name, &bytes) {
             Ok(path) => {
                 crate::save_dir::remember(&path);
@@ -352,6 +388,7 @@ pub fn ca_buttons(app: &mut App, ui: &mut Ui) {
         if ui.button("Export certificate (PEM)").clicked() {
             export_ca(
                 app,
+                ui.ctx(),
                 &dir,
                 webprobe_core::ca_export::PEM_NAME,
                 app.shared.mitm.ca_pem().as_bytes().to_vec(),
@@ -360,6 +397,7 @@ pub fn ca_buttons(app: &mut App, ui: &mut Ui) {
         if ui.button("Export certificate (DER)").clicked() {
             export_ca(
                 app,
+                ui.ctx(),
                 &dir,
                 webprobe_core::ca_export::DER_NAME,
                 app.shared.mitm.ca_der().to_vec(),
@@ -1229,6 +1267,26 @@ mod ws_rule_column_tests {
 
 #[cfg(test)]
 mod tests {
+    /// #1883: the redirect of a listener that moves goes with it, and that of
+    /// a removed one goes away.
+    #[test]
+    fn a_redirect_follows_its_listener() {
+        let shared = crate::net::Shared::in_memory();
+        let target = ("app.test".to_string(), 443);
+        shared
+            .listen
+            .redirects
+            .lock()
+            .insert(18_081, target.clone());
+        super::move_redirect(&shared, 18_081, Some(18_081));
+        assert!(shared.listen.redirects.lock().contains_key(&18_081));
+        super::move_redirect(&shared, 18_081, Some(18_082));
+        assert_eq!(shared.listen.redirects.lock().get(&18_082), Some(&target));
+        assert_eq!(shared.listen.redirects.lock().len(), 1);
+        super::move_redirect(&shared, 18_082, None);
+        assert!(shared.listen.redirects.lock().is_empty());
+    }
+
     #[test]
     fn redirect_targets_need_a_host_and_a_port() {
         assert_eq!(

@@ -141,18 +141,39 @@ impl LibraryState {
         if source == Source::BuiltIn {
             return Err("built-in configurations are read-only".into());
         }
-        if let Some(o) = original.filter(|o| *o != cfg.name) {
-            self.remove(source, o)?;
-        }
+        let renamed = original.filter(|o| *o != cfg.name);
         if source == Source::User {
-            lib::save_to_dir(&lib::user_dir(), &cfg).map_err(|e| e.to_string())?;
+            let dir = lib::user_dir();
+            // Two names can give one file: "a/b" and "a:b".
+            let file = lib::file_name_for(&cfg.name);
+            let same = |other: &str| {
+                let other = lib::file_name_for(other);
+                other == file
+                    || cfg!(any(windows, target_os = "macos"))
+                        && other.to_lowercase() == file.to_lowercase()
+            };
+            if let Some(other) = self
+                .user
+                .iter()
+                .find(|c| c.name != cfg.name && Some(c.name.as_str()) != renamed && same(&c.name))
+            {
+                return Err(format!(
+                    "\"{}\" would be kept in the file of \"{}\"; choose another name.",
+                    cfg.name, other.name
+                ));
+            }
+            match renamed {
+                Some(old) => lib::rename_in_dir(&dir, old, &cfg),
+                None => lib::save_to_dir(&dir, &cfg),
+            }
+            .map_err(|e| e.to_string())?;
         }
         let list = if source == Source::User {
             &mut self.user
         } else {
             &mut self.project
         };
-        list.retain(|c| c.name != cfg.name);
+        list.retain(|c| c.name != cfg.name && Some(c.name.as_str()) != renamed);
         list.push(cfg);
         list.sort_by_key(|c| c.name.to_lowercase());
         Ok(())
@@ -209,6 +230,10 @@ fn current(app: &App) -> (webprobe_core::scan_config::ScanConfig, u8, u8) {
         app.shared.scan_cfg.speed.load(Ordering::SeqCst).min(2),
         app.shared.scan_cfg.accuracy.load(Ordering::SeqCst).min(2),
     )
+}
+
+fn confirm_delete_id() -> egui::Id {
+    egui::Id::unique("scan_library_delete")
 }
 
 /// Settings > Configuration library.
@@ -296,7 +321,16 @@ pub fn library_page(app: &mut App, ui: &mut Ui) {
                 egui::Button::new("Delete"),
             )
             .clicked()
-            && let Some((s, c)) = &sel_entry
+        {
+            crate::confirm::open(ui.ctx(), confirm_delete_id());
+        }
+        if let Some((s, c)) = &sel_entry
+            && crate::confirm::show(ui.ctx(), confirm_delete_id(), || crate::confirm::Confirm {
+                title: "Delete configuration".into(),
+                question: format!("Delete \"{}\"?", c.name),
+                detail: "This cannot be undone.".into(),
+                action: "Delete".into(),
+            })
         {
             match app.dash.scan_lib.remove(*s, &c.name) {
                 Ok(()) => {

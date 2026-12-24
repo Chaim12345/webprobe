@@ -30,14 +30,7 @@ pub(crate) fn run_shortcut(app: &mut App, idx: usize) {
         // Ctrl+O, as the context menus show it: the Repeater tab's request
         // and response, or the selected history item.
         "send_to_organizer" if app.tab == Tab::Repeater => {
-            let item = current_repeater_exchange(app);
-            if let Some((req, resp)) = item {
-                let first = req.lines().next().unwrap_or("").to_string();
-                let organizer_slot = app.shared.organizer();
-                let mut org = organizer_slot.lock();
-                let id = org.add(&first, "", &req, &resp, util::now_secs());
-                org.set_tool(id, "Repeater");
-                drop(org);
+            if crate::repeater_ops::tab_to_organizer(app) {
                 feedback::toast(feedback::Level::Success, "Sent to Organizer");
             }
         }
@@ -99,8 +92,7 @@ pub(crate) fn run_shortcut(app: &mut App, idx: usize) {
         "open_burp_at" => app.tab = Tab::BurpAi,
         "send_to_burp_at" if app.tab == Tab::Repeater => {
             if let Some((req, resp)) = current_repeater_exchange(app) {
-                let resp = (!resp.is_empty()).then(|| resp.into_bytes());
-                app.ai.input = crate::ai::explain_prompt(req.as_bytes(), resp.as_deref());
+                app.ai.input = crate::ai::explain_prompt(&req, resp.as_deref());
                 app.tab = Tab::BurpAi;
             }
         }
@@ -336,15 +328,12 @@ pub(crate) fn current_repeater(app: &App) -> Option<(String, bool, String, u16)>
 }
 
 /// The selected Repeater tab's request and response text ("" before Send).
-fn current_repeater_exchange(app: &App) -> Option<(String, String)> {
+/// The bytes of the selected Repeater tab's request and response.
+fn current_repeater_exchange(app: &App) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
     let reps = app.shared.repeaters.lock();
     let r = reps.get(app.repeater.sel.min(reps.len().saturating_sub(1)))?;
-    let resp = r
-        .response
-        .as_ref()
-        .map(|b| String::from_utf8_lossy(b).into_owned())
-        .unwrap_or_default();
-    Some((r.request.clone(), resp))
+    let response = r.response.clone().filter(|r| !r.is_empty());
+    Some((app.repeater.wire(r.id, &r.request), response))
 }
 
 pub(crate) fn repeater_tab_to_intruder(app: &mut App) {
@@ -419,30 +408,25 @@ fn send_fuzz_to_intruder(app: &mut App, e: &net::HistEntry, payloads: String) {
     app.intr.set_sel = 0;
 }
 
+/// Store the exact bytes of `e` in the Organizer.
+pub(crate) fn add_to_organizer(app: &App, e: &net::HistEntry, tool: &str) {
+    let organizer_slot = app.shared.organizer();
+    let mut org = organizer_slot.lock();
+    let id = org.add_exchange(
+        &format!("{} {}", e.method, e.path),
+        "",
+        &e.req_raw,
+        e.resp_raw.as_deref().unwrap_or_default(),
+        util::now_secs(),
+        (&e.host, e.port, e.https),
+    );
+    org.set_tool(id, tool);
+}
+
 /// Add `e` to the Organizer (history and Logger menus). Returns the toast-free
 /// result so tests can assert on the Organizer contents.
 pub(crate) fn send_entry_to_organizer(app: &mut App, e: &net::HistEntry, tool: &str) {
-    let req_text = String::from_utf8_lossy(&e.req_raw).into_owned();
-    let resp_text = e
-        .resp_raw
-        .as_ref()
-        .map(|r| String::from_utf8_lossy(r).into_owned())
-        .unwrap_or_default();
-    {
-        let organizer_slot = app.shared.organizer();
-        let mut org = organizer_slot.lock();
-        let id = org.add_with_service(
-            &format!("{} {}", e.method, e.path),
-            "",
-            &req_text,
-            &resp_text,
-            util::now_secs(),
-            &e.host,
-            e.port,
-            e.https,
-        );
-        org.set_tool(id, tool);
-    }
+    add_to_organizer(app, e, tool);
     app.shared
         .log(&format!("Sent {} {} to Organizer", e.method, e.path));
     feedback::toast(feedback::Level::Success, "Sent to Organizer");

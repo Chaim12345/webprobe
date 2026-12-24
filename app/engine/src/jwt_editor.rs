@@ -621,8 +621,13 @@ pub struct Cracked {
 }
 
 /// Try the words of `list` (one a line), or without one the built-in list,
-/// as the token's HMAC secret.
-pub fn crack(t: &Jwt, list: Option<&Path>) -> Result<Cracked, JwtError> {
+/// as the token's HMAC secret. Ends early, with nothing found, once `stopped`
+/// says so.
+pub fn crack(
+    t: &Jwt,
+    list: Option<&Path>,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Cracked, JwtError> {
     let alg = t.alg();
     if !hmac_alg(&alg) {
         return Err(JwtError::NotHmac(alg));
@@ -634,14 +639,17 @@ pub fn crack(t: &Jwt, list: Option<&Path>) -> Result<Cracked, JwtError> {
                 webprobe_support::util::MAX_TEXT_FILE_BYTES,
             )?;
             Cracked {
-                secret: jwt::weak_secret(t, text.lines()),
+                secret: jwt::weak_secret(t, text.lines().take_while(|_| !stopped())),
                 words: text.lines().count(),
             }
         }
         None => {
             let words = jwt::secrets();
             Cracked {
-                secret: jwt::weak_secret(t, words.iter().map(String::as_str)),
+                secret: jwt::weak_secret(
+                    t,
+                    words.iter().map(String::as_str).take_while(|_| !stopped()),
+                ),
                 words: words.len(),
             }
         }
@@ -849,11 +857,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let list = dir.join("words.txt");
         std::fs::write(&list, "one\r\nsecret\r\nthree\r\n").unwrap();
-        let got = crack(&alice(), Some(&list)).unwrap();
+        let got = crack(&alice(), Some(&list), &|| false).unwrap();
         std::fs::remove_dir_all(&dir).ok();
         assert_eq!(got.secret.as_deref(), Some("secret"));
         assert_eq!(got.words, 3);
-        assert!(crack(&alice(), None).unwrap().secret.is_some());
+        assert!(crack(&alice(), None, &|| false).unwrap().secret.is_some());
+        assert!(crack(&alice(), None, &|| true).unwrap().secret.is_none());
     }
 
     #[test]

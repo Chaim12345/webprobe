@@ -2429,7 +2429,7 @@ pub fn editable_pane_ex(
                     } else {
                         &["Pretty", "Raw", "Hex"]
                     };
-                let has_jwt = st.jwt.scan(text.as_bytes());
+                let has_jwt = st.jwt.scan(&jwt_message(text));
                 let tabs_rect = ui
                     .horizontal(|ui| view_tabs(ui, labels, has_jwt, &mut st.view, 1))
                     .response
@@ -2470,7 +2470,10 @@ pub fn editable_pane_ex(
                         return;
                     }
                     if st.view == crate::jwt_tab::VIEW {
-                        if let Some(new) = st.jwt.editor(ui, id, text.as_bytes()) {
+                        // The tokens were found in these same bytes.
+                        let new = st.jwt.editor(ui, id, &jwt_message(text));
+                        if let Some(new) = new {
+                            util::remember_binary_body(&new);
                             *text = String::from_utf8_lossy(&new).into_owned();
                             changed = true;
                         }
@@ -2700,6 +2703,16 @@ pub fn editable_pane_ex(
 /// the message with that body's real bytes.
 pub fn hex_bytes(text: &str) -> Vec<u8> {
     util::restore_binary_body(text.as_bytes())
+}
+
+/// The message whose tokens the JSON Web Token tab shows and writes: with
+/// the bytes of a binary body, else the text itself, without a copy.
+fn jwt_message(text: &str) -> std::borrow::Cow<'_, [u8]> {
+    if text.contains('\u{fffd}') {
+        hex_bytes(text).into()
+    } else {
+        text.as_bytes().into()
+    }
 }
 
 /// Set byte `i` of the message behind `text` from a two-digit hex cell;
@@ -3112,6 +3125,33 @@ pub(crate) fn sub_tabs(ui: &mut Ui, labels: &[&str], current: usize) -> Option<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1878: a token written into a binary body leaves its other bytes.
+    #[test]
+    fn a_token_after_binary_bytes_is_written_where_it_stands() {
+        let token = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhIn0.c2ln";
+        let request = |token: &str| {
+            let body = [b"\xff\xfet=".as_slice(), token.as_bytes(), b"&z=\x80"].concat();
+            let head = format!(
+                "POST /jwt-1878 HTTP/1.1\r\nHost: h\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+            [head.as_bytes(), &body].concat()
+        };
+        let raw = request(token);
+        util::remember_binary_body(&raw);
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        let message = jwt_message(&text);
+        assert_eq!(message, raw);
+        let found = webprobe_core::jwt_editor::find(&message);
+        assert_eq!(found.len(), 1);
+        let new = webprobe_core::jwt_editor::replace(&message, &found[0], "eyJ9.e30.");
+        assert_eq!(new, request("eyJ9.e30."));
+        assert!(matches!(
+            jwt_message("GET / HTTP/1.1\r\n\r\n"),
+            std::borrow::Cow::Borrowed(_)
+        ));
+    }
 
     #[test]
     fn a_body_after_an_empty_head_is_shown_alone() {

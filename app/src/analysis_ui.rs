@@ -198,9 +198,13 @@ pub fn show_bit_report(
             290.0,
             crate::file_chooser::Mode::Save,
         );
+        let ctx = ui.ctx().clone();
         let write = |what: &str, bytes: Vec<u8>, path: &str| {
             if path.trim().is_empty() {
                 crate::feedback::toast(crate::feedback::Level::Warn, "Enter a file path first");
+                return;
+            }
+            if !crate::export_guard::may_write(&ctx, &format!("sequencer-{what}"), path.trim()) {
                 return;
             }
             // Tokens and analyses hold session material: private, atomic,

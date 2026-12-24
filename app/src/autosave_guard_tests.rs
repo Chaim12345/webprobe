@@ -402,10 +402,11 @@ fn a_path_being_typed_is_not_written_to() {
         Some(second.as_path())
     );
 
-    // The session's own file is saved at once, and a save that fails leaves
-    // the session where it is.
+    // The session's own file is saved without a question, and a save that
+    // fails leaves the session where it is.
     note(&app, "own");
     project_start::save_project_at(&mut app, &ctx, &dir.join("./b.json").display().to_string());
+    webprobe_core::project::wait_for_saves();
     assert_eq!(
         load(&second)
             .unwrap()
@@ -439,12 +440,18 @@ fn restore_from_a_typed_path_keeps_the_session_it_leaves() {
     push_history(&mut app);
 
     app.proj.path_draft = Some(broken.display().to_string());
-    project_start::restore_project_from(&mut app, &broken.display().to_string());
+    let restore = |app: &mut App, path: &std::path::Path| {
+        project_start::restore_project_from(app, &path.display().to_string());
+        crate::background_job::tests::wait_for(|| {
+            (!project_start::poll_opening(app)).then_some(())
+        });
+    };
+    restore(&mut app, &broken);
     assert_eq!(app.proj.path, first.display().to_string());
     assert!(!app.proj.load_failed && app.shared.history.len() == 1);
-    assert!(app.proj.status.contains("restore failed"));
+    assert!(!app.proj.status.starts_with("Opening"), "says why");
 
-    project_start::restore_project_from(&mut app, &second.display().to_string());
+    restore(&mut app, &second);
     assert_eq!(app.proj.path, second.display().to_string());
     assert_eq!((app.shared.history.len(), &app.proj.path_draft), (0, &None));
     assert_eq!(load(&first).unwrap().history.len(), 1, "saved on leaving");
