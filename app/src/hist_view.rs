@@ -104,6 +104,7 @@ impl Default for HistView {
                 .ok()
                 .and_then(|v| v.trim().parse().ok()),
             multi: table::MultiSelect::default(),
+            commands: Default::default(),
             proxy_sub: std::env::var("WEBPROBE_PROXY_SUB")
                 .ok()
                 .and_then(|v| v.trim().parse::<usize>().ok())
