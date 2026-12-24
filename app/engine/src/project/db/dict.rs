@@ -13,7 +13,6 @@
 
 use super::WRONG_LENGTH;
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::sync::Arc;
 use webprobe_support::sync::Mutex;
 use zstd_safe::{CCtx, CDict, DCtx, DDict};
@@ -313,9 +312,8 @@ impl Unpacker {
 
 /// The JSON of a stored row, packed or not.
 pub(super) fn unpack_row(row: &[u8]) -> Result<Cow<'_, [u8]>, &'static str> {
-    thread_local! {
-        static UNPACKER: RefCell<Unpacker> = RefCell::default();
-    }
+    // As many as rows were ever unpacked at once; each is some 100 KB.
+    static IDLE: Mutex<Vec<Unpacker>> = Mutex::new(Vec::new());
     let Some((&PACKED_ROW, data)) = row.split_first() else {
         return Ok(Cow::Borrowed(row));
     };
@@ -324,6 +322,8 @@ pub(super) fn unpack_row(row: &[u8]) -> Result<Cow<'_, [u8]>, &'static str> {
     let len = len.and_then(|len| usize::try_from(len).ok());
     let len = len.filter(|len| *len <= MOST).ok_or(WRONG_LENGTH)?;
     let mut out = vec![0; len];
-    UNPACKER.with_borrow_mut(|unpacker| unpacker.unpack(data, &mut out))?;
-    Ok(Cow::Owned(out))
+    let mut unpacker = IDLE.lock().pop().unwrap_or_default();
+    let unpacked = unpacker.unpack(data, &mut out);
+    IDLE.lock().push(unpacker);
+    unpacked.map(|()| Cow::Owned(out))
 }
