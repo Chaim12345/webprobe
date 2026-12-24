@@ -815,6 +815,22 @@ fn line_with(msg: &serde_json::Value, bodies: &[(&str, &[u8])]) -> String {
     line
 }
 
+/// What a load failure shows of the JVM's output `lines`: the last five that
+/// are not stack frames. A Java exception names its reason first, and the
+/// frames after it are more than five.
+fn why_not_loaded(lines: &[&String]) -> Vec<String> {
+    let frame = |line: &str| {
+        let line = line.trim_start();
+        line.starts_with("at ") || line.starts_with("... ")
+    };
+    let mut kept: Vec<&&String> = lines.iter().filter(|l| !frame(l)).collect();
+    if kept.is_empty() {
+        kept = lines.iter().collect();
+    }
+    let from = kept.len().saturating_sub(5);
+    kept[from..].iter().map(|l| l.to_string()).collect()
+}
+
 /// Longest stderr line kept from an extension's JVM.
 const MAX_STDERR_LINE: usize = 64 * 1024;
 /// What the pipe to the bridge holds, where the system allows: the most Linux
@@ -858,7 +874,7 @@ pub enum SidecarError {
     GaveUp,
     #[error("unexpected ping reply: {0}")]
     UnexpectedPing(String),
-    /// The extension did not load; the JVM's last lines say why.
+    /// The extension did not load; what the JVM said last tells why.
     #[error("{cause}; {}", .jvm.join(" | "))]
     LoadFailed {
         cause: Box<SidecarError>,
@@ -1279,15 +1295,7 @@ impl JavaSidecar {
             Err(e) => {
                 // The JVM's own words are the useful part of a load failure.
                 std::thread::sleep(std::time::Duration::from_millis(200));
-                let tail: Vec<String> = sidecar
-                    .errors
-                    .lock()
-                    .iter()
-                    .rev()
-                    .take(5)
-                    .rev()
-                    .cloned()
-                    .collect();
+                let tail = why_not_loaded(&sidecar.errors.lock().iter().collect::<Vec<_>>());
                 return Err(if tail.is_empty() {
                     e
                 } else {
@@ -4903,6 +4911,22 @@ mod tests {
             "the handler's createWebSocket went through the proxy: {seen:?}"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_load_failure_shows_the_exception_and_not_its_frames() {
+        let mut lines: Vec<String> = vec![
+            "Exception in thread \"main\" java.util.ServiceConfigurationError: Provider demo.Ext"
+                .into(),
+        ];
+        lines.extend((0..9).map(|n| format!("\tat java.base/X.m{n}(X.java:{n})")));
+        lines.push("Caused by: java.util.zip.ZipException: zip file is empty".into());
+        lines.push("\t... 7 more".into());
+        let shown = why_not_loaded(&lines.iter().collect::<Vec<_>>());
+        assert_eq!(shown, [lines[0].clone(), lines[10].clone()]);
+        // Nothing but frames: better than nothing.
+        let frames = why_not_loaded(&lines[1..10].iter().collect::<Vec<_>>());
+        assert_eq!(frames, lines[5..10]);
     }
 
     /// #34: the sidecar's start and exchange failures are typed and read as
