@@ -386,7 +386,7 @@ pub fn script_srcs(body: &str) -> Vec<String> {
                     .unwrap_or(""),
             };
             if !src.trim().is_empty() {
-                out.push(src.trim().to_string());
+                out.push(util::html_decode(src.trim()));
             }
         }
         from = end.max(at + 1);
@@ -1071,6 +1071,11 @@ mod tests {
                 "<script src=\"/a.js\"></script><SCRIPT src='b.js'></SCRIPT><script>x</script>"
             ),
             vec!["/a.js", "b.js"]
+        );
+        // Character references are HTML's, not the address's (#1858).
+        assert_eq!(
+            script_srcs("<script src=\"/a.js?v=1&amp;m=2\"></script>"),
+            vec!["/a.js?v=1&m=2"]
         );
     }
 

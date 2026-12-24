@@ -118,46 +118,48 @@ pub use crate::resource_pool::{
     ScanPermit, ScanPermits, ScanPermitsSlot, pooled_exchange, scan_permits,
 };
 
-/// The origin-form path of `url` when it points at the scanned origin:
-/// absolute same-origin URLs, root-relative paths, and paths relative to
-/// the directory of `base_path`. Other origins give None (no traffic leaves
-/// the audited host).
+/// The origin-form path of `url` when it points at the scanned origin,
+/// resolved against `base_path` as a browser does (query kept, fragment
+/// dropped, `.` and `..` collapsed). Other origins, and links to no page,
+/// give None (no traffic leaves the audited host).
 pub fn same_origin_path(
     url: &str,
     https: bool,
     host_header: &str,
     base_path: &str,
 ) -> Option<String> {
+    use webprobe_js_static::js_static::resolve;
     let url = url.trim();
     if url.is_empty() || url.starts_with('#') {
         return None;
     }
     let scheme = if https { "https" } else { "http" };
-    if let Some(rest) = url.strip_prefix("//").or_else(|| {
-        url.split_once("://")
-            .filter(|(s, _)| s.eq_ignore_ascii_case(scheme))
-            .map(|(_, r)| r)
-    }) {
-        let (authority, path) = rest
-            .find('/')
-            .map(|i| (&rest[..i], &rest[i..]))
-            .unwrap_or((rest, "/"));
-        return authority
-            .eq_ignore_ascii_case(host_header)
-            .then(|| path.to_string());
+    let mut origin = format!("{scheme}://{host_header}");
+    // A stand-in where the URL standard has no form for the host (none sent,
+    // an IPv6 zone): only paths are read from it.
+    if host_header.is_empty() || resolve(&origin, "/").is_none() {
+        origin = format!("{scheme}://origin.invalid");
     }
-    if webprobe_support::util::is_absolute_url(url)
-        || url.to_ascii_lowercase().starts_with("javascript:")
-        || url.to_ascii_lowercase().starts_with("data:")
-    {
-        return None;
-    }
-    if url.starts_with('/') {
-        return Some(url.to_string());
-    }
-    let base = base_path.split('?').next().unwrap_or("/");
-    let dir = &base[..base.rfind('/').map(|i| i + 1).unwrap_or(0)];
-    Some(format!("{}{url}", if dir.is_empty() { "/" } else { dir }))
+    let page = if webprobe_support::util::is_absolute_url(base_path) {
+        base_path.to_string()
+    } else {
+        format!(
+            "{origin}/{}",
+            base_path.strip_prefix('/').unwrap_or(base_path)
+        )
+    };
+    let (link, origin) = (resolve(&page, url)?, resolve(&origin, "/")?);
+    let (on, path) = split_origin(&link)?;
+    (on == split_origin(&origin)?.0).then(|| path.to_string())
+}
+
+/// The scheme and host (without user information), and the path, of a URL
+/// `js_static::resolve` gave: in its one spelling, default port dropped.
+fn split_origin(url: &str) -> Option<((&str, &str), &str)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let (authority, path) = rest.split_at(rest.find('/')?);
+    let host = authority.rsplit('@').next()?;
+    Some(((scheme, host), path))
 }
 
 #[cfg(test)]
