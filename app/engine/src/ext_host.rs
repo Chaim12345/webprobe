@@ -321,7 +321,7 @@ impl ProxyHooks for ExampleHeaderExtension {
 use std::io::BufReader;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use webprobe_intruder::byte_text;
 use webprobe_support::sync::Mutex;
 
@@ -815,22 +815,6 @@ fn line_with(msg: &serde_json::Value, bodies: &[(&str, &[u8])]) -> String {
     line
 }
 
-/// What a load failure shows of the JVM's output `lines`: the last five that
-/// are not stack frames. A Java exception names its reason first, and the
-/// frames after it are more than five.
-fn why_not_loaded(lines: &[&String]) -> Vec<String> {
-    let frame = |line: &str| {
-        let line = line.trim_start();
-        line.starts_with("at ") || line.starts_with("... ")
-    };
-    let mut kept: Vec<&&String> = lines.iter().filter(|l| !frame(l)).collect();
-    if kept.is_empty() {
-        kept = lines.iter().collect();
-    }
-    let from = kept.len().saturating_sub(5);
-    kept[from..].iter().map(|l| l.to_string()).collect()
-}
-
 /// Longest stderr line kept from an extension's JVM.
 const MAX_STDERR_LINE: usize = 64 * 1024;
 /// What the pipe to the bridge holds, where the system allows: the most Linux
@@ -874,7 +858,16 @@ pub enum SidecarError {
     GaveUp,
     #[error("unexpected ping reply: {0}")]
     UnexpectedPing(String),
-    /// The extension did not load; what the JVM said last tells why.
+    /// The extension is made for a later Java than there is.
+    #[error(
+        "the extension needs Java {needs} or later, and the Java found is older: {}. Set \
+         WEBPROBE_JAVA to a later one, or let WebProbe download Java (Settings > Extensions)", .java.display()
+    )]
+    OldJava {
+        needs: u32,
+        java: std::path::PathBuf,
+    },
+    /// The extension did not load; the JVM's last lines say why.
     #[error("{cause}; {}", .jvm.join(" | "))]
     LoadFailed {
         cause: Box<SidecarError>,
@@ -901,8 +894,53 @@ struct JavaTools {
 /// Find them. The first time that can take minutes: the user may have allowed
 /// a download of the JDK, and the bridge is compiled. After that they are kept.
 fn java_tools() -> Result<JavaTools, SidecarError> {
-    let java = webprobe_support::jdk::java_fetching()
-        .map_err(|e| SidecarError::Resource(e.to_string()))?;
+    let newer = (FOUND_JAVA_IS_OLD.load(Ordering::Relaxed))
+        .then(webprobe_support::jdk::installed)
+        .flatten();
+    let java = match newer {
+        Some(java) => java,
+        None => webprobe_support::jdk::java_fetching()
+            .map_err(|e| SidecarError::Resource(e.to_string()))?,
+    };
+    java_tools_with(java)
+}
+
+/// An extension was made for a later Java than the one found, and runs on the
+/// pinned one: so do those that load after it.
+static FOUND_JAVA_IS_OLD: AtomicBool = AtomicBool::new(false);
+
+/// The Java release an extension needs, when the JVM's lines say that it is
+/// made for a later one than they come from.
+fn needs_java<S: AsRef<str>>(jvm: impl IntoIterator<Item = S>) -> Option<u32> {
+    jvm.into_iter().find_map(|line| {
+        let (_, after) = (line.as_ref()).split_once("UnsupportedClassVersionError")?;
+        let (_, version) = after.split_once("class file version ")?;
+        let digits = version.split(|c: char| !c.is_ascii_digit()).next()?;
+        // Java 1.1 has 45, and each release one more.
+        digits.parse::<u32>().ok()?.checked_sub(44)
+    })
+}
+
+/// The lines of a JVM that say why an extension did not load: its last ones,
+/// without the places in the code where there are others.
+fn load_failure_lines(lines: &std::collections::VecDeque<String>) -> Vec<String> {
+    let place = |l: &&String| {
+        let l = l.trim_start();
+        l.starts_with("at ") || (l.starts_with("... ") && l.ends_with(" more"))
+    };
+    let last = |lines: Vec<&String>| -> Vec<String> {
+        let from = lines.len().saturating_sub(5);
+        lines[from..].iter().map(|l| l.to_string()).collect()
+    };
+    let said: Vec<&String> = lines.iter().filter(|l| !place(l)).collect();
+    last(if said.is_empty() {
+        lines.iter().collect()
+    } else {
+        said
+    })
+}
+
+fn java_tools_with(java: std::path::PathBuf) -> Result<JavaTools, SidecarError> {
     let fetch_error = webprobe_support::maven::ensure_extension_apis();
     let api_jar = webprobe_support::paths::montoya_jar().map_err(|m| {
         SidecarError::Resource(match &fetch_error {
@@ -953,12 +991,41 @@ impl JavaSidecar {
             return Err(SidecarError::JarNotFound(ext_jar.to_string()));
         }
         // After the jar check: a wrong path never starts a Java download.
-        let JavaTools {
+        let tools = java_tools()?;
+        let (cause, jvm) = match Self::spawn_on(&tools, ext_jar, link.clone(), opts.clone()) {
+            Err(SidecarError::LoadFailed { cause, jvm }) => (cause, jvm),
+            done => return done,
+        };
+        let Some(needs) = needs_java(&jvm) else {
+            return Err(SidecarError::LoadFailed { cause, jvm });
+        };
+        let old = || SidecarError::OldJava {
+            needs,
+            java: tools.java.clone(),
+        };
+        if webprobe_support::jdk::pinned_release().is_none_or(|release| release < needs) {
+            return Err(old());
+        }
+        let newer = (webprobe_support::jdk::pinned_fetching())
+            .filter(|java| *java != tools.java)
+            .ok_or_else(old)?;
+        let sidecar = Self::spawn_on(&java_tools_with(newer)?, ext_jar, link, opts)?;
+        FOUND_JAVA_IS_OLD.store(true, Ordering::Relaxed);
+        Ok(sidecar)
+    }
+
+    /// Launch the sidecar JVM of this Java and wait for the extension.
+    fn spawn_on(
+        JavaTools {
             java,
             api_jar,
             classes,
-        } = java_tools()?;
-        let mut cmd = Command::new(&java);
+        }: &JavaTools,
+        ext_jar: &str,
+        link: Option<Arc<HostLink>>,
+        opts: SidecarOptions,
+    ) -> Result<JavaSidecar, SidecarError> {
+        let mut cmd = Command::new(java);
         webprobe_support::child_env::restore(&mut cmd);
         // The bridge talks to WebProbe in UTF-8 whatever the locale is:
         // under a C or POSIX locale Java writes "?" for every non-ASCII
@@ -982,7 +1049,7 @@ impl JavaSidecar {
         if legacy.is_file() && !libs.contains(&legacy) {
             libs.push(legacy);
         }
-        let cp = sidecar_class_path(&api_jar, &classes, &libs)
+        let cp = sidecar_class_path(api_jar, classes, &libs)
             .map_err(|e| SidecarError::ClassPath(e.to_string()))?;
         #[cfg(test)]
         if ext_jar.contains("wp-stage-StandIn") {
@@ -1295,7 +1362,7 @@ impl JavaSidecar {
             Err(e) => {
                 // The JVM's own words are the useful part of a load failure.
                 std::thread::sleep(std::time::Duration::from_millis(200));
-                let tail = why_not_loaded(&sidecar.errors.lock().iter().collect::<Vec<_>>());
+                let tail = load_failure_lines(&sidecar.errors.lock());
                 return Err(if tail.is_empty() {
                     e
                 } else {
@@ -4913,22 +4980,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[test]
-    fn a_load_failure_shows_the_exception_and_not_its_frames() {
-        let mut lines: Vec<String> = vec![
-            "Exception in thread \"main\" java.util.ServiceConfigurationError: Provider demo.Ext"
-                .into(),
-        ];
-        lines.extend((0..9).map(|n| format!("\tat java.base/X.m{n}(X.java:{n})")));
-        lines.push("Caused by: java.util.zip.ZipException: zip file is empty".into());
-        lines.push("\t... 7 more".into());
-        let shown = why_not_loaded(&lines.iter().collect::<Vec<_>>());
-        assert_eq!(shown, [lines[0].clone(), lines[10].clone()]);
-        // Nothing but frames: better than nothing.
-        let frames = why_not_loaded(&lines[1..10].iter().collect::<Vec<_>>());
-        assert_eq!(frames, lines[5..10]);
-    }
-
     /// #34: the sidecar's start and exchange failures are typed and read as
     /// they always did.
     #[test]
@@ -4979,6 +5030,20 @@ mod tests {
             failed.to_string(),
             "sidecar closed stdout (extension load failure?); Exception in thread main | at X.init"
         );
+        let lines: std::collections::VecDeque<String> = [
+            "Exception in thread \"main\" java.lang.UnsupportedClassVersionError: Demo has been compiled by a more recent version of the Java Runtime (class file version 65.0), this version of the Java Runtime only recognizes class file versions up to 61.0",
+            "\tat java.base/java.lang.ClassLoader.defineClass1(Native Method)",
+            "\tat java.base/java.util.ServiceLoader$3.hasNext(ServiceLoader.java:1393)",
+            "\t... 3 more",
+        ]
+        .map(String::from)
+        .into();
+        let said = load_failure_lines(&lines);
+        assert_eq!(said, [lines[0].clone()], "the cause, not where it was");
+        assert_eq!(needs_java(&said), Some(21));
+        assert_eq!(needs_java(["java.lang.NoClassDefFoundError: x"]), None);
+        let only_places = lines.iter().skip(1).cloned().collect();
+        assert_eq!(load_failure_lines(&only_places).len(), 3);
         // Starting from a jar that is not there says so (or, without a JDK
         // here, that the JVM is missing).
         match JavaSidecar::spawn("/no/such/extension.jar") {
