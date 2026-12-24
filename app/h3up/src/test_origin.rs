@@ -10,13 +10,31 @@ use bytes::{Buf, Bytes};
 /// `x-echo-path` header naming the path, and a body that echoes the
 /// method and the request body. Returns its port and the trusted roots.
 pub fn origin() -> (u16, rustls::RootCertStore) {
-    let (port, roots, _, _) = start(true);
+    let (port, roots, _, _) = start(Reply::Echo);
     (port, roots)
+}
+
+/// Lets [`event_origin`] go on: each call is one more event.
+pub type Release = Arc<dyn Fn() + Send + Sync>;
+
+/// A loopback HTTP/3 origin that answers with an event stream: "event 1" at
+/// once, "event 2" after a [`Release`], and the end of the stream after
+/// another. Returns its port, the trusted roots and the release.
+pub fn event_origin() -> (u16, rustls::RootCertStore, Release) {
+    let (go, wait) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let (port, roots, _, _) = start(Reply::Events(Arc::new(tokio::sync::Mutex::new(wait))));
+    (
+        port,
+        roots,
+        Arc::new(move || {
+            let _ = go.send(());
+        }),
+    )
 }
 
 /// [`origin`], with the count of QUIC connections it has accepted.
 pub fn counting_origin() -> (u16, rustls::RootCertStore, Arc<AtomicUsize>) {
-    let (port, roots, _, connections) = start(true);
+    let (port, roots, _, connections) = start(Reply::Echo);
     (port, roots, connections)
 }
 
@@ -25,7 +43,7 @@ pub fn counting_origin() -> (u16, rustls::RootCertStore, Arc<AtomicUsize>) {
 /// arrived but its response is lost. Returns its port, the trusted roots
 /// and the count of requests received.
 pub fn dropping_origin() -> (u16, rustls::RootCertStore, Arc<AtomicUsize>) {
-    let (port, roots, received, _) = start(false);
+    let (port, roots, received, _) = start(Reply::Drop);
     (port, roots, received)
 }
 
@@ -36,7 +54,15 @@ type Started = (
     Arc<AtomicUsize>,
 );
 
-fn start(answer: bool) -> Started {
+/// What the origin does with a request it has read.
+#[derive(Clone)]
+enum Reply {
+    Echo,
+    Drop,
+    Events(Arc<tokio::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<()>>>),
+}
+
+fn start(reply: Reply) -> Started {
     let received = Arc::new(AtomicUsize::new(0));
     let count = received.clone();
     let connections = Arc::new(AtomicUsize::new(0));
@@ -73,7 +99,7 @@ fn start(answer: bool) -> Started {
             while let Some(incoming) = endpoint.accept().await {
                 let Ok(conn) = incoming.await else { continue };
                 accepted.fetch_add(1, Ordering::SeqCst);
-                let count = count.clone();
+                let (count, reply) = (count.clone(), reply.clone());
                 // Each connection served on its own task, so a client that
                 // keeps one open (a pool) does not hold up the next.
                 tokio::spawn(async move {
@@ -95,9 +121,28 @@ fn start(answer: bool) -> Started {
                             }
                         }
                         count.fetch_add(1, Ordering::SeqCst);
-                        if !answer {
-                            quic_conn.close(0u32.into(), b"gone");
-                            break;
+                        match &reply {
+                            Reply::Echo => {}
+                            Reply::Drop => {
+                                quic_conn.close(0u32.into(), b"gone");
+                                break;
+                            }
+                            Reply::Events(wait) => {
+                                let resp = http::Response::builder()
+                                    .header("content-type", "text/event-stream")
+                                    .body(())
+                                    .unwrap();
+                                stream.send_response(resp).await.unwrap();
+                                for n in 1..=2 {
+                                    let event = format!("data: event {n}\n\n");
+                                    // A client that has left is no concern
+                                    // of the origin's.
+                                    let _ = stream.send_data(Bytes::from(event)).await;
+                                    wait.lock().await.recv().await;
+                                }
+                                let _ = stream.finish().await;
+                                continue;
+                            }
                         }
                         let resp = http::Response::builder()
                             .status(200)

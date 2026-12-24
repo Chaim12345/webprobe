@@ -238,3 +238,152 @@ fn silent_addresses_share_one_connect_timeout() {
     assert!(matches!(to, Err(H3Error::Timeout)), "{to:?}");
     assert!(took < CONNECT_TIMEOUT + Duration::from_secs(2), "{took:?}");
 }
+
+/// Notes what it is given; lets the origin go on when it has seen an event.
+struct Events<'a> {
+    mode: BodyMode,
+    release: &'a dyn Fn(),
+    cancel_after: Option<&'static str>,
+    idle_ms: Option<u64>,
+    client: Vec<u8>,
+    stored: Vec<u8>,
+    ended: Vec<bool>,
+}
+
+impl<'a> Events<'a> {
+    fn new(mode: BodyMode, release: &'a dyn Fn()) -> Self {
+        Events {
+            mode,
+            release,
+            cancel_after: None,
+            idle_ms: Some(20_000),
+            client: Vec::new(),
+            stored: Vec::new(),
+            ended: Vec::new(),
+        }
+    }
+    fn stored(&self) -> String {
+        String::from_utf8_lossy(&self.stored).into_owned()
+    }
+}
+
+impl ResponseSink for Events<'_> {
+    fn head(&mut self, head: &[u8]) -> BodyMode {
+        assert!(head.starts_with(b"HTTP/1.1 200\r\n"));
+        assert!(head.ends_with(b"\r\n\r\n"));
+        self.mode
+    }
+    fn wire(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.client.extend_from_slice(bytes);
+        Ok(())
+    }
+    fn payload(&mut self, bytes: &[u8]) {
+        self.stored.extend_from_slice(bytes);
+        (self.release)();
+    }
+    fn end(&mut self, complete: bool) {
+        self.ended.push(complete);
+    }
+    fn idle_timeout_ms(&self) -> Option<u64> {
+        self.idle_ms
+    }
+    fn cancelled(&self) -> bool {
+        self.cancel_after
+            .is_some_and(|text| self.stored().contains(text))
+    }
+}
+
+/// One GET to an [`test_origin::event_origin`], over a pooled connection or
+/// one of its own.
+fn events_through(
+    pooled: bool,
+    (port, roots): (u16, rustls::RootCertStore),
+    deadline: Duration,
+    sink: &mut Events<'_>,
+) -> Result<Timed, H3Error> {
+    let raw = b"GET /events HTTP/1.1\r\nHost: localhost\r\n\r\n";
+    let tls = client(roots);
+    if pooled {
+        let to = Target {
+            host: "127.0.0.1",
+            port,
+            server_name: "localhost",
+            tls_key: "test",
+        };
+        Pool::default().send_to(&to, raw, &tls, deadline, Some(sink))
+    } else {
+        send_to(
+            "127.0.0.1",
+            port,
+            "localhost",
+            raw,
+            &tls,
+            deadline,
+            Some(sink),
+        )
+    }
+}
+
+/// #1805: the origin sends its second event only when the sink has the first,
+/// and ends the stream only when it has the second.
+#[test]
+fn a_streamed_body_is_passed_on_as_it_arrives() {
+    for pooled in [true, false] {
+        let (port, roots, go) = test_origin::event_origin();
+        let mut sink = Events::new(BodyMode::Stream, &*go);
+        let answer =
+            events_through(pooled, (port, roots), Duration::from_secs(20), &mut sink).unwrap();
+        assert_eq!(sink.stored(), "data: event 1\n\ndata: event 2\n\n");
+        assert_eq!(sink.ended, [true]);
+        let client = String::from_utf8_lossy(&sink.client);
+        assert!(client.contains("Transfer-Encoding: chunked\r\n\r\nf\r\ndata: event 1"));
+        assert!(client.ends_with("\r\n0\r\n\r\n"), "{client}");
+        assert!(answer.raw.ends_with(b"\r\n\r\n"), "the head alone");
+    }
+}
+
+/// The time limit of a send is not one for a stream that goes on.
+#[test]
+fn a_stream_may_outlive_the_deadline() {
+    let (port, roots, go) = test_origin::event_origin();
+    let slow = || {
+        let go = go.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            go();
+        });
+    };
+    let mut sink = Events::new(BodyMode::Stream, &slow);
+    events_through(true, (port, roots), Duration::from_secs(2), &mut sink).unwrap();
+    assert_eq!(sink.ended, [true]);
+    assert!(sink.stored().ends_with("event 2\n\n"));
+}
+
+/// The origin is never let go on in these: nobody waits for it.
+#[test]
+fn a_stream_nobody_waits_for_is_left() {
+    // Only the head is wanted.
+    let (port, roots, _go) = test_origin::event_origin();
+    let mut sink = Events::new(BodyMode::HeadOnly, &|| ());
+    let answer = events_through(true, (port, roots), Duration::from_secs(20), &mut sink).unwrap();
+    assert!(answer.raw.ends_with(b"\r\n\r\n"));
+    assert!(sink.client.is_empty() && sink.ended.is_empty());
+    // The user cancels after the first event.
+    let (port, roots, _go) = test_origin::event_origin();
+    let mut sink = Events::new(BodyMode::Stream, &|| ());
+    sink.cancel_after = Some("event 1");
+    events_through(true, (port, roots), Duration::from_secs(20), &mut sink).unwrap();
+    assert_eq!(
+        (sink.stored().as_str(), &sink.ended[..]),
+        ("data: event 1\n\n", &[false][..])
+    );
+    // Nothing comes for as long as the sink waits.
+    let (port, roots, _go) = test_origin::event_origin();
+    let mut sink = Events::new(BodyMode::Stream, &|| ());
+    sink.idle_ms = Some(300);
+    events_through(false, (port, roots), Duration::from_secs(20), &mut sink).unwrap();
+    assert_eq!(
+        (sink.stored().as_str(), &sink.ended[..]),
+        ("data: event 1\n\n", &[false][..])
+    );
+}

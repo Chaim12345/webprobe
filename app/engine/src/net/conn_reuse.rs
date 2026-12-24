@@ -1195,9 +1195,17 @@ fn send_h3(
             server_name: host,
             tls_key: &tls_key,
         };
-        pool.send_timed(&to, req, &tls, deadline)
+        pool.send_to(&to, req, &tls, deadline, sink)
     } else {
-        webprobe_h3::send_timed(&endpoint.host, endpoint.port, host, req, &tls, deadline)
+        webprobe_h3::send_to(
+            &endpoint.host,
+            endpoint.port,
+            host,
+            req,
+            &tls,
+            deadline,
+            sink,
+        )
     };
     let (resp, timing) = match sent {
         // F-27 slice 3: timings for HTTP/3 sends. As on HTTP/1, they run
@@ -1222,38 +1230,9 @@ fn send_h3(
             return H3Send::Fallback;
         }
     };
-    let Some(sink) = sink else {
-        return H3Send::Answered((resp, "HTTP/3", timing, false, Vec::new()));
-    };
-    // The head as a sink reads it: no framing header. The whole response is
-    // in hand, so streaming is one write.
-    let Some(end) = resp.windows(4).position(|w| w == b"\r\n\r\n") else {
-        return H3Send::Failed("HTTP/3 response without a header end".into());
-    };
-    let end = end + 4;
-    let head = &resp[..end];
-    let bare: Vec<u8> = {
-        let text = String::from_utf8_lossy(head);
-        text.split("\r\n")
-            .filter(|l| !l.to_ascii_lowercase().starts_with("content-length:"))
-            .collect::<Vec<_>>()
-            .join("\r\n")
-            .into_bytes()
-    };
-    H3Send::Answered(match sink.head(&bare) {
-        webprobe_support::streaming::BodyMode::Buffer => {
-            (resp, "HTTP/3", timing, false, Vec::new())
-        }
-        webprobe_support::streaming::BodyMode::HeadOnly => {
-            (bare, "HTTP/3", timing, false, Vec::new())
-        }
-        webprobe_support::streaming::BodyMode::Stream => {
-            let ok = sink.wire(&resp).is_ok();
-            sink.payload(&resp[end..]);
-            sink.end(ok);
-            (bare, "HTTP/3", timing, false, Vec::new())
-        }
-    })
+    // The sink had the response as it arrived; what is here is the whole of
+    // it, or its head when the sink took the body or did not want it.
+    H3Send::Answered((resp, "HTTP/3", timing, false, Vec::new()))
 }
 
 fn nanos(d: std::time::Duration) -> u64 {
