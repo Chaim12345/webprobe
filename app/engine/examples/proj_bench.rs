@@ -621,6 +621,7 @@ fn open_bench(n: u64, path: &Path, words: &[String]) {
         project::backup_in_background(Some(path.to_path_buf()), part, make, done);
         project::wait_for_saves();
     });
+    println!("    {:?}", project::db::last_save());
     let _ = std::fs::remove_file(&copy);
 }
 
