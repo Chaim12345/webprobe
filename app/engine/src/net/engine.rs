@@ -1339,9 +1339,8 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     let parts = util::parse_http(&req);
     let (host, port) = host_of(&parts, default_port);
 
-    // Burp's "Show response in browser" / "Request in browser" URLs
-    // (http://burpsuite/show/N, /repeat/N): WebProbe serves the same under
-    // http://webprobe.
+    // Burp's "Show response in browser" / "Request in browser" URLs, under
+    // http://webprobe and with a random name.
     let web_interface = !incoming_request_edits(shared).disable_web_interface;
     if !web_interface
         && (host.eq_ignore_ascii_case("webprobe") || host.eq_ignore_ascii_case("burpsuite"))
@@ -1356,11 +1355,11 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     }
     if web_interface
         && host.eq_ignore_ascii_case("webprobe")
-        && let Some(resp) = browser_item_response(shared, &path_of(&parts))
+        && let Some(resp) = browser_link_response(shared, &path_of(&parts))
     {
         let _ = stream.write_all(&resp);
         let _ = stream.flush();
-        shared.log(&format!("Served {} for the browser", path_of(&parts)));
+        shared.log("Served a stored message for the browser");
         return true;
     }
     // Burp answers `http://burpsuite` itself: the browser must already be

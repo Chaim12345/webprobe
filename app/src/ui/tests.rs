@@ -2309,26 +2309,22 @@ fn organizer_scan_and_browser_entries() {
     );
     let ctx = egui::Context::default();
     super::views::organizer_item_action(&mut app, &ctx, id, "req_browser_original");
-    let (_, url) = app.hist.browser_url.clone().expect("a browser URL");
-    assert_eq!(
-        url,
-        format!("http://webprobe/repeat/organizer/{id}?session=original")
-    );
+    let (_, original) = app.hist.browser_url.clone().expect("a browser URL");
     super::views::organizer_item_action(&mut app, &ctx, id, "req_browser");
     let (_, url) = app.hist.browser_url.clone().expect("a browser URL");
-    assert_eq!(url, format!("http://webprobe/repeat/organizer/{id}"));
+    assert_ne!(url, original);
     let path = url.trim_start_matches("http://webprobe");
-    let page = net::browser_item_response(&app.shared, path).expect("the proxy answers it");
+    let page = net::browser_link_response(&app.shared, path).expect("the proxy answers it");
     assert!(
         String::from_utf8_lossy(&page).contains("Location: http://lab.local/org-scan"),
         "{}",
         String::from_utf8_lossy(&page)
     );
     super::views::organizer_item_action(&mut app, &ctx, id, "show_browser");
-    assert_eq!(
-        app.hist.browser_url.as_ref().map(|(_, u)| u.as_str()),
-        Some(format!("http://webprobe/show/organizer/{id}").as_str())
-    );
+    let (_, url) = app.hist.browser_url.clone().expect("a browser URL");
+    let path = url.trim_start_matches("http://webprobe");
+    let page = net::browser_link_response(&app.shared, path).expect("the stored response");
+    assert!(page.starts_with(b"HTTP/1.1 200 OK\r\n"));
     // The passive scan runs on the stored item without sending anything.
     super::views::organizer_item_action(&mut app, &ctx, id, "passive");
 }

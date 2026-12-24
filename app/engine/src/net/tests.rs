@@ -3880,6 +3880,77 @@ fn setup_host_is_served_locally_instead_of_upstream() {
     t.join().unwrap();
 }
 
+/// A stored message is answered through the proxy by the link the user was
+/// given, and by nothing that a page could count up to.
+#[test]
+fn a_stored_response_is_served_by_its_link_only() {
+    let shared = Shared::in_memory();
+    let mut response =
+        b"HTTP/1.1 200 OK\r\nContent-Security-Policy: img-src *\r\nContent-Length: 4\r\n\r\n"
+            .to_vec();
+    response.extend([0x89, 0xff, 0x00, 0xfe]);
+    shared.history.push(HistEntry {
+        id: 7,
+        method: "GET".into(),
+        host: "h.test".into(),
+        port: 80,
+        req_raw: b"GET /a HTTP/1.1\r\nHost: h.test\r\n\r\n".to_vec().into(),
+        resp_raw: Some(response.into()),
+        ..Default::default()
+    });
+    let link = browser_link(&shared, "/show/7");
+    let name = link.rsplit('/').next().unwrap().to_string();
+    assert_eq!(name.len(), 32, "{link}");
+    let paths = [
+        link.trim_start_matches("http://webprobe").to_string(),
+        "/show/7".into(),
+        "/repeat/7".into(),
+        format!("/repeat/{name}"),
+        "/show/".into(),
+    ];
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = proxy.local_addr().unwrap().port();
+    let proxy_shared = shared.clone();
+    let count = paths.len();
+    let t = std::thread::spawn(move || {
+        for _ in 0..count {
+            let (stream, _) = proxy.accept().unwrap();
+            handle_conn(proxy_shared.clone(), stream);
+        }
+    });
+    let answers: Vec<Vec<u8>> = paths
+        .iter()
+        .map(|path| {
+            let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            write!(
+                client,
+                "GET http://webprobe{path} HTTP/1.1\r\nHost: webprobe\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let mut answer = Vec::new();
+            client.read_to_end(&mut answer).unwrap();
+            answer
+        })
+        .collect();
+    t.join().unwrap();
+    let shown = String::from_utf8_lossy(&answers[0]).into_owned();
+    assert!(
+        answers[0].ends_with(&[0x89, 0xff, 0x00, 0xfe]),
+        "the body as it was: {shown}"
+    );
+    assert!(shown.contains("Content-Security-Policy: sandbox allow-scripts"));
+    assert!(shown.contains("Content-Security-Policy: img-src *"));
+    for (path, answer) in paths.iter().zip(&answers).skip(1) {
+        let text = String::from_utf8_lossy(answer);
+        assert!(!text.contains("img-src"), "{path}: {text}");
+        assert!(!text.contains("Location:"), "{path}: {text}");
+    }
+    assert!(!shared.events.lock().join("\n").contains(&name));
+}
+
 /// Burp's "Disable web interface at http://burpsuite": the proxy stops
 /// answering the setup host itself, so the request goes on like any other
 /// (here to a host that does not resolve).

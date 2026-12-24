@@ -3111,7 +3111,7 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 let id = net::offer_browser_request(&app.shared, e);
                 app.hist.browser_url = Some((
                     "Request in browser".into(),
-                    format!("http://webprobe/repeat/tool/{id}"),
+                    net::browser_link(&app.shared, &format!("/repeat/tool/{id}")),
                 ));
             }
         }
