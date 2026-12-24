@@ -2364,7 +2364,7 @@ fn send_to_intruder_keeps_the_destination_and_the_host_header() {
         app.shared
             .ui_events
             .push(webprobe_core::ext_calls::ToolSend::Intruder {
-                request: format!("GET /x HTTP/1.1\r\nHost: {header}\r\n\r\n"),
+                request: format!("GET /x HTTP/1.1\r\nHost: {header}\r\n\r\n").into(),
                 target: "http://lab.local".into(),
                 https: false,
                 tab_name: String::new(),
