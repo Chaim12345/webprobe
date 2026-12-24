@@ -2204,6 +2204,47 @@ fn organizer_copy_and_export_entries() {
     assert_eq!(app.org.sel, None);
 }
 
+/// #1870: a request goes to Intruder with the service it was sent to, not the
+/// machine its Host header names, and the header stays as it was. The copied URL
+/// and curl command name the service too.
+#[test]
+fn intruder_and_copied_urls_keep_the_service_of_a_request() {
+    let mut app = crate::App::new(net::Shared::in_memory());
+    let entry = |host: &str| net::HistEntry {
+        method: "GET".into(),
+        host: "127.0.0.1".into(),
+        port: 8081,
+        path: "/a".into(),
+        req_raw: format!("GET /a HTTP/1.1\r\nHost: {host}\r\n\r\n")
+            .into_bytes()
+            .into(),
+        ..Default::default()
+    };
+    // What was typed into the empty tab does not stand in for it.
+    app.intr.target = "http://typed.test".into();
+    let other = entry("other.test");
+    super::actions::send_entry_to_intruder(&mut app, &other);
+    assert_eq!(app.intr.target, "http://127.0.0.1:8081");
+    assert!(app.intr.req.contains("Host: other.test") && !app.intr.update_host);
+
+    super::actions::send_entry_to_intruder(&mut app, &entry("127.0.0.1:8081"));
+    assert_eq!(app.intr.target, "http://127.0.0.1:8081");
+    assert!(app.intr.update_host, "the header names the target");
+
+    super::actions::send_entry_to_repeater(&mut app, &other);
+    super::actions::repeater_tab_to_intruder(&mut app);
+    assert_eq!(app.intr.target, "http://127.0.0.1:8081");
+    assert!(app.intr.req.contains("Host: other.test") && !app.intr.update_host);
+
+    assert_eq!(
+        super::actions::history_url(&other),
+        "http://127.0.0.1:8081/a"
+    );
+    let curl = super::actions::curl_command_of(&other);
+    assert!(curl.contains("-H $'Host: other.test'"), "{curl}");
+    assert!(curl.ends_with("$'http://127.0.0.1:8081/a'"), "{curl}");
+}
+
 /// #663: Send to Intruder opens a tab per request (the empty first tab is
 /// used first); each tab keeps its own request; tabs close, rename and come
 /// back with the project; an extension's tab name titles its tab.

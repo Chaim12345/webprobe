@@ -256,6 +256,13 @@ pub(crate) fn run_active_scan_on(app: &mut App, e: &net::HistEntry) {
     feedback::toast(feedback::Level::Info, "Active scan queued");
 }
 
+/// The service a message was sent to, as a URL without a path; None when the item
+/// does not say.
+fn service_of(e: &net::HistEntry) -> Option<String> {
+    (!e.host.is_empty() && e.port != 0)
+        .then(|| crate::intruder_history::target_text(&e.host, e.port, e.https))
+}
+
 /// The absolute URL of a history entry, the way the "Copy URL" menu item
 /// puts it on the clipboard.
 pub(crate) fn history_url(e: &net::HistEntry) -> String {
@@ -263,14 +270,14 @@ pub(crate) fn history_url(e: &net::HistEntry) -> String {
     if parts.path.starts_with("http://") || parts.path.starts_with("https://") {
         return parts.path.clone();
     }
-    let host = util::get_header(&parts.headers, "Host")
-        .unwrap_or_else(|| format!("{}:{}", e.host, e.port));
-    format!(
-        "{}://{}{}",
-        if e.https { "https" } else { "http" },
-        host,
-        parts.path
-    )
+    // The service the request was sent to. The Host header can name another
+    // machine (#1870); it stands in only for an item without a service.
+    if let Some(origin) = service_of(e) {
+        return format!("{origin}{}", parts.path);
+    }
+    let host = util::get_header(&parts.headers, "Host").unwrap_or_else(|| e.host.clone());
+    let scheme = if e.https { "https" } else { "http" };
+    format!("{scheme}://{host}{}", parts.path)
 }
 
 /// Where a history item's response came from, for the Render tab.
@@ -343,7 +350,7 @@ fn current_repeater_exchange(app: &App) -> Option<(String, String)> {
 }
 
 pub(crate) fn repeater_tab_to_intruder(app: &mut App) {
-    let Some((req, https, _, _)) = current_repeater(app) else {
+    let Some((req, https, host, port)) = current_repeater(app) else {
         return;
     };
     if req.trim().is_empty() {
@@ -351,8 +358,8 @@ pub(crate) fn repeater_tab_to_intruder(app: &mut App) {
         return;
     }
     app.intr.tab_for_send(None);
-    app.intr.req = req;
-    app.intr.https = https;
+    let target = crate::intruder_history::target_text(&host, port, https);
+    app.intr.take_request(req, target, https);
     app.tab = Tab::Intruder;
 }
 
@@ -389,8 +396,9 @@ pub fn send_history_to_intruder(app: &mut App) {
 pub(crate) fn send_entry_to_intruder(app: &mut App, e: &net::HistEntry) {
     // #663: a new tab unless the current one is still empty, as in Burp.
     app.intr.tab_for_send(None);
-    app.intr.req = request_for_tools(&e.req_raw);
-    app.intr.https = e.https;
+    let target = service_of(e).unwrap_or_default();
+    app.intr
+        .take_request(request_for_tools(&e.req_raw), target, e.https);
     app.tab = Tab::Intruder;
 }
 

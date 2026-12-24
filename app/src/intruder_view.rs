@@ -197,6 +197,26 @@ impl IntruderView {
         self.new_tab(name);
     }
 
+    /// Put a request another tool sent here into this tab, with the service it was
+    /// sent to as the target (#1870): the Host header can name another machine. When
+    /// it does, "Update Host header to match target" goes off, so the attack sends
+    /// the header as it was. An empty `target` is filled from the header.
+    pub fn take_request(&mut self, request: String, target: String, https: bool) {
+        let named = util::get_header(&util::parse_http(request.as_bytes()).headers, "Host");
+        if let Some(named) = named
+            && let Some((host, port, https)) = crate::intruder_run::parse_target(&target)
+        {
+            let (name, at) = net::split_h_p(&named, if https { 443 } else { 80 });
+            let bare = |host: &str| host.trim_matches(['[', ']']).to_ascii_lowercase();
+            if (bare(&name), at) != (bare(&host), port) {
+                self.update_host = false;
+            }
+        }
+        self.req = request;
+        self.target = target;
+        self.https = https;
+    }
+
     pub fn rename_tab(&mut self, at: usize, name: &str) {
         self.ensure_tabs();
         if let Some(n) = self.tabs.names.get_mut(at)
