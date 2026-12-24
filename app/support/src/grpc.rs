@@ -77,7 +77,7 @@ pub fn frame(body: &[u8]) -> Framed {
 }
 
 /// The payload with its `grpc-encoding` undone; `None` when the encoding is
-/// not one WebProbe decodes or the data is corrupt.
+/// not one WebProbe decodes or the data is corrupt or not whole.
 pub fn decompress(message: &Message, encoding: Option<&str>) -> Option<Vec<u8>> {
     if !message.compressed {
         return Some(message.payload.clone());
@@ -85,9 +85,10 @@ pub fn decompress(message: &Message, encoding: Option<&str>) -> Option<Vec<u8>> 
     let mut out = Vec::new();
     let limit = MAX_MESSAGE as u64 + 1;
     let read = match encoding.map(str::trim) {
-        Some("gzip") => flate2::read::GzDecoder::new(&message.payload[..])
-            .take(limit)
-            .read_to_end(&mut out),
+        Some("gzip") => {
+            let read = crate::gzip::gunzip(&message.payload, MAX_MESSAGE).ok()?;
+            return (!read.cut).then_some(read.data);
+        }
         Some("deflate") => flate2::read::ZlibDecoder::new(&message.payload[..])
             .take(limit)
             .read_to_end(&mut out),
@@ -459,6 +460,14 @@ mod tests {
         let body = msg(1, &gz.finish().unwrap());
         assert!(render_body(&body, Some("gzip")).contains("1: 150"));
         assert!(render_body(&body, Some("snappy")).contains("<undecodable snappy>"));
+        // One message in two gzip members (#1818).
+        let mut two = Vec::new();
+        for part in [&[0x08, 0x96][..], &[0x01]] {
+            let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            gz.write_all(part).unwrap();
+            two.extend(gz.finish().unwrap());
+        }
+        assert!(render_body(&msg(1, &two), Some("gzip")).contains("1: 150"));
     }
 
     #[test]

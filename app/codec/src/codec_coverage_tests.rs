@@ -7,6 +7,36 @@ fn gzip(bytes: &[u8]) -> Vec<u8> {
     encoder.finish().unwrap()
 }
 
+/// #1818: the parts of a body that `cat a.gz b.gz` makes are one text.
+#[test]
+fn a_gzip_body_of_several_members_is_decoded_whole() {
+    let (one, two) = (gzip(b"first part, "), gzip(b"second part"));
+    let response = |body: &[u8]| {
+        let mut raw = format!(
+            "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        raw.extend_from_slice(body);
+        normalize_response_noting(&raw)
+    };
+    let both = [&one[..], &two].concat();
+    let (shown, note) = response(&both);
+    assert!(shown.ends_with(b"\r\n\r\nfirst part, second part"));
+    assert_eq!(note, None);
+    assert!(decode_whole_content(&both, "gzip").is_some());
+    // Padding behind a member was no trouble before, and is none now.
+    let (shown, note) = response(&[&one[..], &[0; 100]].concat());
+    assert!(shown.ends_with(b"\r\n\r\nfirst part, "));
+    assert_eq!(note, None);
+    // Cut off in the second part: what there is, but not as the whole.
+    let cut = &both[..both.len() - 5];
+    let (shown, note) = response(cut);
+    assert!(shown.windows(12).any(|w| w == b"first part, "));
+    assert!(note.unwrap().contains("cut off"));
+    assert_eq!(decode_whole_content(cut, "gzip"), None);
+}
+
 #[test]
 fn stacked_content_encodings_decode_in_reverse_order() {
     let body = b"binary\0payload\xff";

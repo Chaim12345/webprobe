@@ -278,17 +278,30 @@ pub fn decode_chunked(body: &[u8]) -> Option<(Vec<u8>, usize)> {
 /// are returned unchanged; a codec failure yields the original bytes so a broken
 /// body still shows up in the editor rather than disappearing.
 pub fn decode_content(body: &[u8], encoding: &str) -> Vec<u8> {
-    try_decode_content(body, encoding).unwrap_or_else(|| body.to_vec())
+    try_decode_content(body, encoding).map_or_else(|| body.to_vec(), |(data, _)| data)
+}
+
+/// [`decode_content`] for a body that goes on to somebody else: `None` unless
+/// all of it was decoded.
+pub fn decode_whole_content(body: &[u8], encoding: &str) -> Option<Vec<u8>> {
+    let (data, cut) = try_decode_content(body, encoding)?;
+    (!cut).then_some(data)
 }
 
 /// Decode all layers or none. A partial decode cannot be advertised as an
-/// unencoded body by the response normalizer.
-fn try_decode_content(body: &[u8], encoding: &str) -> Option<Vec<u8>> {
+/// unencoded body by the response normalizer, so the flag says when a gzip
+/// body has parts of which the last could not be read to its end.
+fn try_decode_content(body: &[u8], encoding: &str) -> Option<(Vec<u8>, bool)> {
+    let mut cut = false;
     let mut current = body.to_vec();
     // Encodings are applied in order, so decode in reverse.
     for token in encoding.split(',').rev() {
         current = match token.trim().to_ascii_lowercase().as_str() {
-            "gzip" | "x-gzip" => gunzip(&current)?,
+            "gzip" | "x-gzip" => {
+                let read = webprobe_support::gzip::gunzip(&current, MAX_BODY).ok()?;
+                cut |= read.cut;
+                read.data
+            }
             "deflate" => inflate(&current)?,
             "br" => brotli_decode(&current)?,
             "zstd" => zstd_decode(&current)?,
@@ -296,7 +309,7 @@ fn try_decode_content(body: &[u8], encoding: &str) -> Option<Vec<u8>> {
             _ => return None,
         };
     }
-    Some(current)
+    Some((current, cut))
 }
 
 /// Read one byte past the cap to distinguish exact-fit from truncation.
@@ -309,10 +322,6 @@ fn read_inflated(reader: impl std::io::Read) -> Option<Vec<u8>> {
         .read_to_end(&mut out)
         .ok()?;
     (out.len() <= MAX_BODY).then_some(out)
-}
-
-fn gunzip(data: &[u8]) -> Option<Vec<u8>> {
-    read_inflated(flate2::read::GzDecoder::new(data))
 }
 
 fn inflate(data: &[u8]) -> Option<Vec<u8>> {
@@ -390,10 +399,17 @@ fn zstd_decode(data: &[u8]) -> Option<Vec<u8>> {
 /// content coding removed, `Content-Length` corrected, and the framing headers
 /// dropped so the body the editor shows is the body that was measured.
 pub fn normalize_response(raw: &[u8]) -> Vec<u8> {
+    normalize_response_noting(raw).0
+}
+
+/// [`normalize_response`], and what the user has to know about the result:
+/// that it is not the whole body.
+pub fn normalize_response_noting(raw: &[u8]) -> (Vec<u8>, Option<&'static str>) {
     let parts = util::parse_http(raw);
     if parts.head_len == 0 || parts.head_len >= raw.len() {
-        return raw.to_vec();
+        return (raw.to_vec(), None);
     }
+    let mut cut = false;
     let method = if parts.method == "RESPONSE" {
         "GET"
     } else {
@@ -415,9 +431,10 @@ pub fn normalize_response(raw: &[u8]) -> Vec<u8> {
     } else {
         let Some(decoded) = try_decode_content(&decoded_body, &encoding) else {
             // Keep the wire body and its framing/coding headers together.
-            return raw.to_vec();
+            return (raw.to_vec(), None);
         };
-        decoded
+        cut = decoded.1;
+        decoded.0
     };
     // Never show an encoded-but-not-decoded body as if it were text.
     let mut out = String::with_capacity(parts.head_len + decoded_body.len() + 32);
@@ -437,7 +454,8 @@ pub fn normalize_response(raw: &[u8]) -> Vec<u8> {
     out.push_str(&format!("Content-Length: {}\r\n\r\n", decoded_body.len()));
     let mut bytes = out.into_bytes();
     bytes.extend_from_slice(&decoded_body);
-    bytes
+    let note = "The last part of the gzip body is cut off or damaged; shown as far as it could be read";
+    (bytes, cut.then_some(note))
 }
 
 /// Read one whole HTTP response to a `method` request from a stream, using

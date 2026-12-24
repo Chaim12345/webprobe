@@ -18,6 +18,7 @@ pub mod ext;
 pub mod graphql_ws;
 pub mod grpc;
 pub mod grpc_view;
+pub mod gzip;
 pub mod haraka;
 mod haraka_tables;
 pub mod hash_list;

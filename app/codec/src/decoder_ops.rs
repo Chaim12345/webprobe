@@ -523,16 +523,15 @@ fn gzip_decompress(data: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 fn gzip_decompress_limited(data: &[u8], limit: u64) -> Result<Vec<u8>, String> {
-    use std::io::Read;
-    let mut out = Vec::new();
-    let n = flate2::read::GzDecoder::new(data)
-        .take(limit + 1)
-        .read_to_end(&mut out)
-        .map_err(|e| format!("not gzip data: {e}"))?;
-    if n as u64 > limit {
-        return Err("gzip output too large".into());
+    use webprobe_support::gzip::GunzipError;
+    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+    match webprobe_support::gzip::gunzip(data, limit) {
+        // The panel has no place for a remark, and what there is of a cut-off
+        // text is more use than nothing.
+        Ok(read) => Ok(read.data),
+        Err(GunzipError::Damaged(e)) => Err(format!("not gzip data: {e}")),
+        Err(GunzipError::TooLarge) => Err("gzip output too large".into()),
     }
-    Ok(out)
 }
 
 /// Decode only standard base64-wrapped GZIP, never legacy lossy binary text.
@@ -1370,6 +1369,19 @@ mod byte_safe_tests {
             assert_eq!(gzip_decompress(&raw).unwrap(), text.as_bytes());
             assert_eq!(apply(Op::GzipDecode, &encoded).unwrap(), text);
         }
+    }
+
+    #[test]
+    fn gzip_decode_reads_every_member() {
+        let two = [
+            gzip_compress(b"one, ").unwrap(),
+            gzip_compress(b"two").unwrap(),
+        ]
+        .concat();
+        assert_eq!(gzip_decompress(&two).unwrap(), b"one, two");
+        // Bytes behind the last one are no reason to show nothing.
+        let padded = [&two[..], &[0; 20]].concat();
+        assert_eq!(gzip_decompress(&padded).unwrap(), b"one, two");
     }
 
     #[test]
