@@ -514,8 +514,16 @@ pub fn build_request_with(host_header: &str, path: &str, method: &str) -> Vec<u8
     format!("{method} {path} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: Mozilla/5.0 (WebProbe content discovery)\r\nAccept: */*\r\nConnection: close\r\n\r\n").into_bytes()
 }
 
-/// (path, checked, signature, request, response) of one probe hit.
-type ProbeHit = (String, bool, Sig, Vec<u8>, Vec<u8>);
+/// What the walk needs of one word-list hit once it is recorded. The
+/// messages are not kept here: a wave can send 200,000 requests (#1852).
+struct Hit {
+    path: String,
+    /// The directory to walk in the next wave.
+    walk: Option<String>,
+    /// A reported file: its variants are tried.
+    is_file: bool,
+    links: Vec<String>,
+}
 
 struct Run {
     cfg: DiscoveryConfig,
@@ -664,8 +672,16 @@ impl Run {
         }
     }
 
-    /// Probe `paths` with the configured thread count.
-    fn probe_all(&self, paths: &[(String, bool)]) -> Vec<ProbeHit> {
+    /// Probe `paths` with the configured thread count. `judge` gets each
+    /// answer (path, directory, signature, request, response) on the
+    /// thread that read it, so a page that is no result is dropped at once
+    /// and a result is reported at once. What `judge` keeps comes back in no
+    /// particular order.
+    fn probe_all<T: Send>(
+        &self,
+        paths: &[(String, bool)],
+        judge: impl Fn(&str, bool, Sig, Vec<u8>, Vec<u8>) -> Option<T> + Sync,
+    ) -> Vec<T> {
         let next = AtomicUsize::new(0);
         let out = Mutex::new(Vec::new());
         std::thread::scope(|s| {
@@ -678,14 +694,14 @@ impl Run {
                         let Some((sig, req, resp)) = self.probe(p) else {
                             break;
                         };
-                        out.lock().push((p.clone(), *d, sig, req, resp));
+                        if let Some(kept) = judge(p, *d, sig, req, resp) {
+                            out.lock().push(kept);
+                        }
                     }
                 });
             }
         });
-        let mut v = out.into_inner();
-        v.sort_by(|a, b| a.0.cmp(&b.0));
-        v
+        out.into_inner()
     }
 
     fn record(&self, path: &str, is_dir: bool, sig: Sig, req: Vec<u8>, resp: Vec<u8>) -> bool {
@@ -754,12 +770,13 @@ impl Run {
                     ]
                 })
                 .collect();
-            let base_hits = self.probe_all(&base_paths);
+            let base_hits = self.probe_all(&base_paths, |path, is_dir, sig, _, _| {
+                Some((parent_dir(path, is_dir), is_dir, sig))
+            });
             if base_hits.len() < base_paths.len() {
                 break;
             }
-            for (path, is_dir, sig, _, _) in base_hits {
-                let dir = parent_dir(&path, is_dir);
+            for (dir, is_dir, sig) in base_hits {
                 let e = baselines.entry(dir).or_insert((sig, sig));
                 if is_dir {
                     e.1 = sig;
@@ -783,46 +800,55 @@ impl Run {
             }
             let mut seen_todo = BTreeSet::new();
             todo.retain(|(p, _)| seen_todo.insert(p.clone()));
-            let mut found_files = Vec::new();
-            let mut links = Vec::new();
-            for (path, is_dir, sig, req, resp) in self.probe_all(&todo) {
-                let Some(&(file_base, dir_base)) = baselines.get(&parent_dir(&path, is_dir)) else {
-                    continue;
-                };
+            let mut hits = self.probe_all(&todo, |path, is_dir, sig, req, resp| {
+                let &(file_base, dir_base) = baselines.get(&parent_dir(path, is_dir))?;
                 let base = if is_dir { dir_base } else { file_base };
                 if is_like_baseline(sig, Some(base)) {
-                    continue;
+                    return None;
                 }
-                if self.cfg.extract_links {
-                    links.extend(extract_links(&resp, &self.host_header, &path));
-                }
+                let links = if self.cfg.extract_links {
+                    extract_links(&resp, &self.host_header, path)
+                } else {
+                    Vec::new()
+                };
                 // A name that redirects to itself with a slash is a
                 // directory (feroxbuster walks those too).
                 let dir_path = if is_dir {
-                    Some(path.clone())
-                } else if redirects_to_dir(&resp, &path, &self.host_header) {
+                    Some(path.to_string())
+                } else if redirects_to_dir(&resp, path, &self.host_header) {
                     Some(format!("{path}/"))
                 } else {
                     None
                 };
-                let walk_target = dir_path.filter(|d| {
+                let mut walk = dir_path.filter(|d| {
                     self.cfg.recurse && depth_of(d) < self.cfg.max_depth && !visited.contains(d)
                 });
-                let walk = walk_target.is_some();
+                let mut is_file = false;
                 // A filtered directory is still walked: the filters hide
                 // entries from the results, they do not prune the tree.
-                if !passes_filters(sig, &self.cfg) {
-                    if let Some(d) = walk_target {
-                        queue.push(d);
+                if passes_filters(sig, &self.cfg) {
+                    if self.record(path, is_dir, sig, req, resp) {
+                        is_file = !is_dir && walk.is_none();
+                    } else {
+                        walk = None;
                     }
-                    continue;
                 }
-                if self.record(&path, is_dir, sig, req, resp) {
-                    if let Some(d) = walk_target {
-                        queue.push(d);
-                    } else if !is_dir && !walk {
-                        found_files.push(path.clone());
-                    }
+                Some(Hit {
+                    path: path.to_string(),
+                    walk,
+                    is_file,
+                    links,
+                })
+            });
+            // The next wave does not depend on which answer came first.
+            hits.sort_by(|a, b| a.path.cmp(&b.path));
+            let mut found_files = Vec::new();
+            let mut links = Vec::new();
+            for hit in hits {
+                links.extend(hit.links);
+                queue.extend(hit.walk);
+                if hit.is_file {
+                    found_files.push(hit.path);
                 }
             }
             for link in links {
@@ -868,12 +894,13 @@ impl Run {
                 .flat_map(|f| variants(f, &self.cfg))
                 .map(|p| (p, false))
                 .collect();
-            for (path, is_dir, sig, req, resp) in self.probe_all(&vars) {
-                let file_base = baselines.get(&parent_dir(&path, false)).map(|b| b.0);
+            self.probe_all(&vars, |path, is_dir, sig, req, resp| {
+                let file_base = baselines.get(&parent_dir(path, false)).map(|b| b.0);
                 if !is_like_baseline(sig, file_base) && passes_filters(sig, &self.cfg) {
-                    self.record(&path, is_dir, sig, req, resp);
+                    self.record(path, is_dir, sig, req, resp);
                 }
-            }
+                None::<()>
+            });
             // With no directory left to walk, linked entries whose parent
             // never answered can never get a baseline: drop them.
             if queue.is_empty()
@@ -1233,4 +1260,66 @@ pub fn site_map_items(
             e
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answer(status: u16, body: &str) -> Vec<u8> {
+        format!(
+            "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    fn path_of(req: &[u8]) -> String {
+        String::from_utf8_lossy(req)
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("/")
+            .to_string()
+    }
+
+    /// #1852: one thread asks for `/admin`, then `/later`, in the same wave.
+    /// The first is a result by the time the second is sent.
+    #[test]
+    fn a_result_is_reported_before_its_wave_ends() {
+        let prog = Arc::new(Progress::default());
+        let seen_by_later = Arc::new(Mutex::new(None));
+        let (p, seen) = (prog.clone(), seen_by_later.clone());
+        let send: Sender = Arc::new(move |req: &[u8]| {
+            Ok(match path_of(req).as_str() {
+                "/admin" => answer(200, "hello admin"),
+                "/later" => {
+                    let paths: Vec<String> =
+                        p.found.lock().iter().map(|f| f.path.clone()).collect();
+                    *seen.lock() = Some(paths);
+                    answer(404, "nope")
+                }
+                _ => answer(404, "nope"),
+            })
+        });
+        let cfg = DiscoveryConfig {
+            file_words: vec!["admin".into(), "later".into()],
+            extensions: Vec::new(),
+            test_variants: false,
+            threads: 1,
+            ..Default::default()
+        };
+        Run {
+            pace: Pacer::new(cfg.rate_limit, cfg.time_limit_secs),
+            cfg,
+            host_header: "example.test".into(),
+            send,
+            prog,
+        }
+        .run();
+        assert_eq!(
+            seen_by_later.lock().take(),
+            Some(vec!["/admin".to_string()]),
+            "results at the time of the wave's last request"
+        );
+    }
 }

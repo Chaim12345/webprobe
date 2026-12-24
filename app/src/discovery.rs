@@ -771,11 +771,10 @@ mod tests {
             "/login.php" => (200, "login form".into()),
             _ => (404, "nope".into()),
         });
-        let p = start(
-            cfg(&["login", "config"], &["admin", "static"]),
-            format!("127.0.0.1:{port}"),
-            tcp_sender(port),
-        );
+        let mut c = cfg(&["login", "config"], &["admin", "static"]);
+        // Results are listed as they are found: one thread fixes the order.
+        c.threads = 1;
+        let p = start(c, format!("127.0.0.1:{port}"), tcp_sender(port));
         wait(&p);
         let found: Vec<(String, bool)> = p
             .found
