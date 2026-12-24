@@ -124,11 +124,8 @@ final class Wire {
         @Override public void close() throws java.io.IOException { in.close(); }
     }
 
-    static void send(String line) {
-        // One write for the line and its newline: println writes a long line
-        // in pieces of 8 KB, and WebProbe wakes for each.
-        byte[] frame = line.concat("\n").getBytes(StandardCharsets.UTF_8);
-        synchronized (Wire.class) { out.write(frame, 0, frame.length); }
+    static synchronized void send(String line) {
+        out.println(line);
     }
 
     /** Ask WebProbe to send `raw` to the service; the response bytes, or
