@@ -480,7 +480,8 @@ pub fn normalize_response_noting(raw: &[u8]) -> (Vec<u8>, Option<&'static str>) 
     out.push_str(&format!("Content-Length: {}\r\n\r\n", decoded_body.len()));
     let mut bytes = out.into_bytes();
     bytes.extend_from_slice(&decoded_body);
-    let note = "The last part of the gzip body is cut off or damaged; shown as far as it could be read";
+    let note =
+        "The last part of the gzip body is cut off or damaged; shown as far as it could be read";
     (bytes, cut.then_some(note))
 }
 

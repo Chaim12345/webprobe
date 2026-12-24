@@ -456,11 +456,19 @@ fn a_held_message_stops_only_the_messages_behind_it() {
     use std::io::Write as _;
     let shared = Shared::in_memory();
     let (mut client, mut server, relay) = relayed(&shared);
-    client.write_all(&build_ws_frame(0x81, b"first", true)).unwrap();
+    client
+        .write_all(&build_ws_frame(0x81, b"first", true))
+        .unwrap();
     wait_for_held(&shared, 1);
-    client.write_all(&build_ws_frame(0x81, b"second", true)).unwrap();
-    client.write_all(&build_ws_frame(0x8a, b"beat", true)).unwrap();
-    server.write_all(&build_ws_frame(0x81, b"news", false)).unwrap();
+    client
+        .write_all(&build_ws_frame(0x81, b"second", true))
+        .unwrap();
+    client
+        .write_all(&build_ws_frame(0x8a, b"beat", true))
+        .unwrap();
+    server
+        .write_all(&build_ws_frame(0x81, b"news", false))
+        .unwrap();
     assert_eq!(next_frame(&mut client), (0x81, b"news".to_vec()));
     assert_eq!(next_frame(&mut server), (0x8a, b"beat".to_vec()));
     assert_eq!(shared.intercept.queue.lock().len(), 1, "still held");
@@ -481,7 +489,9 @@ fn a_held_message_leaves_the_intercept_when_the_connection_ends() {
     use std::io::Write as _;
     let shared = Shared::in_memory();
     let (mut client, server, relay) = relayed(&shared);
-    client.write_all(&build_ws_frame(0x81, b"held", true)).unwrap();
+    client
+        .write_all(&build_ws_frame(0x81, b"held", true))
+        .unwrap();
     wait_for_held(&shared, 1);
     drop(server);
     relay.join().unwrap();

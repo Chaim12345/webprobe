@@ -298,7 +298,13 @@ fn a_placeholder_is_filled_from_the_requests_own_macro_run() {
         for (n, mut stream) in listener.incoming().flatten().enumerate() {
             let _ = stream.read(&mut [0u8; 4096]);
             let body = format!("{{\"token\":\"run-{n}\"}}");
-            let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+            let _ = stream.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
         }
     });
     let shared = Shared::in_memory();

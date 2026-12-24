@@ -372,8 +372,8 @@ impl OobState {
                 // lookup, an HTTP fetch): Burp reports External service
                 // interaction for it (burp.Zfw7.Zr: not Zing.ZR -> Zuet.ZJ)
                 // and keeps waiting for the CNAME.
-                if let Some(p) = (waiting.iter().map(|at| &pending[*at]))
-                    .find(|p| p.kind == Some("CNAME"))
+                if let Some(p) =
+                    (waiting.iter().map(|at| &pending[*at])).find(|p| p.kind == Some("CNAME"))
                     && (kind == "DNS" || kind == "HTTP")
                     && reported.insert(format!("{token}|{kind}"))
                 {

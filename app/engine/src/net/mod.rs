@@ -152,8 +152,8 @@ pub mod interim;
 
 mod api_auth;
 mod ntlm_auth;
-mod proxy_ntlm;
 pub mod platform_auth;
+mod proxy_ntlm;
 pub use api_auth::{AuthRefresher, add_api_session, clear_api_sessions};
 mod log_store;
 mod tool_hooks;

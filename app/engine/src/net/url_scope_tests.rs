@@ -300,7 +300,10 @@ fn content_length_is_case_insensitive_and_rejects_garbage() {
         None
     );
     assert_eq!(content_length(b"GET / HTTP/1.1\r\nHost: h\r\n\r\n"), None);
-    for twice in ["Content-Length: 5, 5", "Content-Length: 5\r\nContent-Length: 5"] {
+    for twice in [
+        "Content-Length: 5, 5",
+        "Content-Length: 5\r\nContent-Length: 5",
+    ] {
         let head = format!("POST / HTTP/1.1\r\n{twice}\r\n\r\n");
         assert_eq!(content_length(head.as_bytes()), Some(5), "{twice}");
     }

@@ -387,11 +387,7 @@ pub fn send_inner(
         interim,
         reusable,
         timing,
-    } = exchange_noting(
-        &mut conn,
-        &routed,
-        super::ntlm_auth::reborrow(&mut sink),
-    )?;
+    } = exchange_noting(&mut conn, &routed, super::ntlm_auth::reborrow(&mut sink))?;
     if super::proxy_ntlm::wanted(&config, &resp) && !sink.as_ref().is_some_and(|s| s.streamed()) {
         return super::proxy_ntlm::send(shared, ctx, &config, (host, port), &req, sink)
             .map_err(|e| e.to_string());
@@ -619,11 +615,7 @@ fn stream_idle(stream: &mut UpstreamConn, ms: u64) {
 
 /// Log the response headers that HTTP/1 could not carry: the message shows
 /// them escaped, and a server that sends them may let others split responses.
-fn report_odd_headers(
-    shared: &Shared,
-    host: &str,
-    conn: &mut webprobe_h2::h2::Conn<UpstreamConn>,
-) {
+fn report_odd_headers(shared: &Shared, host: &str, conn: &mut webprobe_h2::h2::Conn<UpstreamConn>) {
     let names = conn.take_odd_headers();
     if !names.is_empty() {
         shared.log(&format!(

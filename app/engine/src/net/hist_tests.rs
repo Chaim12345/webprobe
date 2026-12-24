@@ -267,7 +267,10 @@ fn a_body_that_could_not_be_decoded_to_its_end_has_a_note() {
     let shown = String::from_utf8_lossy(row.resp_raw.as_deref().unwrap()).into_owned();
     assert!(shown.contains("whole part"), "{shown}");
     let note = row.note.as_deref().unwrap();
-    assert!(note.starts_with("seen; ") && note.contains("cut off"), "{note}");
+    assert!(
+        note.starts_with("seen; ") && note.contains("cut off"),
+        "{note}"
+    );
 }
 
 #[test]

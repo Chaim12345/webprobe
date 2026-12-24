@@ -118,18 +118,13 @@ pub(super) fn send(
     }
 
     shared.conn.opened.fetch_add(1, Ordering::SeqCst);
-    let tcp = webprobe_upstream::upstream::connect_target_for(
-        config,
-        host,
-        port,
-        ctx.task_timeouts,
-    )?;
+    let tcp =
+        webprobe_upstream::upstream::connect_target_for(config, host, port, ctx.task_timeouts)?;
     let mut stream = UpstreamConn::Plain(tcp);
     let _in_flight = super::send_abort::register(shared, ctx, &stream);
     let mut conn = SendConn::for_send(&mut stream, ctx).map_err(timeout)?;
-    let login = |request: &[u8], value: &str| {
-        util::patch_header(request, "Proxy-Authorization", value)
-    };
+    let login =
+        |request: &[u8], value: &str| util::patch_header(request, "Proxy-Authorization", value);
     // The first message goes without the body, which the proxy would throw
     // away with the request.
     let (hello, has_body) = without_body(&set_connection(&request, "keep-alive"));
@@ -232,7 +227,9 @@ mod tests {
                         let answer = if logged_in {
                             "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_string()
                         } else {
-                            format!("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: {offer}\r\nContent-Length: 3\r\n\r\nno!")
+                            format!(
+                                "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: {offer}\r\nContent-Length: 3\r\n\r\nno!"
+                            )
                         };
                         if io.write_all(answer.as_bytes()).is_err() {
                             return;

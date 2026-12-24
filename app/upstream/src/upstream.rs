@@ -735,10 +735,7 @@ mod tests {
         let limit = (None, Some(7_000));
         let mut tunnel =
             connect_tls_target_for(&config(port), "example.com", 443, limit).expect("tunnel");
-        assert_eq!(
-            tunnel.read_timeout().unwrap(),
-            Some(Duration::from_secs(7))
-        );
+        assert_eq!(tunnel.read_timeout().unwrap(), Some(Duration::from_secs(7)));
         tunnel.write_all(b"ping").unwrap();
         let mut echo = [0u8; 4];
         tunnel.read_exact(&mut echo).unwrap();

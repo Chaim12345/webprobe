@@ -1984,7 +1984,12 @@ mod tests {
             (FRAME_SETTINGS, 0, 0, &[]),
             (FRAME_HEADERS, FLAG_END_HEADERS, 1, &head),
             (FRAME_DATA, 0, 1, b"ok"),
-            (FRAME_HEADERS, FLAG_END_HEADERS | FLAG_END_STREAM, 1, &trailer),
+            (
+                FRAME_HEADERS,
+                FLAG_END_HEADERS | FLAG_END_STREAM,
+                1,
+                &trailer,
+            ),
         ]));
         let answer = conn.exchange(&req, None).unwrap();
         let has = |part: &[u8]| answer.windows(part.len()).any(|w| w == part);
