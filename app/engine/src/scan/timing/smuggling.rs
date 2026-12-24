@@ -352,6 +352,12 @@ pub enum H2Sent<E> {
 pub trait RawSend {
     type Evidence;
     fn send(&mut self, req: &str, timeout: Option<Duration>) -> Option<(Vec<u8>, Self::Evidence)>;
+    /// Whether the server ended the last probe's connection without a
+    /// response before the wait was over: it refused the request, it did
+    /// not hang. A sender that cannot tell says no.
+    fn refused(&self) -> bool {
+        false
+    }
 }
 
 /// A confirmed TIMEOUT detection.
@@ -463,7 +469,13 @@ pub fn run_h1_permutation<S: RawSend>(
         } else {
             s.send(&c, None)
         };
-        sent.map(|(resp, ev)| (Reply::of(&resp), ev))
+        sent.map(|(resp, ev)| {
+            let reply = match Reply::of(&resp) {
+                Reply::Silent if s.refused() => Reply::Refused,
+                reply => reply,
+            };
+            (reply, ev)
+        })
     })
     .outcome(technique, variant)
 }
