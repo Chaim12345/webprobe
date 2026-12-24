@@ -311,7 +311,33 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                     // Requests extension actions/editors gave back for this tab
                     // (they run off the UI thread and arrive on a later frame).
                     let ext_target = format!("Repeater:{}", app.shared.repeaters.lock()[i].id);
-                    let ext_edit = crate::ext_menu::take_edit(&ext_target);
+                    // The extensions' message editors have the message shown,
+                    // with its response once that is complete (#1769).
+                    let whole = resp.as_ref().filter(|_| !busy);
+                    let ext_edit = crate::ext_menu::take_edit(&ext_target).or_else(|| {
+                        let shown = crate::ext_follow::Shown {
+                            tool: "Repeater",
+                            target: ext_target.clone(),
+                            version: whole.map_or((0, 0), net::TabResponse::identity),
+                            text: Some(&text),
+                        };
+                        app.ext.follow.show(&ext_shared, ui.ctx(), shown, || {
+                            let request = crate::ext_follow::request_of(&text);
+                            let (response, service) = (whole.cloned(), rep_service.clone());
+                            move |_: &net::Shared| {
+                                let more = response.as_ref().map_or(0, |r| r.len());
+                                crate::ext_follow::fits(request.len(), more).then(|| {
+                                    webprobe_core::ext_host::MenuMessage {
+                                        request,
+                                        response: response.map(|r| r.to_vec()),
+                                        service,
+                                        ..Default::default()
+                                    }
+                                })
+                            }
+                        })
+                    });
+                    app.repeater.req_pane.editors = app.ext.follow.editors(false);
                     // Extension hotkeys of the message editor, while its text
                     // has the keyboard (as of the last frame). Asked before
                     // the editor is drawn, so a hotkey is not also typed
@@ -393,7 +419,6 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                             &ext_shared,
                             &ctx.messages[0],
                             "Repeater",
-                            &ext_target,
                         );
                     };
                     if crate::msgpane::editable_pane_ex(
@@ -407,6 +432,9 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                     ) {
                         app.repeater.capture_body(tab_id, &text);
                         app.shared.repeaters.lock()[i].request = text;
+                    }
+                    if let Some(editor) = app.repeater.req_pane.editor_picked.take() {
+                        app.ext.follow.raise(&app.shared, ui.ctx(), editor);
                     }
                     // An extension action that set the editor's request; a
                     // binary body it gave is kept as bytes (AR-09).
@@ -433,6 +461,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                         let r = reps.get(sel.min(reps.len().saturating_sub(1)))?;
                         response_source(r)
                     });
+                    app.repeater.resp_pane.editors = app.ext.follow.editors(true);
                     crate::msgpane::message_pane(
                         ui,
                         "rep_resp",
@@ -442,6 +471,9 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                         true,
                         body_h - used,
                     );
+                    if let Some(editor) = app.repeater.resp_pane.editor_picked.take() {
+                        app.ext.follow.raise(&app.shared, ui.ctx(), editor);
+                    }
                 });
                 if side_w > 0.0 {
                     strip.cell(|ui| {

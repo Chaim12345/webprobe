@@ -1,7 +1,7 @@
 //! "Extensions" in WebProbe's context menus: the items Montoya extensions
 //! add (`registerContextMenuItemsProvider`), asked for once when the menu
-//! opens and run in the extension's JVM when chosen. Also the "Extension
-//! editors" hand-off of a message to extension-provided editors.
+//! opens and run in the extension's JVM when chosen. Also "Open in extension
+//! editors".
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -41,10 +41,6 @@ fn put_edit(target: &str, request: Vec<u8>) {
 /// takes them once per frame from `App::ui`.
 static STATUS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// The request last returned by an extension editor. Reading it does not
-/// call the extension.
-static EDITED_SNAPSHOT: Mutex<Option<Vec<u8>>> = Mutex::new(None);
-
 const EXT_ACTION_FAILED: &str = "The extension action failed.";
 
 /// Run `work` off the UI thread via [`webprobe_core::util::spawn_named`].
@@ -64,19 +60,6 @@ fn spawn_ext(shared: &Arc<Shared>, name: &'static str, work: impl FnOnce() + Sen
 /// Status lines queued since the last drain, oldest first.
 pub(crate) fn drain_status() -> Vec<String> {
     std::mem::take(&mut *STATUS.lock())
-}
-
-/// Latest request an extension editor produced, without an IPC round-trip.
-/// The live UI reads the per-target queue ([`take_edit`]); this snapshot is
-/// what the tests assert, so it is not part of the binary.
-#[cfg(test)]
-pub(crate) fn cached_edited_request() -> Option<Vec<u8>> {
-    EDITED_SNAPSHOT.lock().clone()
-}
-
-fn remember_edited(target: &str, raw: Vec<u8>) {
-    *EDITED_SNAPSHOT.lock() = Some(raw.clone());
-    put_edit(target, raw);
 }
 
 /// Menu, hotkey and editor IPC off the UI thread. `shared.wake()` schedules
@@ -103,22 +86,6 @@ pub(crate) fn dispatch_open_in_editors(
     spawn_ext(shared, "ext-editors", move || {
         let text = open_in_editors(&shared_bg, &msg, &tool);
         STATUS.lock().push(text);
-        ctx.request_repaint();
-    });
-}
-
-/// Read an extension editor's request on a worker. The UI takes the result
-/// with [`take_edit`] and never waits on the extension's `ask` / `call`.
-pub(crate) fn dispatch_edited_request(shared: &Arc<Shared>, ctx: &egui::Context, target: String) {
-    let ctx = ctx.clone();
-    let shared_bg = Arc::clone(shared);
-    spawn_ext(shared, "ext-edited", move || {
-        match edited_request(&shared_bg) {
-            Some(raw) => remember_edited(&target, raw),
-            None => STATUS
-                .lock()
-                .push("No extension editor has changed the request.".to_string()),
-        }
         ctx.request_repaint();
     });
 }
@@ -515,42 +482,20 @@ pub fn hotkeys(
     }
 }
 
-/// "Extension editors" items of a request editor's menu, when a loaded
-/// extension provides editors: send the message to them (they show in the
-/// extension's window), or take back the request one changed (it arrives
-/// through [`take_edit`] for `target`).
-pub fn editor_items(
-    ui: &mut egui::Ui,
-    shared: &Arc<Shared>,
-    msg: &MenuMessage,
-    tool: &str,
-    target: &str,
-) {
+/// "Open in extension editors" of a request editor's menu, when a loaded
+/// extension provides editors: their window comes up with the message. The
+/// editors have it already (`Follow`), unless it is a large one.
+pub fn editor_items(ui: &mut egui::Ui, shared: &Arc<Shared>, msg: &MenuMessage, tool: &str) {
     let any = webprobe_core::ext_host::active_hooks(shared)
         .iter()
         .any(|e| {
             e.ui()
                 .is_some_and(|u| u.request_editors + u.response_editors > 0)
         });
-    if !any {
-        return;
+    if any && ui.button("Open in extension editors").clicked() {
+        dispatch_open_in_editors(shared, ui.ctx(), msg.clone(), tool.to_string());
+        ui.close();
     }
-    ui.menu_button("Extension editors", |ui| {
-        if ui
-            .button("Open this message in extension editors")
-            .clicked()
-        {
-            dispatch_open_in_editors(shared, ui.ctx(), msg.clone(), tool.to_string());
-            ui.close();
-        }
-        if ui
-            .button("Use the request edited in an extension editor")
-            .clicked()
-        {
-            dispatch_edited_request(shared, ui.ctx(), target.to_string());
-            ui.close();
-        }
-    });
 }
 
 /// Offer a message to every extension editor; a summary for a toast.
@@ -571,7 +516,7 @@ pub fn open_in_editors(shared: &Shared, msg: &MenuMessage, tool: &str) -> String
             if count == 0 {
                 continue;
             }
-            for t in e.open_in_editors(msg, tool) {
+            for t in e.open_in_editors(msg, tool, Some("")) {
                 if t.enabled {
                     shown.push(format!("{} ({})", t.caption, e.extension_name()));
                 } else {
@@ -589,17 +534,6 @@ pub fn open_in_editors(shared: &Shared, msg: &MenuMessage, tool: &str) -> String
         (true, _) => "No extension editor handles this message.".into(),
         (false, _) => format!("Opened in the extension window: {}", shown.join(", ")),
     }
-}
-
-/// The first request an extension editor changed.
-///
-/// Blocks on the extension. The UI calls [`dispatch_edited_request`], which
-/// runs this on a worker; the frame reads the result with [`take_edit`].
-pub fn edited_request(shared: &Shared) -> Option<Vec<u8>> {
-    let exts = webprobe_core::ext_host::active_hooks(shared);
-    exts.iter()
-        .filter(|e| e.ui().is_some_and(|u| u.request_editors > 0))
-        .find_map(|e| e.edited_request())
 }
 
 /// "Open in extension editors" for a WebSockets history row, when a loaded
@@ -872,59 +806,6 @@ mod tests {
         assert!(
             wakes.load(Ordering::SeqCst) >= 1,
             "shared.wake() was not called"
-        );
-    }
-
-    #[test]
-    fn edited_request_refresh_keeps_the_cached_snapshot_until_ipc_finishes() {
-        let _guard = lock_tests();
-        let _ = drain_status();
-        let (shared, wakes) = shared_with_waker();
-        assert!(cached_edited_request().is_none());
-        let release = Gate::new();
-        let entered = Gate::new();
-        let release_bg = Arc::clone(&release);
-        let entered_bg = Arc::clone(&entered);
-        let raw = b"GET /edited HTTP/1.1\r\n\r\n".to_vec();
-        let started = Instant::now();
-        let raw_bg = raw.clone();
-        spawn_ext(&shared, "ext-edited-test", move || {
-            entered_bg.signal();
-            release_bg.wait();
-            remember_edited("Repeater:7", raw_bg);
-        });
-        assert!(
-            started.elapsed() < Duration::from_millis(500),
-            "edited-request dispatch blocked the caller for {}ms",
-            started.elapsed().as_millis()
-        );
-        entered.wait();
-        assert!(
-            cached_edited_request().is_none(),
-            "snapshot updated while the extension call was still in flight"
-        );
-        release.signal();
-        assert!(webprobe_core::util::wait_for_workers(
-            |name| name == "ext-edited-test",
-            Duration::from_secs(2)
-        ));
-        assert_eq!(cached_edited_request().as_deref(), Some(raw.as_slice()));
-        assert_eq!(take_edit("Repeater:7").as_deref(), Some(raw.as_slice()));
-        assert!(wakes.load(Ordering::SeqCst) >= 1);
-
-        let (shared, wakes) = shared_with_waker();
-        dispatch_edited_request(&shared, &egui::Context::default(), "Repeater:9".into());
-        assert!(webprobe_core::util::wait_for_workers(
-            |name| name == "ext-edited",
-            Duration::from_secs(2)
-        ));
-        assert_eq!(
-            drain_status(),
-            vec!["No extension editor has changed the request.".to_string()]
-        );
-        assert!(
-            wakes.load(Ordering::SeqCst) >= 1,
-            "the empty-editor result did not wake the UI"
         );
     }
 

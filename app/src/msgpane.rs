@@ -81,6 +81,10 @@ pub struct PaneState {
     pub(crate) page_from: Option<crate::render_tab::Source>,
     /// The Render tab shows a page's text, not its picture.
     pub(crate) render_as_text: bool,
+    /// The extension editors that handle the message, shown beside the view
+    /// tabs, and the one just clicked. The caller sets and takes them.
+    pub(crate) editors: std::sync::Arc<[crate::ext_follow::Editor]>,
+    pub(crate) editor_picked: Option<crate::ext_follow::Editor>,
     /// What the last frame of a pane cost (#1693, #1876).
     pub(crate) work: FrameWork,
     /// What an editable pane worked out for the text it holds.
@@ -137,6 +141,8 @@ impl Default for PaneState {
             stable: None,
             page_from: None,
             render_as_text: false,
+            editors: Default::default(),
+            editor_picked: None,
             work: FrameWork::default(),
             edit: EditCache::default(),
         }
@@ -2123,6 +2129,7 @@ pub fn message_pane_ex(
             let tabs_rect = ui
                 .horizontal(|ui| {
                     view_tabs(ui, labels, has_jwt, &mut st.view, 0);
+                    st.editor_picked = crate::ext_follow::buttons(ui, &st.editors);
                     // The toggles only where they fit: in a narrow pane they used
                     // to sit on top of the last view tab.
                     if ui.available_width() < 96.0 {
@@ -2482,7 +2489,10 @@ pub fn editable_pane_ex(
                     st.jwt.has_tokens()
                 };
                 let tabs_rect = ui
-                    .horizontal(|ui| view_tabs(ui, labels, has_jwt, &mut st.view, 1))
+                    .horizontal(|ui| {
+                        view_tabs(ui, labels, has_jwt, &mut st.view, 1);
+                        st.editor_picked = crate::ext_follow::buttons(ui, &st.editors);
+                    })
                     .response
                     .rect;
                 ui.painter().hline(

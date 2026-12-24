@@ -73,6 +73,7 @@ use webprobe_core::decoder_ops;
 mod discovery;
 mod engagement;
 mod export_guard;
+mod ext_follow;
 mod ext_menu;
 mod fast_send_ui;
 mod feedback;
